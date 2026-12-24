@@ -2,17 +2,18 @@
 //! that starts work on it (`IssueComposer`, and `StartBox` in `PullDetail.tsx`).
 
 use dray_core::issues::IssueRef;
-use dray_core::models::Effort;
 use dray_core::projects::Project;
-use rune::{Cursor, El, Side, TextStyle, Tx, col, el, icon, row, text, text_input};
-use ui_base::icons::{hero, lucide};
-use ui_base::kit::{Button, Entry, Item, Menu, Size, Variant, menu_trigger, pill_segmented, shadows};
-use ui_base::{Action, App, ModelPick, Place, Shortcut, dray_core, fade, keycaps, radius, stand_in, type_};
+use rune::{Cursor, El, TextStyle, Tx, col, el, icon, row, text, text_input};
+use ui_base::agents::effort_label;
+use ui_base::icons::lucide;
+use ui_base::kit::{Button, Entry, Item, Menu, Size, Tip, Variant, menu_trigger, pill_segmented, shadows};
+use ui_base::store::{server_of_path, servers::split_path};
+use ui_base::{Action, App, ModelPick, Place, Shortcut, dray_core, fade, hint, radius, stand_in, type_};
 use ui_issues::data;
 
 use crate::header::{below, segment};
 use crate::issue_start::repo_name;
-use crate::start::{self, Act, Composer, LAST_MODE, Start, start};
+use crate::start::{self, Act, Cloning, Composer, LAST_MODE, Start, start};
 use crate::start_ui;
 use ui_base::new_task::model_name;
 
@@ -74,6 +75,7 @@ fn composer(app: &App, issue: &IssueRef) -> El {
     let note = text_input(&box_.note, type_::UI)
         .key("issue/note")
         .label("Note for the agent")
+        .wrap_anywhere()
         .placeholder("Anything to add? The issue goes with it.", c.muted_foreground)
         .color(c.foreground)
         .w_full()
@@ -104,7 +106,7 @@ fn composer(app: &App, issue: &IssueRef) -> El {
         .child(field)
         .child(controls(app, issue));
     let line = |s: String, ink| col().px(12.0).child(text(s).font(type_::UI).color(ink).wrap());
-    let cloning = box_.cloning.as_ref().map(|(_, at)| {
+    let cloning = box_.cloning.as_ref().map(|Cloning { said: at, .. }| {
         let at = if at.is_empty() {
             "…".into()
         } else {
@@ -154,9 +156,13 @@ fn controls(app: &App, issue: &IssueRef) -> El {
         .gap(2.0)
         .clip_x();
     if !bot {
-        let project = start::machines_for(app, issue).is_none().then(|| project_button(app));
+        let place = start::place(app, issue).unwrap_or_default();
+        let machines = start::machines_for(app, issue);
+        let project = machines.is_none().then(|| project_button(app));
+        let machine = machines.and_then(|m| app.draw(Place::StartMachine(&m.places, &place)));
         picks = picks
-            .children(box_.picks.as_ref().map(|p| model(app, &p.on)))
+            .children(box_.picks.as_ref().map(|p| model(app, &p.on, server_of_path(&place))))
+            .children(machine)
             .children(project)
             .child(worktree_toggle(app));
     }
@@ -231,11 +237,11 @@ fn picker(app: &App, key: &'static str, name: &str, words: El) -> El {
 }
 
 /// The composer's model picker on this pick, or, while no part draws one, its words alone.
-fn model(app: &App, pick: &ModelPick) -> El {
-    if let Some(picker) = app.draw(Place::StartModel(pick)) {
+fn model(app: &App, pick: &ModelPick, server: &str) -> El {
+    if let Some(picker) = app.draw(Place::StartModel(pick, server)) {
         return picker;
     }
-    let known = start(app).models.get(&pick.harness);
+    let known = start(app).models_of(pick.harness);
     let known = known.and_then(|all| all.iter().find(|m| m.id == pick.model));
     let label = match (known, model_name(&pick.model)) {
         (Some(model), _) => model.label.clone(),
@@ -243,14 +249,7 @@ fn model(app: &App, pick: &ModelPick) -> El {
         // Drops the `provider/` path of a pick the list no longer holds.
         (None, Some(id)) => id.rsplit('/').next().unwrap_or(&id).into(),
     };
-    let effort = pick.effort.map(|effort| match effort {
-        Effort::Low => "Low",
-        Effort::Medium => "Medium",
-        Effort::High => "High",
-        Effort::Xhigh => "Extra High",
-        Effort::Ultra => "Ultra",
-        Effort::Max => "Max",
-    });
+    let effort = pick.effort.map(effort_label);
     let ink = app.look().c.muted_foreground;
     let part = |words: String, ink| text(words).font(type_::medium(type_::UI)).color(ink).truncate();
     row()
@@ -271,11 +270,15 @@ fn project_button(app: &App) -> El {
     });
     let label = name.unwrap_or("Attach project");
     let glyph = if place.is_some() {
-        &hero::FOLDER
+        &lucide::FOLDER_FILLED
     } else {
         &lucide::FOLDER_PLUS
     };
-    let ink = |e: El| e.color(c.muted_foreground).group_color(c.foreground);
+    let open = app.menu(PROJECT).is_some();
+    let ink = |e: El| match open {
+        true => e.color(c.foreground),
+        false => e.color(c.muted_foreground).group_color(c.foreground),
+    };
     let words = row()
         .shrink()
         .min_w(0.0)
@@ -290,8 +293,8 @@ fn project_button(app: &App) -> El {
     }
     // The chord steps to the next project, so it is only said where there is one.
     if project_groups(app).len() > 1 {
-        let keys = keycaps(app, Shortcut::ProjectNext);
-        return button.help("Next project").help_keys(keys).help_side(Side::Top);
+        let tip = Tip::new("Next project").keys(hint(app, &[Shortcut::ProjectNext]));
+        return app.tip(PROJECT, button, tip);
     }
     button
 }
@@ -317,7 +320,8 @@ fn worktree_toggle(app: &App) -> El {
         true => label.color(c.foreground),
         false => label.color(c.muted_foreground).group_color(c.foreground),
     };
-    Button::new("issue/worktree")
+    let key = "issue/worktree";
+    let toggle = Button::new(key)
         .name("Worktree")
         .leading(track)
         .trailing(label)
@@ -329,13 +333,13 @@ fn worktree_toggle(app: &App) -> El {
         .gap(6.0)
         .px(7.0)
         .shrink_by(0.0)
-        .help("Run in a worktree")
-        .help_keys(keycaps(app, Shortcut::WorktreeToggle))
         .on_press(|app: &mut App| {
             if let Some(picks) = &mut composing(app).picks {
                 picks.use_worktree = !picks.use_worktree;
             }
-        })
+        });
+    let tip = Tip::new("Run in a worktree").keys(hint(app, &[Shortcut::WorktreeToggle]));
+    app.tip(key, toggle, tip)
 }
 
 /// Floats whichever of the box's menus is open.
@@ -377,8 +381,13 @@ fn project_rows(app: &App) -> Vec<Entry<App>> {
         let on = group.iter().any(|p| Some(p.path.as_str()) == place);
         let last = group.iter().max_by(|a, b| a.last_selected.cmp(&b.last_selected));
         let path = last.unwrap_or(&group[0]).path.clone();
-        let pick = move |app: &mut App, _: &mut Tx| composing(app).place = Some(path.clone());
-        Item::new(&group[0].name).checked(on).on_select(pick).into()
+        let pick = move |app: &mut App, _: &mut Tx| start::pick_place(app, path.clone());
+        let mut item = Item::new(&group[0].name).checked(on);
+        // Two projects can share a folder's name, so the path is a hover away.
+        if let [only] = group.as_slice() {
+            item = item.title(split_path(&only.path).1);
+        }
+        item.on_select(pick).into()
     };
     let mut rows: Vec<Entry<App>> = project_groups(app).iter().map(row).collect();
     let attach = Item::new("Attach project…").icon(&lucide::FOLDER_PLUS);

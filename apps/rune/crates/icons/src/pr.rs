@@ -1,10 +1,10 @@
-use dray_core::github::PrChecksState;
+use dray_core::github::{self, PrChecksState, PrMarkState};
 use rune::{Color, El, Icon, LoopSpec, TextStyle, text};
 use ui_theme::{Theme, type_};
 
 use crate::{lucide, named};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum State {
     Merged,
     Closed,
@@ -14,7 +14,7 @@ enum State {
 
 /// What a pull request's glyph says, in one place, so the panel's header and
 /// the sidebar's row can't drift apart (`PrStateIcon.tsx`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PrMark {
     state: State,
     failing: bool,
@@ -32,6 +32,15 @@ impl PrMark {
         // A merged or closed one's checks are history.
         let failing = checks == Some(PrChecksState::Failing) && matches!(state, State::Open | State::Draft);
         Self { state, failing }
+    }
+
+    /// A list's own small record of one.
+    pub fn of(mark: &github::PrMark) -> Self {
+        let state = match mark.state {
+            PrMarkState::Open => "OPEN",
+            PrMarkState::Merged => "MERGED",
+        };
+        Self::new(state, mark.is_draft, Some(mark.checks_state))
     }
 
     /// The state's glyph.
@@ -98,7 +107,9 @@ impl PrMark {
 /// dashed ring, once round in 3s. Turns under reduced motion too, as React's does.
 pub fn checks_running(look: &Theme, size: f32) -> El {
     named(&lucide::CIRCLE_DASHED, size, look.c.accent_command, "Checks running")
-        .icon_stroke_scale(0.75)
+        // React's is 0.75. A turning glyph is smoothed, which costs a line this
+        // thin its ink, so it is a little wider here.
+        .icon_stroke_scale(0.9)
         .looping(LoopSpec::rotation(3.0).essential(true))
 }
 

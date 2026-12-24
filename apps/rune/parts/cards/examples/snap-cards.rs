@@ -44,7 +44,11 @@ fn questions(name: &str) -> Value {
 
 /// Every card waiting, a child's under the chat's own.
 fn cards(app: &App) -> El {
-    let cards = app.store.asks.iter().filter_map(|a| app.draw(Place::Ask(a)));
+    let open = app.nav.session.as_ref();
+    let cards = app.store.asks.iter().filter_map(|a| match Some(&a.session_id) == open {
+        true => app.draw(Place::Ask(a)),
+        false => app.draw(Place::AskBeside(a)),
+    });
     col().w_full().padding(24.0).gap(24.0).children(cards)
 }
 

@@ -2,9 +2,9 @@
 //! still its own.
 
 use rune::{Key, KeyEvent, Mods, Tx};
-use ui_base::App;
 use ui_base::kit::continue_list;
 use ui_base::store::place::LOCAL;
+use ui_base::{App, QUESTION_FORM};
 use ui_editor::{hands_over, take_key};
 
 use crate::state::{self, Key as Of, current};
@@ -13,7 +13,8 @@ use crate::{send, suggest};
 /// The agent's guess, where the box is empty for it to fill.
 pub fn ghost<'a>(app: &'a App, key: &Of) -> Option<&'a str> {
     let id = key.as_deref().filter(|id| app.store.session(id).is_some())?;
-    suggest::of(app, id).filter(|_| state::text(app, key).is_empty())
+    let empty = state::text(app, key).is_empty() && ui_splits::groups::composer_target(app).is_none();
+    suggest::of(app, id).filter(|_| empty)
 }
 
 /// A key in the box, before its editor reads it.
@@ -30,7 +31,8 @@ pub fn typed(app: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     match key.key {
-        Key::Escape => escape(app, key),
+        // The box would keep it to itself, so the page behind is asked here.
+        Key::Escape => app.tip_escaped(key, tx) || escape(app, key) || app.last_key(key, tx),
         // Bare alone: ⇧Tab is the next model.
         Key::Tab | Key::Right if key.mods == Mods::NONE => {
             let Some(ghost) = ghost(app, &of).map(String::from) else {
@@ -92,7 +94,7 @@ pub fn elsewhere(app: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
         return app.typing_key(of.as_deref(), key, tx) || escape(app, key);
     }
     // An open question's choices answer to keys of their own, while it has the focus.
-    if !hands_over(key) || tx.focus_within("question-form") || crate::view::archived(app, &of) {
+    if !hands_over(key) || tx.focus_within(QUESTION_FORM) || crate::view::archived(app, &of) {
         return false;
     }
     let Some(editor) = state::editor(app, &of) else {

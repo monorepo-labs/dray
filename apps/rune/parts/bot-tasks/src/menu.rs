@@ -4,9 +4,10 @@
 use rune::Tx;
 use ui_base::icons::lucide;
 use ui_base::kit::{At, Entry, Item, Menu};
-use ui_base::{Action, App, Page, Value, json};
+use ui_base::{Action, App, Page, Value, error_text, json};
 
-use crate::{State, row, state};
+use crate::{State, state};
+use ui_base::store::Store;
 use ui_base::store::crew::CrewRow;
 
 pub fn id(session: &str) -> String {
@@ -59,9 +60,12 @@ fn items(r: &CrewRow) -> Vec<Entry<App>> {
     let flags = |flags: Value| {
         let id = id.clone();
         move |app: &mut App, _: &mut Tx| {
-            let mut args = flags.clone();
-            args["sessionId"] = id.clone().into();
-            crate::ask(app, "set_session_flags", args, |_, _, _| {});
+            let here = app.store.here();
+            app.write_flags(&id, flags.clone(), move |app, reply, _| {
+                if let Err(e) = reply {
+                    app.store.fail(here, error_text(&e));
+                }
+            });
         }
     };
     let mut entries = vec![
@@ -98,7 +102,7 @@ fn items(r: &CrewRow) -> Vec<Entry<App>> {
         let settle = Item::new("Settle").icon(&lucide::CHECK);
         entries.push(
             settle
-                .on_select(move |app: &mut App, _: &mut Tx| row::settle(app, &done))
+                .on_select(move |app: &mut App, tx: &mut Tx| app.act(Action::Settle(done.clone()), tx))
                 .into(),
         );
     }
@@ -157,10 +161,11 @@ fn fork(app: &mut App, id: &str, worktree: bool) {
 }
 
 pub fn delete(app: &mut App, id: String) {
-    let args = json!({ "sessionId": id });
-    crate::ask(app, "delete_session", args, move |app, _, tx| {
+    let gone = id.clone();
+    let delete = move |store: &mut Store, then| store.delete(&gone, then);
+    app.chats_then(delete, move |app, went, tx| {
         // The reader may have opened it while it was going.
-        if app.nav.session.as_ref() == Some(&id) {
+        if went && app.nav.session.as_ref() == Some(&id) {
             app.nav.session = None;
             app.act(Action::Go(Page::NewTask), tx);
         }

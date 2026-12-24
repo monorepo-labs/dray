@@ -44,7 +44,7 @@ pub use issue::{
     is_settled, issue_span, issue_tag, short_identifier, tracker_of,
 };
 pub use lists::{List, Offered, Page};
-pub use marks::{PRIORITY_LABEL, priority_icon, priority_label, state_icon};
+pub use marks::{PRIORITY_LABEL, priority_icon, priority_label, state_icon, tracker_icon};
 pub use menus::{PRIORITIES, float_priority, float_status, priority_glyph, priority_menu, status_glyph, status_menu};
 pub use model::{
     IntegrationsView, IssueFilters, IssueGroup, IssueName, IssuePage, IssuePatch, IssueQuery, IssueUnavailable,

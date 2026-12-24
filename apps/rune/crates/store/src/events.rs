@@ -65,12 +65,21 @@ impl Store {
                     // `session_status`, which would announce this one.
                     let mark = [SessionStatus::Idle, SessionStatus::Completed];
                     let (id, status) = (item.session_id.clone(), item.status);
-                    let moves = mark.contains(&self.status_of(&id)) && mark.contains(&status);
-                    self.place(item);
+                    let now = self.status_of(&id);
+                    // One that says the same leaves no word of its own, or it
+                    // would stand over the next row's.
+                    let moves = now != status && mark.contains(&now) && mark.contains(&status);
+                    self.apply(item);
                     if moves {
                         self.set_status(&id, status);
                         self.unread_working.remove(&id);
                     }
+                }
+            }
+            // A flag held for its server landed: the row, and no news of its read mark.
+            "session_landed" => {
+                if let Some(item) = item("a session") {
+                    self.place(item);
                 }
             }
             "session_model_changed" => {
@@ -187,7 +196,9 @@ impl Store {
             if let Some(chat) = held {
                 chat.supersede(&event);
             }
-            self.early.hold(event);
+            if self.awaits(&id) {
+                self.early.hold(event);
+            }
         }
         self.sync_wait(&id);
         self.keep_cloud(&id);
@@ -405,6 +416,11 @@ impl Store {
         }
         self.list_version += 1;
         self.sync_waits();
+        // The open task's models, where the link was down as they were read.
+        // `connected` asks for this machine's.
+        if server != LOCAL && self.active_server() == server {
+            self.sync_models();
+        }
 
         // Absent from a server older than `queue_changed`, which says nothing.
         let queue_known = state["queued"].is_array();
@@ -431,6 +447,7 @@ impl Store {
         self.read_from(server, Read::Bots);
         self.read_from(server, Read::Agents);
         self.resync(server, queue_known);
+        self.untold(server);
     }
 }
 

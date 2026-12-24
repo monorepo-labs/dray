@@ -30,6 +30,32 @@ use ts_rs::TS;
 
 use crate::serve::PROTOCOL;
 
+#[cfg(feature = "desktop")]
+use crate::{launchd, orchestration::answer_host};
+
+/// The app owns this machine's server: it starts it, updates it and answers
+/// its calls. A client built without `desktop` attaches to one it doesn't own.
+#[cfg(not(feature = "desktop"))]
+mod launchd {
+    pub fn as_child() -> bool {
+        false
+    }
+    pub async fn ensure() -> anyhow::Result<()> {
+        Ok(())
+    }
+    pub fn reload_pending() -> bool {
+        false
+    }
+    pub async fn reload_if_pending() -> anyhow::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(not(feature = "desktop"))]
+async fn answer_host(cmd: &str, _args: Value) -> Result<Value, String> {
+    Err(format!("the app does not answer {cmd}"))
+}
+
 /// Reconnect backoff ceiling. Agents keep running on a server the app cannot
 /// reach, so coming back soon matters more than sparing a refused connect.
 const MAX_BACKOFF: Duration = Duration::from_secs(10);
@@ -57,7 +83,7 @@ const PROBE: Duration = if cfg!(test) { Duration::from_millis(150) } else { Dura
 /// everything else a machine on a slow uplink is sending.
 const PROBE_BLIND: Duration = if cfg!(test) { Duration::from_millis(150) } else { Duration::from_secs(15) };
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "events.ts")]
 #[serde(rename_all = "snake_case")]
 pub enum ServerStatus {
@@ -67,7 +93,7 @@ pub enum ServerStatus {
 }
 
 /// Where a boat sandbox is, as far as the reader is concerned.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "events.ts")]
 #[serde(rename_all = "snake_case")]
 pub enum BoatPhase {
@@ -79,7 +105,7 @@ pub enum BoatPhase {
 
 /// What boat says about a server. Absent from a machine that is no sandbox, and
 /// from one with no `boat` CLI or login here, which draws no boat UI at all.
-#[derive(Debug, Clone, Serialize, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "events.ts")]
 #[serde(rename_all = "camelCase")]
 pub struct BoatStatus {
@@ -93,7 +119,7 @@ pub struct BoatStatus {
 }
 
 /// A remote server as the frontend sees it. No token: that stays here.
-#[derive(Debug, Clone, Serialize, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "events.ts")]
 #[serde(rename_all = "camelCase")]
 pub struct ServerInfo {
@@ -154,7 +180,7 @@ pub struct ServerInfo {
     pub provider: Option<Provider>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "events.ts")]
 #[serde(rename_all = "camelCase")]
 pub enum ServerKind {
@@ -382,6 +408,7 @@ static SINK: OnceLock<Sink> = OnceLock::new();
 /// page as a script WebKit evaluates, payload inside it, and a flood's 32KB
 /// chunks run through as scripts grew it ~100MB a burst; a channel hands a
 /// large one over the IPC protocol.
+#[cfg(feature = "desktop")]
 static TERMINAL_EVENTS: Mutex<Option<tauri::ipc::Channel<Value>>> = Mutex::new(None);
 static NEXT_CALL: AtomicU64 = AtomicU64::new(1);
 
@@ -603,19 +630,110 @@ fn outdated(stamp_moved: bool, met: &Welcome) -> bool {
 }
 
 /// Held while the connections and `servers.json` are brought in line, either
-/// way: a save going out from a list a reload was about to correct put a
-/// machine its server had just removed back in the file.
+/// way, so a save and a reload never compare with each other's half.
 static FILE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// `servers.json` as this app last read or wrote it. What a connection differs
+/// in from here is an edit of this app's own, still to be saved.
+static SEEN: Mutex<Vec<Saved>> = Mutex::new(Vec::new());
+
+/// Puts what changed here on `servers.json` as it is now, which another app on
+/// this home may have written since (#2643), and takes its changes in.
 async fn save() -> Result<(), String> {
     let _one = FILE.lock().await;
-    save_without(None).await
+    let mut taken = Taken::default();
+    let written = crate::machines::save(|file| {
+        taken = match file {
+            Some(file) => take(file),
+            None => Taken { list: own_rows(&conns()), ..Taken::default() },
+        };
+        taken.list.clone()
+    })
+    .await;
+    if let Ok(list) = &written {
+        *SEEN.lock().unwrap_or_else(|e| e.into_inner()) = list.clone();
+    }
+    if !taken.dropped.is_empty() {
+        retry_twins(&mut conns());
+    }
+    taken.forget().await;
+    written.map(drop)
 }
 
-/// [`save`] with [`FILE`] held, `gone` being a machine just removed.
-async fn save_without(gone: Option<&str>) -> Result<(), String> {
-    let list: Vec<Saved> = conns().iter().filter(|c| c.saved.id != LOCAL && c.via.is_none()).map(|c| c.saved.clone()).collect();
-    crate::machines::save(list, gone).await
+/// The rows of `servers.json` among the connections.
+fn own_rows(list: &[Conn]) -> Vec<Saved> {
+    list.iter().filter(|c| c.saved.id != LOCAL && c.via.is_none()).map(|c| c.saved.clone()).collect()
+}
+
+/// What [`take`] made of the file.
+#[derive(Default)]
+struct Taken {
+    /// The file with this app's edits on it.
+    list: Vec<Saved>,
+    /// Connections dropped, whose kept rows go too.
+    dropped: Vec<String>,
+    /// Those of them another app gave a row of its own, so whose token nobody
+    /// else forgets.
+    doubled: Vec<String>,
+}
+
+impl Taken {
+    async fn forget(self) {
+        for id in self.doubled {
+            let _ = crate::issues::set_credential(&credential_name(&id), None).await;
+        }
+        for id in self.dropped {
+            forget_cache(&id).await;
+        }
+        announce();
+    }
+}
+
+/// Brings the connections in line with `file`, keeping the edits made here that
+/// it has not been given yet.
+fn take(file: Vec<Saved>) -> Taken {
+    let mut list = conns();
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let saved = crate::machines::merged(&seen, &own_rows(&list), &file);
+    let (mut dropped, mut doubled) = (Vec::new(), Vec::new());
+    list.retain_mut(|conn| {
+        let id = &conn.saved.id;
+        let kept = id == LOCAL || conn.via.is_some() || saved.iter().any(|s| s.id == *id);
+        if !kept {
+            if let Some(task) = conn.task.take() {
+                task.abort();
+            }
+            dropped.push(id.clone());
+            if !seen.iter().any(|s| s.id == *id) {
+                doubled.push(id.clone());
+            }
+        }
+        kept
+    });
+    for saved in &saved {
+        match list.iter_mut().find(|c| c.saved.id == saved.id) {
+            Some(conn) => {
+                let moved = conn.saved.url != saved.url || conn.saved.ssh != saved.ssh || conn.saved.off != saved.off;
+                conn.saved = saved.clone();
+                if moved {
+                    conn.restart();
+                }
+            }
+            None => list.push(Conn::new(saved.clone())),
+        }
+    }
+    dropped.extend(prune(&mut list));
+    *seen = file;
+    Taken { list: saved, dropped, doubled }
+}
+
+/// Has every twin try again: a server gone since may have been what it stood
+/// aside for.
+fn retry_twins(list: &mut [Conn]) {
+    for conn in list.iter_mut().filter(|c| c.twin) {
+        conn.twin = false;
+        conn.restart();
+    }
 }
 
 /// Brings the connections in line with `servers.json`, which the Mac's server
@@ -632,42 +750,9 @@ pub async fn reload() {
             return;
         }
     };
-    let mut dropped = Vec::new();
-    {
-        let mut list = conns();
-        list.retain_mut(|conn| {
-            let kept = conn.saved.id == LOCAL || conn.via.is_some() || saved.iter().any(|s| s.id == conn.saved.id);
-            if !kept {
-                if let Some(task) = conn.task.take() {
-                    task.abort();
-                }
-                dropped.push(conn.saved.id.clone());
-            }
-            kept
-        });
-        for saved in saved {
-            match list.iter_mut().find(|c| c.saved.id == saved.id) {
-                Some(conn) => {
-                    let moved = conn.saved.url != saved.url || conn.saved.ssh != saved.ssh || conn.saved.off != saved.off;
-                    conn.saved = saved;
-                    if moved {
-                        conn.restart();
-                    }
-                }
-                None => list.push(Conn::new(saved)),
-            }
-        }
-        dropped.extend(prune(&mut list));
-        // A server removed since may have been what a twin stood aside for.
-        for conn in list.iter_mut().filter(|c| c.twin) {
-            conn.twin = false;
-            conn.restart();
-        }
-    }
-    for id in dropped {
-        forget_cache(&id).await;
-    }
-    announce();
+    let taken = take(saved);
+    retry_twins(&mut conns());
+    taken.forget().await;
 }
 
 /// Drops the relayed machines whose parent left the list or was turned off,
@@ -771,6 +856,7 @@ pub async fn start(sink: Sink) {
             unknown: Default::default(),
         };
         list.push(Conn::new(this_mac));
+        SEEN.lock().unwrap_or_else(|e| e.into_inner()).clone_from(&saved);
         list.extend(saved.into_iter().map(Conn::new));
     }
     let relayed = relayed_at_start().await;
@@ -805,19 +891,24 @@ pub async fn start(sink: Sink) {
 /// Connects and says hello. Answers the admitted socket, or why not.
 async fn admit(url: &str, token: &str) -> Result<(Socket, Welcome), String> {
     // `counts`: this app reports the sessions it starts there, so the server
-    // must not. This Mac's own server is reached through `admit_as_host`
-    // instead and counts its sessions itself.
+    // must not. A build with no key reports nothing, so it leaves them, and the
+    // counts that server holds, to an app that can. This Mac's own server is
+    // reached through `admit_as_host` instead and counts its sessions itself.
     // `deflate`: a remote link can be slow enough that a transcript's bytes
     // are most of the wait. Loopback below leaves it off, as pure CPU.
     // `client`: the kind alone, which the server splits its own usage counts by.
-    admit_with(url, json!({ "v": PROTOCOL, "token": token, "counts": true, "deflate": true, "client": "desktop" })).await
+    admit_with(url, json!({ "v": PROTOCOL, "token": token, "counts": crate::analytics::reports(), "deflate": true, "client": "desktop" })).await
 }
 
 /// This Mac's own server, which may call back into the app: browser steps go
 /// to the app's Chromium where this build has one.
+/// Without `desktop` nothing here can answer those calls, so it is no host.
 async fn admit_as_host(url: &str, token: &str) -> Result<(Socket, Welcome), String> {
-    let browser = cfg!(feature = "cef");
-    admit_with(url, json!({ "v": PROTOCOL, "token": token, "host": { "browser": browser }, "client": "desktop" })).await
+    let mut hello = json!({ "v": PROTOCOL, "token": token, "client": "desktop" });
+    if cfg!(feature = "desktop") {
+        hello["host"] = json!({ "browser": cfg!(feature = "cef") });
+    }
+    admit_with(url, hello).await
 }
 
 fn set_status(id: &str, status: ServerStatus, error: Option<String>) {
@@ -874,7 +965,8 @@ async fn run(id: String) {
             match local_address().await {
                 Ok((url, token, stale)) => match admit_as_host(&url, &token).await {
                     Ok((mut ws, welcome)) => {
-                        if outdated(stale, &welcome) || crate::launchd::reload_pending() {
+                        // Only the app brings this server back once it exits.
+                        if cfg!(feature = "desktop") && (outdated(stale, &welcome) || launchd::reload_pending()) {
                             // The reply has no waiter and is dropped.
                             let restart = json!({ "id": 0, "cmd": "restart_when_idle", "args": {} });
                             let _ = ws.send(Message::text(restart.to_string())).await;
@@ -884,7 +976,7 @@ async fn run(id: String) {
                         }
                         serve(&id, ws).await;
                         set_status(&id, ServerStatus::Disconnected, Some(format!("The server on {} restarted.", crate::ssh::HERE_MID)));
-                        if let Err(e) = crate::launchd::reload_if_pending().await {
+                        if let Err(e) = launchd::reload_if_pending().await {
                             eprintln!("[launchd] could not load the new agent: {e:#}");
                         }
                     }
@@ -894,8 +986,8 @@ async fn run(id: String) {
             }
             // launchd brings it back within seconds; a dev build, or one off
             // a Mac, has to ask.
-            if crate::launchd::as_child() {
-                let _ = crate::launchd::ensure().await;
+            if launchd::as_child() {
+                let _ = launchd::ensure().await;
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
             continue;
@@ -1068,7 +1160,7 @@ async fn run_relayed(id: String, via: Via) {
             continue;
         };
         set(&id, ServerStatus::Connecting, None, None, None);
-        let hello = json!({ "v": PROTOCOL, "token": token, "counts": true, "deflate": true, "via": via.machine, "client": "desktop" });
+        let hello = json!({ "v": PROTOCOL, "token": token, "counts": crate::analytics::reports(), "deflate": true, "via": via.machine, "client": "desktop" });
         match try_admit(&url, hello).await {
             Ok((ws, welcome)) => {
                 if is_twin(&welcome).await {
@@ -1726,14 +1818,21 @@ async fn sync_cloud_soon() {
 /// Called under [`CLOUD_SYNC`].
 async fn apply_listing(listing: cloud::Listing) {
     CLOUD_GENERATION.fetch_add(1, Ordering::SeqCst);
-    let known: HashMap<String, String> =
-        conns().iter().filter_map(|c| Some((c.saved.cloud.clone()?, c.saved.id.clone()))).collect();
     // Every machine listed keeps its row, but a new one the provider has given
     // no address yet gets none until it has one. A row already here keeps its
     // last address while its task is archived with no machine under it.
     let dropped = CLOUD_DROPPED.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let listed: Vec<String> =
         listing.machines.iter().map(|m| m.id.clone()).filter(|id| !dropped.contains(id)).collect();
+    let rows = || -> HashMap<String, String> {
+        conns().iter().filter_map(|c| Some((c.saved.cloud.clone()?, c.saved.id.clone()))).collect()
+    };
+    let mut known = rows();
+    // One about to get a row may have one already, from another app on this home.
+    if listing.machines.iter().any(|m| m.url.is_some() && listed.contains(&m.id) && !known.contains_key(&m.id)) {
+        reload().await;
+        known = rows();
+    }
     let urls: HashMap<String, String> = conns().iter().map(|c| (c.saved.id.clone(), c.saved.url.clone())).collect();
     let machines: Vec<(cloud::Machine, String, String)> = listing
         .machines
@@ -2099,6 +2198,9 @@ async fn serve(id: &str, ws: Socket) {
         conn.error = None;
         conn.fix = None;
     }
+    // Any other client on the core says this over its own calls.
+    #[cfg(feature = "desktop")]
+    crate::page_batch::connected(id, &outgoing);
     announce();
     // This Mac's server relays the list this app already connects to, and a
     // relayed machine's own list is two hops away.
@@ -2176,7 +2278,7 @@ async fn serve(id: &str, ws: Socket) {
             }
             continue;
         };
-        let Ok(frame) = serde_json::from_str::<Value>(&text) else {
+        let Ok(mut frame) = serde_json::from_str::<Value>(&text) else {
             continue;
         };
         // The server calling back into the app, which only its own may.
@@ -2184,7 +2286,7 @@ async fn serve(id: &str, ws: Socket) {
             let outgoing = conns().iter().find(|c| c.saved.id == id).and_then(|c| c.outgoing.clone());
             let (cmd, args) = (frame["cmd"].as_str().unwrap_or_default().to_string(), frame["args"].clone());
             tokio::spawn(async move {
-                let reply = match crate::orchestration::answer_host(&cmd, args).await {
+                let reply = match answer_host(&cmd, args).await {
                     Ok(ok) => json!({ "reply": call, "ok": ok }),
                     Err(err) => json!({ "reply": call, "err": err }),
                 };
@@ -2204,22 +2306,26 @@ async fn serve(id: &str, ws: Socket) {
             if let Some(waiter) = waiter {
                 let _ = waiter.send(reply);
             }
-        } else if let (Some(event), Some(sink)) = (frame.get("event").and_then(Value::as_str), SINK.get()) {
+        } else if let (Some(Value::String(event)), Some(sink)) = (frame.get_mut("event").map(Value::take), SINK.get()) {
             // Heard as any client, since the `reload_servers` call reaches the
             // host alone and this app may not be it (#1629).
             if id == LOCAL && event == crate::machines::SERVERS_WRITTEN {
                 tokio::spawn(reload());
             }
-            let payload = frame.get("payload").cloned().unwrap_or(Value::Null);
+            let payload = frame["payload"].take();
             if follows && event == "machines_shared" {
                 follow(id, &payload);
             }
-            let frame = json!({ "server": id, "event": event, "payload": payload });
-            let channel = event.starts_with("terminal_").then(|| TERMINAL_EVENTS.lock().unwrap().clone()).flatten();
-            match channel {
-                Some(channel) => drop(channel.send(frame)),
-                None => drop(sink.emit("server_event", frame)),
+            #[cfg(feature = "desktop")]
+            {
+                let channel = event.starts_with("terminal_").then(|| TERMINAL_EVENTS.lock().unwrap().clone()).flatten();
+                match channel {
+                    Some(channel) => drop(channel.send(json!({ "server": id, "event": event, "payload": payload }))),
+                    None => crate::page_batch::send(sink, id, &event, payload),
+                }
             }
+            #[cfg(not(feature = "desktop"))]
+            let _ = sink.emit("server_event", json!({ "server": id, "event": event, "payload": payload }));
         }
     }
     writer.abort();
@@ -2228,11 +2334,12 @@ async fn serve(id: &str, ws: Socket) {
 /// Every other machine's server connected now, by id, with the channel its
 /// socket's frames go down. A new socket is a new channel.
 pub(crate) fn connected_remotes() -> Vec<(String, mpsc::UnboundedSender<String>)> {
-    conns()
-        .iter()
-        .filter(|c| c.saved.id != LOCAL)
-        .filter_map(|c| Some((c.saved.id.clone(), c.outgoing.clone()?)))
-        .collect()
+    connected().into_iter().filter(|(id, _)| id != LOCAL).collect()
+}
+
+/// The same with This Mac's own server among them.
+pub(crate) fn connected() -> Vec<(String, mpsc::UnboundedSender<String>)> {
+    conns().iter().filter_map(|c| Some((c.saved.id.clone(), c.outgoing.clone()?))).collect()
 }
 
 /// A call no one waits on: its reply finds no pending entry and is dropped.
@@ -2406,7 +2513,6 @@ fn refuse_taken(list: &[Conn], name: &str, except: Option<&str>) -> Result<(), S
 /// app stops listening.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn remove_server(id: String) -> Result<(), String> {
-    let one = FILE.lock().await;
     let (removed, relayed) = {
         let mut list = conns();
         let at = list.iter().position(|c| c.saved.id == id && c.via.is_none());
@@ -2419,8 +2525,7 @@ pub async fn remove_server(id: String) -> Result<(), String> {
     if let Some(task) = conn.task {
         task.abort();
     }
-    save_without(Some(&id)).await?;
-    drop(one);
+    save().await?;
     crate::issues::set_credential(&credential_name(&id), None).await?;
     for gone in std::iter::once(id.clone()).chain(relayed) {
         forget_cache(&gone).await;
@@ -2777,6 +2882,11 @@ pub fn reconnect_servers() {
         if let Some(sink) = SINK.get() {
             let _ = sink.emit("server_event", json!({ "server": LOCAL, "event": "live_state", "payload": state }));
         }
+        // The webview drops its previews on any `live_state`.
+        #[cfg(feature = "desktop")]
+        if let Some((_, socket)) = connected().into_iter().find(|(id, _)| id == LOCAL) {
+            crate::page_batch::again(LOCAL, &socket);
+        }
     });
 }
 
@@ -2813,6 +2923,7 @@ impl Drop for Ticket {
 
 /// Takes every server's terminal events from here on, in place of the page's
 /// last channel.
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub fn terminal_events(channel: tauri::ipc::Channel<Value>) {
     *TERMINAL_EVENTS.lock().unwrap() = Some(channel);
@@ -3540,7 +3651,7 @@ async fn download_file(server: &str, path: &str, range: Option<&str>) -> Result<
 /// it serves beside its socket.
 /// Where `server` serves `/file` and `/upload`, its token, and the `via` query
 /// a relayed machine's parent passes them on by.
-fn http_base(server: &str) -> Result<(String, String, Vec<(&'static str, String)>), String> {
+pub fn http_base(server: &str) -> Result<(String, String, Vec<(&'static str, String)>), String> {
     let list = conns();
     let conn = list.iter().find(|c| c.saved.id == server).ok_or("no such server")?;
     let (url, token) = conn.live.clone().ok_or("the server is not connected")?;
@@ -4468,5 +4579,98 @@ mod tests {
         set_server_on(added.id.clone(), true).await.unwrap();
         next_event(&mut rx, |e, p| e == "servers_changed" && p[0]["status"] == "connected").await;
         remove_server(added.id).await.unwrap();
+    }
+
+    /// One of the two apps of the test below, in a process of its own.
+    #[tokio::test]
+    #[ignore = "run by two_apps_writing_at_once_lose_nothing"]
+    async fn one_of_two_apps() {
+        let (Ok(me), Ok(home)) = (std::env::var("DRAY_TEST_APP"), std::env::var("DRAY_HOME")) else { return };
+        let home = std::path::PathBuf::from(home);
+        let wait = |name: String| {
+            let mark = home.join(name);
+            async move {
+                for _ in 0..3000 {
+                    if mark.exists() {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                panic!("{} never came", mark.display());
+            }
+        };
+        let saved = crate::machines::load().await;
+        *SEEN.lock().unwrap() = saved.clone();
+        conns().extend(saved.into_iter().map(Conn::new));
+        std::fs::write(home.join(format!("ready-{me}")), "").unwrap();
+        wait("go".into()).await;
+        for i in 0..25 {
+            conns().push(Conn::new(test_row(&format!("{me}-new-{i}"))));
+            save().await.unwrap();
+            conns().retain(|c| c.saved.id != format!("{me}-old-{i}"));
+            save().await.unwrap();
+            {
+                let mut list = conns();
+                let shared = list.iter_mut().find(|c| c.saved.id == "shared").unwrap();
+                match me.as_str() {
+                    "a" => shared.saved.name = format!("name-{i}"),
+                    _ => shared.saved.ignored = Some(format!("1.0.{i}")),
+                }
+            }
+            save().await.unwrap();
+        }
+        std::fs::write(home.join(format!("done-{me}")), "").unwrap();
+        wait(format!("done-{}", if me == "a" { "b" } else { "a" })).await;
+        save().await.unwrap();
+        let mut mine = own_rows(&conns());
+        let mut file = crate::machines::try_load().await.unwrap();
+        mine.sort_by(|a, b| a.id.cmp(&b.id));
+        file.sort_by(|a, b| a.id.cmp(&b.id));
+        assert_eq!(mine, file, "the app shows what the file says");
+    }
+
+    /// Off, so nothing is dialed.
+    fn test_row(id: &str) -> Saved {
+        serde_json::from_value(json!({ "id": id, "name": id, "url": format!("ws://{id}"), "off": true })).unwrap()
+    }
+
+    #[test]
+    fn two_apps_writing_at_once_lose_nothing() {
+        let home = std::env::temp_dir().join(format!("dray-two-apps-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&home).unwrap();
+        let old = ["a", "b"].iter().flat_map(|app| (0..25).map(move |i| test_row(&format!("{app}-old-{i}"))));
+        let start: Vec<Saved> = std::iter::once(test_row("shared")).chain(old).collect();
+        std::fs::write(home.join("servers.json"), serde_json::to_string(&start).unwrap()).unwrap();
+        let apps = ["a", "b"].map(|app| {
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["servers::tests::one_of_two_apps", "--exact", "--ignored", "--nocapture"])
+                .env("DRAY_HOME", &home)
+                .env("DRAY_TEST_APP", app)
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap()
+        });
+        let ready = || ["ready-a", "ready-b"].iter().all(|mark| home.join(mark).exists());
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        while !ready() && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::fs::write(home.join("go"), "").unwrap();
+        for app in apps {
+            let out = app.wait_with_output().unwrap();
+            let said = [out.stdout, out.stderr].map(|o| String::from_utf8_lossy(&o).into_owned()).concat();
+            assert!(out.status.success() && said.contains("1 passed"), "{said}");
+        }
+        let list: Vec<Saved> = serde_json::from_str(&std::fs::read_to_string(home.join("servers.json")).unwrap()).unwrap();
+        let mut ids: Vec<&str> = list.iter().map(|s| s.id.as_str()).collect();
+        ids.sort();
+        let new = ["a", "b"].iter().flat_map(|app| (0..25).map(move |i| format!("{app}-new-{i}")));
+        let mut want: Vec<String> = std::iter::once("shared".to_string()).chain(new).collect();
+        want.sort();
+        assert_eq!(ids, want);
+        let shared = list.iter().find(|s| s.id == "shared").unwrap();
+        assert_eq!((shared.name.as_str(), shared.ignored.as_deref()), ("name-24", Some("1.0.24")));
+        std::fs::remove_dir_all(home).ok();
     }
 }

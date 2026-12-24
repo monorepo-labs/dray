@@ -9,11 +9,14 @@ use std::time::Duration;
 use rune::{TextEdit, Tx};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use ui_base::servers::MACHINES_READ;
+use ui_base::servers::orgs::{OrgFilter, group_by_org, orgs_of};
 use ui_base::store::Link;
 use ui_base::{Action, App, Reply, ServerAsk, error_text};
 
-use crate::model::{AgentRun, Fix, LOCAL, LinkState, LinkedOrg, MACHINE, Outcome, Remote, ServerInfo, Sharing, Status};
-use crate::orgs::{Filter, group_by_org, orgs_of, shows};
+use crate::model::{
+    AgentRun, Fix, LOCAL, LinkState, LinkedOrg, Listed, MACHINE, Outcome, Remote, ServerInfo, Sharing, Status,
+};
 use crate::said::{AGENT_UPKEEP, agent_runs_said, older_than, split_connect_line};
 
 pub use access::*;
@@ -30,10 +33,8 @@ const DEFAULT_SITE: &str = "https://www.drayhq.com";
 
 #[derive(Default)]
 pub struct State {
-    /// Every remote server, as the app last heard. Kept while the page is shut.
-    pub servers: Vec<ServerInfo>,
-    /// A `servers_changed` came since the list was asked for, which is newer than its answer.
-    heard: bool,
+    /// The servers that answered when the list last landed.
+    up: HashSet<String>,
     pub page: PageState,
     /// Counts the page's openings, so an answer to an earlier one is dropped.
     opened: u64,
@@ -51,7 +52,7 @@ pub struct PageState {
     /// from. React's lines hear nothing of a press or of why one was refused.
     pub announced: HashMap<String, Remote>,
     pub sharing: HashMap<String, Sharing>,
-    pub filter: Filter,
+    pub filter: OrgFilter,
     pub confirming: Option<Confirm>,
     /// Per server, its tasks last seen unfinished. Absent while that is read,
     /// which holds Remove, so the warning cannot land after the machine is gone.
@@ -182,7 +183,7 @@ pub fn page_mut(app: &mut App) -> &mut PageState {
 }
 
 pub fn servers(app: &App) -> &[ServerInfo] {
-    app.part::<State>().map_or(&[], |s| &s.servers)
+    &app.machines.servers.list
 }
 
 /// Every row's server, this machine's first.
@@ -196,11 +197,12 @@ pub fn ids(app: &App) -> Vec<String> {
 /// The orgs those servers are in, in the page's order.
 pub fn orgs(app: &App) -> Vec<LinkedOrg> {
     let first = org_of(app, LOCAL).map(|o| o.id);
-    orgs_of(ids(app).iter().map(|id| org_of(app, id)), first.as_deref())
+    let all: Vec<_> = ids(app).iter().map(|id| org_of(app, id)).collect();
+    orgs_of(all.iter().map(Option::as_ref), first.as_deref())
 }
 
 fn server<'a>(app: &'a App, id: &str) -> Option<&'a ServerInfo> {
-    servers(app).iter().find(|s| s.id == id)
+    app.machines.servers.get(id)
 }
 
 /// This machine's own server, which is the one this app is attached to.
@@ -223,7 +225,7 @@ fn connected(app: &App, id: &str) -> bool {
     if id == LOCAL {
         app.connected()
     } else {
-        server(app, id).is_some_and(ServerInfo::connected)
+        server(app, id).is_some_and(Listed::connected)
     }
 }
 
@@ -248,8 +250,7 @@ fn read<T: DeserializeOwned>(value: &Value) -> Option<T> {
 
 // ── calls ────────────────────────────────────────────────────────────────────
 
-/// Calls `server` itself. Another server's calls travel as `server_invoke`, the
-/// shape React's transport sends them in, until `ui-machines` carries them.
+/// Calls `server` itself.
 fn call(
     app: &mut App,
     server: &str,
@@ -257,15 +258,7 @@ fn call(
     args: Value,
     land: impl FnOnce(&mut App, Reply, &mut Tx) + Send + 'static,
 ) {
-    if server == LOCAL {
-        app.call(cmd, args, land);
-    } else {
-        app.call(
-            "server_invoke",
-            json!({ "server": server, "cmd": cmd, "args": args }),
-            land,
-        );
-    }
+    app.call_to(Some(server), cmd, args, land);
 }
 
 /// A call whose failure React only logs.
@@ -302,23 +295,10 @@ pub fn opening(app: &App) -> Option<u64> {
 
 // ── the page's life ──────────────────────────────────────────────────────────
 
-/// The server list, read as soon as there is somebody to ask.
+/// This machine's link is back. What was said while it was down went unheard.
 pub fn connect(app: &mut App) {
-    app.part_mut::<State>().heard = false;
     if page(app).is_some_and(|p| p.open) {
-        // What the servers said while the link was down went unheard.
         load_all(app);
-    }
-    app.call("list_servers", json!({}), land_list);
-}
-
-/// The list as it was asked for, unless a newer one was heard meanwhile.
-pub fn land_list(app: &mut App, reply: Reply, tx: &mut Tx) {
-    match reply {
-        Ok(_) if app.part_mut::<State>().heard => {}
-        Ok(list) => land_servers(app, &list, tx),
-        // A server with no list of its own is a list of none.
-        Err(e) => log::debug!("list_servers: {}", error_text(&e)),
     }
 }
 
@@ -353,6 +333,7 @@ pub fn mount(app: &mut App) {
         ..PageState::default()
     };
     let opened = state.opened;
+    note_up(app);
     load_all(app);
     recheck(app, opened);
 }
@@ -449,11 +430,11 @@ fn remember(app: &mut App, id: &str, org: Option<&LinkedOrg>) {
 
 /// A filter left on an org nothing is in any more falls back to every org.
 fn settle_filter(app: &mut App) {
-    let Some(Filter::Org(id)) = page(app).map(|p| p.filter.clone()) else {
+    let Some(OrgFilter::Org(id)) = page(app).map(|p| p.filter.clone()) else {
         return;
     };
     if !ids(app).iter().any(|s| org_of(app, s).is_some_and(|o| o.id == id)) {
-        page_mut(app).filter = Filter::All;
+        page_mut(app).filter = OrgFilter::All;
     }
 }
 
@@ -469,21 +450,11 @@ fn offer_orgs(app: &mut App, tx: &mut Tx) {
 
 /// One event, from the server that sent it.
 pub fn hear(app: &mut App, from: &str, name: &str, payload: &Value, tx: &mut Tx) {
+    if !page(app).is_some_and(|p| p.open) {
+        return;
+    }
     match name {
-        // What another server says, as React's transport hears it.
-        "server_event" if from == LOCAL => {
-            let (Some(server), Some(event)) = (payload["server"].as_str(), payload["event"].as_str()) else {
-                return;
-            };
-            // Until `ui-machines` carries other servers' events, their vaults hear nothing else.
-            ui_vault::hear(app, server, event, &payload["payload"]);
-            hear(app, server, event, &payload["payload"], tx);
-        }
-        "servers_changed" if from == LOCAL => {
-            app.part_mut::<State>().heard = true;
-            land_servers(app, payload, tx);
-        }
-        _ if !page(app).is_some_and(|p| p.open) => {}
+        "servers_changed" | MACHINES_READ if from == LOCAL => land_servers(app, tx),
         "org_link_changed" if connected(app, from) => load_link(app, from),
         "remote_access_changed" => land_remote(app, from, payload, tx),
         "machines_shared" => land_sharing(app, from, payload),
@@ -491,24 +462,24 @@ pub fn hear(app: &mut App, from: &str, name: &str, payload: &Value, tx: &mut Tx)
     }
 }
 
-fn land_servers(app: &mut App, list: &Value, tx: &mut Tx) {
-    // One by one: a server this build cannot read costs its own row, not the list.
-    let list: Vec<ServerInfo> = list.as_array().into_iter().flatten().filter_map(read).collect();
-    let was: HashSet<String> = connected_ids(app).into_iter().collect();
-    app.part_mut::<State>().servers = list;
-    if !page(app).is_some_and(|p| p.open) {
-        return;
-    }
-    for id in connected_ids(app).into_iter().filter(|id| !was.contains(id)) {
+/// Files which servers answer now, and returns the ones that did not before.
+fn note_up(app: &mut App) -> Vec<String> {
+    let up: HashSet<String> = connected_ids(app).into_iter().filter(|id| id != LOCAL).collect();
+    let was = std::mem::replace(&mut app.part_mut::<State>().up, up.clone());
+    up.difference(&was).cloned().collect()
+}
+
+fn land_servers(app: &mut App, tx: &mut Tx) {
+    for id in note_up(app) {
         load(app, &id);
     }
-    let state = app.part_mut::<State>();
-    for (id, row) in &mut state.page.rows {
-        let asks = state
-            .servers
-            .iter()
-            .any(|s| s.id == *id && s.fix == Some(Fix::NewAddress));
-        if !asks {
+    let asks: HashSet<String> = servers(app)
+        .iter()
+        .filter(|s| s.fix == Some(Fix::NewAddress))
+        .map(|s| s.id.clone())
+        .collect();
+    for (id, row) in &mut page_mut(app).rows {
+        if !asks.contains(id) {
             row.forget_address();
         }
     }
@@ -544,8 +515,8 @@ fn set_remote(app: &mut App, id: &str, remote: Remote, tx: &mut Tx) {
 
 /// Whether the page's filter lets this server's row show.
 fn on_screen(app: &App, id: &str) -> bool {
-    let groups = group_by_org([id], |id| org_of(app, id), &orgs(app));
-    page(app).is_some_and(|p| groups.iter().any(|g| !g.items.is_empty() && shows(&p.filter, g)))
+    let groups = group_by_org(vec![id], |id| org_of(app, id), &orgs(app));
+    page(app).is_some_and(|p| groups.iter().any(|g| !g.items.is_empty() && p.filter.shows(g)))
 }
 
 fn land_sharing(app: &mut App, id: &str, sharing: &Value) {
@@ -560,6 +531,12 @@ fn land_sharing(app: &mut App, id: &str, sharing: &Value) {
 /// Not `tx.focus_when_shown`, which the closing menu's own blur calls off.
 fn focus(app: &mut App, tx: &Tx, key: impl Into<String>) {
     page_mut(app).focus = Some((key.into(), tx.by_keys()));
+}
+
+/// [`focus`] for what a menu's item opens. A web menu focuses its items under
+/// the pointer, so what takes the focus from one draws its ring either way.
+fn focus_from_menu(app: &mut App, key: impl Into<String>) {
+    page_mut(app).focus = Some((key.into(), true));
 }
 
 /// Hands `key` the focus asked for it, if it is the one.

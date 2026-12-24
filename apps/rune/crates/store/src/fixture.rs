@@ -121,3 +121,54 @@ pub fn ids(store: &crate::Store, session: &str) -> String {
     let events = store.chats[session].events.iter();
     events.map(|e| e.id.as_str()).collect::<Vec<_>>().join(" ")
 }
+
+/// Carries out what the store asks for against a server made of `answers`, until
+/// it asks for nothing more. Every call made, then what the app was told.
+#[cfg(test)]
+pub fn run(
+    store: &mut crate::Store,
+    mut answers: impl FnMut(&str, &str, &Value) -> Result<Value, String>,
+) -> (Vec<String>, Vec<String>) {
+    use crate::Effect;
+    let mut queue: std::collections::VecDeque<Effect> = store.take_effects().into();
+    let (mut calls, mut told) = (Vec::new(), Vec::new());
+    loop {
+        told.extend(store.error.take().map(|e| format!("error: {e}")));
+        let Some(effect) = queue.pop_front() else {
+            return (calls, told);
+        };
+        match effect {
+            Effect::Call {
+                server,
+                cmd,
+                args,
+                land,
+                ..
+            } => {
+                let on = if server == crate::LOCAL {
+                    String::new()
+                } else {
+                    format!("{server}: ")
+                };
+                // The key order depends on which crates are built together.
+                let sorted: std::collections::BTreeMap<_, _> = args.as_object().into_iter().flatten().collect();
+                calls.push(format!("{on}{cmd} {}", json!(sorted)));
+                let reply = answers(&server, cmd, &args);
+                land(store, reply);
+            }
+            Effect::Later(_, tick) => tick(store),
+            Effect::Select(to) => told.push(format!("select {}", to.as_deref().unwrap_or("nothing"))),
+            Effect::Remember(key, value) => told.push(format!("remember {key} {value}")),
+            Effect::Done(_, went) => told.push(format!("done {went}")),
+            Effect::CleanupFailed { title, why, .. } => told.push(format!("cleanup of {title}: {why}")),
+            Effect::CleanedUp(id) => told.push(format!("{id} has no tree")),
+            Effect::Landed { .. }
+            | Effect::Cancel(_)
+            | Effect::GiveBack(_)
+            | Effect::Sent(_)
+            | Effect::NotPlaced(_)
+            | Effect::Errand(..) => {}
+        }
+        queue.extend(store.take_effects());
+    }
+}

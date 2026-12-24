@@ -49,8 +49,8 @@ impl Part for Composer {
         }
     }
 
-    fn event(&self, name: &str, payload: &Value, app: &mut App, _: &mut Tx) {
-        suggest::event(app, name, payload);
+    fn event_from(&self, server: &str, name: &str, payload: &Value, app: &mut App, _: &mut Tx) {
+        suggest::event(app, server, name, payload);
     }
 
     fn frame(&self, _: f64, app: &mut App, tx: &mut Tx) -> bool {
@@ -72,7 +72,8 @@ impl Part for Composer {
             Action::Insert(text) => state::insert(app, text, tx),
             Action::AppendDraft { composer, text } => state::append(app, composer, text, tx),
             Action::ReplaceInDraft { composer, old, new } => state::replace(app, composer, old, new, tx),
-            Action::ComposerError(error) => app.store.error = error.clone(),
+            Action::ComposerError(None) => app.store.error = None,
+            Action::ComposerError(Some(why)) => app.store.say(why),
             Action::FocusComposer => state::focus(app, tx),
             Action::Submit => drop(send::submit(app, tx)),
             Action::SendPrompt(text) => send::prompt(app, text.clone(), tx),

@@ -5,11 +5,11 @@
 use rune::{Color, Cursor, El, Tx, col, icon, row, text};
 use ui_base::dray_core::events::IssueCardRow;
 use ui_base::dray_core::issues::{IssueLabel, IssueRef, IssueTracker};
-use ui_base::icons::{dray, lucide};
+use ui_base::icons::lucide;
 use ui_base::kit::{self, Button, Size, Variant};
 use ui_base::theme::Theme;
 use ui_base::{Action, App, error_text, fade, json, mix, radius, type_};
-use ui_issues::{label_dot, short_identifier, tracker_of};
+use ui_issues::{label_dot, short_identifier, tracker_icon, tracker_of, tracker_of_id};
 
 use crate::card::facts;
 use crate::merge_card::{open_link, surface};
@@ -41,11 +41,12 @@ pub fn draw(
         .pb(4.0)
         .gap(6.0)
         .items_center()
-        .child(tracker_icon(look, repo, issues))
+        .child(mark(app, repo, issues))
         .child(
             text(tracker_name.unwrap_or(repo).to_string())
                 .font(type_::XS)
                 .color(c.muted_foreground)
+                .selectable(true)
                 .truncate()
                 .shrink(),
         );
@@ -71,20 +72,14 @@ pub fn draw(
     surface(look, e)
 }
 
-/// A plugin's card names its tracker where a repository goes. Its own mark is
-/// the `icons` part's to draw; without one it is a letter, as in React.
-fn tracker_icon(look: &Theme, repo: &str, issues: &[IssueCardRow]) -> El {
-    let ink = look.c.muted_foreground;
-    if issues.first().is_some_and(|i| i.identifier.is_some()) {
-        let letter: String = repo.chars().take(1).flat_map(char::to_uppercase).collect();
-        let mark = text(letter).font(type_::medium(type_::XS)).color(ink);
-        return row().size(12.0, 12.0).center().child(mark).a11y_hidden();
-    }
-    let mark = match tracker_of(&format!("{repo}#1")) {
-        IssueTracker::Gitlab => &dray::GIT_LAB,
-        _ => &dray::GIT_HUB,
+/// A plugin's card names its tracker where a repository goes.
+fn mark(app: &App, repo: &str, issues: &[IssueCardRow]) -> El {
+    let tracker = match issues.first() {
+        Some(i) if i.identifier.is_some() => tracker_of_id(repo),
+        _ if tracker_of(&format!("{repo}#1")) == IssueTracker::Gitlab => IssueTracker::Gitlab,
+        _ => IssueTracker::Github,
     };
-    icon(mark, 12.0).color(ink)
+    tracker_icon(app, tracker, None, 12.0, app.look().c.muted_foreground)
 }
 
 /// `owner/repo#n`, or a plugin's own address.
@@ -117,12 +112,14 @@ fn tile(app: &App, session: &str, card: &str, repo: &str, issue: &IssueCardRow, 
     // GitHub's own closed purple: its light one is too deep to read on dark.
     let closed = Color::srgb(if look.dark { 0xa371f7 } else { 0x8250df });
     let state = if issue.closed { "closed" } else { "open" };
-    let number = text(name(issue))
+    let number = kit::swept(text(name(issue)))
+        .cursor(Cursor::Pointer)
         .font(type_::UI)
         .font_features([(*b"tnum", 1)])
         .color(if issue.closed { closed } else { c.muted_foreground })
         .label(format!("{}, {state}", name(issue)));
-    let title = text(issue.title.clone())
+    let title = kit::swept(text(issue.title.clone()))
+        .cursor(Cursor::Pointer)
         .font(type_::UI)
         .color(if issue.closed { c.muted_foreground } else { c.foreground })
         .truncate()
@@ -141,6 +138,7 @@ fn tile(app: &App, session: &str, card: &str, repo: &str, issue: &IssueCardRow, 
         .items_center()
         .radius(radius::LG)
         .cursor(Cursor::Pointer)
+        .click_slop(kit::STRAY)
         .child(number)
         .child(title)
         .children(label_dots(look, &issue.labels))
@@ -185,7 +183,12 @@ fn started_mark(look: &Theme) -> El {
         .gap(4.0)
         .items_center()
         .child(icon(&lucide::CHECK, 14.0).color(c.accent_add))
-        .child(text("Started").font(type_::XS).color(c.muted_foreground))
+        .child(
+            text("Started")
+                .font(type_::XS)
+                .color(c.muted_foreground)
+                .selectable(true),
+        )
 }
 
 /// The play button: hands the issue to the agent, whose log then says Started.

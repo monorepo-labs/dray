@@ -6,7 +6,7 @@
 //! [`Action::ViewMedia`] and [`Action::OpenPictures`].
 
 mod clips;
-mod pictures;
+mod film;
 mod player;
 #[cfg(test)]
 mod tests;
@@ -15,6 +15,7 @@ mod viewer;
 
 use rune::{El, KeyEvent, LoopSpec, Transition, Tx, Waker, el};
 use ui_base::{Action, App, Page, Part, Picture, Place, Shown};
+use ui_pictures::Media as Shows;
 use viewer::By;
 
 pub struct Media;
@@ -23,7 +24,6 @@ pub struct Media;
 #[derive(Default)]
 struct State {
     clips: clips::Clips,
-    pictures: pictures::Pictures,
     viewer: Option<viewer::Viewer>,
     full: Option<player::Full>,
 }
@@ -76,22 +76,19 @@ impl Part for Media {
 
 /// A thumbnail in a message, which loads as it comes on screen.
 fn tile(app: &App, item: &Shown) -> El {
-    let (wanted, gone) = (item.clone(), thumb::clip_key("thumb", &item.src));
-    el().key(gone.clone())
-        .w_full()
-        .h_full()
-        .child(thumb::thumb(app, "thumb", item, 0.0))
-        .on_mount({
-            let wanted = wanted.clone();
-            move |app: &mut App, _: &mut Tx| {
-                app.part_mut::<State>().pictures.hold(&wanted.src);
-                thumb::want(app, "thumb", &wanted);
-            }
-        })
-        .on_unmount(move |app: &mut App, _: &mut Tx| {
-            app.part_mut::<State>().pictures.release(&wanted.src);
-            clips::hide(app, &gone);
-        })
+    let whole = el().w_full().h_full();
+    if let Some(picture) = Shows::from(item).picture() {
+        let waits = !viewer::broken(app, item) && ui_pictures::shown(app, &picture.key).image.is_none();
+        let waits = waits.then(|| thumb::waiting(app, 0.0));
+        return ui_pictures::cover(app, "thumb", None, picture, whole).children(waits);
+    }
+    let (src, key) = (item.src.clone(), thumb::clip_key("thumb", &item.src));
+    let gone = key.clone();
+    whole
+        .key(key.clone())
+        .child(thumb::film(app, "thumb", item, 0.0))
+        .on_mount(move |app: &mut App, _: &mut Tx| clips::mount(app, &key, &src))
+        .on_unmount(move |app: &mut App, _: &mut Tx| clips::hide(app, &gone))
 }
 
 fn state(app: &App) -> &State {

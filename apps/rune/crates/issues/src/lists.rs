@@ -342,6 +342,7 @@ struct FilterDeps {
     stale: bool,
     repo: Option<String>,
     refresh: u64,
+    connection: u64,
     tracker: IssueTracker,
 }
 
@@ -560,6 +561,7 @@ impl Flow<'_> {
             stale: page.stale_filters(),
             repo: page.wanted_repo().cloned(),
             refresh: page.refresh,
+            connection: self.data.generation,
             tracker: page.tracker,
         };
         if page.filters_deps.as_ref() == Some(&deps) {

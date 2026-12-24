@@ -1,7 +1,7 @@
 //! `./snap breaks`
 
 use rune::{El, col, el, row};
-use ui_base::{App, fixture, snapshot};
+use ui_base::{App, Place, fixture, snapshot};
 use ui_breaks::{BreakSettings, CARDS, set_due, tile};
 
 /// A break open on one card: the one of that name.
@@ -19,7 +19,7 @@ fn open(app: &mut App, card: &str) {
     }
     .save(app);
     set_due(app, true);
-    app.stage((1200.0, 800.0), |_| el());
+    app.stage((1200.0, 800.0), |app| app.draw(Place::Cover).unwrap_or_else(el));
 }
 
 /// The six as Settings lays them out: three across, one of them turned off.

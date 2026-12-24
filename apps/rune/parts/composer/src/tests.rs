@@ -2,10 +2,11 @@
 
 use std::sync::{Arc, Mutex};
 
-use rune::{Key, KeyEvent, Mods, Tx};
+use rune::{Key, KeyEvent, Mods, TextEdit, Tx};
 use ui_base::dray_core::attachments::Attachment;
 use ui_base::dray_core::events::AgentEventPayload as P;
 use ui_base::dray_core::store::SessionStatus;
+use ui_base::kit::{Dialog, Input};
 use ui_base::store::fixture::event_json;
 use ui_base::store::{Errand, GiveBack, Load, Prompt, Ran, Store};
 use ui_base::{Action, App, Cover, Page, Part, Place, Reply, Start, Value, fixture, json, snapshot};
@@ -19,14 +20,57 @@ struct Around;
 #[derive(Default)]
 struct Heard {
     said: Vec<String>,
+    /// Texts put in a composer, and in whose.
+    wrote: Vec<(Option<String>, String)>,
     blocked: bool,
     covered: bool,
+    marks: bool,
     held: Option<String>,
+    /// Takes every key typed in the box, as dictation and an open menu do.
+    listens: bool,
+    /// A dialog with a field is up.
+    asks: Option<TextEdit>,
 }
 
 impl Part for Around {
     fn id(&self) -> &'static str {
         "around"
+    }
+
+    fn draw(&self, place: Place, app: &App) -> Option<rune::El> {
+        let heard = app.part::<Heard>()?;
+        if let (Place::Overlay, Some(words)) = (&place, &heard.asks) {
+            let field = Input::new("asked/name", words, "Name").build(app.look(), |field| {
+                field
+                    .autofocus()
+                    .on_edit_opt(|app: &mut App| app.part_mut::<Heard>().asks.as_mut())
+            });
+            let close = |app: &mut App, _: &mut Tx| app.part_mut::<Heard>().asks = None;
+            app.float(|layer| {
+                Dialog::new("asked", "Name it")
+                    .child(field)
+                    .build(app.look(), layer, close)
+            });
+        }
+        Some(heard).filter(|h| h.marks)?;
+        let (what, of) = match place {
+            Place::ComposerMenu(of) => ("menu", of),
+            Place::ComposerSend(of) => ("microphone", of),
+            _ => return None,
+        };
+        Some(rune::el().key(format!("{what}-of-{}", of.unwrap_or("new"))))
+    }
+
+    fn typing_key(&self, _: Option<&str>, _: &KeyEvent, app: &mut App, _: &mut Tx) -> bool {
+        app.part::<Heard>().is_some_and(|h| h.listens)
+    }
+
+    fn key_last(&self, key: &KeyEvent, app: &mut App, _: &mut Tx) -> bool {
+        let bare = key.key == Key::Escape && key.mods == Mods::NONE;
+        if bare {
+            app.part_mut::<Heard>().said.push("escape, and nobody had it".into());
+        }
+        bare
     }
 
     fn blocks_send(&self, _: Option<&str>, app: &App) -> bool {
@@ -43,8 +87,9 @@ impl Part for Around {
 
     fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
         let typed = text(app, &None).to_string();
-        let said = &mut app.part_mut::<Heard>().said;
+        let Heard { said, wrote, .. } = app.part_mut::<Heard>();
         match action {
+            Action::Compose { session, text, .. } => wrote.push((session.clone(), text.clone())),
             Action::Sending(_) => said.push(format!("sending, with {typed:?} in the box")),
             Action::PromptSent(Prompt { id: Some(_), .. }) => said.push("made".into()),
             Action::GiveBack(GiveBack { prompt, .. }) if prompt.id.is_some() => {
@@ -93,9 +138,7 @@ fn app(session: Option<&str>, with: impl Fn(&str, &Value) -> Reply + Send + Sync
     (app, asked)
 }
 
-/// As the new-task page points both at one project.
 fn start_in(app: &mut App, project: Option<&str>) {
-    app.part_mut::<Start>().project = project.map(String::from);
     app.store.project = project.map(String::from);
 }
 
@@ -224,6 +267,41 @@ fn a_queued_one_leaves_its_row_to_the_queue_and_comes_back_on_escape() {
     // With none waiting it is nobody's, and never the running turn's.
     assert!(!keys::elsewhere(&mut app, &escape, &mut Tx::default()));
     assert!(calls(&asked, "interrupt_session").is_empty());
+}
+
+/// A document's order: the menu or the recording, the queue, then the page behind.
+#[test]
+fn an_escape_the_box_has_no_use_for_goes_on_to_the_page() {
+    let (mut app, asked) = app(Some("working"), |cmd, _| match cmd {
+        "cancel_queued" => Ok(json!({ "id": "q1", "sessionId": "working", "text": "x", "attachmentPaths": [] })),
+        _ => Ok(Value::Null),
+    });
+    let queue = json!({ "sessionId": "working", "queued": [{ "id": "q1", "sessionId": "working", "text": "x", "attachmentPaths": [] }] });
+    app.server_event("queue_changed", queue, &mut Tx::default());
+    let escape = |app: &mut App, mods| {
+        let key = KeyEvent { key: Key::Escape, mods };
+        let taken = keys::typed(app, &key, &mut Tx::default());
+        told(app);
+        (
+            taken,
+            calls(&asked, "cancel_queued").len(),
+            app.part::<Heard>().unwrap().said.len(),
+        )
+    };
+    app.part_mut::<Heard>().listens = true;
+    assert_eq!(escape(&mut app, Mods::NONE), (true, 0, 0));
+    app.part_mut::<Heard>().listens = false;
+    assert_eq!(escape(&mut app, Mods::NONE), (true, 1, 0));
+    let shift = Mods {
+        shift: true,
+        ..Mods::NONE
+    };
+    assert_eq!(escape(&mut app, shift), (false, 1, 0));
+    assert_eq!(escape(&mut app, Mods::NONE), (true, 1, 1));
+    assert!(
+        calls(&asked, "interrupt_session").is_empty(),
+        "never the running turn's"
+    );
 }
 
 #[test]
@@ -376,7 +454,12 @@ fn back(session: Option<&str>, text: &str, to: Option<&str>, append: bool) -> Gi
         ..Prompt::default()
     };
     let to = to.map(String::from);
-    GiveBack { prompt, to, append }
+    GiveBack {
+        prompt,
+        to,
+        append,
+        taken: false,
+    }
 }
 
 fn pinned(app: &App, key: Option<&str>) -> Vec<String> {
@@ -398,6 +481,70 @@ fn what_comes_back_never_writes_over_what_was_typed_since() {
     assert_eq!(text(&app, &None), "half a thought\n\nb");
     assert_eq!(pinned(&app, None), ["b"]);
     assert_eq!(here(&app), "typed since");
+}
+
+#[test]
+fn a_follow_up_that_failed_waits_in_its_own_chat_wherever_the_reader_went() {
+    let (mut app, _) = app(Some("idle"), |cmd, _| match cmd {
+        "send_msg" => Err(json!("lost the connection to This Mac")),
+        _ => Ok(Value::Null),
+    });
+    ui_attachments::restore(&mut app, Some("idle"), vec![shot("plan")], &mut Tx::default());
+    write(&mut app, "go on");
+    assert!(send::submit(&mut app, &mut Tx::default()));
+    assert_eq!((here(&app), pinned(&app, Some("idle"))), ("", vec![]));
+    write(&mut app, "typed since");
+    app.store.open("done").load = Load::Ready;
+    app.nav.session = Some("done".into());
+    app.chats(|_| ());
+    state::sync(&mut app, &mut Tx::default());
+    told(&mut app);
+    assert_eq!(
+        (here(&app), error(&app)),
+        ("", None),
+        "the task gone to is left as it was"
+    );
+    assert_eq!(text(&app, &idle()), "typed since\ngo on");
+    assert_eq!(pinned(&app, Some("idle")), ["plan"]);
+}
+
+#[test]
+fn a_handoff_that_failed_stays_out_of_the_box() {
+    let (mut app, _) = app(Some("idle"), |cmd, _| match cmd {
+        "send_msg" => Err(json!("no")),
+        _ => Ok(Value::Null),
+    });
+    for there in ["half a thought", ""] {
+        write(&mut app, there);
+        app.act(Action::SendPrompt("Commit your changes".into()), &mut Tx::default());
+        told(&mut app);
+        assert_eq!((here(&app), error(&app)), (there, Some("no")));
+    }
+}
+
+#[test]
+fn what_comes_back_leaves_the_caret_where_the_reader_types() {
+    let (mut app, _) = app(Some("idle"), sent);
+    let caret = |app: &mut App| state::editor(app, &idle()).unwrap().caret();
+    let tx = &mut Tx::default();
+    write(&mut app, "typed since");
+    app.act(Action::GiveBack(back(Some("idle"), "a", Some("idle"), true)), tx);
+    assert!(here(&app).starts_with("typed since\n"));
+    assert_eq!(caret(&mut app), "typed since".len());
+
+    // Files alone bring no line of their own.
+    write(&mut app, "typed since");
+    let mut files = back(Some("idle"), "b", Some("idle"), true);
+    files.prompt.text.clear();
+    app.act(Action::GiveBack(files), tx);
+    assert_eq!(here(&app), "typed since");
+    assert!(pinned(&app, Some("idle")).contains(&"b".into()));
+
+    // One the reader took back is theirs to go on with.
+    let mut taken = back(Some("idle"), "c", Some("idle"), true);
+    taken.taken = true;
+    app.act(Action::GiveBack(taken), tx);
+    assert_eq!(caret(&mut app), here(&app).len());
 }
 
 #[test]
@@ -436,6 +583,73 @@ fn a_prompt_with_no_files_for_a_machine_that_is_up_goes_at_once() {
     assert!(app.cloud.held_through_resume().is_empty());
 }
 
+/// `idle` on a sandbox that is stopped, or never comes back up.
+fn asleep(app: &mut App) {
+    let of = json!([{ "id": "box", "status": "disconnected", "boat": { "phase": "stopped" } }]);
+    app.cloud.set_servers(serde_json::from_value(of).expect("a server"));
+    let item = app.store.sessions.iter_mut().find(|i| i.session_id == "idle");
+    item.expect("a task").cwd = "dray://box/repo".into();
+}
+
+fn kept(app: &App) -> Vec<String> {
+    let held = app.cloud.held_through_resume().into_iter();
+    held.map(|h| h.message).collect()
+}
+
+#[test]
+fn every_prompt_for_a_sleeping_machine_is_kept_from_enter_till_it_ends() {
+    let (mut app, _) = app(Some("idle"), sent);
+    asleep(&mut app);
+    for said in ["one", "two"] {
+        send::prompt(&mut app, said.into(), &mut Tx::default());
+    }
+    assert_eq!(kept(&app), ["one", "two"], "the one in line too");
+    let one = Prompt {
+        held: app.cloud.held_through_resume().first().map(|h| h.id.clone()),
+        ..Prompt::default()
+    };
+    app.act(Action::PromptSent(one), &mut Tx::default());
+    assert_eq!(kept(&app), ["two"]);
+}
+
+/// The Tauri app's file keeps its copy, so each app may offer the same words:
+/// neither may send them by itself.
+#[test]
+fn a_prompt_held_by_the_app_before_is_offered_once_and_never_sent() {
+    let (mut app, asked) = app(Some("idle"), sent);
+    asleep(&mut app);
+    app.cloud.hold_through_resume(Some("idle"), "one");
+    app.cloud.hold_through_resume(None, "two");
+    for _ in 0..2 {
+        state::hold_back(&mut app);
+        told(&mut app);
+    }
+    assert_eq!(state::text(&app, &Some("idle".into())), "one");
+    assert_eq!(state::text(&app, &None), "two");
+    assert!(kept(&app).is_empty());
+    assert!(asked.lock().unwrap().iter().all(|(cmd, _)| cmd != "send_msg"));
+}
+
+/// A bot that moves takes its half-written words along, by what it heard of them.
+#[test]
+fn words_that_land_in_a_box_off_screen_are_told() {
+    let (mut app, _) = app(None, sent);
+    app.cloud.hold_through_resume(Some("idle"), "Go on");
+    state::hold_back(&mut app);
+    let key = Some("idle".to_string());
+    state::pasted(&mut app, &key, "!".into(), &mut Tx::default());
+    assert_eq!(text(&app, &key), "Go on!");
+    let wrote = &app.part::<Heard>().unwrap().wrote;
+    assert_eq!(wrote[..], [(key.clone(), "Go on".into()), (key, "Go on!".into())]);
+}
+
+#[test]
+fn a_prompt_for_a_machine_that_is_up_is_not_kept() {
+    let (mut app, _) = app(Some("idle"), sent);
+    send::prompt(&mut app, "one".into(), &mut Tx::default());
+    assert_eq!(kept(&app), [""; 0]);
+}
+
 #[test]
 fn a_send_that_failed_behind_the_reader_lets_its_words_go() {
     let (mut app, _) = app(Some("idle"), |cmd, args| match cmd {
@@ -445,17 +659,15 @@ fn a_send_that_failed_behind_the_reader_lets_its_words_go() {
     let prompt = Prompt {
         session: Some("idle".into()),
         text: "Go on".into(),
+        held: Some(app.cloud.hold_through_resume(Some("idle"), "Go on")),
         ..Prompt::default()
     };
-    let held = app.cloud.hold_through_resume(Some("idle"), "Go on");
-    state(&mut app).held.insert("idle".into(), held);
     app.chats(|store| {
         store.send(prompt);
         store.select("working");
     });
     told(&mut app);
-    assert!(state(&mut app).held.is_empty());
-    assert!(app.cloud.held_through_resume().is_empty());
+    assert_eq!(kept(&app), [""; 0]);
 }
 
 #[test]
@@ -464,7 +676,7 @@ fn a_clone_that_fails_has_the_clouds_own_notice() {
     app.act(Action::NotPlaced("no disk".into()), &mut Tx::default());
     assert_eq!(app.cloud.cloud_failure().unwrap().message, "no disk");
     assert_eq!(error(&app), None);
-    errands::let_go(&mut app, &Prompt::default());
+    errands::let_go(&app, &Prompt::default());
 }
 
 /// The window, to press real keys in.
@@ -515,6 +727,42 @@ fn return_sends_and_with_shift_carries_a_list_on() {
 }
 
 #[test]
+fn a_box_that_comes_up_behind_a_dialog_waits_for_the_keyboard() {
+    let (app, _) = app(Some("idle"), sent);
+    let mut on = Window::new(app);
+    on.0.update(|app, _| app.part_mut::<Heard>().asks = Some(TextEdit::new("")));
+    on.0.frame(0.1);
+    on.0.update(|app, tx| app.act(Action::Go(Page::NewTask), tx));
+    for _ in 0..3 {
+        on.0.frame(0.1);
+    }
+    let behind = |on: &mut Window| state(&mut on.0.state).shown.as_ref().unwrap().editor.focused();
+    assert!(!behind(&mut on), "it asked over the dialog's field");
+    on.typed("Zed");
+    let name = on.0.state.part::<Heard>().unwrap().asks.as_ref();
+    assert_eq!(name.expect("still up").text.as_str(), "Zed");
+    assert_eq!(here(&on.0.state), "");
+    on.key(Key::Escape, false);
+    on.0.frame(0.2);
+    assert!(behind(&mut on));
+    on.typed("fix");
+    assert_eq!(here(&on.0.state), "fix", "its turn, once the dialog is gone");
+}
+
+#[test]
+fn an_open_drafts_menu_and_microphone_are_its_own() {
+    let (mut app, _) = app(None, sent);
+    app.nav.page = Page::NewTask;
+    app.part_mut::<Heard>().marks = true;
+    app.part_mut::<Start>().draft = Some("d".into());
+    let on = Window::new(app);
+    let drawn: Vec<_> = on.0.elements().into_iter().filter_map(|e| e.key).collect();
+    for key in ["menu-of-draft:d", "microphone-of-draft:d"] {
+        assert!(drawn.iter().any(|k| k == key), "{key}");
+    }
+}
+
+#[test]
 fn tab_takes_the_agents_guess() {
     let (mut app, _) = app(Some("idle"), sent);
     let guess = json!({ "sessionId": "idle", "text": "Run the tests" });
@@ -532,6 +780,50 @@ fn tab_takes_the_agents_guess() {
         &mut Tx::default(),
     );
     assert_eq!(keys::ghost(app, &idle()), None);
+}
+
+#[test]
+fn a_server_coming_back_replaces_its_own_guesses_alone() {
+    let (mut app, _) = app(Some("idle"), sent);
+    app.store.servers.note("working", "box");
+    let tx = &mut Tx::default();
+    let state = |id: &str, text: &str| json!({ "suggestions": [{ "sessionId": id, "text": text }] });
+    Composer.event_from("local", "live_state", &state("idle", "Here"), &mut app, tx);
+    Composer.event_from("box", "live_state", &state("working", "There"), &mut app, tx);
+    let guess = |app: &App, id: &str| crate::suggest::of(app, id).map(String::from);
+    assert_eq!(guess(&app, "idle").as_deref(), Some("Here"));
+    Composer.event_from("box", "prompt_suggestions_changed", &json!(false), &mut app, tx);
+    Composer.event_from("box", "live_state", &json!({}), &mut app, tx);
+    assert_eq!(
+        guess(&app, "idle").as_deref(),
+        Some("Here"),
+        "the switch is this machine's"
+    );
+    assert_eq!(guess(&app, "working"), None);
+}
+
+#[test]
+fn a_machine_is_told_this_ones_switch_as_it_connects() {
+    use ui_base::servers::{SERVER_CONNECTED, fixture::server_json};
+    let (mut app, _) = app(Some("idle"), sent);
+    let tx = &mut Tx::default();
+    app.server_event("servers_changed", json!([server_json("mini", json!({}))]), tx);
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let hear = |app: &mut App, on: bool| {
+        app.answers(&[("prompt_suggestions", json!(on))]);
+        let told = told.clone();
+        app.answer_elsewhere(move |server, cmd, args| {
+            told.lock().unwrap().push(format!("{server} {cmd} {}", args["on"]));
+            Ok(Value::Null)
+        });
+    };
+    hear(&mut app, false);
+    Composer.event_from("mini", SERVER_CONNECTED, &Value::Null, &mut app, tx);
+    assert!(told.lock().unwrap().is_empty(), "nothing to say before it is read");
+    crate::suggest::connected(&mut app);
+    Composer.event_from("mini", SERVER_CONNECTED, &Value::Null, &mut app, tx);
+    let line = "mini set_prompt_suggestions false";
+    assert_eq!(*told.lock().unwrap(), [line, line]);
 }
 
 #[test]

@@ -29,7 +29,7 @@ mod tests;
 extern crate self as part_tabs;
 
 use rune::{El, KeyEvent, Tx};
-use ui_base::{Action, App, Part, Place, Tab, TabAct, TermAct, Turn, Value, View, json};
+use ui_base::{Action, App, DigitRow, Part, Place, Tab, TabAct, TermAct, Turn, Value, View, json};
 
 pub use row::{Rename, Rows};
 pub use tasks::{Pick, PickKind};
@@ -54,6 +54,7 @@ impl Part for Tabs {
             Place::Titlebar => strip::titlebar(app),
             Place::View(View::Pick, _) => pick::body(app),
             Place::PickHead(key) => pick::head(app, key),
+            Place::TabBody(_, key) => pick::split(app, key.strip_prefix("pick:")?),
             _ => None,
         }
     }
@@ -68,6 +69,18 @@ impl Part for Tabs {
             "session_deleted" => acts::session_deleted(app, payload),
             _ => {}
         }
+    }
+
+    fn key_first(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
+        rename::kept_from_app(app, key, tx)
+    }
+
+    fn keeps_key(&self, key: &KeyEvent, tx: &Tx) -> bool {
+        rename::typed_in(key, tx)
+    }
+
+    fn digit(&self, row: DigitRow, slot: usize, app: &mut App, tx: &mut Tx) -> bool {
+        row == DigitRow::TabPick && keys::pick(slot, app, tx)
     }
 
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
@@ -88,6 +101,10 @@ impl Part for Tabs {
 
     fn turns(&self, app: &App) -> Option<Vec<Turn>> {
         row::turns(app)
+    }
+
+    fn row_owner(&self, app: &App) -> Option<String> {
+        row::row_of(app).map(|r| r.id)
     }
 
     fn sheet_corner(&self, app: &App) -> Option<f32> {

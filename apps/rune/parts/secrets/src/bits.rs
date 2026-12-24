@@ -3,13 +3,13 @@
 use std::time::Duration;
 
 use rune::{
-    Color, Cursor, El, Icon, SecretInput, Shadow, Side, TextEdit, TextStyle, Tx, col, el, icon, row, text, text_input,
+    Color, Cursor, El, Icon, SecretInput, Shadow, TextEdit, TextStyle, Tx, col, el, icon, row, text, text_input,
 };
 use ui_base::faces::{Avatar, Mood, bot_face};
-use ui_base::icons::{hero, lucide};
+use ui_base::icons::{hero, lucide, machine_mark};
 use ui_base::kit::{self, Button, FieldState, Look, Size, Variant};
 use ui_base::{Action, App, fade, radius, type_};
-use ui_vault::passphrase_input;
+use ui_vault::{passphrase_input, secret_field};
 use url::{Position, Url};
 
 use crate::state::State;
@@ -297,7 +297,7 @@ pub struct Input<'a> {
     pub placeholder: &'a str,
     pub edit: &'a TextEdit,
     pub masked: bool,
-    pub disabled: bool,
+    pub busy: bool,
     pub invalid: bool,
     /// A glyph inside on the left.
     pub lead: Option<&'static Icon>,
@@ -314,7 +314,7 @@ impl<'a> Input<'a> {
             placeholder: name,
             edit,
             masked: false,
-            disabled: false,
+            busy: false,
             invalid: false,
             lead: None,
             right: 10.0,
@@ -323,7 +323,7 @@ impl<'a> Input<'a> {
     }
 
     /// The field in a box as wide as it is given. `wire` binds the text to
-    /// where it lives; `over` is laid on it.
+    /// where it lives; `over` is laid on it. Every one takes a secret value.
     pub fn build(self, look: &Look, wire: impl FnOnce(El) -> El, over: Option<El>) -> El {
         let c = &look.c;
         let dark = look.dark;
@@ -335,7 +335,14 @@ impl<'a> Input<'a> {
             (c.input, c.ring, fade(c.ring, 0.5))
         };
         let rest = if dark { fade(c.input, 0.3) } else { Color::TRANSPARENT };
-        let off = fade(c.input, if dark { 0.8 } else { 0.5 });
+        // The caller's own fill outranks a busy field's, but for dark's.
+        let fill = match (self.busy, self.fill) {
+            (true, None) => fade(c.input, if dark { 0.8 } else { 0.5 }),
+            (_, fill) => fill.unwrap_or(rest),
+        };
+        // The border outside the field fades with it.
+        let lit = if self.busy { fade(lit, lit.a * 0.5) } else { lit };
+        let key = self.key.clone();
         let mut field = text_input(self.edit, SM)
             .key(self.key)
             .single_line()
@@ -350,7 +357,7 @@ impl<'a> Input<'a> {
             .py(6.0)
             .radius(radius::LG)
             .border(1.0, edge)
-            .fill(if self.disabled { off } else { self.fill.unwrap_or(rest) })
+            .fill(fill)
             .focus_ring(3.0, 0.0, ring)
             .focus_ring_always();
         if self.invalid {
@@ -367,8 +374,9 @@ impl<'a> Input<'a> {
         if self.masked {
             field = field.secure();
         }
-        if self.disabled {
-            field = field.disabled(true).opacity(0.5);
+        field = secret_field(&key, kit::busy_field(field, self.busy));
+        if self.busy {
+            field = field.opacity(0.5);
         }
         let lead = self.lead.map(|i| {
             icon(i, 14.0)
@@ -395,13 +403,13 @@ pub fn passphrase(
     said: [&str; 2],
     edit: &SecretInput,
     wrong: bool,
-    disabled: bool,
+    busy: bool,
     wire: impl FnOnce(El) -> El,
 ) -> El {
     let c = &look.c;
     let state = FieldState {
         invalid: wrong,
-        disabled,
+        busy,
         ..FieldState::default()
     };
     let field = passphrase_input(look, key, edit, said[1], state, |e| wire(e.label(said[0])));
@@ -539,16 +547,6 @@ fn to_party(app: &App, id: String, alone: bool) -> Action {
     }
 }
 
-/// `MachineMark`: a server glyph saying a task runs elsewhere, on hover where.
-pub fn machine_mark(look: &Look, machine: &str) -> El {
-    let on = format!("Runs on {machine}");
-    row()
-        .child(icon(&lucide::SERVER, 12.0).color(look.c.muted_foreground))
-        .label(on.clone())
-        .help(on)
-        .help_side(Side::Bottom)
-}
-
 /// The task that asked, on a bot's card: its face, title and machine.
 pub fn asker(look: &Look, key: String, party: &Party, face: El) -> El {
     let c = &look.c;
@@ -572,7 +570,7 @@ pub fn asker(look: &Look, key: String, party: &Party, face: El) -> El {
                 .truncate()
                 .shrink(),
         )
-        .children(party.machine.as_deref().map(|m| machine_mark(look, m)))
+        .children(party.machine.as_deref().and_then(|m| machine_mark(look, m)))
         .on_press(move |app: &mut App, tx: &mut Tx| open_party(app, &id, tx))
 }
 

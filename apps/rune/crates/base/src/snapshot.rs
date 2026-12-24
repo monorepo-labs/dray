@@ -44,10 +44,10 @@ pub fn run(scenes: &'static [Scene]) {
     crate::window::host(rune::AppSpec { scenes, ..spec }).run();
 }
 
-/// The window on `app` with nothing behind it, for a test that presses keys and
+/// The window on `app` with nothing on screen, for a test that presses keys and
 /// reads what is focused.
 pub fn runtime(app: App, size: (f32, f32)) -> Runtime<App> {
-    Runtime::new(app, crate::window::view, size, Env::new(true, 1.0))
+    crate::window::headless(app, size, Env::new(true, 1.0))
 }
 
 /// The window on `app` with no screen, for a test to press and type in. Call
@@ -70,12 +70,17 @@ impl App {
     pub fn use_parts(&mut self, parts: &'static [&'static dyn Part]) {
         let prefs = std::mem::take(&mut self.prefs);
         let looks = std::mem::replace(&mut self.looks, Looks::new(Default::default(), false));
-        *self = App::with_parts(parts);
-        self.prefs = prefs;
+        *self = App::saved(parts, prefs);
         self.looks = looks;
+        self.init_parts();
     }
 
-    /// Hands the app an event, as the server would.
+    /// Puts the jump digits up, as holding the modifier down does.
+    pub fn show_jump(&mut self) {
+        self.number_rows();
+    }
+
+    /// Hands the app an event, as this machine's server would.
     pub fn server_event(&mut self, name: &str, payload: Value, tx: &mut rune::Tx) {
         let event = ui_wire::Event {
             server: ui_wire::LOCAL.into(),
@@ -112,5 +117,39 @@ impl App {
             )
         };
         self.fixture_wire(Wire::fixture(cmds.iter().map(each).collect()));
+    }
+
+    /// What every other machine answers, as `answer(server, cmd, args)`. Call it
+    /// after [`App::answers`], which starts a new wire.
+    pub fn answer_elsewhere(&mut self, answer: impl Fn(&str, &str, &Value) -> Reply + Send + Sync + 'static) {
+        self.wire().reach(Arc::new(Elsewhere(answer)));
+    }
+
+    /// [`App::answer_with`], every other machine answering the same.
+    pub fn answer_everywhere(&mut self, cmds: &[&str], answer: impl Fn(&str, &Value) -> Reply + Send + Sync + 'static) {
+        let answer = Arc::new(answer);
+        let (known, here) = (
+            cmds.iter().map(|cmd| cmd.to_string()).collect::<Vec<_>>(),
+            answer.clone(),
+        );
+        self.answer_with(cmds, move |cmd, args| here(cmd, args));
+        self.answer_elsewhere(move |_, cmd, args| match known.iter().any(|k| k == cmd) {
+            true => answer(cmd, args),
+            false => Err(format!("unknown command: {cmd}").into()),
+        });
+    }
+}
+
+struct Elsewhere<F>(F);
+
+impl<F: Fn(&str, &str, &Value) -> Reply + Send + Sync> ui_wire::Remotes for Elsewhere<F> {
+    fn call(&self, server: &str, _: u64, cmd: &str, args: Value, done: ui_wire::Done) {
+        done((self.0)(server, cmd, &args));
+    }
+
+    fn cancel(&self, _: &str, _: u64) {}
+
+    fn address(&self, server: &str) -> Result<ui_wire::Address, String> {
+        Err(format!("{server} is a fixture, with no files"))
     }
 }

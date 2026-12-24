@@ -1,12 +1,14 @@
 //! Settings › Projects (`ProjectsSettings.tsx`, #1861): where each project's
 //! bot tasks start. The composer and the phone keep their own last pick.
 
-use rune::{El, Icon, Side, TextStyle, Tx, col, el, icon, row, text};
+use rune::{El, Icon, Side, TextStyle, Tx, col, icon, row, text};
 use ui_base::dray_core::projects::Project;
-use ui_base::icons::{dray, lucide};
-use ui_base::kit::{At, Button, Entry, Item, Size, Variant, spinner};
+use ui_base::icons::{Ink, ServerKind, dray, kind_glyph, lucide};
+use ui_base::kit::{At, Button, Entry, Item, Size, Variant, menu_trigger, spinner};
+use ui_base::servers::LOCAL;
 use ui_base::{App, type_};
 
+use ui_plugins::sandbox_icon;
 use ui_settings_rows::{CardRow, IconTile, card};
 
 use crate::servers::{self, Stage};
@@ -35,11 +37,9 @@ struct Choice {
 
 #[derive(Clone)]
 enum Mark {
-    Icon(&'static Icon),
-    /// A shape, and what is cut into it in the card's colour.
-    Cut(&'static Icon, &'static Icon),
-    /// A plugin's: its name's first letter on the tile the others use.
-    Letter(String),
+    Machine(&'static Icon),
+    /// A sandbox provider's, by its id.
+    Sandbox(String),
 }
 
 fn project_row(app: &App, project: &Project) -> El {
@@ -53,15 +53,19 @@ fn project_row(app: &App, project: &Project) -> El {
         (None, Some(id)) => id,
         (None, None) => &here.label,
     };
-    let shown = picked.unwrap_or(here).mark.clone();
+    let shown = picked.unwrap_or(here);
     let id = format!("runs-on/{}", project.path);
     let open = app.menu(&id).is_some();
     let trigger = row()
         .gap(4.0)
         .items_center()
-        .child(mark(app, &shown, 14.0, look.c.foreground, look.c.foreground))
+        .child(mark(app, shown, 14.0, look.c.foreground, look.c.foreground))
         .child(text(label.clone()).font(BUTTON).color(look.c.foreground))
-        .child(icon(&CHEVRON, 12.0).color(look.c.foreground));
+        .child(
+            icon(&lucide::CHEVRON_DOWN, 12.0)
+                .icon_stroke_scale(1.1)
+                .color(look.c.foreground),
+        );
     let at = id.clone();
     let trigger = Button::new(id.clone())
         .name(label.clone())
@@ -69,8 +73,10 @@ fn project_row(app: &App, project: &Project) -> El {
         .size(Size::Sm)
         .trailing(trigger)
         .menu_open(open)
-        .build(look)
-        .on_press(move |app: &mut App| app.open_menu(at.clone(), At::Key(at.clone(), Side::Bottom)));
+        .build(look);
+    let trigger = menu_trigger(trigger, move |app: &mut App, _| {
+        app.open_menu(at.clone(), At::Key(at.clone(), Side::Bottom))
+    });
     if open {
         let entries = choices.into_iter().map(|c| choice_row(app, project, c)).collect();
         spaces::float(app, &id, |menu| menu.width(224.0), entries);
@@ -105,7 +111,7 @@ fn choice_row(app: &App, project: &Project, choice: Choice) -> Entry<App> {
     let inside = row()
         .gap(8.0)
         .items_center()
-        .child(mark(app, &choice.mark, 16.0, look.c.muted_foreground, lit))
+        .child(mark(app, &choice, 16.0, look.c.muted_foreground, lit))
         .child(words.grow(1.0).shrink())
         .children(old.then(|| rows::detail(look, "Needs update").group_color(lit)))
         .children(on.then(|| icon(&lucide::CHECK, 14.0).color(ink)));
@@ -122,117 +128,51 @@ fn choice_row(app: &App, project: &Project, choice: Choice) -> Entry<App> {
 
 fn choices(app: &App, project: &Project) -> Vec<Choice> {
     let server = servers::of(&project.path);
-    let known = &state(app).known;
     let own = match server {
         None => &dray::LAPTOP,
-        Some(id) => kind_icon(servers::machine(app, id).map_or("", |m| m.kind.as_str())),
+        Some(id) => machine_mark(app, id),
     };
     let mut choices = vec![Choice {
         id: None,
-        label: servers::name(app, server.unwrap_or(servers::LOCAL)),
-        mark: Mark::Icon(own),
+        label: servers::name(app, server.unwrap_or(LOCAL)),
+        mark: Mark::Machine(own),
     }];
     // A machine's id is its own server's, so only this machine's list is known here.
     if server.is_none() {
-        let machines = known.machines.iter().filter(|m| !m.hidden && m.id != servers::LOCAL);
-        choices.extend(machines.map(|m| Choice {
+        choices.extend(servers::pickable(app).map(|m| Choice {
             id: Some(m.id.clone()),
             label: m.name.clone(),
-            mark: Mark::Icon(kind_icon(&m.kind)),
+            mark: Mark::Machine(machine_mark(app, &m.id)),
         }));
     }
     let providers = servers::providers(app).into_iter();
     let usable = providers.filter(|(id, _)| servers::holds(app, server, id) || project.runs_on.as_ref() == Some(id));
-    choices.extend(usable.map(|(id, label)| {
-        Choice {
-            mark: match id.as_str() {
-                "boat" => Mark::Icon(&dray::BOAT),
-                "instabox" => Mark::Cut(&dray::CUBE, &CUBE_EDGES),
-                "agent37" => Mark::Cut(&TILE, &PROMPT),
-                "e2b" => Mark::Cut(&TILE, &BRACKETS),
-                _ => Mark::Letter(
-                    label
-                        .chars()
-                        .next()
-                        .map(|c| c.to_uppercase().to_string())
-                        .unwrap_or_default(),
-                ),
-            },
-            id: Some(id),
-            label,
-        }
+    choices.extend(usable.map(|(id, label)| Choice {
+        mark: Mark::Sandbox(id.clone()),
+        id: Some(id),
+        label,
     }));
     choices
 }
 
-// `SandboxIcon.tsx`'s own, and the two-colour ones apart: an icon here is one colour.
-/// Lucide's, drawn at `strokeWidth={2.2}`.
-static CHEVRON: Icon = Icon::svg(
-    "chevron-down-2.2",
-    r##"<svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"></path></svg>"##,
-);
-static TILE: Icon = Icon::svg(
-    "sandbox-tile",
-    r##"<svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="5" fill="currentColor"></rect></svg>"##,
-);
-static BRACKETS: Icon = Icon::svg(
-    "sandbox-brackets",
-    r##"<svg viewBox="0 0 24 24"><path d="M10 8H8.5v8H10M14 8h1.5v8H14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path></svg>"##,
-);
-static PROMPT: Icon = Icon::svg(
-    "sandbox-prompt",
-    r##"<svg viewBox="0 0 24 24"><path d="m8 9 3 3-3 3M13 15h3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path></svg>"##,
-);
-static CUBE_EDGES: Icon = Icon::svg(
-    "sandbox-cube-edges",
-    r##"<svg viewBox="0 0 24 24"><path d="M3.5 7 12 11.3 20.5 7M12 11.3V21.5" fill="none" stroke="currentColor" stroke-width="1.6"></path></svg>"##,
-);
-
-/// A machine's icon by what it runs, or the rack for one that never said.
-fn kind_icon(kind: &str) -> &'static Icon {
-    match kind {
-        "mac" => &dray::MAC,
-        "linux" => &dray::LINUX,
-        "windows" => &dray::WINDOWS,
-        "boat" => &dray::BOAT,
-        "cloud" => &dray::CLOUD,
-        _ => &dray::SERVERS,
-    }
+fn machine_mark(app: &App, id: &str) -> &'static Icon {
+    kind_glyph(app.cloud.server(id).map(|s| ServerKind::from_wire(&s.kind)))
 }
 
 /// `lit` is its colour on the menu's highlighted row.
-fn mark(app: &App, mark: &Mark, size: f32, ink: rune::Color, lit: rune::Color) -> El {
-    let letter = match mark {
-        Mark::Icon(glyph) => return icon(glyph, size).color(ink).group_color(lit),
-        Mark::Cut(shape, cut) => {
-            let cut = icon(cut, size).color(app.look().c.card);
-            return el()
-                .size(size, size)
-                .child(icon(shape, size).color(ink).group_color(lit))
-                .child(cut.absolute(0.0, 0.0));
-        }
-        Mark::Letter(letter) => letter,
-    };
-    let unit = size / 24.0;
-    let style = TextStyle {
-        line_height: 18.0 * unit,
-        ..TextStyle::new(14.0 * unit, 700.0)
-    };
-    let tile = row()
-        .size(18.0 * unit, 18.0 * unit)
-        .center()
-        .radius(5.0 * unit)
-        .fill(ink)
-        .group_fill(lit)
-        .child(text(letter.clone()).font(style).color(app.look().c.card));
-    row().size(size, size).center().child(tile)
+fn mark(app: &App, choice: &Choice, size: f32, ink: rune::Color, lit: rune::Color) -> El {
+    let ink = Ink::lit(ink, lit);
+    match &choice.mark {
+        Mark::Machine(glyph) => ink.on(icon(glyph, size)),
+        Mark::Sandbox(id) => sandbox_icon(app, id, &choice.label, size, ink),
+    }
 }
 
 /// `ServerUpdateLine`: "<Machine> needs an update", and the button for it.
 fn update_line(app: &App, at: &str, id: &str) -> El {
     let look = app.look();
     let stage = servers::stage(app, at, id);
-    let up = servers::connected(app, id);
+    let up = app.machines.servers.connected(id);
     let says = if stage == Stage::Done {
         "is up to date"
     } else {
@@ -292,23 +232,20 @@ mod tests {
     use crate::SettingsSpaces;
     use ui_base::fixture::{self, DRAY};
     use ui_base::json;
+    use ui_base::servers::fixture::server;
 
     #[test]
     fn a_project_here_can_go_to_any_machine_and_any_key_held_here() {
         let mut app = App::with_parts(&[&SettingsSpaces]);
         fixture::world(&mut app);
-        app.answers(&[
-            (
-                "list_servers",
-                json!([
-                    { "id": "mini", "name": "Mini", "kind": "mac", "status": "connected" },
-                    { "id": "task", "name": "A task's own", "kind": "cloud", "cloud": true },
-                    { "id": "far", "name": "Through Mini", "kind": "boat", "via": "mini" },
-                ]),
-            ),
-            ("boat_account", json!({ "connected": true })),
-        ]);
+        app.machines.servers.list = vec![
+            server("mini", json!({ "name": "Mini", "kind": "mac" })),
+            server("task", json!({ "cloud": true })),
+            server("far", json!({ "via": "mini" })),
+        ];
+        app.answers(&[("boat_account", json!({ "connected": true }))]);
         servers::read(&mut app);
+        servers::follow(&mut app);
         let ids = |project: &Project| -> Vec<_> { choices(&app, project).into_iter().map(|c| c.id).collect() };
         let some = |ids: &[&str]| -> Vec<_> {
             std::iter::once(None)
@@ -317,7 +254,8 @@ mod tests {
         };
         let here = ui_base::store::fixture::project(DRAY);
         assert_eq!(ids(&here), some(&["mini", "boat", "instabox", "agent37", "e2b"]));
-        // Another machine's own list is not known here, nor which keys it holds.
+        // Another machine's own list is not known here, and no project there was
+        // listed to ask after its keys.
         let there = Project {
             runs_on: Some("e2b".into()),
             ..ui_base::store::fixture::project("dray://mini/dray")

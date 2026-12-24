@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use rune::{Color, El, GrowthSpec, ScrollSpec, Span, TextStyle, Tx, col, el, icon, row, text};
 use ui_base::dray_core::projects::GithubRepo;
-use ui_base::icons::{FOLDER_FILLED, lucide};
+use ui_base::icons::lucide;
 use ui_base::kit::{self, At, Button, Dialog, Entry, Item, Menu, Size, Variant, spinner};
 use ui_base::{App, fade, radius, type_};
 
@@ -55,9 +55,7 @@ pub fn float(app: &App) {
 
 /// Drawn only once a server is connected: with none there is no choice.
 fn server_button(app: &App, a: &Attach) -> Option<El> {
-    if servers::remotes(app).is_empty() {
-        return None;
-    }
+    servers::remotes(app).next()?;
     let look = app.look();
     let held = a.cloning.is_some();
     let normal = TextStyle {
@@ -83,7 +81,7 @@ fn server_button(app: &App, a: &Attach) -> Option<El> {
 
 fn server_menu(app: &App, a: &Attach) {
     let Some(open) = app.menu(SERVERS) else { return };
-    let ids = std::iter::once(None).chain(servers::remotes(app).iter().map(|r| Some(r.id.clone())));
+    let ids = std::iter::once(None).chain(servers::remotes(app).map(|r| Some(r.id.clone())));
     let entries: Vec<Entry<App>> = ids
         .map(|id| {
             Item::new(servers::name(app, &id))
@@ -313,7 +311,7 @@ fn footer(app: &App, a: &Attach, place: &str) -> El {
         line = line.child(field.grow(1.0).mr(4.0).dim(if held { 0.5 } else { 1.0 }));
     } else if local {
         let folder = ghost("attach/folder", "Select folder")
-            .icon(&FOLDER_FILLED)
+            .icon(&lucide::FOLDER_FILLED)
             .icon_size(14.0);
         line = line.child(press(folder.build(look), |_, tx| attach::choose_folder(tx)));
     }

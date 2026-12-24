@@ -6,7 +6,7 @@ use ui_base::dray_core::store::SessionIndexItem;
 use ui_base::icons::lucide;
 use ui_base::kit::{At, Entry, Item, Menu};
 use ui_base::theme::Theme;
-use ui_base::{Action, App, Place, PullBody, faces, fade, radius, stand_in, type_};
+use ui_base::{App, Place, PullBody, faces, fade, radius, stand_in, type_};
 
 use crate::inbox::{Checkout, InboxRow, unresolved_keys};
 use crate::lists::{FIGURES, task_name};
@@ -24,6 +24,8 @@ pub fn pane(app: &App) -> Option<El> {
         cwd: &row_.key,
         branch: &row_.mark.head_ref_name,
         number: row_.mark.number,
+        url: &row_.mark.url,
+        updated_at: &row_.listing.updated_at,
         picked: &state(app).pane.ticked,
         unresolved: &unresolved,
     };
@@ -90,17 +92,18 @@ fn session_link(app: &App, item: &SessionIndexItem) -> El {
             .color(fade(c.muted_foreground, 0.7))
             .shrink_by(0.0)
     };
-    let id = item.session_id.clone();
+    let open = data::opening(app, item);
     link(look, "pulls/task")
         .label(name.clone())
         .min_w(0.0)
+        .shrink()
         .gap(4.0)
         .children(bot.map(|b| faces::bot_face(look, &faces::Avatar::of(b), 14.0, faces::Mood::Idle)))
-        .child(text(name).font(type_::UI).color(ink).truncate().min_w(0.0))
+        .child(text(name).font(type_::UI).color(ink).shrink().truncate())
         .children(item.archived.then(settled))
         .child(icon(&lucide::CHEVRON_RIGHT, 12.0).color(fade(ink, 0.6)))
         .help(help)
-        .on_press(move |app: &mut App, tx: &mut rune::Tx| app.act(Action::Open(id.clone()), tx))
+        .on_press(move |app: &mut App, tx: &mut rune::Tx| app.act(open.clone(), tx))
 }
 
 fn earlier_tasks(app: &App, tasks: &[&SessionIndexItem]) -> El {
@@ -110,7 +113,7 @@ fn earlier_tasks(app: &App, tasks: &[&SessionIndexItem]) -> El {
     if let Some(open) = &open {
         let entries = tasks.iter().map(|task| {
             let bot = data::bot_of(app, task);
-            let id = task.session_id.clone();
+            let open = data::opening(app, task);
             let mut item = Item::new(task_name(bot, task)).truncate();
             if let Some(bot) = bot {
                 item = item.lead(faces::bot_face(look, &faces::Avatar::of(bot), 16.0, faces::Mood::Idle));
@@ -118,7 +121,7 @@ fn earlier_tasks(app: &App, tasks: &[&SessionIndexItem]) -> El {
             if task.archived {
                 item = item.note("Settled");
             }
-            Entry::from(item.on_select(move |app: &mut App, tx| app.act(Action::Open(id.clone()), tx)))
+            Entry::from(item.on_select(move |app: &mut App, tx| app.act(open.clone(), tx)))
         });
         let menu = Menu::new(EARLIER, open.at.clone(), entries.collect()).width(288.0);
         app.float(|layer| menu.build(look, layer, |app: &mut App, _| app.menu = None));
@@ -142,7 +145,7 @@ fn foot(app: &App, row_: &InboxRow) -> El {
     let pane = &state(app).pane;
     let writable = !row_.listing.is_cross_repository;
     let note = |words: String| text(words).font(type_::UI).color(c.muted_foreground);
-    let padded = |e: El| row().w_full().px(12.0).child(e.min_w(0.0));
+    let padded = |e: El| row().w_full().px(12.0).child(e.min_w(0.0).shrink());
 
     let place = if writable {
         let lead = "New worktree on ";
@@ -159,16 +162,20 @@ fn foot(app: &App, row_: &InboxRow) -> El {
         let words = "Read only. This branch lives in a fork, so an agent here can't push to it.";
         note(words.into()).wrap()
     };
-    let cloning = pane.cloning.as_ref().filter(|_| writable).map(|(_, said)| {
-        let parts: Vec<&str> = row_.repo.rsplitn(3, '/').take(2).collect();
-        let name = parts.into_iter().rev().collect::<Vec<_>>().join("/");
-        let words = if said.is_empty() {
-            format!("Cloning {name}…")
-        } else {
-            format!("Cloning {name} · {said}")
-        };
-        padded(note(words).font(FIGURES).truncate())
-    });
+    let cloning = pane
+        .cloning
+        .as_ref()
+        .filter(|_| writable)
+        .map(|start::Cloning { said, .. }| {
+            let parts: Vec<&str> = row_.repo.rsplitn(3, '/').take(2).collect();
+            let name = parts.into_iter().rev().collect::<Vec<_>>().join("/");
+            let words = if said.is_empty() {
+                format!("Cloning {name}…")
+            } else {
+                format!("Cloning {name} · {said}")
+            };
+            padded(note(words).font(FIGURES).truncate())
+        });
     let attaches = match data::checkout(app, row_) {
         Checkout::Attach(path) if writable => Some(padded(
             note(format!(

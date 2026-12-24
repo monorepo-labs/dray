@@ -27,6 +27,7 @@ pub struct Dialog {
     footer: Vec<El>,
     footer_start: Option<El>,
     width: f32,
+    max_height: Option<f32>,
     padding: f32,
     gap: f32,
     alert: bool,
@@ -50,6 +51,7 @@ impl Dialog {
             footer: Vec::new(),
             footer_start: None,
             width: 400.0,
+            max_height: None,
             padding: 20.0,
             gap: 16.0,
             alert: false,
@@ -143,6 +145,12 @@ impl Dialog {
         self
     }
 
+    /// No taller than this. Whatever scrolls in it wants `.shrink().min_h(0.0)`.
+    pub fn max_height(mut self, height: f32) -> Self {
+        self.max_height = Some(height);
+        self
+    }
+
     /// `showClose={false}`: no cross, where something else closes it or nothing does.
     pub fn no_cross(mut self) -> Self {
         self.cross = false;
@@ -196,6 +204,9 @@ impl Dialog {
             .border_layout()
             .children(head)
             .children(self.body);
+        if let Some(height) = self.max_height {
+            card = card.max_h(height);
+        }
         if !self.footer.is_empty() {
             let mut footer = self.footer;
             if bare && !self.alert {
@@ -249,6 +260,8 @@ impl Dialog {
         let card = popover_surface(look, card)
             // Its own blank room, or a press there falls through to the scrim.
             .on_press(|_: &mut S, _: &mut Tx| {})
+            // Which is no stop for Tab.
+            .focusable(false)
             .transition(Transition::scale(0.95).springs(ANIMATE));
         // The scrim is inside the modal: Rune gives nothing outside one its hover.
         let window = col()

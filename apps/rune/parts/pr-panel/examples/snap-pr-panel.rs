@@ -80,6 +80,8 @@ fn page(app: &mut App, name: &str, detail: Reply) {
             cwd: fixture::DRAY,
             branch: "settings-wire",
             number: 412,
+            url: "https://github.com/ada/dray/pull/412",
+            updated_at: "",
             picked: &app.part::<Ticks>().unwrap_or(&none).0,
             unresolved: &["PRRC_1".into()],
         };

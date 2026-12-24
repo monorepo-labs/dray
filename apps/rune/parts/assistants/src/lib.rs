@@ -13,6 +13,7 @@ pub mod section;
 use std::time::Duration;
 
 use rune::{El, Tx};
+use ui_base::servers::LOCAL;
 use ui_base::{App, Part, Place, Value};
 
 pub struct Assistants;
@@ -46,7 +47,10 @@ impl Part for Assistants {
     }
 
     fn event(&self, name: &str, _: &Value, app: &mut App, _: &mut Tx) {
-        account::changed(app, name);
+        // Another server's sign-in and link are its own.
+        if app.machines.from() == LOCAL {
+            account::changed(app, name);
+        }
     }
 }
 

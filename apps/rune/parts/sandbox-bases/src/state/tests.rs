@@ -1,6 +1,10 @@
+use std::sync::{Arc, Mutex};
+
 use serde_json::json;
 use ui_base::cloud::EnvEdit;
 use ui_base::fixture;
+use ui_base::servers::LOCAL;
+use ui_base::servers::fixture::server_json;
 
 use super::*;
 use crate::{SandboxBases, page};
@@ -41,12 +45,77 @@ fn auto() -> Value {
     )])
 }
 
-// serverUpdate.test.ts, invokeNewer
+/// Boat's key is on `vps`, which answers with `list`. Every call it hears is kept.
+fn on_vps(list: Value) -> (App, Heard) {
+    let mut app = App::bare();
+    app.use_parts(&[&SandboxBases]);
+    fixture::world(&mut app);
+    app.answers(&[]);
+    let heard = Heard::default();
+    let seen = heard.clone();
+    app.answer_elsewhere(move |server, cmd, args| {
+        seen.lock().unwrap().push((server.into(), cmd.into(), args.clone()));
+        match cmd {
+            "sandbox_accounts" => Ok(json!([{ "id": "boat", "provider": "boat", "account": { "connected": true } }])),
+            "boat_account" if args["provider"].is_null() => Ok(json!({ "connected": true })),
+            "boat_bases" => Ok(list.clone()),
+            "boat_home" => Err("unknown command: boat_home".into()),
+            "boat_base_build" => Err("unknown command: boat_base_build".into()),
+            _ => Ok(json!([])),
+        }
+    });
+    let vps = server_json("vps", json!({ "release": "0.26.0" }));
+    app.heard_from(LOCAL, "servers_changed", json!([vps]), &mut Tx::default());
+    drop(app.cloud.refresh_sandboxes());
+    (app, heard)
+}
+
+type Heard = Arc<Mutex<Vec<(String, String, Value)>>>;
+
 #[test]
-fn an_unknown_command_is_a_server_too_old_and_the_rest_its_own_words() {
-    assert_eq!(fail(&json!("unknown command: boat_connect")), Fail::TooOld);
-    let refused = json!("Boat refused the key");
-    assert_eq!(fail(&refused), Fail::Said("Boat refused the key".into()));
+fn an_accounts_calls_go_to_the_server_holding_its_key() {
+    let (mut app, heard) = on_vps(json!([base("acme/web", json!({}))]));
+    mounted(&mut app, "boat");
+    let account = &bases(&mut app).accounts["boat"];
+    assert_eq!((account.server.as_str(), account.bases.len()), ("vps", 1));
+    assert!(!account.upkeep(), "0.26.0 is from before updates");
+    rebuild(&mut app, "boat", "acme/web");
+    let too_old = Failure::TooOld { server: "vps".into() };
+    assert_eq!(bases(&mut app).accounts["boat"].error, Some(too_old));
+    assert!(heard.lock().unwrap().iter().any(|(_, cmd, _)| cmd == "boat_base_build"));
+}
+
+#[test]
+fn news_of_a_base_counts_only_from_the_server_holding_it() {
+    let (mut app, heard) = on_vps(json!([base("acme/web", json!({}))]));
+    mounted(&mut app, "boat");
+    let reads = |heard: &Heard| {
+        heard
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, cmd, _)| cmd == "boat_bases")
+            .count()
+    };
+    let before = reads(&heard);
+    app.heard_from(LOCAL, "boat_bases_changed", Value::Null, &mut Tx::default());
+    assert_eq!(reads(&heard), before);
+    app.heard_from("vps", "boat_bases_changed", Value::Null, &mut Tx::default());
+    assert_eq!(reads(&heard), before + 1);
+}
+
+#[test]
+fn a_server_back_on_another_release_is_read_again() {
+    let (mut app, heard) = on_vps(json!([base("acme/web", json!({}))]));
+    mounted(&mut app, "boat");
+    let before = heard.lock().unwrap().len();
+    moved(&mut app, "boat");
+    assert_eq!(heard.lock().unwrap().len(), before, "nothing moved");
+    let vps = server_json("vps", json!({ "release": "0.40.0" }));
+    app.heard_from(LOCAL, "servers_changed", json!([vps]), &mut Tx::default());
+    moved(&mut app, "boat");
+    assert!(heard.lock().unwrap().len() > before);
+    assert!(bases(&mut app).accounts["boat"].upkeep());
 }
 
 #[test]
@@ -65,11 +134,11 @@ fn a_log_goes_with_the_build_it_was_opened_from() {
     let mut app = app(failed);
     watch(&mut app, "boat", "acme/web");
     read_log(&mut app, "boat", "acme/web", "install", "Install log".into());
-    changed(&mut app);
+    changed(&mut app, LOCAL);
     let text = |app: &mut App| log_mut(app).and_then(|l| l.text.clone());
     assert_eq!(text(&mut app).as_deref(), Some("said"));
     answer(&mut app, json!([base("acme/web", json!({}))]));
-    changed(&mut app);
+    changed(&mut app, LOCAL);
     assert!(log_mut(&mut app).is_none());
 }
 
@@ -141,7 +210,7 @@ fn what_was_typed_before_the_first_read_keeps_the_rest_of_the_saved_setup() {
         value: Some("80".into()),
         sensitive: false,
     }]);
-    changed(&mut app);
+    changed(&mut app, LOCAL);
     reconnected(&mut app);
     let page = bases(&mut app).page.as_ref().unwrap();
     assert!(!page.held());
@@ -152,7 +221,7 @@ fn what_was_typed_before_the_first_read_keeps_the_rest_of_the_saved_setup() {
     );
     assert_eq!(
         saved["env"],
-        json!([{ "name": "KEY", "value": null }, { "name": "PORT", "value": "80" }])
+        json!([{ "name": "PORT", "value": "80" }, { "name": "KEY", "value": null }])
     );
 }
 
@@ -261,5 +330,70 @@ fn a_fix_that_would_not_start_says_why_on_the_page() {
     let (mut app, _) = fixed(Err("Attach a project first.".into()));
     let page = bases(&mut app).page.as_ref().unwrap();
     assert!(page.fixing.is_none());
-    assert_eq!(page.error, Some(Fail::Said("Error: Attach a project first.".into())));
+    assert_eq!(page.error, Some(Failure::Said("Error: Attach a project first.".into())));
+}
+
+#[test]
+fn typing_in_a_hidden_value_ends_with_its_page() {
+    use rune::{Key, KeyEvent, Mods, Runtime};
+
+    let mut app = app(json!([base("acme/web", json!({ "setup": setup("make", "KEY") }))]));
+    page::open(&mut app, "boat", "acme/web");
+    app.stage((800.0, 1200.0), |app| {
+        rune::col().size(800.0, 1200.0).children(crate::setup::draw(app))
+    });
+    let mut rt = ui_base::offscreen(app);
+    rt.frame(0.1);
+    let page = bases(&mut rt.state).page.as_ref().expect("the page is open");
+    let id = page.env.iter().find(|v| v.saved).expect("a saved value").id;
+    let dropped = |rt: &mut Runtime<App>| {
+        let a = KeyEvent {
+            key: Key::Text("a".into()),
+            mods: Mods::default(),
+        };
+        let mut dropped = false;
+        rt.update(|app, tx| dropped = ui_vault::ends_with_field(app, &a, tx));
+        dropped
+    };
+    rt.click(&format!("bases/env/{id}/value/text"));
+    rt.frame(0.1);
+    rt.frame(0.1);
+    assert!(!dropped(&mut rt), "typed in the field");
+    rt.update(|app, _| bases(app).page = None);
+    rt.frame(0.1);
+    rt.frame(0.1);
+    assert!(dropped(&mut rt), "and not after it");
+}
+
+#[test]
+fn a_log_and_a_pasted_env_are_in_the_boxes_that_scroll() {
+    let mut app = app(json!([base("acme/web", json!({}))]));
+    page::open(&mut app, "boat", "acme/web");
+    app.stage((800.0, 600.0), |app| {
+        rune::col().size(800.0, 600.0).children(crate::setup::draw(app))
+    });
+    let mut rt = ui_base::offscreen(app);
+    let inside = |rt: &rune::Runtime<App>, scroller: &str, is: &dyn Fn(&rune::ElementInfo) -> bool| {
+        let all = rt.elements();
+        let of = all.iter().find(|e| e.key.as_deref() == Some(scroller)).expect("drawn");
+        let found = all.iter().find(|e| is(e)).expect("drawn");
+        found.path.starts_with(&format!("{}/", of.path))
+    };
+    rt.update(|app, _| {
+        bases(app).page.as_mut().unwrap().pasting = Some(rune::TextEdit::new("KEY=made-up"));
+    });
+    rt.frame(0.1);
+    rt.frame(0.1);
+    let field = |e: &rune::ElementInfo| e.key.as_deref() == Some("bases/env-text");
+    assert!(inside(&rt, "bases/env-box", &field));
+    rt.update(|app, _| {
+        app.answers(&[("boat_base_log", json!("one\ntwo"))]);
+        let page = bases(app).page.as_mut().unwrap();
+        page.pasting = None;
+        read_log(app, "boat", "acme/web", "install", "Install log".into());
+    });
+    rt.frame(0.1);
+    rt.frame(0.1);
+    let lines = |e: &rune::ElementInfo| e.text.as_deref() == Some("one\ntwo");
+    assert!(inside(&rt, "bases/log", &lines));
 }

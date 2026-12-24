@@ -7,7 +7,9 @@ publish.workspace = true
 [dependencies]
 rune.workspace = true
 serde_json.workspace = true
+ui-attachments.workspace = true
 ui-base.workspace = true
+ui-signin.workspace = true
 
 [lints]
 workspace = true

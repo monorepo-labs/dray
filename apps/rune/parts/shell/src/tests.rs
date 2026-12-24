@@ -121,12 +121,14 @@ impl Part for Rest {
             Place::Sidebar => {
                 // A field: it takes the arrows, as the sidebar's search does.
                 let field = text_input(&app.part::<Search>().unwrap().0, type_::UI);
-                return Some(
-                    field
-                        .key("search")
-                        .h(24.0)
-                        .on_edit(|app: &mut App| &mut app.part_mut::<Search>().0),
-                );
+                let field = field
+                    .key("search")
+                    .h(24.0)
+                    .on_edit(|app: &mut App| &mut app.part_mut::<Search>().0);
+                // Something only the rail shows, which fades as the sidebar turns into it.
+                let foot = el().key("rail/foot").size(24.0, 24.0).fill(app.look().c.foreground);
+                let foot = foot.animated_changes().opacity(if app.rail() { 1.0 } else { 0.0 });
+                return Some(col().w_full().instant_changes().child(field).child(foot));
             }
             _ => return None,
         };
@@ -244,6 +246,18 @@ fn what_reads_on_mounting_goes_when_it_is_left() {
     let drawn = |rt: &Runtime<App>, key: &str| rt.elements().iter().any(|e| e.key.as_deref() == Some(key));
     act(&mut rt, Action::Open("idle".into()));
     assert!(!drawn(&rt, "Files idle") && !drawn(&rt, "Pulls"));
+}
+
+#[test]
+fn a_page_left_never_fades_over_the_next() {
+    let mut rt = window();
+    act(&mut rt, Action::Go(Page::NewTask));
+    rt.update(|app, tx| app.act(Action::Open("idle".into()), tx));
+    for _ in 0..2 {
+        rt.frame(1.0 / 60.0);
+    }
+    let left = rt.elements().into_iter().any(|e| e.key.as_deref() == Some("new-task"));
+    assert!(!left);
 }
 
 #[test]
@@ -402,4 +416,47 @@ fn a_branch_on_another_machine_copies_the_path_alone() {
         settle(&mut rt);
     }
     assert!(!check(&rt), "1.6 seconds later");
+}
+
+#[test]
+fn the_sidebar_is_the_rail_only_once_it_has_landed() {
+    let mut rt = window();
+    let mut fold = |width: f32| -> Vec<bool> {
+        rt.update(|app, _| {
+            app.panes
+                .sidebar
+                .step(if width < 100.0 { &Key::Left } else { &Key::Right });
+        });
+        let mut rail = Vec::new();
+        while rail.is_empty() || rt.state.folding().is_some() {
+            rt.frame(1.0 / 60.0);
+            rail.push(rt.state.rail());
+            assert_eq!(rail.last(), Some(&(rt.state.folding().is_none() && width < 100.0)));
+        }
+        assert_eq!(rt.state.sidebar_width(), Some(width));
+        rail
+    };
+    // Folding keeps its rows until the end, and opening has them from the start.
+    assert_eq!(fold(56.0).iter().filter(|rail| **rail).count(), 1);
+    assert!(fold(240.0).len() > 4);
+}
+
+#[test]
+fn what_only_the_rail_has_comes_and_goes_on_its_own_motion() {
+    let mut rt = window();
+    for key in [Key::Left, Key::Right] {
+        rt.update(|app, _| {
+            app.panes.sidebar.step(&key);
+        });
+        let mut drawn = Vec::new();
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+            let all = rt.elements();
+            let foot = all.iter().find(|e| e.key.as_deref() == Some("rail/foot"));
+            drawn.push(foot.expect("drawn").opacity);
+        }
+        let part = drawn.iter().filter(|o| **o > 0.0 && **o < 1.0).count();
+        assert!(part > 3, "{key:?}: {drawn:?}");
+        assert_eq!(drawn.last(), Some(&if rt.state.rail() { 1.0 } else { 0.0 }));
+    }
 }

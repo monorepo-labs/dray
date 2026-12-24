@@ -7,7 +7,8 @@ use ui_base::icons::lucide;
 use ui_base::kit::{Button, Size, Variant};
 use ui_base::{App, fade, kit, radius, type_};
 
-use ui_prs::{CliOs, GH_LINUX_PAGE, PrUnavailable, cli_fix_command};
+use ui_open_with::{TERMINAL_OPENER, open_in_button};
+use ui_prs::{CliOs, GH_LINUX_PAGE, LOCAL, PrUnavailable, cli_fix_command, cli_os_of, server_of_path};
 
 use crate::request::SM_PAD;
 use crate::{Pane, quiet, state};
@@ -28,10 +29,13 @@ impl Pane<'_> {
     pub(crate) fn missing(&self, error: &PrUnavailable, cwd: &str) -> El {
         let missing = &self.state.missing;
         let seat = self.seat;
-        // Another machine's path names it. Its kind is `machines`' to tell, and
-        // one that never said is Linux.
-        let local = !cwd.starts_with("dray://");
-        let os = if local { HERE } else { CliOs::Linux };
+        let server = server_of_path(cwd);
+        let local = server == LOCAL;
+        let os = if local {
+            HERE
+        } else {
+            cli_os_of(self.app.machines.servers.get(server).map(|s| s.kind))
+        };
         let lead = match error {
             PrUnavailable::NoCli => {
                 "This branch's pull requests belong here. Dray reads them through GitHub's CLI.".into()
@@ -62,6 +66,7 @@ impl Pane<'_> {
                 .h(24.0)
                 .on_press(|_: &mut App, tx: &mut Tx| drop(tx.open_url(GH_LINUX_PAGE)))
         });
+        let terminal = open_in_button(self.app, &self.key("missing", "terminal"), cwd, &TERMINAL_OPENER, None);
         let looking = missing.checking || self.read.loading;
         let recheck = small("recheck")
             .label(if looking { "Looking…" } else { "Recheck" })
@@ -87,8 +92,14 @@ impl Pane<'_> {
             .padding(24.0)
             .child(quiet(self.muted(lead), COLUMN))
             .children(command.map(|command| self.cure(command)))
-            // "Open in <terminal>" goes between them, once `open-with` has it.
-            .child(row().items_center().gap(6.0).children(guide).child(recheck))
+            .child(
+                row()
+                    .items_center()
+                    .gap(6.0)
+                    .children(guide)
+                    .children(terminal)
+                    .child(recheck),
+            )
             .children(still)
     }
 

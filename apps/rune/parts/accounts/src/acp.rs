@@ -1,15 +1,17 @@
 //! `AcpAgents.tsx` and `AddAgentMenu.tsx`: agents added over ACP, from the
 //! registry or by a command of the reader's own.
 
+use dray_core::harness::Harness;
 use rune::{Autofill, Cursor, El, Side, Tx, col, icon, row, text};
+use ui_base::agents::{agent_off, set_agent_enabled};
 use ui_base::icons::lucide;
 use ui_base::kit::{At, Button, Dialog, Entry, Item, Menu, Size, Variant, input, spinner, switch};
-use ui_base::{App, type_};
+use ui_base::{App, json, type_};
 use ui_settings_rows::{CardRow, IconTile, Section, card};
 
 use crate::data::Availability;
 use crate::state::{self, State, Tab};
-use crate::{marks, opens, picks};
+use crate::{marks, opens};
 
 const MENU: &str = "accounts/add-agent";
 const COMMAND: &str = "custom-agent/command";
@@ -153,7 +155,8 @@ pub fn sections(app: &App, tab: &Tab) -> Vec<El> {
 fn agent_section(app: &App, tab: &Tab, agent: &Availability) -> El {
     let look = app.look();
     let harness = &agent.harness;
-    let on = picks::added_on(app, harness);
+    let known = serde_json::from_value::<Harness>(json!(harness)).ok();
+    let on = known.is_none_or(|agent| !agent_off(app, agent));
     let removing = tab.acp.removing.contains(harness);
     let info = agent.acp.as_ref();
     let gone = harness.clone();
@@ -174,9 +177,8 @@ fn agent_section(app: &App, tab: &Tab, agent: &Availability) -> El {
         .on_press(move |app: &mut App| state::remove_agent(app, &gone));
     let remove = if removing { remove } else { remove.help("Remove") };
     let name = format!("Show {} in the agent picker", agent.label);
-    let id = harness.clone();
-    let knob = switch(look, &format!("agent/{harness}/on"), &name, on)
-        .on_press(move |app: &mut App| picks::set_enabled(app, &id, !on));
+    let flip = move |app: &mut App| known.into_iter().for_each(|agent| set_agent_enabled(app, agent, !on));
+    let knob = switch(look, &format!("agent/{harness}/on"), &name, on).on_press(flip);
     let action = row().mr(4.0).gap(4.0).items_center().child(remove).child(knob);
     let mark = marks::agent(
         harness,

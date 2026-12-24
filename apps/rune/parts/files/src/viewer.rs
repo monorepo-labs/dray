@@ -6,13 +6,13 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use base64::Engine;
-use rune::{Cursor, El, ImageCache, Pixels, ScrollSpec, SurfaceFit, Tx, col, el, row, text};
+use rune::{Cursor, El, ImageCache, Pixels, ScrollSpec, SurfaceFit, TextStyle, Tx, col, el, row, text};
+use ui_base::icons::file_icon;
 use ui_base::store::files::{DirEntry, FileBody, FileState, OpenFile};
 use ui_base::{Action, App, Place, fade, shell, type_};
 use ui_markdown::{Paths, Whose, markdown_doc};
 use ui_text::file_path::normalize_path;
 
-use crate::tree::file_icon;
 use crate::{State, state, view, view_mut};
 
 mod code;
@@ -24,6 +24,11 @@ use video::Video;
 /// The most the docs commands take. Past it markdown draws as source, since
 /// rendering a few MiB in one pass freezes the window.
 const MAX_DOC: usize = 1 << 20;
+/// `text-code` in the page's own face, which a picture's alternative text is in.
+const ALT: TextStyle = TextStyle {
+    family: type_::UI.family,
+    ..type_::CODE
+};
 /// What a picture keeps round it.
 const INSET: f32 = 24.0;
 
@@ -117,22 +122,39 @@ fn forget(app: &mut App, key: &str, path: &str) {
     app.part_mut::<State>().shown.bodies.remove(&(key.into(), path.into()));
 }
 
-pub fn drop_bodies(app: &mut App, keep: impl Fn(&str) -> bool) {
-    app.part_mut::<State>().shown.bodies.retain(|(key, _), _| keep(key));
+pub fn drop_bodies(app: &mut App, keep: impl Fn(&str, &str) -> bool) {
+    app.part_mut::<State>()
+        .shown
+        .bodies
+        .retain(|(key, path), _| keep(key, path));
 }
 
-/// Lets go of what closed files held, and stops a video that is not in front.
+/// A file's card has gone: its video stops, and is there afresh for a view that
+/// still holds the file.
+pub fn let_go(app: &mut App, key: &str, path: &str) {
+    if view(app, key).is_none() {
+        return forget(app, key, path);
+    }
+    let playing = match body(app, key, path) {
+        Some(Body::Video(v)) if v.started() => v.path().to_string(),
+        _ => return,
+    };
+    video::make(app, key, path, &playing);
+}
+
+/// Lets go of what closed files held, and stops a video that is not in front
+/// nor in a card of its own.
 pub fn prune(app: &mut App, key: &str) {
     let held = app.store.files.of(key);
     let open: Vec<String> = held.open.iter().map(|f| f.path.clone()).collect();
     let front = held.active.clone();
+    let cards = crate::state(app).cards.clone();
+    let shown = |path: &String| Some(path) == front.as_ref() || cards.iter().any(|(k, p)| k == key && p == path);
     let bodies = &mut app.part_mut::<State>().shown.bodies;
     bodies.retain(|(files, path), _| files != key || open.contains(path));
     let restart: Vec<(String, String)> = bodies
         .iter()
-        .filter(|((files, path), body)| {
-            files == key && Some(path) != front.as_ref() && matches!(body, Body::Video(v) if v.started())
-        })
+        .filter(|((files, path), body)| files == key && !shown(path) && matches!(body, Body::Video(v) if v.started()))
         .filter_map(|((_, path), body)| match body {
             Body::Video(v) => Some((path.clone(), v.path().to_string())),
             _ => None,
@@ -245,6 +267,17 @@ pub fn viewer(app: &App, key: &str) -> El {
                 .selectable(true),
         );
     };
+    shown(app, key, file, pane_key(key), true)
+}
+
+/// One open file in a split card of its own, whichever is in front.
+pub fn split(app: &App, key: &str, path: &str) -> Option<El> {
+    let file = app.store.files.of(key).get(path)?;
+    let card = col().key(format!("filepane:{path}")).w_full().grow(1.0).min_h(0.0);
+    Some(card.child(shown(app, key, file, format!("filepane:{key}/{path}"), false)))
+}
+
+fn shown(app: &App, key: &str, file: &OpenFile, pane_id: String, front: bool) -> El {
     if is_markdown(&file.path) {
         // Its draft first: edits outlive a file that has gone or grown.
         if let Some(doc) = app.draw(Place::FileDoc(key, &file.path)) {
@@ -255,22 +288,21 @@ pub fn viewer(app: &App, key: &str) -> El {
         }
     }
     let pane = col()
-        .key(pane_key(key))
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .scroll_xy()
         .on_layout({
-            let key = key.to_string();
+            let id = pane_id.clone();
             move |app: &mut App, [_, _, w, _]: [f32; 4]| {
-                app.part_mut::<State>().shown.pane.insert(key.clone(), w);
+                app.part_mut::<State>().shown.pane.insert(id.clone(), w);
             }
         });
-    let pane = followed(app, key, pane);
-    let width = state(app).shown.pane.get(key).copied().unwrap_or(0.0);
+    let pane = if front { followed(app, key, pane) } else { pane };
+    let width = state(app).shown.pane.get(&pane_id).copied().unwrap_or(0.0);
     let body = body(app, key, &file.path);
-    pane.child(match &file.state {
+    let pane = pane.child(match &file.state {
         FileState::Loading => note(app, "Loading…", false),
         FileState::Error(e) => note(app, e, true),
         FileState::Ready(FileBody::Dir { entries }) => listing(app, key, &file.path, entries),
@@ -283,7 +315,8 @@ pub fn viewer(app: &App, key: &str) -> El {
             },
             None => el(),
         },
-    })
+    });
+    app.look().scroll_box(pane_id, pane)
 }
 
 /// A picture at its own size, or the pane's width where that is less, on a
@@ -296,7 +329,7 @@ fn picture(app: &App, path: &str, image: &rune::Image, pane: f32) -> El {
         .pixels_tile(&checkers(app.look().c.muted), [16.0, 16.0]);
     if image.error().is_some() {
         // What the browser writes in place of one it cannot draw.
-        return board.child(text(path).font(type_::CODE).selectable(true).wrap());
+        return board.child(text(path).font(ALT).selectable(true).wrap());
     }
     let Some([w, h]) = image.intrinsic_size().filter(|[w, _]| *w > 0.0) else {
         return board;
@@ -358,7 +391,7 @@ fn listing(app: &App, key: &str, dir: &str, entries: &[DirEntry]) -> El {
                 .py(4.0)
                 .cursor(Cursor::Pointer)
                 .hover_fill(fade(look.var("--sidebar-accent"), 0.5))
-                .child(file_icon(app, &entry.name, entry.is_dir))
+                .child(file_icon(&entry.name, entry.is_dir, 16.0))
                 .child(
                     text(entry.name.clone())
                         .font(type_::UI)
@@ -386,14 +419,13 @@ fn document(app: &App, key: &str, path: &str, source: &str) -> El {
     };
     let page = markdown_doc(app, &format!("doc:{path}"), source, Paths::Written, &whose);
     let sheet = col()
-        .key(page_key(path))
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .items_center()
         .child(col().w_full().max_w(shell::COLUMN).px(20.0).py(16.0).child(page));
-    followed(app, key, sheet)
+    app.look().scroll_box(page_key(path), followed(app, key, sheet))
 }
 
 /// Opens a document's link among the files under `key`, by the path the tree

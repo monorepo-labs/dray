@@ -389,6 +389,21 @@ fn a_swipe_over_a_bots_panel_steps_it_once_and_a_scroll_never_does() {
     assert_eq!(gesture(across), ([true; 3], PanelTab::More));
 }
 
+/// The checkout moved to the pull request's branch after the task was made.
+#[test]
+fn a_pull_request_is_looked_up_by_the_branch_git_is_on() {
+    let mut app = app();
+    marked(&mut app, json!({}));
+    let idle = app.store.sessions.iter_mut().find(|i| i.session_id == "idle").unwrap();
+    idle.branch = Some("main".into());
+    let cwd = idle.cwd.clone();
+    open(&mut app, "idle", &[], None);
+    assert!(titlebar::face(&app, "idle").is_none());
+    app.answers(&[("work_status", json!({ "dirty": 0, "branch": "fix" }))]);
+    ui_prs::read_work(&mut app, &cwd);
+    assert_eq!(titlebar::face(&app, "idle").unwrap().number, 7);
+}
+
 #[test]
 fn a_pull_request_stands_in_for_the_toggle_and_opens_on_itself() {
     let mut app = app();
@@ -405,6 +420,55 @@ fn a_pull_request_stands_in_for_the_toggle_and_opens_on_itself() {
     titlebar::open_pull(&mut app);
     assert!(!is_open(&app));
     assert_eq!(picked(&app), Some(PanelTab::Changes), "shutting it picks nothing");
+}
+
+/// The `files` part, with [`FILE`] in front.
+struct Front;
+
+const FILE: &str = "/r/NOTES.md";
+
+impl Part for Front {
+    fn id(&self) -> &'static str {
+        "files"
+    }
+
+    fn files_shown(&self, app: &App) -> Option<(String, String)> {
+        (app.nav.view == View::Files).then(|| ("idle".into(), "/r".into()))
+    }
+}
+
+#[test]
+fn a_document_in_front_puts_its_save_and_its_mode_in_the_titlebar() {
+    let mut app = App::with_parts(&[&RightPanel, &Front]);
+    fixture::world(&mut app);
+    app.nav.page = Page::Task;
+    app.nav.session = Some("idle".into());
+    app.nav.view = View::Files;
+    app.store.files.open("idle", FILE, None);
+    let store = ui_docs::files_key("idle");
+    ui_docs::sync_doc(&mut app, &store, FILE, "one");
+    ui_docs::edit(&mut app, &store, FILE).unwrap().replace_text("two");
+    let view = |app: &App, _: &mut rune::Cx<App>| rune::row().children(titlebar::end(app));
+    let mut rt = rune::Runtime::new(app, view, (600.0, 40.0), rune::Env::new(true, 1.0));
+    let mut names = |view| {
+        rt.update(move |app, _| app.nav.view = view);
+        (0..10).for_each(|_| _ = rt.frame(0.1));
+        let labels = rt.elements().into_iter().filter_map(|e| e.label);
+        let known = ["Save", "Read", "Edit", "Toggle panel"];
+        labels.filter(|l| known.contains(&l.as_str())).collect::<Vec<_>>()
+    };
+    assert_eq!(names(View::Files), ["Save", "Read", "Edit", "Toggle panel"]);
+    assert_eq!(names(View::Chat), ["Toggle panel"]);
+}
+
+#[test]
+fn a_pull_request_the_panel_cannot_read_still_stands_in() {
+    let mut app = App::with_parts(&[&RightPanel, &ui_prs::PrData]);
+    fixture::world(&mut app);
+    marked(&mut app, json!({}));
+    open(&mut app, "idle", &[], None);
+    assert!(app.panel_tab(PanelTab::Pull, "idle").is_none());
+    assert_eq!(titlebar::face(&app, "idle").unwrap().number, 7);
 }
 
 #[test]

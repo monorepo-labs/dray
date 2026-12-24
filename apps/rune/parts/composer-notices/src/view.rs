@@ -1,18 +1,19 @@
 //! The seven notices, each off its own React component.
 
-use rune::{Cursor, El, Icon, Side, Span, Tx, col, el, icon, rich, row, text};
+use rune::{Cursor, El, Icon, Side, Span, Tx, col, icon, rich, row, text};
 use serde_json::json;
 use ui_base::dray_core::harness::Harness;
 use ui_base::dray_core::harness::acp_agent::auth::AuthMethod;
-use ui_base::icons::{hero, lucide};
+use ui_base::icons::{AgentIcon, hero, lucide};
 use ui_base::kit::{Button, Look, Size, Variant, focus_ring};
 use ui_base::store::{Agent, time};
 use ui_base::{Action, App, faces, fade, radius, shell::COLUMN, type_};
 
-use crate::away::{Server, Step};
+use crate::Notices;
+use crate::away::{Reach, Server, Step};
 use crate::choose::{Notice, signs_in_here};
 use crate::handlers::{self as on, TERMINAL};
-use crate::{Notices, choose};
+use ui_base::store::server_of_path;
 
 /// `CloudSetupNotice` draws its own.
 static MACHINE: Icon = Icon::svg(
@@ -126,13 +127,13 @@ fn orb(look: &Look, label: &str) -> El {
 
 fn offline(app: &App, server: Server) -> El {
     let look = app.look();
-    let away = &app.part::<Notices>().map(|n| n.away.offline).unwrap_or_default();
+    let away = app.machines.servers.offline;
     let mark = if server.connecting() {
         orb(look, "Reconnecting")
     } else {
         glyph(look, &hero::SIGNAL_SLASH)
     };
-    let e = bare(mark, state(look, &server.subject(*away), server.reason(*away)));
+    let e = bare(mark, state(look, &server.subject(away), server.reason(away)));
     if server.connecting() {
         return e;
     }
@@ -205,7 +206,10 @@ fn cure(look: &Look, label: &str, mark: &'static Icon, help: String, error: Opti
 fn login(app: &App, agent: Agent, turn: String, cwd: String) -> El {
     let look = app.look();
     let held = app.part::<Notices>();
-    let here = held.is_some_and(|n| signs_in_here(&n.away, agent.harness));
+    let here = signs_in_here(
+        Reach::at(app, server_of_path(&cwd).into()).server.as_ref(),
+        agent.harness,
+    );
     let mut words = col()
         .min_w(0.0)
         .child(line(look, format!("{} isn’t logged in", agent.label)));
@@ -336,14 +340,13 @@ fn unbuilt(look: &Look, slug: String) -> El {
 
 fn moving(app: &App, harness: Harness) -> El {
     let look = app.look();
-    let agents = app.store.agents.iter().flatten();
-    let label = if choose::is_acp(harness) {
-        let named = agents.into_iter().find(|a| a.harness == harness);
-        let id = || harness.wire_name().trim_start_matches("acp:").to_string();
-        named.map_or_else(id, |a| a.label.clone())
-    } else {
-        harness.label().to_string()
+    let added = app.store.added_agent(harness);
+    let label = match harness.acp_id() {
+        Some(id) => added.and_then(|a| a.label.as_deref()).unwrap_or(id),
+        None => harness.label(),
     };
+    let picture = added.and_then(|a| a.icon.as_deref());
+    let mark = AgentIcon::new(harness).brand().added(Some(label), picture);
     let words = text(format!("Your next message goes to {label}"))
         .font(type_::medium(type_::UI))
         .color(look.c.foreground)
@@ -356,8 +359,7 @@ fn moving(app: &App, harness: Harness) -> El {
         .px(4.0)
         .gap(8.0)
         .items_center()
-        // The agent's own mark goes here once `ui_icons` has them.
-        .child(el().size(14.0, 14.0))
+        .child(mark.el(14.0, look.c.foreground))
         .child(words)
 }
 

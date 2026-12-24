@@ -6,12 +6,12 @@ use std::sync::Arc;
 use rune::{El, SecretInput, TextStyle, Tx, col, el, icon, row, secret_input, text};
 use ui_base::dray_core::vault::{Keeper, VaultState};
 use ui_base::icons::hero;
-use ui_base::kit::{Button, FieldState, Look, Size, input_box, shadows};
+use ui_base::kit::{Button, FieldState, Look, Size, busy_field, input_box, shadows};
 use ui_base::{App, radius, rune, type_};
 
 use crate::{
-    LOCAL, State, machine_name, note_wait, passphrase_problem, server_of_session, too_many_tries, unlock_vault, vault,
-    vault_wait,
+    LOCAL, State, keep_caret, machine_name, note_wait, passphrase_problem, secret_field, secret_form,
+    server_of_session, too_many_tries, unlock_vault, vault, vault_wait,
 };
 
 /// `text-sm leading-5`, which the card and the field are both set in.
@@ -59,6 +59,16 @@ impl Asks {
         }
     }
 
+    /// The keys of the fields the form under `key` asks with.
+    fn fields(self, key: &str) -> Vec<String> {
+        let names: &[&str] = match self {
+            Asks::Passphrase => &["passphrase"],
+            Asks::New => &["passphrase", "repeat"],
+            Asks::Keystore => &[],
+        };
+        names.iter().map(|name| format!("{key}/{name}/text")).collect()
+    }
+
     fn ready(self, form: &Form, wait: u64) -> bool {
         match self {
             Asks::Passphrase => wait == 0 && !form.passphrase.is_empty(),
@@ -79,8 +89,9 @@ pub fn passphrase_input(
     state: FieldState,
     shape: impl FnOnce(El) -> El,
 ) -> El {
+    let own = format!("{key}/text");
     let field = secret_input(edit, SM)
-        .key(format!("{key}/text"))
+        .key(own.clone())
         .color(look.c.foreground)
         .placeholder(placeholder, look.c.muted_foreground)
         .label(placeholder)
@@ -88,17 +99,26 @@ pub fn passphrase_input(
         .disabled(state.disabled)
         .grow(1.0)
         .no_focus_ring();
+    let field = secret_field(&own, busy_field(shape(field), state.busy));
     let state = FieldState {
         focused: edit.is_focused(),
         ..state
     };
-    input_box(look, key, state, shape(field)).min_w(0.0)
+    input_box(look, key, state, field).min_w(0.0)
 }
 
 /// The fields and button that unlock `server`'s vault, or set its first
 /// passphrase where it has none. The card and a server's row both draw it.
 /// `key` names this form among every other on screen.
 pub fn unlock_form(app: &App, key: &str, server: &str, autofocus: bool) -> El {
+    secret_form(
+        app,
+        form(app, key, server, autofocus),
+        &Asks::of(app, server).fields(key),
+    )
+}
+
+fn form(app: &App, key: &str, server: &str, autofocus: bool) -> El {
     let look = app.look();
     let blank = Form::default();
     let form = app.part::<State>().and_then(|s| s.forms.get(key)).unwrap_or(&blank);
@@ -174,7 +194,7 @@ fn field(look: &Look, form_key: &str, server: &str, form: &Form, which: Which, i
     };
     let state = FieldState {
         invalid,
-        disabled: form.sending.is_some(),
+        busy: form.sending.is_some(),
         ..FieldState::default()
     };
     let (key, server) = (form_key.to_string(), server.to_string());
@@ -234,14 +254,12 @@ pub(crate) fn submit(app: &mut App, key: &str, server: &str, tx: &mut Tx) {
     let sent = Arc::new(());
     form.sending = Some(sent.clone());
     form.error = None;
-    // Rune hands a disabled field's focus to the next control, where a
-    // passphrase typed again would show. A browser just drops it.
-    tx.blur();
     let passphrase = match asks {
         Asks::Keystore => String::new(),
         _ => form.passphrase.expose_secret(str::to_string),
     };
     let passphrase = rune::SecretString::new(passphrase);
+    keep_caret(app, &asks.fields(key), tx);
     let (key, at) = (key.to_string(), server.to_string());
     let land = move |app: &mut App, done, _: &mut Tx| landed(app, &key, &at, &sent, done);
     passphrase.expose_secret(|p| unlock_vault(app, server, p, land));
@@ -272,7 +290,7 @@ pub(crate) fn landed(app: &mut App, key: &str, server: &str, sent: &Arc<()>, don
 pub fn unlock_card(app: &App, key: &str, session: &str, names: &[String], autofocus: bool) -> El {
     let look = app.look();
     let c = &look.c;
-    let server = server_of_session(app, session);
+    let server = &*server_of_session(app, session);
     let title = match vault(app, server) {
         Some(v) if v.state == VaultState::NoPassphrase => "Set vault passphrase",
         _ => "Unlock vault",
@@ -311,7 +329,8 @@ pub fn unlock_card(app: &App, key: &str, session: &str, names: &[String], autofo
         lift = look.shadow("--shadow-card");
     }
     // The secret card's shell: same corners, inset, fill and ring.
-    shadows(col(), lift)
+    let form_key = format!("{key}/form");
+    let card = shadows(col(), lift)
         .key(key)
         .w_full()
         .max_w(512.0)
@@ -324,5 +343,7 @@ pub fn unlock_card(app: &App, key: &str, session: &str, names: &[String], autofo
         .pt(14.0)
         .pb(16.0)
         .child(col().min_w(0.0).gap(4.0).child(head).children(asked))
-        .child(unlock_form(app, &format!("{key}/form"), server, autofocus))
+        .child(form(app, &form_key, server, autofocus));
+    // `data-vault-card`: the whole card keeps the caret, not its form alone.
+    secret_form(app, card, &Asks::of(app, server).fields(&form_key))
 }

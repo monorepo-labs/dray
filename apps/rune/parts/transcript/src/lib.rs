@@ -4,11 +4,16 @@
 //! `rows` decides which lines there are, `live` is the window over a running
 //! turn, `said` the reader's own words and `note` everything else. Tool calls
 //! are the `tools` part's, cards the `cards` part's.
-//! `scroll` keeps the reader's place, and `skeleton` stands in for a chat whose
+//! `scroll` keeps the reader's place, `jump` goes to what a reply answers, and `skeleton` stands in for a chat whose
 //! server is away.
 
+mod body;
+mod guess;
+mod jump;
 mod live;
 mod note;
+#[cfg(test)]
+mod prompt_tests;
 mod rows;
 mod said;
 mod scroll;
@@ -18,16 +23,20 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Weak;
 use std::time::Duration;
 
 use rune::growth::edge::NO_MASK;
-use rune::{El, GrowthSpec, KeyEvent, ScrollSpec, Spring, Transition, Tx, col, row, text};
+use rune::{El, GrowthSpec, Key, KeyEvent, ScrollSpec, Spring, Transition, Tx, col, row, text};
 use serde_json::Value;
-use ui_base::dray_core::events::{AgentEventPayload as P, BlockType};
+use ui_base::dray_core::events::{AgentEvent, AgentEventPayload as P, BlockType, ReplyRef};
 use ui_base::dray_core::harness::Harness;
 use ui_base::dray_core::store::SessionStatus;
 use ui_base::store::{Chat, Link, Load, is_provisional};
-use ui_base::{App, Page, PanelTab, Part, Place, Shortcut, View, kit, pressed, shell::COLUMN, type_};
+use ui_base::{App, Page, PanelTab, Part, Place, QUESTION_FORM, Shortcut, View, kit, pressed, shell::COLUMN, type_};
+use ui_issues::Issues;
+use ui_pictures::{Media, Picture, Root, media_row, watch_scroller};
+use ui_turns::media::segment_media;
 use ui_turns::{Event, Item, Transcript as Turns, secret_card, tools};
 
 use rows::{GAP, Line, Row, TURN_GAP, fold_key};
@@ -37,17 +46,26 @@ pub struct Transcript;
 /// What the reader opened, and what was measured or counted along the way.
 #[derive(Default)]
 struct State {
+    /// The visit the folds are of. Left and come back to, a chat starts folded.
+    visit: u64,
     /// Folds by turn and stretch, open or shut.
     folds: HashMap<String, bool>,
     folded: u64,
     /// Thoughts and long prompts shown whole, by event.
     opened: HashSet<String>,
-    scroll: scroll::Scroll,
+    scroll: scroll::Scrolls,
+    jump: Option<jump::Jump>,
     cards: Cards,
     heights: HashMap<String, f32>,
     slides: HashMap<String, live::Slide>,
     waits: HashMap<String, Wait>,
     lines: RefCell<Option<Lines>>,
+    /// What each fold on screen hides, for the transcript it was read in.
+    media: RefCell<Lifted>,
+    /// The pictures sent with each prompt that carries its own.
+    pictures: RefCell<HashMap<String, Sent>>,
+    /// What waits on each chat's turn, for the version of the chat it was read in.
+    queued: RefCell<HashMap<String, Waiting>>,
 }
 
 /// How long an answered card holds its place. The next one is an event of its
@@ -65,6 +83,12 @@ struct Cards {
 
 /// The list last worked out, for the transcript and the folds it came from.
 type Lines = (Rc<Turns>, u64, Rc<Vec<Line>>);
+
+type Lifted = (Option<Rc<Turns>>, HashMap<String, Vec<Media>>);
+
+type Sent = (Weak<AgentEvent>, Rc<[Picture]>);
+
+type Waiting = (u64, Rc<[said::Queued]>);
 
 /// The working line of one chat: whether it was up when last looked at, and how
 /// many came before it, which picks its word.
@@ -94,6 +118,18 @@ impl Part for Transcript {
 
     fn init(&self, app: &mut App) {
         app.part_mut::<State>();
+        app.part_mut::<Issues>();
+    }
+
+    fn moved(&self, app: &mut App, _: &mut Tx) {
+        let visit = app.nav.visit;
+        let state = app.part_mut::<State>();
+        if std::mem::replace(&mut state.visit, visit) != visit {
+            state.folds.clear();
+            state.opened.clear();
+            state.folded += 1;
+            ui_markdown::fold_all(app);
+        }
     }
 
     fn draw(&self, place: Place, app: &App) -> Option<El> {
@@ -116,6 +152,9 @@ impl Part for Transcript {
             scroll::to_end(app, &id, tx);
             return true;
         }
+        if ui_base::scroll_chat(&id, key, tx) {
+            return true;
+        }
         // The chord is the button's: where there is none, it is somebody else's.
         if !pressed(app, Shortcut::QueueSend, key, tx)
             || !said::sends_now(app, &id)
@@ -123,11 +162,24 @@ impl Part for Transcript {
         {
             return false;
         }
-        said::send_now(app, &id);
-        true
+        // These answer to ⌘⏎ themselves, and the queue goes after, as in React:
+        // stopping the turn first would take the question away. No other field may
+        // have it: Rune sends a one-line one on any Return.
+        let comment = tx.text_focused() && tx.focused().is_some_and(|on| on.starts_with("comment/"));
+        let theirs = key.key == Key::Enter
+            && (key.mods.cmd || key.mods.ctrl)
+            && (comment || tx.focus_within(QUESTION_FORM) || kit::in_dialog(tx));
+        match app.handle().filter(|_| theirs) {
+            Some(handle) => handle.update(move |app, _| said::send_now(app, &id)),
+            None => said::send_now(app, &id),
+        }
+        !theirs
     }
 
-    fn event(&self, _: &str, _: &Value, app: &mut App, _: &mut Tx) {
+    fn event(&self, name: &str, payload: &Value, app: &mut App, _: &mut Tx) {
+        if name == "agent_event" && payload["payload"]["type"] == "user_message" {
+            keep_pictures(app, payload);
+        }
         hold_cards(app);
         count_waits(app);
     }
@@ -141,7 +193,32 @@ impl Part for Transcript {
         if let Some(sent) = sent {
             scroll::sent(app, &id, sent, tx);
         }
-        false
+        jump::go_on(app, &id, tx)
+    }
+}
+
+/// Has the pictures of a prompt just sent go on drawing from what the composer
+/// held, while their copies are read.
+fn keep_pictures(app: &mut App, event: &Value) {
+    let Some(session) = event["sessionId"].as_str() else {
+        return;
+    };
+    let Some(chat) = app.store.chats.get(session) else {
+        return;
+    };
+    let server = app.store.server_of(session);
+    let images = event["payload"]["images"].as_array().into_iter().flatten();
+    let held: Vec<_> = images
+        .filter_map(|i| i["path"].as_str())
+        .filter_map(|path| {
+            Some((
+                Picture::url(chat.carried_preview(path)?),
+                Picture::file(path).on(server),
+            ))
+        })
+        .collect();
+    for (from, copy) in held {
+        ui_pictures::carry(app, &from, &copy.key);
     }
 }
 
@@ -152,7 +229,7 @@ fn count_waits(app: &mut App) {
     let (Some(turns), Some(chat)) = (app.transcript(&id), app.store.chats.get(&id)) else {
         return;
     };
-    let up = tails(app, &id, chat, &turns, &asked(app, &id, &turns)).contains(&Tail::Working);
+    let up = tails(app, &id, chat, &turns, &asked(app, &id, &turns), false).contains(&Tail::Working);
     let wait = app.part_mut::<State>().waits.entry(id).or_default();
     wait.before += u64::from(wait.up && !up);
     wait.up = up;
@@ -195,6 +272,8 @@ fn asked(app: &App, id: &str, turns: &Rc<Turns>) -> Rc<Turns> {
 enum Tail {
     Preview,
     Working,
+    /// "Waiting on you": what the agent asked and the reader has not answered.
+    Waiting,
     Ask(usize),
     Queued,
     Tasks,
@@ -216,6 +295,7 @@ impl Tail {
         match self {
             Tail::Preview => "tail/preview".into(),
             Tail::Working => "tail/working".into(),
+            Tail::Waiting => "tail/waiting".into(),
             Tail::Ask(i) => format!("tail/ask/{}", asked.asks[i].id).into(),
             Tail::Queued => "tail/queued".into(),
             Tail::Tasks => "tail/tasks".into(),
@@ -225,7 +305,7 @@ impl Tail {
     }
 }
 
-fn tails(app: &App, id: &str, chat: &Chat, turns: &Turns, asked: &Turns) -> Vec<Tail> {
+fn tails(app: &App, id: &str, chat: &Chat, turns: &Turns, asked: &Turns, waiting: bool) -> Vec<Tail> {
     let busy = app.store.status_of(id) == SessionStatus::InProgress;
     let running = turns.turns.last().is_some_and(|t| t.completed.is_none());
     // Secrets asked for together share the first one's card.
@@ -248,6 +328,7 @@ fn tails(app: &App, id: &str, chat: &Chat, turns: &Turns, asked: &Turns) -> Vec<
     let mut add = |shown: bool, tail| tails.extend(shown.then_some(tail));
     add(preview && running, Tail::Preview);
     add(working, Tail::Working);
+    add(waiting, Tail::Waiting);
     asks.into_iter().for_each(|i| add(true, Tail::Ask(i)));
     add(!said::queued(app, id).is_empty(), Tail::Queued);
     add(app.store.tasks.get(id).is_some_and(|t| !t.is_empty()), Tail::Tasks);
@@ -266,8 +347,13 @@ fn draw_tail(app: &App, id: &str, asked: &Turns, tail: Tail) -> Option<El> {
             let tokens = app.store.working.get(id).copied().unwrap_or(0);
             Some(note::working(app, id, before, tokens))
         }
+        Tail::Waiting => app.draw(Place::Waiting(id)),
         Tail::Ask(i) => app.draw(Place::Ask(asked.asks.get(i)?)),
-        Tail::Queued => Some(said::waiting(app, id, &said::queued(app, id))),
+        Tail::Queued => {
+            // Esc and "Now" are for the open chat, which another pane's is not.
+            let active = app.nav.session.as_deref() == Some(id);
+            Some(said::waiting(app, id, &said::queued(app, id), active))
+        }
         Tail::Tasks => {
             // A bot's tasks have a tab of their own; anyone else's are under More.
             let bot = app
@@ -325,7 +411,16 @@ fn key(turns: &Turns, row: &Row) -> String {
         Row::Card(t, i) => turns.turns[*t].cards[*i].id.clone(),
         Row::Final(t) => format!("{}/final", turns.turns[*t].key),
         Row::Failed(t) => format!("{}/failed", turns.turns[*t].key),
+        Row::Empty(t) => format!("{}/empty", turns.turns[*t].key),
     }
+}
+
+/// Whether the chat's own server can't be asked. A cloud machine is neither up
+/// nor down: a send wakes it.
+fn away(app: &App, id: &str) -> bool {
+    let servers = &app.store.servers;
+    let server = servers.of(id);
+    !servers.up(server) && !servers.is_cloud(server)
 }
 
 fn chat(app: &App, id: &str) -> El {
@@ -337,7 +432,10 @@ fn chat(app: &App, id: &str) -> El {
     match &chat.load {
         Load::Ready => {}
         // Read again once the link is back.
-        _ if app.store.link != Link::Up => return skeleton::skeleton(look, false),
+        _ if app.store.link != Link::Up => {
+            return skeleton::skeleton(app, id, matches!(app.store.link, Link::Down(_)));
+        }
+        _ if away(app, id) => return skeleton::skeleton(app, id, true),
         Load::Loading => return blank(),
         Load::Failed(why) => return blank().child(kit::empty(look, why.clone())),
     }
@@ -346,16 +444,27 @@ fn chat(app: &App, id: &str) -> El {
     };
     let lines = lines(app, &turns);
     let asked = asked(app, id, &turns);
-    let tails = Rc::new(tails(app, id, chat, &turns, &asked));
+    let waiting = app.draw(Place::Waiting(id));
+    let tails = Rc::new(tails(app, id, chat, &turns, &asked, waiting.is_some()));
+    // Drawn to know whether it is there, so its row takes that one.
+    let waiting = RefCell::new(waiting);
     let count = lines.len();
     let keys = (turns.clone(), lines.clone(), tails.clone(), asked.clone());
+    let guessed = (turns.clone(), lines.clone(), column_width(app, id));
     let of = id.to_string();
     // Rows take their height at once, as a page does: what slides is `live`'s own.
     let growth = GrowthSpec {
         spring: Spring::NONE,
         edge: NO_MASK,
     };
-    let list = col().key("rows").w_full().growth(growth).virtual_rows(
+    // One selection, as a page is. The rows a drag passed are built to be copied.
+    let list = col()
+        .key("rows")
+        .w_full()
+        .growth(growth)
+        .selection_group(true)
+        .virtual_selection_skip_eager(true);
+    let list = list.virtual_rows(
         count + tails.len(),
         80.0,
         move |_: &App, i| match keys.1.get(i) {
@@ -366,14 +475,28 @@ fn chat(app: &App, id: &str) -> El {
             Some(line) => column(line.gap, draw(app, &of, &turns, &line.row)),
             None => {
                 let tail = tails[i - count];
-                let drawn = draw_tail(app, &of, &asked, tail).unwrap_or_else(rune::el);
+                let drawn = (tail == Tail::Waiting).then(|| waiting.borrow_mut().take()).flatten();
+                let drawn = drawn
+                    .or_else(|| draw_tail(app, &of, &asked, tail))
+                    .unwrap_or_else(rune::el);
                 column(if i == 0 { 0.0 } else { tail.gap() }, drawn)
             }
         },
     );
+    let guesses = (
+        id,
+        chat.version,
+        app.part::<State>().map(|s| s.folded),
+        guessed.2.to_bits(),
+    );
+    let list = list.virtual_row_estimates_version(guesses);
+    let list = list.virtual_row_estimates(move |_: &App, i| {
+        let (turns, lines, width) = &guessed;
+        guess::height(turns, lines.get(i)?, *width)
+    });
     let (mounted, moved) = (id.to_string(), id.to_string());
-    let gutter = app.part::<State>().map_or(0.0, |s| s.scroll.gutter());
-    let scroller = col()
+    let gutter = app.part::<State>().map_or(0.0, |s| s.scroll.gutter(id));
+    let scroller = watch_scroller(col(), &root(id))
         .key(scroll::key(id))
         .scroll(ScrollSpec::stick_bottom())
         .w_full()
@@ -386,15 +509,9 @@ fn chat(app: &App, id: &str) -> El {
             scroll::shown(app, &mounted, tx);
             hold_cards(app);
         })
-        .on_layout_tx(|app: &mut App, [_, _, w, _], tx: &mut Tx| {
-            let scroll = &mut app.part_mut::<State>().scroll;
-            if scroll.width == w {
-                tx.live_only();
-            }
-            scroll.width = w;
-        })
         .on_scroll_offset_state(move |app: &mut App, pos, tx| scroll::moved(app, &moved, pos, tx));
-    col()
+    // Here and not on the scroller, whose own watch is for its pictures.
+    measured(col(), id)
         .key(format!("pane-{id}"))
         // Rune eases what appears, goes or moves. A page does none of it: not for
         // a row, not for another chat. What does move here asks to.
@@ -407,9 +524,24 @@ fn chat(app: &App, id: &str) -> El {
         .children(scroll::button(app, id))
 }
 
-/// The reading column's width in the pane as it is now.
-fn column_width(app: &App) -> f32 {
-    app.part::<State>().map_or(COLUMN - 48.0, |s| s.scroll.column())
+/// Has `pane` say how wide it is, which the reading column follows.
+fn measured(pane: El, id: &str) -> El {
+    let id = id.to_string();
+    pane.on_layout_tx(move |app: &mut App, [_, _, w, _], tx: &mut Tx| {
+        if !app.part_mut::<State>().scroll.laid_out(&id, w) {
+            tx.live_only();
+        }
+    })
+}
+
+/// The scroller `session`'s pictures are read near the view of.
+fn root(session: &str) -> Root {
+    Root::chat(session)
+}
+
+/// The reading column's width in the chat's pane as it is now.
+fn column_width(app: &App, session: &str) -> f32 {
+    app.part::<State>().map_or(COLUMN - 48.0, |s| s.scroll.column(session))
 }
 
 /// One row, centred in the reading column under its gap.
@@ -423,15 +555,42 @@ fn column(gap: f32, e: El) -> El {
         .child(col().w_full().max_w(COLUMN - 48.0).child(e))
 }
 
-fn draw(app: &App, session: &str, turns: &Turns, line: &Row) -> El {
+/// The pictures and recordings a shut fold hides. `None` for none.
+fn lifted(app: &App, session: &str, turns: &Rc<Turns>, turn: usize, stretch: usize) -> Option<El> {
+    let of = &turns.turns[turn];
+    let key = fold_key(of, stretch);
+    let mut held = app.part::<State>()?.media.borrow_mut();
+    if held.0.as_ref().is_none_or(|t| !Rc::ptr_eq(t, turns)) {
+        *held = (Some(turns.clone()), HashMap::new());
+    }
+    let media = held.1.entry(key.clone()).or_insert_with(|| {
+        let segments = of.segments(turns);
+        let items = segments.get(stretch).map_or(&[][..], |s| s.items);
+        let server = app.store.server_of(session);
+        let made = segment_media(items, of.final_text.as_deref(), turns);
+        made.iter().filter_map(Media::of).map(|m| m.on(server)).collect()
+    });
+    media_row(app, &format!("{key}/media"), Some(&root(session)), media)
+}
+
+fn draw(app: &App, session: &str, turns: &Rc<Turns>, line: &Row) -> El {
     let drawn = match line {
-        Row::Prompt(t) => turns.turns[*t].prompt.as_ref().map(|e| said::prompt(app, e)),
+        Row::Prompt(t) => turns.turns[*t].prompt.as_ref().map(|e| said::prompt(app, session, e)),
         Row::Fold {
             turn,
             stretch,
             label,
             open,
-        } => Some(note::fold(app, &fold_key(&turns.turns[*turn], *stretch), label, *open)),
+            live,
+        } => {
+            let key = fold_key(&turns.turns[*turn], *stretch);
+            let fold = note::fold(app, &key, label, *open);
+            let lifted = (!open && !live).then(|| lifted(app, session, turns, *turn, *stretch));
+            Some(match lifted.flatten() {
+                Some(media) => col().w_full().gap(GAP).child(fold).child(media),
+                None => fold,
+            })
+        }
         Row::Work(t, i) => Some(work(app, session, turns, &turns.turns[*t].work[*i])),
         Row::Live { turn, stretch, items } => {
             let turn = &turns.turns[*turn];
@@ -447,9 +606,16 @@ fn draw(app: &App, session: &str, turns: &Turns, line: &Row) -> El {
         Row::Final(t) => {
             let turn = &turns.turns[*t];
             let said = turn.final_text.as_deref();
-            said.map(|said| note::reply(app, session, format!("{}/final", turn.key), said, false))
+            said.map(|said| {
+                let drawn = note::reply(app, session, format!("{}/final", turn.key), said, false);
+                match jump::last_said(turn) {
+                    Some(event) => replyable(app, session, &event.id, said, drawn),
+                    None => drawn,
+                }
+            })
         }
         Row::Failed(t) => turns.turns[*t].completed.as_ref().map(|e| note::failed(app, e)),
+        Row::Empty(_) => None,
     };
     drawn.unwrap_or_else(rune::el)
 }
@@ -490,11 +656,38 @@ fn work(app: &App, session: &str, turns: &Turns, item: &Item) -> El {
     drawn.unwrap_or_else(rune::el)
 }
 
+/// The message `event`, drawn as `body`, with what replies to it. A settled
+/// chat takes no reply.
+fn replyable(app: &App, session: &str, event: &str, said: &str, body: El) -> El {
+    let open = app.store.session(session).is_some_and(|s| !s.archived);
+    let reply = open.then(|| {
+        let (session, event, said) = (session.to_string(), event.to_string(), said.to_string());
+        Rc::new(move |app: &mut App, tx: &mut Tx| {
+            let to = ReplyRef {
+                event_id: Some(event.clone()),
+                text: said.clone(),
+                question_id: None,
+                task_id: None,
+                need: None,
+            };
+            ui_talk::set_reply(app, &session, to, tx);
+        }) as ui_talk::Reply
+    });
+    let pane = app.part::<State>().map_or(0.0, |s| s.scroll.width(session));
+    ui_talk::reply_beside(app, event, &scroll::key(session), pane, body, reply)
+}
+
 /// A prompt, a reply, a thought or a notice. `None` for anything else.
 fn words(app: &App, session: &str, event: &Event) -> Option<El> {
     match &event.payload {
-        P::UserMessage { .. } => Some(said::prompt(app, event)),
-        P::AssistantText { text, .. } => Some(note::reply(app, session, event.id.clone(), text, false)),
+        P::UserMessage { .. } => Some(said::prompt(app, session, event)),
+        P::AssistantText { text, .. } => {
+            let drawn = note::reply(app, session, event.id.clone(), text, false);
+            Some(match &event.subagent {
+                Some(_) => drawn,
+                None => replyable(app, session, &event.id, text, drawn),
+            })
+        }
         P::Reasoning { text, encrypted, .. } => {
             let thought = note::thought(app, &event.id, text, *encrypted, false);
             Some(thought.unwrap_or_else(rune::el))
@@ -544,6 +737,77 @@ mod tests {
 
     fn block(kind: &str) -> Value {
         json!({ "delta": "block_start", "block": { "messageId": "m", "index": 0 }, "blockType": { "type": kind } })
+    }
+
+    /// Hears a shortcut after the chat, where the chat let it by.
+    struct After;
+
+    #[derive(Default)]
+    struct Heard(usize, [rune::TextEdit; 3]);
+
+    impl Part for After {
+        fn id(&self) -> &'static str {
+            "after"
+        }
+
+        fn key(&self, _: &KeyEvent, app: &mut App, _: &mut Tx) -> bool {
+            app.part_mut::<Heard>().0 += 1;
+            false
+        }
+    }
+
+    #[test]
+    fn the_queues_chord_leaves_another_fields_own_to_it() {
+        let mut app = App::with_parts(&[&Transcript, &After]);
+        app.nav.page = Page::Task;
+        app.nav.session = Some("s".into());
+        let mut item = session_json("s", "One", "2026-01-01T00:00:00Z", json!({ "status": "in_progress" }));
+        item["harness"] = json!(Harness::OpenCode);
+        app.store.land_sessions(json!([item]));
+        let queued = json!([{ "id": "q", "sessionId": "s", "text": "next", "attachmentPaths": [] }]);
+        app.store
+            .event("queue_changed", &json!({ "sessionId": "s", "queued": queued }));
+        let key = KeyEvent {
+            key: rune::Key::Enter,
+            mods: rune::Mods {
+                cmd: true,
+                ..rune::Mods::NONE
+            },
+        };
+        app.part_mut::<Heard>();
+        app.stage((400.0, 300.0), |app| {
+            let spot = |key: &'static str| row().key(key).size(20.0, 20.0).focusable(true);
+            let field = |i: usize| {
+                rune::text_input(&app.part::<Heard>().unwrap().1[i], type_::PROMPT)
+                    .key(["composer-s", "secret", "comment/DRA-1"][i])
+                    .label("Field")
+                    .w(100.0)
+                    .on_edit(move |app: &mut App| &mut app.part_mut::<Heard>().1[i])
+            };
+            col()
+                .children([0, 1, 2].map(field))
+                .child(spot("button"))
+                .child(col().key(QUESTION_FORM).child(spot("choice")))
+        });
+        let mut window = ui_base::offscreen(app);
+        window.frame(0.0);
+        let heard = |window: &rune::Runtime<App>| window.state.part::<Heard>().map_or(0, |h| h.0);
+        let mut press = |field: Option<&'static str>, at: f64| {
+            window.update(move |_, tx| match field {
+                Some(field) => tx.focus(field, false),
+                None => tx.blur(),
+            });
+            window.frame(at);
+            window.key(key.clone());
+            window.frame(at + 0.1);
+            heard(&window)
+        };
+        assert_eq!(press(None, 1.0), 0);
+        assert_eq!(press(Some("composer-s"), 2.0), 0);
+        assert_eq!(press(Some("button"), 3.0), 0, "or it would be pressed too");
+        assert_eq!(press(Some("secret"), 3.5), 0, "or it would be sent as it is");
+        assert_eq!(press(Some("comment/DRA-1"), 4.0), 1);
+        assert_eq!(press(Some("choice"), 5.0), 2);
     }
 
     #[test]

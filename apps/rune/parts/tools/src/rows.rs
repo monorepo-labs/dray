@@ -3,18 +3,18 @@
 
 use std::hash::Hash;
 
-use rune::text::{Link, LinkPaint};
 use rune::{Cursor, El, Span, TextStyle, Tx, col, memo, rich, row, text};
-use ui_base::dray_core::events::{AgentEventPayload as P, FileEdit, ToolType};
+use ui_base::dray_core::events::{AgentEventPayload as P, FileEdit, ImageRef, ToolType};
 use ui_base::faces::{Orb, OrbState};
-use ui_base::kit::{self, Look, fold_chevron};
+use ui_base::kit::{self, Look, STRAY, fold_chevron, swept};
 use ui_base::theme::fade;
-use ui_base::turns::{Event, Item, Run, ToolGroup, Transcript, thin::is_cut, tools};
+use ui_base::turns::{Event, Item, Run, ToolGroup, Transcript, streaming::arriving, thin::is_cut, tools};
 use ui_base::{Action, App, type_};
 use ui_code::{Counts, edit_sides};
+use ui_markdown::{Whose, file_link};
+use ui_pictures::{Picture, Root, Side, image_row};
 
 use crate::call::{Call, Face, Row, basename, read};
-use crate::streaming::arriving;
 use crate::{GAP, State, ask, bodies};
 
 const MONO: TextStyle = type_::CHAT.mono();
@@ -28,7 +28,7 @@ fn no_chevron() -> El {
 /// Words in the row's own mono, cut where there is no room for them. HTML draws
 /// a run of spaces and newlines as one space.
 fn mono(words: &str, ink: rune::Color) -> El {
-    text(words.split_whitespace().collect::<Vec<_>>().join(" "))
+    swept(text(words.split_whitespace().collect::<Vec<_>>().join(" ")))
         .font(MONO)
         .color(ink)
         .truncate()
@@ -49,32 +49,14 @@ fn counts(look: &Look, changes: Counts) -> El {
         Span::new(0, split).color(look.c.accent_add),
         Span::new(split, words.len()).color(look.c.destructive),
     ];
-    rich(words, spans).font(MONO)
+    swept(rich(words, spans)).font(MONO)
 }
 
 /// A file by its name: opens in the app, or with cmd held in the reader's editor.
-fn file(session: &str, path: &str, ink: rune::Color) -> El {
-    let name = basename(path).to_string();
-    let link = Link::new(0..name.len(), path)
-        .hover(LinkPaint::new().underline(ink))
-        .help(path);
-    let of = session.to_string();
-    mono(&name, ink)
-        .link(link)
-        .on_link(move |app: &mut App, path: &str, tx: &mut Tx| {
-            if tx.mods().cmd {
-                return ui_open_with::open_file(app, path, None);
-            }
-            let (session, path) = (of.clone(), path.to_string());
-            app.act(
-                Action::OpenFile {
-                    session,
-                    path,
-                    line: None,
-                },
-                tx,
-            );
-        })
+fn file(whose: &Whose, path: &str, ink: rune::Color) -> El {
+    swept(file_link(whose, path, None, basename(path), MONO, ink))
+        .truncate()
+        .shrink()
 }
 
 /// A run handed on: its label, settings and whole brief as one sentence, which
@@ -112,7 +94,7 @@ fn brief(look: &Look, row_: &Row, open: bool) -> El {
         c.muted_foreground
     };
     add(row_.summary.as_deref().unwrap_or_default(), Span::mono, quiet);
-    let flow = rich(words, spans).font(type_::CHAT).shrink().min_w(0.0);
+    let flow = swept(rich(words, spans)).font(type_::CHAT).shrink().min_w(0.0);
     if open {
         return flow.wrap_anywhere();
     }
@@ -127,7 +109,7 @@ fn brief(look: &Look, row_: &Row, open: bool) -> El {
 }
 
 /// The words of a row: its label and what it acted on.
-fn words(look: &Look, session: &str, row_: &Row, open: bool) -> Vec<El> {
+fn words(look: &Look, whose: &Whose, row_: &Row, open: bool) -> Vec<El> {
     let c = &look.c;
     if row_.face == Face::Brief {
         return vec![brief(look, row_, open)];
@@ -142,7 +124,7 @@ fn words(look: &Look, session: &str, row_: &Row, open: bool) -> Vec<El> {
             } else {
                 fade(c.foreground, 0.8)
             };
-            text(label.clone()).font(type_::CHAT).color(ink)
+            swept(text(label.clone())).font(type_::CHAT).color(ink)
         });
     }
     let Some(summary) = &row_.summary else {
@@ -158,10 +140,10 @@ fn words(look: &Look, session: &str, row_: &Row, open: bool) -> Vec<El> {
     let e = match &row_.face {
         Face::File(path) if bare && row_.pending => kit::shimmer(look, basename(path), MONO),
         _ if bare && row_.pending => kit::shimmer(look, summary, MONO),
-        Face::File(path) => file(session, path, ink),
+        Face::File(path) => file(whose, path, ink),
         Face::Named(server, method) => {
             let dim = Span::new(0, server.len()).color(fade(c.muted_foreground, 0.6));
-            let e = rich(format!("{server} {method}"), vec![dim]);
+            let e = swept(rich(format!("{server} {method}"), vec![dim]));
             e.font(MONO).color(ink).truncate().shrink()
         }
         _ => mono(summary.as_ref(), ink),
@@ -173,7 +155,7 @@ fn words(look: &Look, session: &str, row_: &Row, open: bool) -> Vec<El> {
     out
 }
 
-fn head(look: &Look, session: &str, row_: &Row, open: bool) -> El {
+fn head(look: &Look, whose: &Whose, row_: &Row, open: bool) -> El {
     let c = &look.c;
     let tall = open && row_.face == Face::Brief;
     let exit = row_.exit.map(|code| {
@@ -182,7 +164,7 @@ fn head(look: &Look, session: &str, row_: &Row, open: bool) -> El {
         } else {
             c.muted_foreground
         };
-        let words = text(format!("exit {code}")).font(type_::CHAT).color(ink);
+        let words = swept(text(format!("exit {code}"))).font(type_::CHAT).color(ink);
         row().grow(1.0).justify_end().child(words)
     });
     let head = row()
@@ -190,7 +172,7 @@ fn head(look: &Look, session: &str, row_: &Row, open: bool) -> El {
         .w_full()
         .gap(8.0)
         .children(row_.orb.then(|| Orb::new(OrbState::Gyro).el(look)))
-        .children(words(look, session, row_, open))
+        .children(words(look, whose, row_, open))
         .children(row_.changes.map(|n| counts(look, n)))
         .child(if row_.opens {
             fold_chevron(look, open)
@@ -228,8 +210,18 @@ pub fn call(app: &App, session: &str, turns: &Transcript, event: &Event, within:
     };
     let stamp = turns.item_stamp(&Item::Event(event.clone()));
     let inside = open.then(|| inside(app, state));
-    let version = (look.version(), stamp, how.bare, inside);
+    let shows = turns.result(call_id).is_some_and(|r| !r.images.is_empty());
+    let pictures = shows.then(|| ui_pictures::version(app));
+    let version = (look.version(), stamp, how.bare, inside, pictures);
     Some(memo(id.as_str(), version, || build().unwrap_or_else(rune::el)))
+}
+
+/// The pictures a call came back with, which show without the row being opened.
+fn pictures(app: &App, session: &str, event: &Event, key: &str, images: &[ImageRef]) -> Option<El> {
+    let server = app.store.server_of(session);
+    let shown: Vec<_> = images.iter().filter_map(Picture::of).map(|p| p.on(server)).collect();
+    let id = format!("{}:made", key.replace('/', ":"));
+    image_row(app, &id, Root::of(session, event).as_ref(), &shown, Side::Returned)
 }
 
 /// What an open row draws from besides its call: the code theme, colours still
@@ -251,7 +243,13 @@ fn one(app: &App, session: &str, event: &Event, call: &Call, key: &str, open: bo
     let look = app.look();
     let state = app.part::<State>().expect("made in init");
     let row_ = read(call, bare, |sides| state.count(&event.id, sides));
-    let head = head(look, session, &row_, open);
+    let whose = Whose {
+        session: Some(session.into()),
+        cwd: app.store.session(session).map(|s| s.cwd.clone()),
+        local: true,
+        open: None,
+    };
+    let head = head(look, &whose, &row_, open);
     let id = call.id.to_string();
     let head = if row_.opens {
         let said = [row_.label.as_deref(), row_.summary.as_deref()];
@@ -262,6 +260,7 @@ fn one(app: &App, session: &str, event: &Event, call: &Call, key: &str, open: bo
             .label(said.into_iter().flatten().collect::<Vec<_>>().join(" "))
             .expanded(open)
             .cursor(Cursor::Default)
+            .click_slop(STRAY)
             .on_press(move |app: &mut App, _: &mut Tx| {
                 app.part_mut::<State>().set_open(&of, !open);
                 if cut && !open {
@@ -281,9 +280,9 @@ fn one(app: &App, session: &str, event: &Event, call: &Call, key: &str, open: bo
         .key(key.replace('/', ":"))
         .w_full()
         .gap(GAP)
-        .hover_group()
+        .hover_group_pointer()
         .child(head)
-        .children((row_.images > 0).then(|| bodies::pictures(look, row_.images)))
+        .children(pictures(app, session, event, key, row_.images))
         .children(row_.todos.as_ref().map(|t| kit::todo_list(look, t, false)))
         .children(bodies);
     if !call.wants_whole(open) {
@@ -354,7 +353,7 @@ pub fn group(app: &App, session: &str, turns: &Transcript, item: &Item, group: &
             .key("calls")
             .w_full()
             .gap(GAP)
-            .pl(12.0)
+            .pl(13.0)
             .border_sides([0.0, 0.0, 0.0, 1.0], fade(look.c.border, 0.6))
             .children(group.calls.iter().filter_map(one))
     });
@@ -383,7 +382,7 @@ fn group_head(
         Some(_) => tools::group_verb(&group.name, pending),
         None => tools::group_label(&group.name, group.targets, pending),
     };
-    let quiet = |s: String| text(s).font(type_::CHAT).color(c.muted_foreground);
+    let quiet = |s: String| swept(text(s)).font(type_::CHAT).color(c.muted_foreground);
     let many = (group.calls.len() > group.targets).then(|| format!("{} calls", group.calls.len()));
     let (key, cut, of) = (group.key.clone(), cut_edits(group), session.to_string());
     let said = [Some(&label), group.target.as_ref(), many.as_ref()];
@@ -391,8 +390,9 @@ fn group_head(
         .role("button")
         .label(said.into_iter().flatten().cloned().collect::<Vec<_>>().join(" "))
         .expanded(open)
-        .hover_group()
+        .hover_group_pointer()
         .cursor(Cursor::Default)
+        .click_slop(STRAY)
         .w_full()
         .gap(8.0)
         .items_center()
@@ -423,6 +423,7 @@ pub fn run(app: &App, session: &str, run: &Run) -> El {
     // One in the background is nobody's wait: a dev server would shimmer for good.
     let running = !run.done && !run.background;
     let locked = run.has_tab() && !run.can_open();
+    let cursor = if locked { Cursor::Default } else { Cursor::Pointer };
     let settings = run.spawn.as_ref().and_then(|e| match &e.payload {
         P::ToolCallStarted { input, .. } => Some(tools::run_settings(input)),
         _ => None,
@@ -437,13 +438,17 @@ pub fn run(app: &App, session: &str, run: &Run) -> El {
         .child(if running {
             kit::shimmer(look, detail, type_::CHAT)
         } else {
-            text(detail)
+            swept(text(detail))
+                .cursor(cursor)
                 .font(type_::CHAT)
                 .color(c.muted_foreground)
                 .truncate()
                 .shrink()
         })
-        .children(settings.map(|s| text(s).font(MONO).color(fade(c.muted_foreground, 0.7))));
+        .children(settings.map(|s| {
+            let words = swept(text(s)).cursor(cursor);
+            words.font(MONO).color(fade(c.muted_foreground, 0.7))
+        }));
     if locked {
         return line;
     }
@@ -451,8 +456,9 @@ pub fn run(app: &App, session: &str, run: &Run) -> El {
     let line = line
         .role("button")
         .label(detail.to_string())
-        .hover_group()
-        .cursor(Cursor::Pointer)
+        .hover_group_pointer()
+        .cursor(cursor)
+        .click_slop(STRAY)
         .child(fold_chevron(look, false))
         .on_press(move |app: &mut App, tx: &mut Tx| {
             let (session, run) = (session.clone(), id.clone());

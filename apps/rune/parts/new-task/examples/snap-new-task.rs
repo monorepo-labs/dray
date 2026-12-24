@@ -163,6 +163,21 @@ fn sandboxes(app: &mut App) {
     drop(app.cloud.refresh_sandboxes());
 }
 
+/// The picker on its own, over this machine's checkout, one server's and a
+/// stand-in on another.
+fn start_box(app: &mut App) {
+    app.stage((460.0, 260.0), |app| {
+        let all = json!([
+            project(fixture::DRAY, Some(REMOTE), ""),
+            project("dray://devbox/srv/dray", Some(REMOTE), ""),
+            project("dray://mini/~/dray/dray", Some(REMOTE), ""),
+        ]);
+        let all: Vec<_> = serde_json::from_value(all).expect("projects");
+        let picker = app.draw(Place::StartMachine(&all, "dray://devbox/srv/dray"));
+        col().padding(16.0).fill(app.look().sheet()).children(picker)
+    });
+}
+
 fn on_boat(app: &mut App) {
     app.cloud.set_sandbox_pick(REMOTE, Some("boat"));
     act(app, Action::Picked);
@@ -230,6 +245,16 @@ fn main() {
         ("machines", |app| {
             servers(app);
             open(app, "new-task/machine");
+        }),
+        // What the start boxes of other pages draw, over a repo's own checkouts.
+        ("start-box", |app| {
+            servers(app);
+            start_box(app);
+        }),
+        ("start-box-menu", |app| {
+            servers(app);
+            start_box(app);
+            open(app, "start/machine");
         }),
         ("one-server", |app| {
             begin(app, json!([project("dray://devbox/srv/site", None, "")]), list(0, &[]));

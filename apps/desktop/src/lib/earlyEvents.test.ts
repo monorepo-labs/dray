@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { dropHeld, dropStaleEarly, heldFor, holdEarlyEvent } from "@/lib/earlyEvents";
+import { dropHeld, dropStaleEarly, expectTranscript, heldFor, holdEarlyEvent, stopExpecting, worthHolding } from "@/lib/earlyEvents";
 import type { AgentEvent } from "@/types/events";
 
 /// Only the two fields the hold keys on are filled. The payload has no bearing
@@ -97,5 +97,20 @@ describe("earlyEvents", () => {
     holdEarlyEvent(ask("p1", "s"));
     dropStaleEarly(() => true, true);
     expect(heldFor("s").map((e) => e.id)).toEqual(["e1"]);
+  });
+
+  // The log has the rest for whoever opens the chat. Held for every chat, a
+  // bot's busy tasks kept megabytes nobody read.
+  it("holds a card for any chat, and the rest only for one on its way in", () => {
+    const card = { ...event("c1", "s"), payload: { type: "permission_requested", requestId: "r" } } as unknown as AgentEvent;
+    const answer = { ...event("c2", "s"), payload: { type: "permission_decided", requestId: "r" } } as unknown as AgentEvent;
+    expect(worthHolding(card)).toBe(true);
+    expect(worthHolding(answer)).toBe(true);
+    expect(worthHolding(event("e1", "s"))).toBe(false);
+    expectTranscript("s");
+    expect(worthHolding(event("e1", "s"))).toBe(true);
+    expect(worthHolding(event("e1", "other"))).toBe(false);
+    stopExpecting("s");
+    expect(worthHolding(event("e1", "s"))).toBe(false);
   });
 });

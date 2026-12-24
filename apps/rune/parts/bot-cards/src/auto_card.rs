@@ -8,6 +8,8 @@
 use std::collections::{HashMap, HashSet};
 
 use ui_base::dray_core::store::SessionStatus;
+use ui_base::servers::LOCAL;
+use ui_base::store::server_of_path;
 use ui_base::{App, json};
 use ui_prs::{PrMark, PrMarkState, PrStatus, pr_for, pr_status, session_branch};
 
@@ -112,20 +114,49 @@ pub fn run(app: &mut App) {
     let due = poster.look(app, now);
     app.part_mut::<State>().poster = poster;
     for post in due {
-        let url = post.url.clone();
-        let args = json!({
-            "sessionId": post.chat, "taskId": post.task, "number": post.number,
-            "url": post.url, "branch": post.branch,
-        });
-        app.call("auto_merge_card", args, move |app, reply, _| {
-            let poster = &mut app.part_mut::<State>().poster;
-            poster.in_flight.remove(&url);
-            // `null` is no chat to post in yet, tried again later as a failure is.
-            if reply.is_ok_and(|chat| chat.is_string()) {
-                poster.done.insert(url);
-            }
-        });
+        let servers = could_hold(app, &post);
+        ask(app, post, servers);
     }
+}
+
+/// The servers to ask for a parent's chat, the last first: its own, which finds
+/// a task on another machine itself. One no list here holds (a bot chat Start
+/// fresh settled) may be on any that has bots.
+fn could_hold(app: &App, post: &Post) -> Vec<String> {
+    let of = |id: &str| app.wire().server_of_session(id);
+    if app.store.session(&post.chat).is_some() {
+        return vec![of(&post.chat)];
+    }
+    let bots = app.store.bots.iter().map(|b| server_of_path(&b.path).to_string());
+    let mut servers: Vec<String> = Vec::new();
+    for server in std::iter::once(of(&post.task)).chain(bots).chain([LOCAL.into()]) {
+        if !servers.contains(&server) {
+            servers.push(server);
+        }
+    }
+    servers.reverse();
+    servers
+}
+
+/// Asks one server after another, until one answers with a chat.
+fn ask(app: &mut App, post: Post, mut servers: Vec<String>) {
+    let Some(server) = servers.pop() else {
+        // No chat to post in yet is tried again later, as a failed call is.
+        app.part_mut::<State>().poster.in_flight.remove(&post.url);
+        return;
+    };
+    let args = json!({
+        "sessionId": post.chat, "taskId": post.task, "number": post.number,
+        "url": post.url, "branch": post.branch,
+    });
+    app.call_to(Some(&server), "auto_merge_card", args, move |app, reply, _| {
+        if !reply.is_ok_and(|chat| chat.is_string()) {
+            return ask(app, post, servers);
+        }
+        let poster = &mut app.part_mut::<State>().poster;
+        poster.in_flight.remove(&post.url);
+        poster.done.insert(post.url);
+    });
 }
 
 impl Poster {
@@ -383,6 +414,23 @@ mod tests {
         assert!(!posted(&app));
         read_at(&mut app, start + SETTLE + RETRY);
         assert!(posted(&app));
+    }
+
+    #[test]
+    fn a_parent_no_list_holds_is_asked_after_on_every_server_with_bots() {
+        let mut app = app(json!({}));
+        let mut post = Post {
+            chat: "chat".into(),
+            task: "task".into(),
+            branch: "b".into(),
+            url: "u".into(),
+            number: 7,
+        };
+        app.wire().note_session("task", "box");
+        app.store.bots[0].path = "dray://mini/bots/dev".into();
+        assert_eq!(could_hold(&app, &post), [LOCAL]);
+        post.chat = "gone".into();
+        assert_eq!(could_hold(&app, &post), [LOCAL, "mini", "box"], "the last first");
     }
 
     #[test]

@@ -3,7 +3,7 @@
 use rune::{Anim, Color, Cursor, Curve, Easing, El, Icon, Spring, Tx, col, el, icon, row, text};
 use ui_base::dray_core::store::SessionStatus;
 use ui_base::icons::lucide;
-use ui_base::kit::{Button, Size, Variant, focus_ring, grow, kbd, shadows};
+use ui_base::kit::{Button, Size, Tip, Variant, focus_ring, grow, kbd, shadows};
 use ui_base::shell::COLUMN;
 use ui_base::{Action, App, Landmark, Place, Shortcut, Start, Tray, fade, json, keycaps, radius, taggable, type_};
 use ui_editor::{Editor, Field};
@@ -31,7 +31,7 @@ pub fn draw(app: &App, session: Option<&str>) -> El {
         return settled_bar(app, session.unwrap_or_default());
     }
     let new = session.is_none() && fit::welcoming(app).is_none();
-    let menu = app.draw(Place::ComposerMenu(session));
+    let menu = app.draw(Place::ComposerMenu(key.as_deref()));
     let listing = menu.is_some();
 
     let mut form = col()
@@ -52,7 +52,7 @@ pub fn draw(app: &App, session: Option<&str>) -> El {
     if session.is_none() {
         // A notice pads itself, as it does over a task's composer.
         let above = app.draw_all(Place::AboveComposer(None));
-        form = form.children(above.into_iter().map(|e| e.mx(-16.0)));
+        form = form.children(above.into_iter().map(|e| col().mx(-16.0).child(e)));
     }
     form = form.children(error(app));
     if new {
@@ -80,7 +80,8 @@ pub fn draw(app: &App, session: Option<&str>) -> El {
         .shrink_by(0.0)
         .justify_center()
         .px(16.0)
-        .pb(16.0)
+        // The new task's list is as far down as its page goes.
+        .pb(if new && listing { 0.0 } else { 16.0 })
         .child(form)
 }
 
@@ -146,7 +147,7 @@ fn card(app: &App, session: Option<&str>, key: &Key, new: bool) -> El {
         key: key.as_deref(),
         new_task: session.is_none(),
         server: &keys::server(app, key),
-        takes_images: true,
+        takes_images: app.store.takes_images(),
     };
     let reply = session.and_then(|id| app.draw(Place::Replying(id)));
     card.children(app.draw_all(Place::ComposerGlow(session)))
@@ -180,7 +181,7 @@ fn line(app: &App, session: Option<&str>, key: &Key, new: bool) -> El {
         .items_center()
         .gap(4.0)
         .on_layout_tx(|app: &mut App, [_, _, w, _], _| fit::measured(app, None, Some(w)))
-        .children(app.draw_all(Place::ComposerSend(session)));
+        .children(app.draw_all(Place::ComposerSend(key.as_deref())));
     if !new && !app.dictating() {
         controls = controls.child(send_button(app, session, key));
     }
@@ -207,9 +208,11 @@ fn field(app: &App, key: &Key, new: bool) -> El {
         .on_change(state::typed)
         .on_caret(state::tell)
         .on_key(keys::typed);
+    // A grid's target line wins: it says where a send lands.
+    let target = ui_splits::groups::composer_target(app).filter(|_| !new);
     field = match keys::ghost(app, key) {
         Some(ghost) => field.placeholder(ghost).placeholder_key(Some(kbd(look, "Tab"))),
-        None => field.placeholder(placeholder(app, key, new)),
+        None => field.placeholder(target.unwrap_or_else(|| placeholder(app, key, new))),
     };
     let (files, asks) = (key.clone(), key.clone());
     field
@@ -312,7 +315,7 @@ fn send_button(app: &App, session: Option<&str>, key: &Key) -> El {
     let button = if off {
         button.disabled(true)
     } else {
-        focus_ring(look, button)
+        shadows(focus_ring(look, button), look.shadow("--shadow-button"))
             .focus_border(c.ring)
             .hover_fill(fade(c.primary, 0.9))
             .cursor(Cursor::Pointer)
@@ -346,9 +349,6 @@ fn toolbar(app: &App, session: Option<&str>) -> El {
         .variant(Variant::Ghost)
         .muted()
         .build(look)
-        .help("Attach files")
-        .help_keys(keycaps(app, Shortcut::Attach))
-        .help_above()
         .on_press(move |app: &mut App, tx: &mut Tx| {
             let key = match &own {
                 Some(id) => Some(id.clone()),
@@ -356,6 +356,8 @@ fn toolbar(app: &App, session: Option<&str>) -> El {
             };
             ui_attachments::pick(key.as_deref(), tx);
         });
+    let tip = Tip::new("Attach files").keys(ui_base::hint(app, &[Shortcut::Attach]));
+    let attach = app.tip("composer/attach", attach, tip);
     let mut bar = row()
         .key("composer/toolbar")
         .w_full()

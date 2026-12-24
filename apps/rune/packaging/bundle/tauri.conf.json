@@ -1,0 +1,35 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Dray",
+  "version": "../../../desktop/src-tauri/tauri.conf.json",
+  "identifier": "com.yogesh.dray",
+  "bundle": {
+    "active": true,
+    "createUpdaterArtifacts": true,
+    "publisher": "Dray",
+    "category": "DeveloperTool",
+    "shortDescription": "Desktop app for coding agents",
+    "icon": [
+      "../../../desktop/src-tauri/icons/32x32.png",
+      "../../../desktop/src-tauri/icons/128x128.png",
+      "../../../desktop/src-tauri/icons/128x128@2x.png",
+      "../../../desktop/src-tauri/icons/icon.icns",
+      "../../../desktop/src-tauri/icons/icon.ico"
+    ],
+    "externalBin": ["target/beside/dray-cli"],
+    "resources": { "target/beside/LICENCES.txt": "LICENCES.txt" },
+    "macOS": {
+      "signingIdentity": "-",
+      "entitlements": "../../../desktop/src-tauri/Entitlements.plist",
+      "infoPlist": "../../../desktop/src-tauri/Info.plist",
+      "minimumSystemVersion": "11.0",
+      "files": { "Helpers/Dray Island.app": "target/beside/Dray Island.app" }
+    }
+  },
+  "plugins": {
+    "deep-link": { "desktop": { "schemes": ["dray"] } },
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDUyRjQxNERDMkE4NDU0MkEKUldRcVZJUXEzQlQwVWcxVUdGL1hkaGpibFBxOE5PVWc4WURveTh4MFpuZGMwVkNZVWQ5QkZtalEK"
+    }
+  }
+}

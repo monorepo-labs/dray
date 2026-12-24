@@ -3,8 +3,8 @@
 
 use rune::{Beat, Easing, El, Icon, LoopSpec, Sequence, TextStyle, Tx, el, icon, row, text};
 use ui_base::icons::lucide;
-use ui_base::kit::{Button, Size, Variant, shadows, spinner};
-use ui_base::{App, Shortcut, fade, keycaps, type_};
+use ui_base::kit::{Button, Size, Tip, Variant, shadows, spinner};
+use ui_base::{App, Shortcut, fade, hint, type_};
 use ui_dictation::recorder::{self, Phase, Recorder};
 
 const H: f32 = 28.0;
@@ -40,37 +40,37 @@ fn controls() -> El {
     row().key("dictation").h(H).items_center().gap(4.0)
 }
 
-fn ghost(app: &App, key: &str, name: &str, glyph: &'static Icon, tip: &str) -> El {
-    Button::new(key)
+fn ghost(app: &App, key: &str, name: &str, glyph: &'static Icon, tip: Tip) -> El {
+    let button = Button::new(key)
         .name(name)
         .icon(glyph)
         .variant(Variant::Ghost)
         .size(Size::IconSm)
         .muted()
         .build(app.look())
-        .radius(ROUND)
-        .help(tip)
+        .radius(ROUND);
+    app.tip(key, button, tip)
 }
 
 /// The one of a row that carries the press the reader came for. Its glyph is
 /// drawn at 2.5, over Lucide's 2.
-fn filled(app: &App, key: &str, name: &str, glyph: &'static Icon, tip: &str) -> El {
+fn filled(app: &App, key: &str, name: &str, glyph: &'static Icon, tip: Tip) -> El {
     let look = app.look();
     let glyph = icon(glyph, 16.0)
         .icon_stroke_scale(1.25)
         .color(look.c.button_primary_foreground);
-    Button::new(key)
+    let button = Button::new(key)
         .name(name)
         .trailing(glyph)
         .size(Size::IconSm)
         .build(look)
-        .radius(ROUND)
-        .help(tip)
+        .radius(ROUND);
+    app.tip(key, button, tip)
 }
 
 fn mic(app: &App, target: recorder::Target) -> El {
-    ghost(app, "dictation/mic", "Dictate", &lucide::MIC, "Dictate")
-        .help_keys(keycaps(app, Shortcut::Dictate))
+    let tip = Tip::new("Dictate").keys(hint(app, &[Shortcut::Dictate]));
+    ghost(app, "dictation/mic", "Dictate", &lucide::MIC, tip)
         .on_press(move |app: &mut App, tx: &mut Tx| recorder::start(app, target.clone(), tx))
 }
 
@@ -98,19 +98,13 @@ fn recording(app: &App, state: &Recorder) -> El {
     let discard = if state.discard_armed {
         armed(app)
     } else {
-        ghost(app, "dictation/discard", "Discard recording", &lucide::X, "Discard")
-            // Twice: the first press only arms it.
-            .help_keys(["esc", "esc"])
+        // Twice: the first press only arms it.
+        let tip = Tip::new("Discard").keys(vec![vec!["esc".into(), "esc".into()]]);
+        ghost(app, "dictation/discard", "Discard recording", &lucide::X, tip)
     };
-    let stop = filled(
-        app,
-        "dictation/stop",
-        "Stop and transcribe",
-        &lucide::CHECK,
-        "Stop and transcribe",
-    )
-    .help_keys(keycaps(app, Shortcut::Dictate))
-    .on_press(|app: &mut App| recorder::stop(app));
+    let name = "Stop and transcribe";
+    let tip = Tip::new(name).keys(hint(app, &[Shortcut::Dictate]));
+    let stop = filled(app, "dictation/stop", name, &lucide::CHECK, tip).on_press(|app: &mut App| recorder::stop(app));
     controls()
         .child(light)
         .child(discard.on_press(|app: &mut App, tx: &mut Tx| recorder::cancel(app, tx)))
@@ -163,20 +157,32 @@ fn transcribing(app: &App) -> El {
 
 fn again(app: &App, target: recorder::Target) -> El {
     let name = "Transcribe the last recording again";
-    ghost(app, "dictation/again", name, &lucide::ROTATE_CCW, "Transcribe again")
-        .on_press(move |app: &mut App, tx: &mut Tx| recorder::again(app, target.clone(), tx))
+    ghost(
+        app,
+        "dictation/again",
+        name,
+        &lucide::ROTATE_CCW,
+        Tip::new("Transcribe again"),
+    )
+    .on_press(move |app: &mut App, tx: &mut Tx| recorder::again(app, target.clone(), tx))
 }
 
 fn retry(app: &App) -> El {
     let name = "Transcribe the recording again";
-    filled(app, "dictation/retry", name, &lucide::ROTATE_CCW, "Transcribe again")
-        .on_press(|app: &mut App, tx: &mut Tx| recorder::retry(app, tx))
+    filled(
+        app,
+        "dictation/retry",
+        name,
+        &lucide::ROTATE_CCW,
+        Tip::new("Transcribe again"),
+    )
+    .on_press(|app: &mut App, tx: &mut Tx| recorder::retry(app, tx))
 }
 
 /// Shows it in its folder: whoever asks for the file wants to keep it or send it on.
 fn show_recording(app: &App) -> El {
     let name = "Show the recording";
-    ghost(app, "dictation/show", name, &lucide::FOLDER_OPEN, name).on_press(|app: &mut App, tx: &mut Tx| {
+    ghost(app, "dictation/show", name, &lucide::FOLDER_OPEN, Tip::new(name)).on_press(|app: &mut App, tx: &mut Tx| {
         let path = app.part::<Recorder>().and_then(|r| r.saved_audio.clone());
         if let Some(Err(e)) = path.map(|path| tx.reveal_path(path)) {
             log::warn!("could not show the recording: {e:?}");

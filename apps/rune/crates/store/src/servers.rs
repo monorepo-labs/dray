@@ -1,9 +1,11 @@
 //! Which server a session lives on. Another machine's paths are spelled
 //! `dray://<server>/path`, so a session's folder says whose it is.
-//!
-//! Only this machine's server is dialled today: `machines` fills in the rest.
 
 use std::collections::HashMap;
+
+use dray_core::store::SessionIndexItem;
+
+use crate::Store;
 
 pub type ServerId = String;
 
@@ -19,11 +21,21 @@ pub struct Remote {
     pub connected: bool,
     /// A Dray Cloud machine, which comes and goes with its task.
     pub cloud: bool,
+    /// Where it sits in the list of them.
+    pub at: usize,
+    /// Turned off in Settings, which takes its rows and bots off the lists.
+    pub off: bool,
+    /// Its active list as last read, for while it is stopped.
+    pub kept: Option<Vec<SessionIndexItem>>,
 }
 
 #[derive(Debug, Default)]
 pub struct Servers {
+    /// Kept in step with the app's own list by [`crate::Store::set_remotes`].
     pub remotes: HashMap<ServerId, Remote>,
+    /// The saved list was not read in time, so `remotes` may lack a machine for
+    /// the whole run: nothing may be deleted for being on none of them.
+    pub unsure: bool,
     /// Where each session lives, absent for this machine's.
     homes: HashMap<String, ServerId>,
 }
@@ -43,6 +55,17 @@ impl Servers {
         }
     }
 
+    /// Whether `server`'s rows belong on screen: on the list and turned on.
+    pub fn shown(&self, server: &str) -> bool {
+        server == LOCAL || self.remotes.get(server).is_some_and(|r| !r.off)
+    }
+
+    /// Every server that can be asked now, this machine's first.
+    pub fn answering(&self) -> Vec<ServerId> {
+        let up = self.on().into_iter().filter(|id| self.reaches(id));
+        std::iter::once(LOCAL.into()).chain(up).collect()
+    }
+
     pub fn is_cloud(&self, server: &str) -> bool {
         self.remotes.get(server).is_some_and(|r| r.cloud)
     }
@@ -50,6 +73,33 @@ impl Servers {
     /// Whether a server that is not this machine's can be asked now.
     pub fn reaches(&self, server: &str) -> bool {
         self.remotes.get(server).is_some_and(|r| r.connected)
+    }
+
+    /// Whether `server` can be asked anything. This machine always counts: a
+    /// call waits for it.
+    pub fn up(&self, server: &str) -> bool {
+        server == LOCAL || self.reaches(server)
+    }
+
+    /// The other machines the lists draw, as they are listed.
+    pub fn on(&self) -> Vec<ServerId> {
+        let mut on: Vec<_> = self.remotes.iter().filter(|(_, r)| !r.off).collect();
+        on.sort_by_key(|(id, r)| (r.at, *id));
+        on.into_iter().map(|(id, _)| id.clone()).collect()
+    }
+}
+
+impl Store {
+    /// The other machines as they now stand. One that dropped has forgotten
+    /// which chats are open here.
+    pub fn set_remotes(&mut self, remotes: HashMap<ServerId, Remote>) {
+        for (id, _) in self.servers.remotes.iter().filter(|(_, r)| r.connected) {
+            if remotes.get(id).is_none_or(|r| !r.connected) {
+                self.seen.told.remove(id);
+            }
+        }
+        self.servers.remotes = remotes;
+        self.rebuild_bots();
     }
 }
 

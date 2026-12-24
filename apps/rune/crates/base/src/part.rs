@@ -6,13 +6,17 @@ use dray_core::harness::Harness;
 use dray_core::issues::{Issue, IssueRef, IssueTracker};
 use dray_core::models::{Effort, ModelId};
 use dray_core::org_link::LinkedOrg;
-use rune::{App as Host, El, KeyEvent, Mods, Tx};
+use dray_core::projects::Project;
+use dray_core::store::SessionIndexItem;
+use rune::{App as Host, El, KeyEvent, Mods, PanicReport, Tx};
 use serde_json::Value;
+use ui_cloud::Unsent;
+use ui_machines::kept::SeenPr;
 use ui_store::{Errand, GiveBack, Prompt, Read, TermTab};
 use ui_turns::{Event, Item, Run, Transcript};
 use ui_wire::Reply;
 
-use crate::{App, HostCall, Notice, NoticeKind, Report, Sound, Tab, TabAct, Turn};
+use crate::{App, DigitRow, HostCall, Notice, NoticeKind, Report, Sound, Tab, TabAct, Turn};
 
 /// What the main column shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -67,7 +71,7 @@ pub enum PanelTab {
 /// What the panel has to know of a tab before it draws it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TabFacts {
-    /// Drawn after the tab's name.
+    /// Its live ones, where there are several: the titlebar then names none.
     pub count: Option<usize>,
     /// The panel opens on it where the reader has picked none: an open pull request.
     pub leads: bool,
@@ -89,6 +93,9 @@ pub enum More {
     Detail,
 }
 
+/// Which player a changelog's recording is in.
+pub const CHANGELOG_PLAYER: &str = "changelog";
+
 /// A picture or a recording, by its path on the session's machine, an
 /// `http(s)` address, or a `data:` URL.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,6 +104,15 @@ pub struct Shown {
     pub name: String,
     pub video: bool,
 }
+
+/// The key of the prompt's box for `session`, `None` being the new task's: what
+/// `Tx::focused` says while the reader is in it.
+pub fn composer_field(session: Option<&str>) -> String {
+    format!("composer-{}", session.unwrap_or("new"))
+}
+
+/// The key of the form a waiting question is answered in.
+pub const QUESTION_FORM: &str = "question-form";
 
 /// A spot on screen some part fills. Whoever draws the frame asks for it by
 /// name, so a part can be written, or be missing, without its neighbours knowing.
@@ -125,6 +141,8 @@ pub enum Place<'a> {
     /// An open card: a permission, a question, a secret or the vault. Secrets
     /// asked for together come as the first; `turns::secret_card` has the rest.
     Ask(&'a AgentEvent),
+    /// A subtask's open card, over its parent's composer.
+    AskBeside(&'a AgentEvent),
     /// The branch and directory at the titlebar row's far end, for a session.
     Branch(&'a str),
     /// One of Settings' tabs, by its id.
@@ -181,6 +199,7 @@ pub enum Place<'a> {
     LiveCall(&'a str, &'a str),
     /// A recording played where a message names it: which player, the pictures
     /// and recordings of that message in page order, and this one's place there.
+    /// [`CHANGELOG_PLAYER`]'s fills its column, as a `<video>` of its own does.
     Player(&'a str, &'a [Shown], usize),
     /// A picture's or a recording's thumbnail, cropped to fill its box.
     Thumb(&'a Shown),
@@ -202,9 +221,13 @@ pub enum Place<'a> {
     PickHead(&'a str),
     /// One pull request drawn whole, for the pull requests page's pane.
     PullBody(&'a PullBody<'a>),
-    /// A model picker over a pick that is no session's. It answers with
-    /// [`Action::PickStartModel`].
-    StartModel(&'a ModelPick),
+    /// A model picker over a pick that is no session's, on the server its task
+    /// would run on. It answers with [`Action::PickStartModel`].
+    StartModel(&'a ModelPick, &'a str),
+    /// A machine picker over a repo's `checkouts`, for a task that is not the
+    /// new-task page's, and the one it would run in. Nothing where there is no
+    /// choice to name. It answers with [`Action::PickStartMachine`].
+    StartMachine(&'a [Project], &'a str),
     /// A bot's subagents and background tasks, under its task list.
     BotRuns(&'a str),
     /// The agent, model, effort and speed a composer sends on, right after its `+`.
@@ -223,11 +246,19 @@ pub enum Place<'a> {
     AgentUpdate,
     /// The assistants connected to the account, last on Settings' servers tab.
     Assistants,
+    /// What a tab dragged out into a card of its own shows, by its row's session
+    /// and its key there: one open file (`file:<path>`), or a bot's pick
+    /// (`pick:<id>`) whether or not it is the one lit.
+    TabBody(&'a str, &'a str),
+    /// "Waiting on you", at the foot of a session's transcript: after a bot
+    /// chat's waiting prompts, and before the open cards of either.
+    Waiting(&'a str),
 
     /// Every part that answers these is drawn, in registry order.
     AboveComposer(Option<&'a str>),
-    /// Split cards beside a task's own, left of it for `true`.
-    SplitCards(&'a str, bool),
+    /// One of the split cards and gaps beside a task's own card, left of it for
+    /// `true`, counted from the left. Asked for until there is none.
+    SplitCards(&'a str, bool, usize),
     ComposerTools(Option<&'a str>),
     /// Left of Send, on Send's side of the composer: the microphone.
     ComposerSend(Option<&'a str>),
@@ -240,6 +271,8 @@ pub enum Place<'a> {
     ComposerMenu(Option<&'a str>),
     /// Over the whole window: notices, dialogs, a picker.
     Overlay,
+    /// Over everything, a break's screen included: the question a quit asks.
+    Top,
     /// The full-window page of a part whose [`Part::cover`] says it is up.
     Cover,
     /// The mute button in the titlebar row of a full-window page. Exactly one part answers it.
@@ -254,8 +287,11 @@ pub enum Place<'a> {
 }
 
 /// What a full-window page leaves of the app under it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Cover {
+    /// The app stays drawn under it, menus and dialogs too, and the shortcuts of
+    /// the app as a whole still answer: theme, zoom, Settings. The break screen's.
+    Veil,
     /// The app stays as it was, out of reach of keys and the pointer.
     Over,
     /// The app is not drawn at all.
@@ -351,7 +387,8 @@ pub enum Action {
     },
     /// A tab's id, and after a slash what to open it on: `spaces/new`.
     OpenSettings(&'static str),
-    /// Something the reader asked for failed, in a sentence.
+    /// Something the reader asked for failed, in a sentence said over the
+    /// composer. A card of its own is [`Action::Raise`].
     Notice(String),
     /// A split pane's own cross, by its session and the key of the tab it shows.
     ClosePane(String, String),
@@ -465,6 +502,8 @@ pub enum Action {
     /// About to show this project's task: the project filter goes to it, or to
     /// All where it has no entry. Said before the task opens.
     Follow(String),
+    /// The space up is gone: the window goes back to every project.
+    LeaveSpace,
     /// The click a step through the projects makes.
     Tick,
     /// An issue named in a prompt or a card, which the issues page shows.
@@ -478,6 +517,8 @@ pub enum Action {
     Turn(Turn),
     /// A merge the reader pressed went through.
     Merged,
+    /// A write to the pull request in the panel went through, a merge included.
+    PullWritten,
     Terminal(TermAct),
     /// Puts up the New issue form, on this tracker and place. `None` takes it
     /// down as leaving the page does, keeping what was typed.
@@ -493,16 +534,12 @@ pub enum Action {
     SignIn,
     /// The reader chose Sign out, so the gate it leads to doesn't say they were signed out.
     SignedOut,
-    /// A task's pull request reads merged (`notePrMerged`).
-    PrMerged,
     /// A [`Cover`] came down, so what was under it is seen now.
     Uncovered,
     /// Put a failed send's words back in the composer they came from.
     GiveBack(GiveBack),
     /// A prompt its server took, so a draft of it can go.
     PromptSent(Prompt),
-    /// One that failed with nowhere to give its words back.
-    PromptDropped(Prompt),
     /// Where something a [`Place::Backdrop`] keeps clear of now lies, in window
     /// points, or `None` once it is gone. Whoever draws it says so from `on_layout_tx`.
     Lies(Landmark, Option<[f32; 4]>),
@@ -529,6 +566,8 @@ pub enum Action {
     /// The comments now ticked in a [`Place::PullBody`], by key.
     PickComments(Vec<String>),
     PickStartModel(ModelPick),
+    /// The checkout picked in a [`Place::StartMachine`], by its path.
+    PickStartMachine(String),
     /// Read again what that tab of the panel shows, for the session on screen or
     /// the row a page has open.
     RefreshPanel(PanelTab),
@@ -540,6 +579,8 @@ pub enum Action {
     CheckForUpdates,
     /// Send what the composer holds, as Enter would.
     Submit,
+    /// Open the session a notice or a banner names, or its parent where it is hidden.
+    OpenNotice(String),
     /// Start a task in the project at this path, on the machine it last ran on.
     NewTaskIn(String),
     /// Put a saved draft back in the new-task composer, by its id.
@@ -562,6 +603,9 @@ pub enum Action {
     SendPrompt(String),
     /// Count something. It goes unanswered, and a failure is never said.
     Report(Report),
+    /// A task picked in a bot's "Waiting on you": light the bot's reply to its
+    /// last report in the chat on screen, or open the task where there is none.
+    LightTask(String),
 }
 
 /// A call the server refused, or that never reached it.
@@ -580,6 +624,9 @@ pub struct PullBody<'a> {
     pub cwd: &'a str,
     pub branch: &'a str,
     pub number: u64,
+    pub url: &'a str,
+    /// The freshest its list has, so one that moved is described again.
+    pub updated_at: &'a str,
     /// Keys of the ticked comments: a comment's id, or its url and time with a
     /// NUL between from a server older than ids.
     pub picked: &'a HashSet<String>,
@@ -728,6 +775,16 @@ pub trait Part: Sync {
         None
     }
 
+    /// The `files` part's answer to [`App::files_shown`].
+    fn files_shown(&self, app: &App) -> Option<(String, String)> {
+        None
+    }
+
+    /// The `tabs` part's answer to [`App::row_owner`].
+    fn row_owner(&self, app: &App) -> Option<String> {
+        None
+    }
+
     /// The `tabs` part's answer to [`App::sheet_corner`].
     fn sheet_corner(&self, app: &App) -> Option<f32> {
         None
@@ -749,13 +806,38 @@ pub trait Part: Sync {
     /// from them may have moved.
     fn pulls_read(&self, app: &mut App, tx: &mut Tx) {}
 
-    /// One event from the server, after the store has folded it in, or one this
-    /// machine raised with [`App::emit`].
+    /// The pull request a task was last seen with, kept for while its server is
+    /// down. `None` where this part does not know.
+    fn seen_pr(&self, item: &SessionIndexItem, app: &App) -> Option<Option<SeenPr>> {
+        None
+    }
+
+    /// `server`'s `gh` login as last heard, `Some(None)` signed out.
+    fn login_of(&self, server: &str, app: &App) -> Option<Option<String>> {
+        None
+    }
+
+    /// One event from a server, after the store has folded it in, or one this
+    /// machine raised with [`App::emit`]. `app.machines.from()` is whose it was.
     fn event(&self, name: &str, payload: &Value, app: &mut App, tx: &mut Tx) {}
 
-    /// A key before anything focused hears it, a text field included. Answer
-    /// true to claim it. For what has to beat typing; everything else is [`Part::key`].
+    /// The same, for a part that needs to know which server said it.
+    fn event_from(&self, server: &str, name: &str, payload: &Value, app: &mut App, tx: &mut Tx) {
+        self.event(name, payload, app, tx);
+    }
+
+    /// Any key, before the shortcuts and before whatever has the keyboard: for a
+    /// menu or a recorder that takes a chord as its own (React's
+    /// `stopPropagation`), and for a terminal, whose shell has Ctrl+W. Answer
+    /// true to claim it. Everything else is [`Part::key`].
     fn key_first(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
+        false
+    }
+
+    /// Whether what has the keyboard keeps this key from every shortcut, a digit
+    /// row's included: a web page, which has ⇧Tab and ⌘+ of its own. It goes on
+    /// to what is focused.
+    fn keeps_key(&self, key: &KeyEvent, tx: &Tx) -> bool {
         false
     }
 
@@ -789,10 +871,36 @@ pub trait Part: Sync {
         false
     }
 
-    /// A key no focused field took. Answer true to claim it.
+    /// A shortcut, which reaches the parts ahead of a focused field, or any
+    /// other key no focused element took. Answer true to claim it. One left
+    /// alone goes on to the field, so answer true only for what is on screen.
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
         false
     }
+
+    /// A digit pressed under `row`'s modifiers, from 0. Never
+    /// [`DigitRow::SessionJump`], which the app answers.
+    fn digit(&self, row: DigitRow, slot: usize, app: &mut App, tx: &mut Tx) -> bool {
+        false
+    }
+
+    /// The session rows in the order they are drawn, for the digits that jump
+    /// to one. The sidebar's.
+    fn jump_rows(&self, app: &App) -> Option<Vec<String>> {
+        None
+    }
+
+    /// Another session is selected, or none is ([`App::selected`]).
+    fn moved(&self, app: &mut App, tx: &mut Tx) {}
+
+    /// Something panicked and was caught: drawing, which shows the crash screen,
+    /// or a handler, which only loses what it was doing.
+    fn crashed(&self, report: &PanicReport, app: &mut App) {}
+
+    /// The app started over from the crash screen, and `init` has run. `before`
+    /// has what this part held, for whatever [`Part::window`] set up: it is not
+    /// called again.
+    fn reloaded(&self, before: &mut App, app: &mut App) {}
 
     /// The app is about to end: put back what would outlive it, and save what must.
     /// Blocks the quit. It may yet run on, where Windows was shutting down and
@@ -802,6 +910,18 @@ pub trait Part: Sync {
 
     /// Answer true to take it.
     fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
+        false
+    }
+
+    /// Takes what is half written to `session` out of its composer, for a bot
+    /// moving to another server. `None` where the text is not this part's to take.
+    fn take_unsent(&self, session: &str, app: &mut App, tx: &mut Tx) -> Option<Unsent> {
+        None
+    }
+
+    /// Puts it in the bot's new chat, ahead of anything written there. Answer
+    /// true to take it.
+    fn put_unsent(&self, session: &str, unsent: &Unsent, app: &mut App, tx: &mut Tx) -> bool {
         false
     }
 

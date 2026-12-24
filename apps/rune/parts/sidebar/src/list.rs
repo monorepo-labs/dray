@@ -4,20 +4,20 @@ use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
 
 use rune::{
-    ChordMod, El, Icon, KeyEvent, Mods, ScrollPos, ScrollSpec, Side, Span, TextEdit, Tx, col, el, icon, row, text,
-    text_input,
+    El, Icon, KeyEvent, Mods, ScrollPos, ScrollSpec, Side, Span, TextEdit, Tx, col, el, icon, row, text, text_input,
 };
 use ui_base::icons::lucide;
-use ui_base::kit::{Button, Size, Variant, grow, kbd};
+use ui_base::kit::{Button, Size, TRANSITION, Variant, grow};
 use ui_base::store::Read;
 use ui_base::store::order::Stage;
-use ui_base::{Action, App, Page, Shortcut, chord, fade, keycaps, pressed, radius, type_};
+use ui_base::theme::ScrollBar;
+use ui_base::{Action, App, DigitRow, Page, Shortcut, chord, faces, fade, keycaps, pressed, radius, type_};
 
 use crate::marks::working_under;
 use crate::row::{Spot, TITLE, draft, draft_key, facts, offline, row_key, session};
 use crate::runs::{Run, count, drafts_shown, query, runs, settled_shown, step, task_runs, window};
 use crate::scope::{LOCAL, Scope, server_of, sole_server};
-use crate::{State, current, filter, jump, open_draft, state, watch};
+use crate::{State, current, filter, keycap, keycap_fill, open_draft, state, watch};
 
 /// Rows the settled list opens at, and how many more each time its end is near.
 const STEP: usize = 40;
@@ -103,7 +103,7 @@ pub fn header(app: &App) -> Option<El> {
     )
     .on_press(toggle_drafts);
     let settled =
-        toggle("list/settled", state(app).settled, "Show settled", &lucide::CHECK_CHECK).on_press(toggle_settled);
+        toggle("list/settled", app.nav.settled, "Show settled", &lucide::CHECK_CHECK).on_press(toggle_settled);
     let tools = row().w(TOOLS).pt(4.0).gap(2.0).children([search, drafts, settled]);
     let band = filter::band(app, &scope);
     let header = row()
@@ -117,14 +117,13 @@ pub fn header(app: &App) -> Option<El> {
 }
 
 fn toggle_settled(app: &mut App, tx: &mut Tx) {
-    let state = app.part_mut::<State>();
-    if std::mem::take(&mut state.drafts_shown) {
-        state.settled = true;
+    if std::mem::take(&mut app.part_mut::<State>().drafts_shown) {
+        app.nav.settled = true;
         leave_draft(app, tx);
     } else {
-        state.settled = !state.settled;
+        app.nav.settled = !app.nav.settled;
     }
-    if app.part_mut::<State>().settled {
+    if app.nav.settled {
         app.read(Read::Settled);
     }
     watch::follow(app);
@@ -138,10 +137,9 @@ fn toggle_drafts(app: &mut App, tx: &mut Tx) {
 
 /// Puts the drafts up in place of the tasks, or takes them down.
 pub fn show_drafts(app: &mut App, show: bool, tx: &mut Tx) {
-    let state = app.part_mut::<State>();
-    state.drafts_shown = show;
+    app.part_mut::<State>().drafts_shown = show;
     if show {
-        state.settled = false;
+        app.nav.settled = false;
     } else {
         leave_draft(app, tx);
     }
@@ -171,7 +169,7 @@ pub fn show_open(app: &mut App, tx: &mut Tx) {
 pub fn back(app: &mut App, tx: &mut Tx) -> bool {
     if state(app).drafts_shown {
         toggle_drafts(app, tx);
-    } else if state(app).settled {
+    } else if app.nav.settled {
         toggle_settled(app, tx);
     } else {
         return false;
@@ -238,7 +236,7 @@ pub fn search(app: &App) -> Option<El> {
         })
         .on_escape(|app: &mut App, _: &mut Tx| close_search(app));
     // Said only while it would do something.
-    let esc = (state(app).search_focused && !edit.text.is_empty()).then(|| kbd(look, "Esc"));
+    let esc = (state(app).search_focused && !edit.text.is_empty()).then(|| keycap(look, "Esc"));
     let field = row().h(28.0).px(7.0).gap(4.0).items_center().child(field).children(esc);
     Some(col().key("search").px(8.0).instant_changes().child(field))
 }
@@ -280,8 +278,10 @@ pub fn list(app: &App) -> El {
     let (runs, more) = limited(app);
     let (settled, rows) = (settled_shown(app), count(&runs));
     let mut list = scrolled(app, more);
+    // Put on last: what it answers is the box round the list, not the list.
+    let bar = |list: El| list.scroll_bar_styled(app.look().scroll_bar_overlay());
     if runs.is_empty() {
-        return list.children(empty(app));
+        return bar(list.children(empty(app)));
     }
     let scope = Scope::of(app);
     for (i, run) in runs.iter().enumerate() {
@@ -310,7 +310,7 @@ pub fn list(app: &App) -> El {
     if !drafts_shown(app) && rows > 1 && !more {
         list = list.children(hints(app, settled));
     }
-    list
+    bar(list)
 }
 
 /// What an empty list says. A filtered one is a different fact from an empty
@@ -375,12 +375,17 @@ fn heading(app: &App, scope: &Scope, path: &str) -> El {
     let words = |s: String, share: f32| text(s).font(type_::UI).color(muted(share));
     let hover = fade(c.foreground, 0.75);
     let suffix = server.map(|s| format!("-{s}")).unwrap_or_default();
-    let label = words(format!("{name}{suffix}"), 0.7).group_color(hover);
+    let label = words(format!("{name}{suffix}"), 0.7)
+        .group_color(hover)
+        .group_motion(TRANSITION, TRANSITION);
     // One text, so a long name and its machine are cut as one.
     let tail = Span::new(name.len(), name.len() + suffix.len()).color(muted(0.4));
     let label = label.spans(vec![tail]).truncate().min_w(0.0).shrink();
     let mark = gone.then(|| words("disconnected".into(), 0.6).ml(8.0));
-    let plus = icon(&lucide::PLUS, 14.0).color(hover).group_opacity(0.0, 1.0);
+    let plus = icon(&lucide::PLUS, 14.0)
+        .color(hover)
+        .group_opacity(0.0, 1.0)
+        .group_motion(TRANSITION, TRANSITION);
     let to = path.to_string();
     let e = row()
         .key(format!("heading/{path}"))
@@ -392,7 +397,7 @@ fn heading(app: &App, scope: &Scope, path: &str) -> El {
         .pr(2.0)
         .items_center()
         .cursor(rune::Cursor::Pointer)
-        .hover_group()
+        .hover_group_pointer()
         .opacity(if gone { 0.5 } else { 1.0 })
         .child(label)
         .children(mark)
@@ -416,12 +421,13 @@ fn hints(app: &App, settled: bool) -> Vec<El> {
     // With nothing selected both arrows land on the newest, so there is one to offer.
     let both = [Shortcut::SessionPrev, Shortcut::SessionNext];
     let steps = if selected { &both[..] } else { &both[1..] };
-    let digits = jump::caps(app);
+    let digits = app.digit_mods(DigitRow::SessionJump).caps();
+    let digits = digits.into_iter().chain(["1–0"]).map(|cap| vec![cap.to_string()]);
     let mut out = vec![
         line()
             .child(caps(app, steps))
             .child(grow())
-            .child(cap_group(app, &digits.into_iter().map(|c| vec![c]).collect::<Vec<_>>())),
+            .child(cap_group(app, &digits.collect::<Vec<_>>())),
     ];
     if settled {
         return out;
@@ -490,7 +496,7 @@ fn cap_group(app: &App, caps: &[Vec<String>]) -> El {
             .gap(4.0)
             .center()
             .radius(radius::SM)
-            .fill(fade(c.muted, 0.4))
+            .fill(keycap_fill(app.look(), 0.4))
             .children(keys.iter().map(glyph))
     };
     row().gap(4.0).children(caps.iter().map(cap))
@@ -591,7 +597,7 @@ pub fn left_walk(app: &mut App, to: Option<&str>) {
 fn chord_held(app: &App, held: Mods) -> bool {
     [Shortcut::SessionPrev, Shortcut::SessionNext].into_iter().any(|s| {
         chord(app, s).is_some_and(|c| {
-            let own = [c.has(ChordMod::Primary), c.has(ChordMod::Shift), c.has(ChordMod::Alt)];
+            let own = [c.meta, c.shift, c.alt];
             own.contains(&true) && own == [held.cmd, held.shift, held.alt]
         })
     })
@@ -662,7 +668,27 @@ fn badge(branch: &str) -> String {
     }
 }
 
-/// Says a dev build is one, and which checkout it runs.
+/// Where a dev build keeps how it paints faces.
+const FINISH: &str = "dray.dev.faceFinish";
+
+/// Paints faces as this build was last told to.
+pub fn read_finish(app: &App) {
+    if app.prefs.str(FINISH) == Some("flat") {
+        faces::set_finish(faces::Finish::Flat);
+    }
+}
+
+fn switch_finish(app: &mut App) {
+    let (next, name) = match faces::finish() {
+        faces::Finish::Gradient => (faces::Finish::Flat, "flat"),
+        faces::Finish::Flat => (faces::Finish::Gradient, "gradient"),
+    };
+    faces::set_finish(next);
+    app.prefs.set(FINISH, name);
+}
+
+/// Says a dev build is one, and which checkout it runs. Beside it, a switch for
+/// the bots' faces, so a look can be judged before anyone picks one.
 pub fn dev_badge(app: &App) -> Option<El> {
     let branch = state(app).dev.as_ref()?;
     let style = rune::TextStyle {
@@ -673,12 +699,36 @@ pub fn dev_badge(app: &App) -> Option<El> {
     let ink = fade(app.look().c.muted_foreground, 0.6);
     let words = text(badge(branch)).font(style).color(ink).truncate();
     let words = words.help(branch.clone()).help_delay(TITLE);
-    Some(row().key("dev").px(14.0).pb(8.0).child(words))
+    let finish = match faces::finish() {
+        faces::Finish::Gradient => "gradient",
+        faces::Finish::Flat => "flat",
+    };
+    let name = format!("Faces: {finish}");
+    let lit = app.look().c.muted_foreground;
+    let faces = text(name.clone()).font(style).color(ink);
+    let faces = row()
+        .key("dev/faces")
+        .role("button")
+        .label(name)
+        .hover_group_pointer()
+        .cursor(rune::Cursor::Pointer)
+        .child(faces.group_color(lit))
+        // `underline-offset-2`, on hover alone.
+        .child(
+            el().h(1.0)
+                .fill(lit)
+                .pin(Some(0.0), None, Some(0.0), Some(-1.0))
+                .group_opacity(0.0, 1.0),
+        )
+        .on_press(|app: &mut App, _: &mut Tx| switch_finish(app));
+    let line = row().key("dev").px(14.0).pb(8.0).gap(8.0).items_center();
+    Some(line.child(words).child(ui_base::kit::outline(app.look(), faces)))
 }
 
 #[cfg(test)]
 mod tests {
     use rune::{Cx, Env, Runtime};
+    use ui_base::fixture;
 
     use super::*;
     use ui_base::json;
@@ -690,7 +740,7 @@ mod tests {
         let stamp = |n: usize| format!("2026-01-01T00:{:02}:{:02}Z", 59 - n / 60, 59 - n % 60);
         let row = |n: usize| session_json(&format!("s{n}"), "Fix it", &stamp(n), json!({ "archived": true }));
         app.store.land_settled((0..settled).map(row).collect());
-        app.part_mut::<State>().settled = true;
+        app.nav.settled = true;
         app
     }
 
@@ -719,11 +769,11 @@ mod tests {
     fn drafts_and_settled_each_turn_the_other_off_and_escape_leaves_either() {
         let mut app = app(1);
         toggle_drafts(&mut app, &mut Tx::default());
-        assert!(drafts_shown(&app) && !state(&app).settled);
+        assert!(drafts_shown(&app) && !app.nav.settled);
         toggle_settled(&mut app, &mut Tx::default());
         assert!(!drafts_shown(&app) && settled_shown(&app));
         assert!(back(&mut app, &mut Tx::default()));
-        assert!(!state(&app).settled);
+        assert!(!app.nav.settled);
         toggle_drafts(&mut app, &mut Tx::default());
         assert!(back(&mut app, &mut Tx::default()));
         assert!(!drafts_shown(&app));
@@ -810,6 +860,16 @@ mod tests {
         assert!(!app.store.unread("a"));
     }
 
+    #[test]
+    fn the_digits_count_the_bots_then_only_what_the_filter_shows() {
+        let mut app = crate::filter::tests::app();
+        let all = ordered(&app);
+        assert_eq!(all[0], "bot-chat");
+        app.prefs.set(crate::scope::FILTER, fixture::DRAY);
+        let shown = ordered(&app);
+        assert!(shown.len() < all.len() && !shown.contains(&"site".to_string()));
+    }
+
     /// The search field over a control that takes the focus from it.
     fn window() -> Runtime<App> {
         fn view(app: &App, _: &mut Cx<App>) -> El {
@@ -874,6 +934,22 @@ mod tests {
         assert!(state(&rt.state).search.is_none());
     }
 
+    #[test]
+    fn the_rows_start_under_the_header_however_tall_the_window() {
+        let draw = |app: &App, _: &mut Cx<App>| crate::sidebar(app);
+        let first = |rows: usize, height: f32| {
+            let mut rt = Runtime::new(app(rows), draw, (240.0, height), Env::new(true, 1.0));
+            rt.frame(0.0);
+            let row = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("row/s0"));
+            row.expect("drawn").rect
+        };
+        let at = first(1, 400.0);
+        assert_eq!((at[0], at[2]), (8.0, 224.0));
+        for (rows, height) in [(1, 1080.0), (39, 400.0), (39, 1080.0)] {
+            assert_eq!(first(rows, height), at, "{rows} rows in {height}");
+        }
+    }
+
     /// Each view's list is an element of its own, and would fade out over the next.
     #[test]
     fn another_view_takes_the_lists_place_at_once() {
@@ -892,5 +968,18 @@ mod tests {
             rt.frame(0.0);
             assert!(!drawn(&rt) && !rt.animating(), "rail {rail}");
         }
+    }
+
+    #[test]
+    fn the_faces_switch_is_kept_for_the_next_run() {
+        let mut app = app(1);
+        switch_finish(&mut app);
+        assert_eq!(app.prefs.str(FINISH), Some("flat"));
+        faces::set_finish(faces::Finish::Gradient);
+        read_finish(&app);
+        assert_eq!(faces::finish(), faces::Finish::Flat);
+        switch_finish(&mut app);
+        assert_eq!(app.prefs.str(FINISH), Some("gradient"));
+        assert_eq!(faces::finish(), faces::Finish::Gradient);
     }
 }

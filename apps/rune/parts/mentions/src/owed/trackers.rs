@@ -32,6 +32,8 @@ pub struct Integrations {
 pub struct Plugin {
     pub id: String,
     pub name: String,
+    /// A `data:` URL.
+    pub icon: Option<String>,
     account: Option<TrackerAccount>,
     scopes: Vec<String>,
     commands: Vec<String>,

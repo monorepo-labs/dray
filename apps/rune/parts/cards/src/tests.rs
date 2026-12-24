@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use rune::{Key, KeyEvent, Mods, Runtime, Tx, col};
 use ui_base::dray_core::events::AgentEvent;
+use ui_base::servers::{LOCAL, fixture::server_json as server};
 use ui_base::store::fixture::event_json;
 use ui_base::{App, Page, Part, Place, Value, View, fixture, json, kit, offscreen};
 
@@ -87,17 +88,19 @@ impl Desk {
         change(&mut app);
         app.part_mut::<Over>();
         app.stage((768.0, 760.0), |app| {
-            let open = app.nav.session.as_ref();
-            let here = |a: &&AgentEvent| a.session_id == "child" || Some(&a.session_id) == open;
-            let cards = app.store.asks.iter().filter(here);
+            let open = app.nav.session.as_deref();
+            // "site" is the other pane of the grid, and "child" a subtask of "asking".
+            let card = |a: &AgentEvent| match a.session_id.as_str() {
+                "child" => app.draw(Place::AskBeside(a)),
+                id if id == "site" || Some(id) == open => app.draw(Place::Ask(a)),
+                _ => None,
+            };
+            let cards = app.store.asks.iter().filter_map(card);
             if app.part::<Over>().is_some_and(|o| o.0) {
                 let shut = |app: &mut App, _: &mut Tx| app.part_mut::<Over>().0 = false;
                 app.float(|layer| kit::Dialog::new("over", "Over").build(app.look(), layer, shut));
             }
-            col()
-                .padding(24.0)
-                .gap(24.0)
-                .children(cards.filter_map(|a| app.draw(Place::Ask(a))))
+            col().padding(24.0).gap(24.0).children(cards)
         });
         for (i, (session, card)) in cards.iter().enumerate() {
             let event = event_json(session, &format!("a{i}"), 20 + i as u64, card.clone());
@@ -181,6 +184,18 @@ impl Desk {
         self
     }
 
+    /// Focuses another pane of the grid, which no chat comes on screen for.
+    fn focus(&mut self, session: &'static str) -> &mut Self {
+        self.window.update(move |app, tx| {
+            let visit = app.nav.visit;
+            app.open(session);
+            app.nav.visit = visit;
+            Cards.frame(0.0, app, tx);
+        });
+        self.wait();
+        self
+    }
+
     /// The server says the card is closed.
     fn decided(&mut self, request: &'static str) -> &mut Self {
         self.window.update(move |app, tx| {
@@ -251,6 +266,51 @@ fn a_clicked_card_has_the_keys_until_it_goes() {
     assert_eq!(desk.picked().0, "crew");
     desk.press(Key::Enter);
     assert_eq!(desk.picked().0, "own");
+}
+
+#[test]
+fn a_panes_own_card_has_no_keys_until_the_pane_is_focused() {
+    let mut desk = Desk::new(&[("site", permission("pane"))]);
+    desk.click("ask:pane").press(digit(2)).press(Key::Enter);
+    assert!(desk.sent().is_empty());
+    assert!(!desk.shows("1"));
+    desk.focus("site").press(Key::Enter);
+    assert_eq!(desk.picked().0, "pane");
+}
+
+#[test]
+fn a_panes_question_waits_for_the_focus_to_take_the_caret_and_the_keys() {
+    let mut desk = Desk::new(&[("site", two())]);
+    desk.press(digit(2)).press(Key::Enter);
+    assert_eq!(desk.focused(), None);
+    desk.focus("site");
+    assert_eq!(desk.focused().as_deref(), Some("q:0:choice-0"));
+    // Nothing was picked behind the reader's back.
+    desk.press(Key::Enter);
+    assert!(desk.shows("Which?"));
+    // Once is enough, though the focus goes and comes back.
+    desk.click("q:0:text").focus("asking").focus("site");
+    assert_eq!(desk.focused().as_deref(), Some("q:0:text"));
+}
+
+#[test]
+fn a_childs_card_has_the_keys_with_a_panes_beside_it() {
+    let mut desk = Desk::new(&[("site", permission("pane")), ("child", permission("crew"))]);
+    desk.press(digit(3)).press(Key::Enter);
+    assert_eq!(desk.picked(), ("crew".into(), "deny".into()));
+}
+
+#[test]
+fn a_card_answered_in_a_pane_stays_answered_as_the_focus_moves() {
+    let mut desk = Desk::new(&[("site", permission("pane"))]);
+    desk.click("option:once");
+    assert_eq!(desk.picked().0, "pane");
+    desk.focus("site")
+        .press(Key::Enter)
+        .focus("asking")
+        .focus("site")
+        .press(Key::Enter);
+    assert!(desk.sent().is_empty());
 }
 
 #[test]
@@ -415,11 +475,17 @@ fn a_skip_is_asked_again_after_a_visit_elsewhere() {
 }
 
 #[test]
-fn an_answer_nobody_heard_can_be_given_again() {
+fn an_answer_nobody_heard_closes_its_card_and_goes_once_the_server_is_back() {
     let mut desk = Desk::new(&[("asking", permission("lost"))]);
     desk.press(Key::Enter);
     assert!(desk.sent().is_empty());
-    desk.press(Key::Enter);
+    desk.window.update(|app, tx| {
+        assert!(app.store.asks.is_empty());
+        for status in ["disconnected", "connected"] {
+            let here = server(LOCAL, json!({ "status": status }));
+            app.heard_from(LOCAL, "local_server_changed", json!(here), tx);
+        }
+    });
     assert_eq!(desk.picked(), ("lost".into(), "once".into()));
 }
 
@@ -431,7 +497,11 @@ fn a_card_scrolled_behind_another_is_not_the_one_clicked() {
     let mut desk = Desk::new(&[("asking", own), ("child", permission("crew"))]);
     desk.window.update(|app, _| {
         app.stage((768.0, 760.0), |app| {
-            let card = |i: usize| app.draw(Place::Ask(&app.store.asks[i])).expect("a card");
+            let card = |i: usize| {
+                let ask = &app.store.asks[i];
+                let place = if i == 0 { Place::Ask(ask) } else { Place::AskBeside(ask) };
+                app.draw(place).expect("a card")
+            };
             col()
                 .size(768.0, 760.0)
                 .child(

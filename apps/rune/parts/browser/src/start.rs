@@ -8,8 +8,9 @@ use rune::{
 use serde_json::json;
 use ui_base::cloud::LOCAL;
 use ui_base::faces::{self, Avatar, Face, Mood};
-use ui_base::icons::{FOLDER_FILLED, hero, lucide};
+use ui_base::icons::{hero, lucide};
 use ui_base::kit::{At, Button, Item, Menu, Size, Variant, spinner};
+use ui_base::store::one_line;
 use ui_base::theme::Theme;
 use ui_base::{Action, App, Chromium, Engine, TerminalPlace, Turn, fade, radius, type_};
 
@@ -52,7 +53,7 @@ pub fn start(app: &App, pane: &Pane) -> El {
     let recent = (!recent.is_empty()).then(|| {
         let heading = heading(look, "Recently visited".into());
         let rows = recent.iter().take(RECENT).map(|v| visited(app, look, pane, v));
-        col().gap(2.0).child(heading).children(rows)
+        col().key("recent").gap(2.0).child(heading).children(rows)
     });
     let hint = text("Search or enter a URL above, or open a link from the chat.")
         .font(type_::UI)
@@ -147,7 +148,7 @@ fn chromium(look: &Theme, column: El, status: &Chromium, room: f32) -> El {
                 .variant(Variant::Outline)
                 .size(Size::Sm)
                 .build(look)
-                .on_press(|app: &mut App| app.send("chromium_download", json!({}))),
+                .on_press(|app: &mut App| app.call("chromium_download", json!({}), |_, _, _| {})),
         )
     });
     column
@@ -175,7 +176,7 @@ fn turn_cards(app: &App, session: &str) -> Option<El> {
         .chain(terminal)
         .map(|turn| card(app, session, turn, &places))
         .collect();
-    (!cards.is_empty()).then(|| row().gap(8.0).items_stretch().children(cards))
+    (!cards.is_empty()).then(|| row().key("turns").gap(8.0).items_stretch().children(cards))
 }
 
 /// The tab row's own marks, so a card and the tab it turns into match.
@@ -183,7 +184,7 @@ fn card(app: &App, session: &str, turn: Turn, places: &[TerminalPlace]) -> El {
     let look = app.look();
     let (label, glyph, size): (_, &'static Icon, _) = match turn {
         Turn::Diff => ("Diff", &hero::DOCUMENT_PLUS, 16.0),
-        Turn::Files => ("Files", &FOLDER_FILLED, 14.0),
+        Turn::Files => ("Files", &lucide::FOLDER_FILLED, 14.0),
         Turn::Terminal(_) => ("Terminal", &lucide::SQUARE_TERMINAL, 16.0),
     };
     let several = matches!(turn, Turn::Terminal(_)) && places.len() > 1;
@@ -262,7 +263,7 @@ fn where_menu(app: &App, session: &str, key: &str, places: &[TerminalPlace]) {
                 (Some(bot), _) => {
                     Item::new(bot.name.clone()).lead(faces::bot_face(look, &Avatar::of(bot), 16.0, Mood::Idle))
                 }
-                (None, Some(own)) => Item::new(own.title.clone()).lead(faces::session_avatar(look, &own.session_id)),
+                (None, Some(own)) => Item::new(one_line(&own.title)).lead(faces::session_avatar(look, &own.session_id)),
                 (None, None) => Item::new(machine(at)).lead(server()),
             },
             TerminalPlace::Task {
@@ -329,15 +330,15 @@ pub fn groups(app: &App, page: &str, browser: &str, owners: &[Owner]) -> Vec<El>
         let list = held.lists.get(&o.session).filter(|l| !l.is_empty())?;
         let cards = list.iter().map(|s| server(look, w, browser, o, s));
         let section = col().key(format!("servers/{}", o.session)).gap(6.0);
-        Some(section.child(whose(app, look, w, o)).children(cards))
+        Some(section.child(whose(app, look, o)).children(cards))
     });
     lists.collect()
 }
 
 /// A list's heading: where the browser's own session runs, or the task's face,
 /// title and machine.
-fn whose(app: &App, look: &Theme, w: &Web, owner: &Owner) -> El {
-    let machine = w.machines.get(&owner.session).map(|m| m.name.clone());
+fn whose(app: &App, look: &Theme, owner: &Owner) -> El {
+    let machine = calls::machine_of(app, &owner.session).map(|id| app.machines.servers.name(&id));
     let Some(task) = app.store.session(&owner.session).filter(|_| owner.task) else {
         let words = machine.map_or("Running locally".into(), |m| format!("Running on {m}"));
         return heading(look, words);
@@ -349,7 +350,12 @@ fn whose(app: &App, look: &Theme, w: &Web, owner: &Owner) -> El {
         .gap(6.0)
         .items_center()
         .child(Face::new(task.session_id.as_str(), None).el(look))
-        .child(ui(task.title.clone(), look.c.foreground).truncate().min_w(0.0).shrink())
+        .child(
+            ui(one_line(&task.title), look.c.foreground)
+                .truncate()
+                .min_w(0.0)
+                .shrink(),
+        )
         .child(push(6.0))
         .children(machine.map(|m| {
             row()

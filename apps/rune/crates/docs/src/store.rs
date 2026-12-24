@@ -3,7 +3,10 @@ use std::collections::HashMap;
 
 use rune::{TextEdit, Tx};
 use serde_json::{Value, json};
+use ui_base::servers::watch_docs;
 use ui_base::{Action, App, Page, PanelTab, Reply, error_text};
+
+use crate::editing::field_key;
 
 /// Per doc, not one setting for the panel: flipping one file into edit mode
 /// says nothing about the next.
@@ -152,15 +155,8 @@ struct Docs {
     synced: HashMap<(String, String), String>,
     /// A Files tab whose close waits on the reader: its files key and path.
     closing: Option<(String, String)>,
-    watch: Watch,
-}
-
-/// `watch_docs` replaces the whole set, so one is out at a time and the newest set follows it.
-#[derive(Default)]
-struct Watch {
-    want: Vec<String>,
-    armed: Vec<String>,
-    out: bool,
+    /// The docs watched for changes now.
+    watched: Vec<String>,
 }
 
 impl Docs {
@@ -223,6 +219,15 @@ pub fn active<'a>(app: &'a App, store: &str) -> Option<&'a Doc> {
 
 pub fn find<'a>(app: &'a App, store: &str, path: &str) -> Option<&'a Doc> {
     docs(app, store).iter().find(|d| d.path == path)
+}
+
+/// The store and path of the doc the caret is in.
+pub fn typed_in(app: &App, tx: &Tx) -> Option<(String, String)> {
+    let field = tx.focused()?;
+    let stores = app.part::<Docs>()?.stores.iter();
+    let mut all = stores.flat_map(|(store, open)| open.docs.iter().map(move |d| (store, &d.path)));
+    let (store, path) = all.find(|(store, path)| field == field_key(store, path))?;
+    Some((store.clone(), path.clone()))
 }
 
 /// The draft's own text field, for `El::on_edit_opt`.
@@ -527,31 +532,16 @@ pub fn session(app: &App) -> Option<&str> {
     app.nav.session.as_deref().filter(|_| !none)
 }
 
-/// Has the server watch the open docs of the session on screen, and only those.
+/// Has each server watch its own of the open docs of the session on screen, and
+/// only those. `ui_machines` arms one again that comes back.
 pub fn watch(app: &mut App) {
-    let want = session(app).map_or(Vec::new(), |id| docs(app, id).iter().map(|d| d.path.clone()).collect());
-    app.part_mut::<Docs>().watch.want = want;
-    send_watch(app);
-}
-
-/// The server forgets what a client watched when it goes.
-pub fn rewatch(app: &mut App) {
-    app.part_mut::<Docs>().watch.armed.clear();
-    send_watch(app);
-}
-
-fn send_watch(app: &mut App) {
-    let watch = &mut app.part_mut::<Docs>().watch;
-    if watch.out || watch.want == watch.armed {
+    let want: Vec<String> =
+        session(app).map_or(Vec::new(), |id| docs(app, id).iter().map(|d| d.path.clone()).collect());
+    let watched = &mut app.part_mut::<Docs>().watched;
+    if *watched == want {
         return;
     }
-    watch.out = true;
-    watch.armed = watch.want.clone();
+    watched.clone_from(&want);
     // Scoped, since the Files view holds a set of its own.
-    let args = json!({ "scope": "docs", "paths": watch.want });
-    // Best effort: a failed one leaves the Refresh button.
-    app.call("watch_docs", args, |app, _, _| {
-        app.part_mut::<Docs>().watch.out = false;
-        send_watch(app);
-    });
+    watch_docs(app, "docs", want);
 }

@@ -7,6 +7,8 @@ use part_cloud_bots::state::{self, Body, CloudTab, Page, Setup};
 use rune::{Side, col};
 use ui_base::cloud::SignInAgent;
 use ui_base::kit::At;
+use ui_base::servers::LOCAL;
+use ui_base::servers::fixture::server_json;
 use ui_base::{App, Place, Reply, Value, fixture, json, snapshot};
 
 /// What a scene answers with. Changed by the scene, then opened on.
@@ -72,17 +74,10 @@ impl Site {
         app.use_parts(&[&part_cloud_bots::CloudBots]);
         fixture::world(app);
         app.store.land_bots(self.here.clone());
-        let cmds = [
-            "cloud_api",
-            "list_servers",
-            "start_cloud_machine",
-            "agent_accounts",
-            "get_integrations",
-        ];
-        let there = self.cloud_bots.clone();
+        let cmds = ["cloud_api", "start_cloud_machine", "agent_accounts", "get_integrations"];
+        let (there, machines) = (self.cloud_bots.clone(), self.machines.clone());
         app.answer_with(&cmds, move |cmd, _| match cmd {
             "cloud_api" => self.account.clone(),
-            "list_servers" => Ok(self.machines.clone()),
             "start_cloud_machine" => Err("Couldn't reach Dray Cloud: connection refused".into()),
             "agent_accounts" => Ok(self.accounts.clone()),
             "get_integrations" => Ok(self.trackers.clone()),
@@ -102,7 +97,7 @@ impl Site {
                 .fill(app.look().sheet())
                 .children(app.draw(Place::SettingsTab("cloud")))
         });
-        state::read_machines(app);
+        land(app, machines);
         state::opened(app);
     }
 }
@@ -185,11 +180,11 @@ fn main() {
         ("asleep", |app| {
             // Read while up, then off to sleep: the rows keep what it said.
             Site::new().open(app);
-            state::land_machines(app, Site::new().asleep().machines);
+            land(app, Site::new().asleep().machines);
         }),
         ("asleep-unknown", |app| {
             Site::new().asleep().open(app);
-            app.part_mut::<CloudTab>().bots.insert("m1".into(), app_bot());
+            app.land_bots("m1", app_bot());
             state::settle(app, true);
         }),
         ("reading", |app| {
@@ -249,6 +244,15 @@ fn main() {
             state::pick(app, Some("a".into()));
             steps(app).add.busy = true;
         }),
+        // Its turn runs, so it can't be moved yet.
+        ("step-working", |app| {
+            Site::setup().bots_here(2).open(app);
+            state::pick(app, Some("a".into()));
+            let bot = app.store.bots.iter().find(|b| b.id == "a").expect("a bot");
+            let home = json!({ "cwd": bot.path, "projectPath": bot.path, "status": "in_progress" });
+            let chat = ui_base::store::fixture::session_json("busy", "Developer", "2026-01-01T12:00:00Z", home);
+            app.store.land_sessions(json!([chat]));
+        }),
         ("step-failed", |app| {
             Site::setup().open(app);
             state::add_bot(app);
@@ -269,7 +273,22 @@ fn main() {
     ]);
 }
 
-fn app_bot() -> Vec<ui_base::dray_core::bots::Bot> {
+/// The bot on the machine, as the wire hands it over.
+fn app_bot() -> Value {
     let world: Value = serde_json::from_str(include_str!("../fixtures/world.json")).expect("the fixture");
-    vec![serde_json::from_value(world["bots"][0].clone()).expect("a bot")]
+    let mut bot = world["bots"][0].clone();
+    bot["path"] = json!(format!("dray://m1{}", bot["path"].as_str().expect("a path")));
+    json!([bot])
+}
+
+/// The app's list of servers is now `list`, whose fixture names only what the page reads.
+fn land(app: &mut App, list: Value) {
+    let list = list.as_array().into_iter().flatten();
+    let list: Vec<_> = list
+        .map(|m| server_json(m["id"].as_str().expect("an id"), m.clone()))
+        .collect();
+    app.heard_from(LOCAL, "servers_changed", json!(list), &mut rune::Tx::default());
+    if app.machines.servers.connected("m1") {
+        app.heard_from("m1", "live_state", json!({}), &mut rune::Tx::default());
+    }
 }

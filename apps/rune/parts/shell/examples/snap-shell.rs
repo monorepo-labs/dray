@@ -17,7 +17,7 @@ impl Part for Rest {
     fn draw(&self, place: Place, app: &App) -> Option<El> {
         let name = match place {
             Place::Titlebar => return Some(tabs(app)),
-            Place::SplitCards("idle", false) if app.prefs.bool("snap.split") == Some(true) => {
+            Place::SplitCards("idle", false, 0) if app.prefs.bool("snap.split") == Some(true) => {
                 let card = Sheet::new(stand_in(app.look(), "A split card")).build(app.look());
                 return Some(
                     row()

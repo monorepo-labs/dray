@@ -4,9 +4,11 @@
 use rune::{Cursor, El, Side, TextStyle, Tx, col, icon, row, text};
 use ui_base::cloud::{EnvEdit, parse_dotenv};
 use ui_base::icons::lucide;
-use ui_base::kit::{self, At, Button, Item, Look, Menu, Size, Variant, grow};
+use ui_base::kit::{self, At, Button, Item, Look, Menu, Size, Variant, grow, menu_trigger};
 use ui_base::{App, fade, radius, type_};
 use ui_settings_rows::{CardRow, card, own_title};
+use ui_signin::failure::failure_line;
+use ui_vault::secret_field;
 
 use crate::dialogs;
 use crate::model;
@@ -60,9 +62,8 @@ pub fn draw(app: &App) -> Option<El> {
             .on_unmount(gone)
             .child(header(look, page, &label(app, &page.account)))
             .children(
-                page.error
-                    .as_ref()
-                    .map(|e| col().w_full().px(4.0).child(rows::failure(look, e))),
+                failure_line(app, "bases/page/failed", page.error.as_ref(), |_, _| {})
+                    .map(|e| col().w_full().px(4.0).child(e)),
             )
             .child(environment(look, page))
             .child(commands(app, page))
@@ -212,9 +213,15 @@ fn env_row(look: &Look, page: &Page, var: &EnvRow) -> El {
     let masked = if var.saved && !visible { MASK } else { "" };
     let said = if named.is_empty() { "Value" } else { named }.to_string();
     let value = kit::input(look, &format!("bases/env/{id}/value"), &var.value, masked, |e| {
-        e.label(said)
+        let field = e
+            .label(said)
             .on_edit_opt(move |app: &mut App| Some(&mut bases(app).page.as_mut()?.var(id)?.value))
-            .on_input_change(on_page(move |p| p.typed_var(id)))
+            .on_input_change(on_page(move |p| p.typed_var(id)));
+        if var.saved && !visible {
+            secret_field(&format!("bases/env/{id}/value/text"), field)
+        } else {
+            field
+        }
     });
     let mut value = on_card(look, value).grow(1.0).min_w(0.0);
     if var.saved {
@@ -228,6 +235,8 @@ fn env_row(look: &Look, page: &Page, var: &EnvRow) -> El {
             .items_center()
             .hover_group()
             .cursor(Cursor::Pointer)
+            // A press on it is a button's, not the field's.
+            .preserve_focus_on_press(true)
             .child(icon(glyph, 14.0).color(c.muted_foreground).group_color(c.foreground))
             .on_press(move |app: &mut App| page::reveal(app, &of));
         value = value.pr(33.0).child(eye.pin(None, Some(0.0), Some(8.0), None));
@@ -319,8 +328,9 @@ fn commands(app: &App, page: &Page) -> El {
         .child(grow())
         .child(icon(&CHEVRON_DOWN, 12.0).color(c.muted_foreground));
     pick = if page.has_base() {
-        pick.cursor(Cursor::Pointer)
-            .on_press(move |app: &mut App| app.open_menu(menu, At::Key("bases/from".into(), Side::Bottom)))
+        menu_trigger(pick, move |app: &mut App, _| {
+            app.open_menu(menu, At::Key("bases/from".into(), Side::Bottom))
+        })
     } else {
         pick.disabled(true)
     };

@@ -123,6 +123,8 @@ pub fn set_window_urgent(app: AppHandle, urgent: bool) {
 
 #[cfg(target_os = "linux")]
 mod linux {
+    use std::collections::HashMap;
+
     use futures_util::StreamExt;
     use tauri::AppHandle;
 
@@ -145,24 +147,11 @@ mod linux {
         title: String,
         body: String,
     ) -> Result<(), String> {
-        let mut notification = notify_rust::Notification::new();
-        match icon() {
-            Some(path) => notification.icon(path),
-            None => notification.auto_icon(),
-        };
-        notification
-            .appname("Dray")
-            .summary(&title)
-            .body(&body)
-            // The spec's key for a click on the body. GNOME, KDE and dunst
-            // take it there; xfce draws it as a button, hence the label.
-            .action("default", "Open")
-            .hint(notify_rust::Hint::SuppressSound(true))
-            .timeout(notify_rust::Timeout::Milliseconds(super::BANNER_MS));
+        let conn = zbus::Connection::session().await.map_err(|e| e.to_string())?;
         // Listening before posting, so no click can land between the two. A
         // failed listen still posts: the banner is worth showing unclickable.
-        let signals = listen().await.inspect_err(|e| eprintln!("[notify listen err] {e}")).ok();
-        let id = notification.show_async().await.map_err(|e| e.to_string())?.id();
+        let signals = listen(&conn).await.inspect_err(|e| eprintln!("[notify listen err] {e}")).ok();
+        let id = post(&conn, &title, &body).await.map_err(|e| e.to_string())?;
         let Some(signals) = signals else { return Ok(()) };
 
         tauri::async_runtime::spawn(async move {
@@ -170,19 +159,30 @@ mod linux {
             match tokio::time::timeout(wait, clicked(signals, id)).await {
                 Ok(true) => super::activate(&app, &session_id),
                 Ok(false) => {}
-                Err(_) => close(id).await,
+                Err(_) => close(&conn, id).await,
             }
         });
         Ok(())
+    }
+
+    /// Posts by hand rather than through notify-rust, which opens a connection
+    /// of its own and keeps it to itself: dunst sends a click to the connection
+    /// that posted alone, so the one listening has to be the one posting.
+    async fn post(conn: &zbus::Connection, title: &str, body: &str) -> zbus::Result<u32> {
+        // The spec's key for a click on the body. GNOME, KDE and dunst take it
+        // there; xfce draws it as a button, hence the label.
+        let actions = ["default", "Open"];
+        let hints = HashMap::from([("suppress-sound", zbus::zvariant::Value::from(true))]);
+        let banner = ("Dray", 0u32, icon().unwrap_or_default(), title, body, &actions[..], hints, super::BANNER_MS as i32);
+        conn.call_method(Some(BUS_NAME), PATH, Some(BUS_NAME), "Notify", &banner).await?.body().deserialize()
     }
 
     /// Every signal the notification server sends, in order. One stream for
     /// both signals, never one each: a click is sent with the close right
     /// behind it, and two streams raced in a `select!` read the close first
     /// about half the time, losing the click.
-    async fn listen() -> zbus::Result<zbus::proxy::SignalStream<'static>> {
-        let conn = zbus::Connection::session().await?;
-        let proxy = zbus::Proxy::new(&conn, BUS_NAME, PATH, BUS_NAME).await?;
+    async fn listen(conn: &zbus::Connection) -> zbus::Result<zbus::proxy::SignalStream<'static>> {
+        let proxy = zbus::Proxy::new(conn, BUS_NAME, PATH, BUS_NAME).await?;
         proxy.receive_all_signals().await
     }
 
@@ -233,8 +233,7 @@ mod linux {
         .as_deref()
     }
 
-    async fn close(id: u32) {
-        let Ok(conn) = zbus::Connection::session().await else { return };
+    async fn close(conn: &zbus::Connection, id: u32) {
         let _ = conn
             .call_method(Some(BUS_NAME), PATH, Some(BUS_NAME), "CloseNotification", &(id,))
             .await;

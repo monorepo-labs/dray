@@ -10,10 +10,10 @@ use ui_base::{App, Page, View, fade, radius, type_};
 
 use crate::form::{Answer, Form, Spot, Step};
 use crate::permission::{flowed, sideways};
-use crate::{State, beside, keys, respond};
+use crate::{State, keys, own, respond};
 
 /// The key of every form, so the window's own keys can tell the caret is in one.
-pub const FORM: &str = "question-form";
+pub const FORM: &str = ui_base::QUESTION_FORM;
 
 /// `text-sm leading-snug`.
 const LABEL: TextStyle = TextStyle {
@@ -163,7 +163,7 @@ fn press(app: &mut App, request: &str, spot: Option<Spot>, key: &KeyEvent, tx: &
     true
 }
 
-pub fn draw(app: &App, ask: &AgentEvent, request: &str, questions: &[Question]) -> Option<El> {
+pub fn draw(app: &App, ask: &AgentEvent, request: &str, questions: &[Question], beside: bool) -> Option<El> {
     let look = app.look();
     let state = app.part::<State>()?;
     let blank = Form::new(questions);
@@ -203,18 +203,23 @@ pub fn draw(app: &App, ask: &AgentEvent, request: &str, questions: &[Question]) 
         card = card.outline(2.0, 8.0, fade(look.c.ring, 0.5));
     }
     // The agent waits on this, so it takes the caret: or what is typed next goes
-    // into a prompt behind it. Once, never from the chat beside it, and not while
-    // the chat is kept behind another view, where it would be spent unseen.
+    // into a prompt behind it. Once, never from beside the chat or a pane without
+    // the focus, and not while the chat is kept behind another view, where it
+    // would be spent unseen.
     let unseen = app.nav.page != Page::Task || app.nav.view != View::Chat;
-    if unseen || beside(app, ask) || state.focused.contains(request) {
+    if unseen || beside || !own(app, ask) || state.focused.contains(request) {
         return Some(card);
     }
     let (of, first) = (request.to_string(), spot_key(request, at, Form::first(asked)));
-    Some(card.on_mount(move |app: &mut App, tx: &mut Tx| {
-        if app.part_mut::<State>().focused.insert(of.clone()) {
+    // On its own mount, since a pane's card is up before the pane has the focus.
+    let taker = el().key("caret").on_mount(move |app: &mut App, tx: &mut Tx| {
+        // The press that gave the pane the focus may have gone to one of its answers.
+        let inside = tx.focused().is_some_and(|on| spot_of(app, &of, on).is_some());
+        if app.part_mut::<State>().focused.insert(of.clone()) && !inside {
             tx.focus(first.clone(), true);
         }
-    }))
+    });
+    Some(card.child(taker))
 }
 
 /// Which part of the question on screen is keyed `focused`.
@@ -392,6 +397,7 @@ fn field(look: &Look, request: &str, at: usize, answer: &Answer) -> El {
     let hint = "Something else…";
     let words = text_input(&answer.text, type_::SM)
         .key(spot_key(request, at, Spot::Text))
+        .wrap_anywhere()
         .w_full()
         .min_h(BOX.0)
         .px(11.0)

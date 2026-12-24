@@ -1,35 +1,25 @@
 //! Settling a task, and the worktree it leaves behind (`App.tsx`'s
 //! `handleSetSessionFlags` and `askAboutWorktree`, `useSessions.ts`'s `removeWorktree`).
 
-use std::collections::HashSet;
-
 use rune::Tx;
-use serde_json::{Value, json};
+use serde_json::json;
 use ui_base::dray_core::store::SessionIndexItem;
-use ui_base::store::Store;
 use ui_base::store::worktree::{Disposition, worktree_notice};
-use ui_base::{Action, App, Notice, NoticeKind, Page, Sound, error_text};
+use ui_base::store::{Flags, Origin, Store};
+use ui_base::{Action, App, Notice, NoticeKind, Page, Sound};
 
-use crate::{State, gate, push, sound};
-
-/// Worktrees asked for already. Held for good once one is gone: the button that
-/// asks can outlive the tree by a moment, and a second ask would be refused and
-/// read as a cleanup that failed.
-#[derive(Default)]
-struct Removing(HashSet<String>);
+use crate::{gate, push, sound};
 
 /// Settles `session`. Nothing follows a write that did not happen.
 pub fn settle(app: &mut App, session: String) {
     let was = app.store.session(&session).cloned();
     let of_a_bot = in_bot_tree(&app.store, &session);
     let was_open = app.on_screen() == Some(&session);
-    let args = json!({ "sessionId": session, "archived": true });
-    app.call("set_session_flags", args, move |app, reply, tx| {
-        match reply {
-            Err(e) => return app.act(Action::Notice(error_text(&e)), tx),
-            // The server knows no such session.
-            Ok(Value::Null) => return,
-            Ok(updated) => app.chats(|store| store.event("session_changed", &updated)),
+    let id = session.clone();
+    let settle = move |store: &mut Store, then| store.set_flags(&id, Flags::settled(true), then);
+    app.chats_then(settle, move |app, settled, tx| {
+        if !settled {
+            return;
         }
         sound::play(app, Sound::Celebration);
         if let Some(item) = &was {
@@ -39,7 +29,7 @@ pub fn settle(app: &mut App, session: String) {
         if let Some(item) = was.filter(|i| i.worktree_name.is_some()) {
             // A bot's tree is its own working copy, and never asked about.
             if of_a_bot {
-                remove(app, &session);
+                app.chats(|store| store.remove_worktree(&session, Origin::Asked));
             } else {
                 offer(app, item);
             }
@@ -81,39 +71,15 @@ fn offer(app: &mut App, item: SessionIndexItem) {
     });
 }
 
-/// Starts deleting `session`'s worktree and answers nothing: a refusal comes
-/// back as a card.
-pub fn remove(app: &mut App, session: &str) {
-    if !app.part_mut::<Removing>().0.insert(session.into()) {
+/// A held settle's removal that was refused, once its machine came back.
+pub fn failed(app: &mut App, session: String, title: String, why: String, tx: &mut Tx) {
+    if !gate::can_announce(app, &session, None) {
         return;
     }
-    // Read now: by the time a refusal lands the row may have moved.
-    let title = app.store.session(session).map(|i| i.title.clone()).unwrap_or_default();
-    let id = session.to_string();
-    let args = json!({ "sessionId": id });
-    app.call(
-        "remove_session_worktree",
-        args,
-        move |app: &mut App, reply, tx: &mut Tx| match reply {
-            Ok(updated) => {
-                // One that worked retires the card about the one that didn't.
-                let stack = &mut app.part_mut::<State>().stack;
-                stack.dismiss(&id, Some(&[NoticeKind::WorktreeFailed]));
-                app.chats(|store| store.event("session_changed", &updated));
-                app.store
-                    .event("session_status", &json!({ "sessionId": id, "status": "idle" }));
-            }
-            Err(e) => {
-                app.part_mut::<Removing>().0.remove(&id);
-                if gate::can_announce(app, &id, None) {
-                    let card = Notice::new(id, NoticeKind::WorktreeFailed, "Worktree cleanup failed")
-                        .subject(title)
-                        .detail(error_text(&e));
-                    push(app, card, tx);
-                }
-            }
-        },
-    );
+    let card = Notice::new(session, NoticeKind::WorktreeFailed, "Worktree cleanup failed")
+        .subject(title)
+        .detail(why);
+    push(app, card, tx);
 }
 
 /// Whether `session` is a bot's chat or anything it started, at any depth.

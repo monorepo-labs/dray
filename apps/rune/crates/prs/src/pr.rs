@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
+use dray_core::servers::ServerKind;
 use dray_core::store::SessionIndexItem;
 use regex::Regex;
 
@@ -211,12 +212,12 @@ pub enum CliOs {
     Windows,
 }
 
-/// A server's OS off its kind, as `list_servers` spells it. A sandbox is Linux
+/// A server's OS off its kind. A sandbox is Linux
 /// underneath, and so is a server too old to say.
-pub fn cli_os_of(kind: Option<&str>) -> CliOs {
+pub fn cli_os_of(kind: Option<ServerKind>) -> CliOs {
     match kind {
-        Some("mac") => CliOs::Mac,
-        Some("windows") => CliOs::Windows,
+        Some(ServerKind::Mac) => CliOs::Mac,
+        Some(ServerKind::Windows) => CliOs::Windows,
         _ => CliOs::Linux,
     }
 }
@@ -1262,11 +1263,12 @@ mod tests {
 
     #[test]
     fn reads_a_servers_os_off_its_kind_linux_for_sandboxes_and_the_unsaid() {
-        assert_eq!(cli_os_of(Some("mac")), CliOs::Mac);
-        assert_eq!(cli_os_of(Some("windows")), CliOs::Windows);
-        for kind in [Some("boat"), Some("cloud"), Some("server"), None] {
-            assert_eq!(cli_os_of(kind), CliOs::Linux);
+        assert_eq!(cli_os_of(Some(ServerKind::Mac)), CliOs::Mac);
+        assert_eq!(cli_os_of(Some(ServerKind::Windows)), CliOs::Windows);
+        for kind in [ServerKind::Boat, ServerKind::Cloud, ServerKind::Server] {
+            assert_eq!(cli_os_of(Some(kind)), CliOs::Linux);
         }
+        assert_eq!(cli_os_of(None), CliOs::Linux);
     }
 
     #[test]

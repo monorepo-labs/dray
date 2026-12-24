@@ -1,6 +1,4 @@
-//! What a cloud machine's agents start on, as `lib/model.ts` and
-//! `lib/permission.ts` have it. The pickers will want the same table; take
-//! theirs once they have it.
+//! The agents a cloud machine can be signed in to.
 
 use ui_base::cloud::{Server, SignInAgent, older_than, since};
 
@@ -27,34 +25,6 @@ pub fn more_on(machine: Option<&Server>) -> Vec<SignInAgent> {
     MORE.into_iter().filter(|a| !(old && *a == SignInAgent::Omp)).collect()
 }
 
-/// What an agent's first chat runs on. Empty where its own settings choose.
-pub fn default_model(agent: SignInAgent) -> &'static str {
-    match agent {
-        SignInAgent::Claude => "opus",
-        SignInAgent::Codex => "gpt-6.2-sol",
-        SignInAgent::Grok => "grok-4.7",
-        SignInAgent::Antigravity => "gemini-4-hydrogen",
-        _ => "",
-    }
-}
-
-/// The stance a chat asked for on Auto gets. pi has none but Bypass.
-pub fn stance(agent: SignInAgent) -> &'static str {
-    match agent {
-        SignInAgent::Pi => "bypassPermissions",
-        _ => "auto",
-    }
-}
-
-/// The model a new chat starts on: the agent's default where the machine
-/// serves it, else its first (`usableModel`).
-pub fn usable_model(models: &[String], default: &str) -> String {
-    if models.is_empty() || default.is_empty() || models.iter().any(|m| m == default) {
-        return default.into();
-    }
-    models[0].clone()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -74,15 +44,5 @@ mod tests {
         assert!(on(Some("0.35.0")));
         assert!(on(None));
         assert_eq!(more_on(None), MORE);
-    }
-
-    #[test]
-    fn a_default_the_machine_does_not_serve_gives_way_to_its_first() {
-        let models = ["a".to_string(), "b".to_string()];
-        assert_eq!(usable_model(&models, "b"), "b");
-        assert_eq!(usable_model(&models, "gone"), "a");
-        // Nothing listed says nothing, and an agent that picks for itself still does.
-        assert_eq!(usable_model(&[], "gone"), "gone");
-        assert_eq!(usable_model(&models, ""), "");
     }
 }

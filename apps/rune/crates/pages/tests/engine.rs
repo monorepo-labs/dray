@@ -6,6 +6,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use ui_pages::browser_pane::prompts::{DialogGate, TabPromptState};
 use ui_pages::{Chromium, Event, Pages};
 
 struct Rig {
@@ -107,6 +108,26 @@ impl Rig {
     }
 }
 
+const DIES_IN: &str = "UI_PAGES_DIES_IN";
+const DIES_ON: &str = "UI_PAGES_DIES_ON";
+
+/// The other half of "an app that dies with a question up", in a process of its own.
+#[test]
+#[ignore = "needs a built engine, and is run by the test below"]
+fn an_app_dies_with_a_question_up() {
+    let (Some(root), Ok(site)) = (std::env::var_os(DIES_IN), std::env::var(DIES_ON)) else {
+        return;
+    };
+    let mut r = Rig::new(Path::new(&root), &site);
+    let tab = r.open("profile-default", "/asks");
+    r.eval(tab, "setTimeout(() => alert('up'), 0); 1");
+    r.until("alert", |r| {
+        let asks = |p: &TabPromptState| matches!(p.dialog, DialogGate::Open { .. });
+        r.pages.tab(tab).is_some_and(|t| asks(&t.prompts)).then_some(())
+    });
+    std::process::abort();
+}
+
 fn site() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -193,14 +214,14 @@ fn a_real_engine() {
         r.until("install", |r| {
             let now = std::mem::discriminant(r.pages.chromium());
             if !seen.contains(&now) {
-                eprintln!("{}", ui_pages::describe_chromium(r.pages.chromium()));
+                eprintln!("{}", r.pages.chromium().describe());
                 seen.push(now);
             }
             matches!(r.pages.chromium(), Chromium::Ready { .. }).then_some(())
         });
         assert!(seen.len() >= 2, "a download shows before it is ready");
     }
-    eprintln!("{}", ui_pages::describe_chromium(r.pages.chromium()));
+    eprintln!("{}", r.pages.chromium().describe());
 
     eprintln!("-- a screenshot at a set size");
     let a = r.open("profile-default", "/one");
@@ -229,6 +250,25 @@ fn a_real_engine() {
         r.call(a, "Page.navigate", json!({ "url": "about:blank" })).is_err(),
         "not one of ours"
     );
+
+    eprintln!("-- an edit's key, which the page can refuse");
+    r.eval(
+        a,
+        "i.value = 'ab'; i.select(); window.heard = []; i.onkeydown = e => { heard.push(e.key); no && e.preventDefault() }; \
+         i.onpaste = () => heard.push('paste'); window.no = false; 1",
+    );
+    let chord = |key: &str, edit: &str| {
+        let vk = key.to_uppercase().as_bytes()[0];
+        json!({ "type": "rawKeyDown", "key": key, "code": "", "windowsVirtualKeyCode": vk, "modifiers": 2, "commands": [edit] })
+    };
+    for (key, edit) in [("x", "cut"), ("v", "paste"), ("v", "paste")] {
+        r.call(a, "Input.dispatchKeyEvent", chord(key, edit)).unwrap();
+    }
+    r.until("two pastes", |r| (r.eval(a, "i.value") == "abab").then_some(()));
+    r.eval(a, "no = true; 1");
+    r.call(a, "Input.dispatchKeyEvent", chord("v", "paste")).unwrap();
+    r.wait(300);
+    assert_eq!(r.eval(a, "i.value + heard.join()"), "ababx,v,paste,v,paste,v");
 
     eprintln!("-- zoom");
     let ratio = |r: &mut Rig| r.eval(a, "devicePixelRatio").as_f64().unwrap();
@@ -461,6 +501,18 @@ fn a_real_engine() {
     );
     r.pages.close(asleep);
     assert!(r.pages.navigate(asleep, &site).is_err(), "it is closed");
+
+    eprintln!("-- an app that dies with a question up");
+    drop(r);
+    let died = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "an_app_dies_with_a_question_up"])
+        .envs([(DIES_IN, root.as_os_str()), (DIES_ON, site.as_ref())])
+        .status()
+        .unwrap();
+    assert!(died.code().is_none(), "{died}: it was to die with its page asking");
+    let mut r = Rig::new(&root, &site);
+    let next = r.open("profile-default", "/next");
+    assert_eq!(r.eval(next, "location.pathname"), "/next");
 
     eprintln!("-- and its engine");
     drop(r);

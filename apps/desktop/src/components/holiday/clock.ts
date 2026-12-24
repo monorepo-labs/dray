@@ -1,16 +1,4 @@
-import { channel } from "@/lib/channel";
-import { IS_LINUX } from "@/lib/platform";
-import { listen } from "@/lib/transport";
-
-/// Whether other windows cover this one whole. A Mac's webview reads as hidden
-/// then, and Linux's has to be told (`report_covered`).
-let covered = false;
-const coverMoved = channel<void>();
-if (IS_LINUX)
-  void listen<boolean>("window_covered", (e) => {
-    covered = e.payload;
-    coverMoved.emit();
-  }).catch(() => {});
+import { isCovered, onCoverMoved } from "@/lib/covered";
 
 export type Clock = {
   /// Has it tick again, where `tick` had put it to sleep.
@@ -56,9 +44,9 @@ export function whileSeen(el: Element, rate: () => number, tick: (dt: number, ba
     timer = raf = last = 0;
   };
   const wake = () => {
-    if (seen && !document.hidden && !covered && !running()) raf = requestAnimationFrame(draw);
+    if (seen && !document.hidden && !isCovered() && !running()) raf = requestAnimationFrame(draw);
   };
-  const check = () => (seen && !document.hidden && !covered ? wake() : rest());
+  const check = () => (seen && !document.hidden && !isCovered() ? wake() : rest());
 
   const watch = new IntersectionObserver((entries) => {
     seen = entries[entries.length - 1].isIntersecting;
@@ -66,7 +54,7 @@ export function whileSeen(el: Element, rate: () => number, tick: (dt: number, ba
   });
   watch.observe(el);
   document.addEventListener("visibilitychange", check);
-  const unlisten = coverMoved.subscribe(check);
+  const unlisten = onCoverMoved(check);
   return {
     wake,
     running,

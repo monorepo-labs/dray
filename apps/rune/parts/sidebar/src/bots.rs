@@ -1,17 +1,19 @@
 //! The bots' inbox: a face, a name and the last thing said, one row a bot, in
 //! the order the reader dragged them into (`BotList`, `BotRow`, `lib/bots.ts`).
 
+use std::collections::BTreeMap;
+
 use rune::{Color, Drag, El, Phase, Side, TextStyle, Tx, col, el, icon, oklch, row, text};
 use ui_base::dray_core::bots::{Bot, BotPreview};
 use ui_base::dray_core::store::SessionStatus;
 use ui_base::icons::hero;
-use ui_base::kit::{At, Item, Menu, kbd, shadows};
+use ui_base::kit::{At, Item, Menu, TRANSITION, shadows};
 use ui_base::store::time::relative;
-use ui_base::store::{Read, Store, in_order};
+use ui_base::store::{Read, Store, in_order, one_line, server_of_path};
 use ui_base::theme::{Palette, Theme};
-use ui_base::{Action, App, Page, faces, fade, json, radius, type_};
+use ui_base::{Action, App, Page, Value, faces, fade, json, radius, type_};
 
-use crate::{State, pressable, state};
+use crate::{State, fades, keycap, pressable, state};
 
 const FACE: f32 = 32.0;
 const ROW: f32 = 44.0;
@@ -78,12 +80,13 @@ fn places_after_move(ids: &[&str], bot: &str, to: usize) -> Vec<(String, i64)> {
 /// once; a server that refuses is read again, which puts them back.
 fn move_bot(app: &mut App, bot: &str, to: usize) {
     let ids: Vec<&str> = app.store.bots.iter().map(|b| b.id.as_str()).collect();
-    let mut moved = serde_json::Map::new();
+    let mut moved: BTreeMap<String, serde_json::Map<String, Value>> = BTreeMap::new();
     for (id, at) in places_after_move(&ids, bot, to) {
         let held = app.store.bots.iter_mut().find(|b| b.id == id && b.order != Some(at));
         if let Some(bot) = held {
             bot.order = Some(at);
-            moved.insert(id, at.into());
+            let there = moved.entry(server_of_path(&bot.path).to_string()).or_default();
+            there.insert(id, at.into());
         }
     }
     in_order(&mut app.store.bots);
@@ -91,13 +94,21 @@ fn move_bot(app: &mut App, bot: &str, to: usize) {
     if moved.is_empty() {
         return;
     }
-    app.part_mut::<State>().placing = true;
-    app.call("set_bot_order", json!({ "places": moved }), |app, reply, _| {
-        app.part_mut::<State>().placing = false;
-        if reply.is_err() {
-            app.read(Read::Bots);
-        }
-    });
+    // Each machine keeps the places of its own.
+    app.part_mut::<State>().placing = moved.len();
+    for (server, places) in moved {
+        app.call_to(
+            Some(&server),
+            "set_bot_order",
+            json!({ "places": places }),
+            |app, reply, _| {
+                app.part_mut::<State>().placing -= 1;
+                if reply.is_err() {
+                    app.read(Read::Bots);
+                }
+            },
+        );
+    }
 }
 
 fn drag(app: &mut App, from: usize, drag: &mut Drag, tx: &mut Tx) {
@@ -108,7 +119,7 @@ fn drag(app: &mut App, from: usize, drag: &mut Drag, tx: &mut Tx) {
         Phase::Move => {
             // Not while the last drop is still being written: a move measured
             // against an unconfirmed order lands wrong if that write fails.
-            if state.placing || (state.held.is_none() && drag.dy.abs() < DEAD_ZONE) {
+            if state.placing > 0 || (state.held.is_none() && drag.dy.abs() < DEAD_ZONE) {
                 return;
             }
             let (to, d) = carried(ids.len(), from, drag.dy);
@@ -157,7 +168,7 @@ fn preview_line(said: &str) -> String {
     let lines: Vec<&str> = plain.lines().map(unmarked).collect();
     // Underscores stay: `parse_args` is a name, and agents bold with `*`.
     let plain = unlinked(&lines.join("\n").replace(['*', '`'], ""));
-    plain.split_whitespace().collect::<Vec<_>>().join(" ")
+    one_line(&plain)
 }
 
 /// A line without the heading and quote marks it opens on: `#908` is a PR.
@@ -260,7 +271,7 @@ fn bot_row(app: &App, bot: &Bot, i: usize) -> El {
     let look = app.look();
     let rail = app.rail();
     let nav = &app.nav;
-    let chat = app.store.bot_session(bot).filter(|_| !state(app).settled);
+    let chat = app.store.bot_session(bot).filter(|_| !app.nav.settled);
     let id = chat.map(|s| s.session_id.as_str());
     let offline = crate::row::offline(app, &bot.path);
     let status = id.map(|id| app.store.status_of(id)).unwrap_or_default();
@@ -268,7 +279,7 @@ fn bot_row(app: &App, bot: &Bot, i: usize) -> El {
     let unread = id.is_some_and(|id| app.store.unread(id));
     let preview = id.and_then(|id| app.store.previews.get(id));
     let active = match nav.main() {
-        Page::Task => id.is_some() && nav.session.as_deref() == id,
+        Page::Task => id.is_some() && app.row_owner().as_deref() == id,
         Page::NewTask => nav.new_bot.as_ref() == Some(&bot.id),
         _ => false,
     };
@@ -290,7 +301,7 @@ fn bot_row(app: &App, bot: &Bot, i: usize) -> El {
                 .absolute(0.0, 0.0)
                 .size(FACE, FACE)
                 .center()
-                .child(kbd(look, digit)),
+                .child(keycap(look, digit)),
         );
     }
 
@@ -314,15 +325,15 @@ fn bot_row(app: &App, bot: &Bot, i: usize) -> El {
     } else {
         let when = chat.map(|s| relative(&s.modified, app.now));
         let trail = trail(look, offline, when, digit.as_deref());
-        e.pl(4.0)
-            .pr(5.0)
-            .gap(8.0)
-            .child(words(look, bot, unread, trail, glimpse(bot, chat.is_some(), preview)))
+        e.pl(4.0).pr(5.0).gap(8.0).child(fades(
+            app,
+            words(look, bot, unread, trail, glimpse(bot, chat.is_some(), preview)),
+        ))
     };
     e = if active || in_hand {
         e.fill(accent)
     } else {
-        e.hover_fill(fade(accent, 0.5))
+        e.hover_fill(fade(accent, 0.5)).hover_motion(TRANSITION, TRANSITION)
     };
     if offline.is_some() {
         e = e.layer_opacity(0.5);
@@ -434,7 +445,7 @@ fn trail(look: &Theme, offline: Option<&str>, when: Option<String>, digit: Optio
         when.map(|when| text(when).font(font).color(fade(c.muted_foreground, 0.7)))
     };
     let Some(digit) = digit else { return mark };
-    let cap = kbd(look, digit).pin(None, Some((type_::UI.line_height - 20.0) / 2.0), Some(0.0), None);
+    let cap = keycap(look, digit).pin(None, Some((type_::UI.line_height - 20.0) / 2.0), Some(0.0), None);
     Some(row().self_stretch().children(mark.map(|m| m.opacity(0.0))).child(cap))
 }
 
@@ -625,7 +636,7 @@ mod tests {
         move_bot(&mut app, "b2", 0);
         let ids = |app: &App| app.store.bots.iter().map(|b| b.id.clone()).collect::<Vec<_>>();
         assert_eq!(ids(&app), ["b2", "b0", "b1"]);
-        assert!(!state(&app).placing);
+        assert_eq!(state(&app).placing, 0);
         // No answer for the order: it fails, and the list read back wins.
         let mut app = placed(&[0, 1]);
         app.answers(&[(
@@ -634,5 +645,39 @@ mod tests {
         )]);
         move_bot(&mut app, "b1", 0);
         assert_eq!(ids(&app), ["kept"]);
+    }
+
+    #[test]
+    fn each_machine_is_sent_the_places_of_its_own_bots() {
+        use std::sync::{Arc, Mutex};
+        use ui_base::store::servers::Remote;
+        let mut app = App::with_parts(&[&crate::Sidebar]);
+        let bot =
+            |id: &str, path: &str, at: i64| json!({ "id": id, "name": id, "path": path, "created": "", "order": at });
+        let remotes = [("box".to_string(), Remote::default())];
+        app.store.set_remotes(remotes.into());
+        app.store.land_bots(json!([bot("here", "/b/here", 0)]));
+        app.store
+            .land_bots_of("box", json!([bot("there", "dray://box/b/there", 1)]));
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let (near, far) = (sent.clone(), sent.clone());
+        app.answer_with(&["set_bot_order"], move |_, args| {
+            near.lock().unwrap().push(("local".to_string(), args["places"].clone()));
+            Ok(Value::Null)
+        });
+        app.answer_elsewhere(move |server, _, args| {
+            far.lock().unwrap().push((server.to_string(), args["places"].clone()));
+            Ok(Value::Null)
+        });
+        move_bot(&mut app, "there", 0);
+        let mut sent = sent.lock().unwrap().clone();
+        sent.sort_by_key(|(server, _)| server.clone());
+        assert_eq!(
+            sent,
+            [
+                ("box".to_string(), json!({ "there": 0 })),
+                ("local".to_string(), json!({ "here": 1 })),
+            ]
+        );
     }
 }

@@ -16,8 +16,10 @@ use std::rc::Rc;
 
 use rune::{El, KeyEvent, ScrollPos, TextEdit, Tx, col, row};
 use serde_json::Value;
+use ui_base::servers::{SERVER_CONNECTED, watch_docs};
 use ui_base::store::OpenFiles;
 use ui_base::store::files::{DirEntry, FileBody, FileState};
+use ui_base::store::{LOCAL, server_of_path};
 use ui_base::{Action, App, FileAsk, Page, Part, Place, Shortcut, View as Tab, error_text, json, pressed};
 
 use tree::TreeRow;
@@ -31,7 +33,11 @@ struct State {
     /// What `ade.openFiles` last held.
     saved: Value,
     views: HashMap<String, View>,
-    watches: HashMap<&'static str, Watch>,
+    /// The files each scope last asked to be told of.
+    watched: HashMap<String, Vec<String>>,
+    /// The files in split cards, by their row: each read and watched on its own,
+    /// since the Files view may never have been up.
+    cards: Vec<(String, String)>,
     shown: viewer::Shown,
 }
 
@@ -41,6 +47,8 @@ struct State {
 struct View {
     cwd: String,
     on_screen: bool,
+    /// Drawn, though maybe in a card whose group is not lit.
+    mounted: bool,
     busy: bool,
     listings: HashMap<String, Vec<DirEntry>>,
     expanded: HashSet<String>,
@@ -95,15 +103,6 @@ impl View {
     }
 }
 
-/// `watch_docs` for one scope. It replaces the whole set, and two calls can
-/// land in either order, so one waits for the other.
-#[derive(Default)]
-struct Watch {
-    armed: Vec<String>,
-    wanted: Vec<String>,
-    out: bool,
-}
-
 fn state(app: &App) -> &State {
     app.part::<State>().expect("made in init")
 }
@@ -124,8 +123,36 @@ fn session_of(key: &str) -> &str {
     }
 }
 
-fn scope(key: &str) -> &'static str {
-    if key.starts_with("pick:") { "pick" } else { "files" }
+/// The card a pick's key is drawn in, where it has one.
+fn card(key: &str) -> Option<&str> {
+    key.starts_with("pick:")
+        .then(|| key.rsplit_once(':').map_or(key, |(card, _)| card))
+}
+
+/// The views `key` takes turns with, and whose files are watched as one. A pick
+/// in a split card has a scope of its own, since two can be up at once.
+fn scope(app: &App, key: &str) -> String {
+    match card(key) {
+        None => "files".into(),
+        Some(card) if in_card(app, card) => card.into(),
+        Some(_) => "pick".into(),
+    }
+}
+
+/// The row whose tabs the titlebar draws.
+fn row_on(app: &App) -> Option<&String> {
+    app.nav.row.as_ref().or(app.nav.session.as_ref())
+}
+
+/// Whether a card's group is the one on screen.
+fn lit(app: &App, key: &str) -> bool {
+    let held = row_on(app).zip(ui_splits::of(app));
+    held.is_some_and(|(row, s)| s.panes.split_panes(row).iter().any(|k| k == key))
+}
+
+fn in_card(app: &App, key: &str) -> bool {
+    let held = row_on(app).zip(ui_splits::of(app));
+    held.is_some_and(|(row, s)| s.panes.is_split(row, key))
 }
 
 fn cwd(app: &App, key: &str) -> String {
@@ -151,25 +178,42 @@ impl Part for Files {
     fn draw(&self, place: Place, app: &App) -> Option<El> {
         match place {
             Place::View(Tab::Files, key) => Some(files(app, key)),
+            Place::TabBody(row, key) => viewer::split(app, row, key.strip_prefix("file:")?),
             _ => None,
         }
     }
 
+    fn files_shown(&self, app: &App) -> Option<(String, String)> {
+        let key = match app.nav.view {
+            _ if app.nav.page != Page::Task => None,
+            Tab::Files => app.nav.session.clone(),
+            Tab::Pick => {
+                let on = |k: &&String| card(k).is_some_and(|c| !in_card(app, c)) && state(app).views[*k].on_screen;
+                state(app).views.keys().find(on).cloned()
+            }
+            _ => None,
+        }?;
+        let cwd = cwd(app, &key);
+        Some((key, cwd))
+    }
+
     fn connected(&self, app: &mut App) {
-        // The server that held the watches has gone, or this is a new one.
-        app.part_mut::<State>().watches.clear();
-        for key in on_screen(app) {
-            tree::relist(app, &key);
-            refresh(app, &key);
-            watch(app, &key);
-        }
+        back(app, LOCAL);
     }
 
     fn event(&self, name: &str, payload: &Value, app: &mut App, _: &mut Tx) {
         match name {
+            // This machine's own is `connected`.
+            SERVER_CONNECTED if app.machines.from() != LOCAL => {
+                let server = app.machines.from().to_string();
+                back(app, &server);
+            }
             "doc_changed" => {
                 let Some(path) = payload.as_str() else { return };
-                let keys: Vec<String> = state(app).views.keys().cloned().collect();
+                let mut keys: Vec<String> = state(app).views.keys().cloned().collect();
+                keys.extend(state(app).cards.iter().map(|(row, _)| row.clone()));
+                keys.sort();
+                keys.dedup();
                 for key in keys {
                     if app.store.files.of(&key).get(path).is_some() {
                         read(app, &key, path);
@@ -191,6 +235,25 @@ impl Part for Files {
         }
     }
 
+    fn frame(&self, _: f64, app: &mut App, tx: &mut Tx) -> bool {
+        let turned = turn(app, tx);
+        let now = cards(app);
+        if state(app).cards == now {
+            return turned;
+        }
+        let was = std::mem::replace(&mut app.part_mut::<State>().cards, now.clone());
+        for (row, path) in was.iter().filter(|c| !now.contains(c)) {
+            viewer::let_go(app, row, path);
+            want(app, format!("filepane:{path}"), Vec::new());
+        }
+        for (row, path) in now.iter().filter(|c| !was.contains(c)) {
+            viewer::prepare(app, row, path);
+            read(app, row, path);
+            want(app, format!("filepane:{path}"), vec![path.clone()]);
+        }
+        true
+    }
+
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
         let is = |s| pressed(app, s, key, tx);
         let step = is(Shortcut::SubtabNext) as isize - is(Shortcut::SubtabPrev) as isize;
@@ -200,9 +263,12 @@ impl Part for Files {
         };
         // Clamped, as the Diff view's own tabs are.
         let held = app.store.files.of(&files);
-        let at = held.open.iter().position(|f| Some(&f.path) == held.active.as_ref());
+        // A split file is a card's, not the row's, so the chord steps past it.
+        let split = |path: &str| ui_splits::of(app).is_some_and(|s| s.panes.is_split(&files, &format!("file:{path}")));
+        let open: Vec<_> = held.open.iter().filter(|f| !split(&f.path)).collect();
+        let at = open.iter().position(|f| Some(&f.path) == held.active.as_ref());
         let next = at.map_or(-1, |at| at as isize) + step;
-        if let Some(path) = usize::try_from(next).ok().and_then(|i| held.open.get(i)) {
+        if let Some(path) = usize::try_from(next).ok().and_then(|i| open.get(i)) {
             let path = path.path.clone();
             app.store.files.activate(&files, &path);
             changed(app, &files, tx);
@@ -252,7 +318,10 @@ fn on_screen(app: &App) -> Vec<String> {
 /// nobody draws would play on.
 fn drop_views(app: &mut App, keep: impl Fn(&str) -> bool) {
     app.part_mut::<State>().views.retain(|key, _| keep(key));
-    viewer::drop_bodies(app, keep);
+    let cards = state(app).cards.clone();
+    viewer::drop_bodies(app, |key, path| {
+        keep(key) || cards.iter().any(|(k, p)| k == key && p == path)
+    });
 }
 
 /// Opens `path` among `key`'s files, or goes back to it at `line`.
@@ -335,41 +404,89 @@ fn refresh(app: &mut App, key: &str) {
 fn watch(app: &mut App, key: &str) {
     let open = app.store.files.of(key).open.iter();
     let paths = open.map(|f| f.path.clone()).collect();
-    let scope = scope(key);
-    app.part_mut::<State>().watches.entry(scope).or_default().wanted = paths;
-    arm(app, scope);
+    let scope = scope(app, key);
+    want(app, scope, paths);
 }
 
-fn arm(app: &mut App, scope: &'static str) {
-    let watch = app.part_mut::<State>().watches.entry(scope).or_default();
-    if watch.out || watch.armed == watch.wanted {
-        return;
+fn want(app: &mut App, scope: String, paths: Vec<String>) {
+    let was = app.part_mut::<State>().watched.insert(scope.clone(), paths.clone());
+    if was.unwrap_or_default() != paths {
+        watch_docs(app, &scope, paths);
     }
-    watch.out = true;
-    let paths = watch.wanted.clone();
-    let args = json!({ "scope": scope, "paths": paths });
-    app.call("watch_docs", args, move |app, reply, _| {
-        if let Err(e) = reply {
-            log::warn!("watch_docs: {}", error_text(&e));
+}
+
+/// `server` answers again, and may have missed a change meanwhile. Its watches
+/// are armed again by `app.machines`.
+fn back(app: &mut App, server: &str) {
+    for key in on_screen(app) {
+        if server_of_path(&cwd(app, &key)) == server {
+            tree::relist(app, &key);
+            refresh(app, &key);
         }
-        let watch = app.part_mut::<State>().watches.entry(scope).or_default();
-        watch.out = false;
-        // A failed one counts as made, or it would be asked for without end.
-        watch.armed = paths;
-        arm(app, scope);
+    }
+    for (row, path) in state(app).cards.clone() {
+        if server_of_path(&path) == server {
+            read(app, &row, &path);
+        }
+    }
+}
+
+/// The files in cards beside the row on screen, whether or not their group is lit.
+fn cards(app: &App) -> Vec<(String, String)> {
+    let row = row_on(app).filter(|_| app.nav.main() == Page::Task);
+    let Some((row, splits)) = row.zip(ui_splits::of(app)) else {
+        return Vec::new();
+    };
+    let members = splits.panes.groups(row).iter().flat_map(|g| g.members());
+    let files = members.filter_map(|k| k.strip_prefix("file:"));
+    files.map(|path| (row.clone(), path.to_string())).collect()
+}
+
+/// A pick in a card whose group is no longer lit reads nothing, and is read
+/// again as it is lit: it stays mounted, so nothing else says so.
+fn turn(app: &mut App, tx: &mut Tx) -> bool {
+    if !state(app).views.keys().any(|k| k.starts_with("pick:")) {
+        return false;
+    }
+    let views = state(app).views.iter().filter(|(_, v)| v.mounted);
+    let turned = views.filter_map(|(key, v)| {
+        let card = card(key)?;
+        let up = lit(app, card);
+        (in_card(app, card) && v.on_screen != up).then(|| (key.clone(), up))
     });
+    let turned: Vec<(String, bool)> = turned.collect();
+    for (key, up) in &turned {
+        match up {
+            false => rest(app, key),
+            true => {
+                let (cwd, busy) = (cwd(app, key), busy(app, key));
+                if let Some(view) = view_mut(app, key) {
+                    (view.cwd, view.busy, view.on_screen) = (cwd, busy, true);
+                }
+                tree::relist(app, key);
+                refresh(app, key);
+                list::focus(app, key, tx);
+            }
+        }
+    }
+    !turned.is_empty()
 }
 
 /// The view came on screen, for the first time or again.
 fn arrive(app: &mut App, key: &str, tx: &mut Tx) {
     let (cwd, busy) = (cwd(app, key), busy(app, key));
     // Each view is its session's alone, and the one before it has gone.
-    drop_views(app, |k| k == key || scope(k) != scope(key));
+    let gone: Vec<String> = state(app).views.keys().cloned().collect();
+    let gone = gone
+        .into_iter()
+        .filter(|k| k != key && scope(app, k) == scope(app, key));
+    let gone: Vec<String> = gone.collect();
+    drop_views(app, |k| !gone.iter().any(|g| g == k));
     let state = app.part_mut::<State>();
     let new = !state.views.contains_key(key);
     let view = state.views.entry(key.into()).or_default();
     let moved = view.cwd != cwd;
-    (view.cwd, view.busy, view.on_screen) = (cwd, busy, true);
+    (view.cwd, view.busy, view.on_screen, view.mounted) = (cwd, busy, true, true);
     view.tree_at.restore(tree::tree_key(key), tx);
 
     if new || moved {
@@ -381,6 +498,10 @@ fn arrive(app: &mut App, key: &str, tx: &mut Tx) {
     viewer::restore(app, key, tx);
     tree::relist(app, key);
     changed(app, key, tx);
+    // Drawn in a card at rest, it takes no keys and reads once it is lit.
+    if card(key).is_some_and(|c| in_card(app, c) && !lit(app, c)) {
+        return rest(app, key);
+    }
     refresh(app, key);
     list::focus(app, key, tx);
 }
@@ -392,6 +513,17 @@ pub fn filter(app: &mut App, key: &str, query: &str) {
 }
 
 fn leave(app: &mut App, key: &str) {
+    rest(app, key);
+    if let Some(view) = view_mut(app, key) {
+        view.mounted = false;
+    }
+    // By its card, which it may be out of already.
+    if let Some(card) = card(key).filter(|c| state(app).watched.contains_key(*c)) {
+        want(app, card.into(), Vec::new());
+    }
+}
+
+fn rest(app: &mut App, key: &str) {
     if let Some(view) = view_mut(app, key) {
         view.on_screen = false;
         view.tree_focused = false;

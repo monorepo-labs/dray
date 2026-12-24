@@ -124,3 +124,16 @@ fn a_picture_growing_in_a_row_above_the_view_moves_nothing() {
 fn a_picture_growing_above_the_view_inside_a_tall_row_moves_nothing() {
     holds_still(|app, _| tall_row(app), "mark-9");
 }
+
+#[test]
+fn a_subagents_picture_has_no_scroller_to_wait_for() {
+    let event = |subagent: ui_base::Value| {
+        let event = ui_base::json!({
+            "id": "e", "seq": 0, "sessionId": "of-the-log", "harness": "claude_code", "ts": "2026-01-01T00:00:00Z",
+            "subagent": subagent, "payload": { "type": "user_message", "text": "" },
+        });
+        serde_json::from_value::<AgentEvent>(event).unwrap()
+    };
+    assert_eq!(Root::of("s", &event(ui_base::Value::Null)), Some(Root::chat("s")));
+    assert_eq!(Root::of("s", &event(ui_base::json!({ "id": "a" }))), None);
+}

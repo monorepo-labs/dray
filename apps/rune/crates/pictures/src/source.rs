@@ -8,6 +8,7 @@ use std::time::Duration;
 use base64::Engine;
 use dray_core::events::ImageRef;
 use rune::{Image, ImageCache, ImageLimits, SurfaceFit};
+use ui_base::store::place::qualify;
 use ui_base::{Shown, Value, turns};
 
 use crate::cache::fingerprint;
@@ -37,6 +38,14 @@ impl Picture {
             name,
             alt: None,
         }
+    }
+
+    /// This picture as `server` spells its path, qualified for the server.
+    pub fn on(mut self, server: &str) -> Picture {
+        if self.url.is_none() {
+            self.key = qualify(&self.key, server);
+        }
+        self
     }
 
     /// This picture, read out as `alt`: the words its markdown gave it.
@@ -97,6 +106,14 @@ impl Media {
         }
     }
 
+    /// This as `server` spells its path, qualified for the server.
+    pub fn on(self, server: &str) -> Media {
+        match self {
+            Media::Picture(p) => Media::Picture(p.on(server)),
+            Media::Video(path) => Media::Video(qualify(&path, server)),
+        }
+    }
+
     /// It as the viewer and the player take it.
     pub fn shown(&self) -> Shown {
         let src = match self {
@@ -125,11 +142,29 @@ impl Media {
         }
     }
 
-    pub(crate) fn picture(&self) -> Option<&Picture> {
+    pub fn picture(&self) -> Option<&Picture> {
         match self {
             Media::Picture(p) => Some(p),
             Media::Video(_) => None,
         }
+    }
+}
+
+/// Back from what [`Media::shown`] makes of it.
+impl From<&Shown> for Media {
+    fn from(Shown { src, name, video }: &Shown) -> Media {
+        if *video {
+            return Media::Video(src.clone());
+        }
+        let picture = if is_path(src) {
+            Picture::file(src)
+        } else {
+            Picture::url(src)
+        };
+        Media::Picture(Picture {
+            name: name.clone(),
+            ..picture
+        })
     }
 }
 
@@ -266,8 +301,36 @@ pub(crate) fn decode(decoder: &ImageCache, bytes: Arc<[u8]>) -> Option<Image> {
 
 pub(crate) fn data_url_bytes(url: &str) -> Option<Vec<u8>> {
     let (head, body) = url.strip_prefix("data:")?.split_once(',')?;
-    head.ends_with(";base64").then_some(())?;
-    base64::engine::general_purpose::STANDARD.decode(body).ok()
+    match head.ends_with(";base64") {
+        true => base64::engine::general_purpose::STANDARD.decode(body).ok(),
+        false => Some(unescape(body)),
+    }
+}
+
+/// Undoes a URL's `%41`.
+fn unescape(body: &str) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(body.len());
+    let mut rest = body.as_bytes();
+    while let [first, after @ ..] = rest {
+        let code = after.get(..2).and_then(|hex| std::str::from_utf8(hex).ok());
+        match code.and_then(|hex| u8::from_str_radix(hex, 16).ok()) {
+            Some(byte) if *first == b'%' => {
+                bytes.push(byte);
+                rest = &after[2..];
+            }
+            _ => {
+                bytes.push(*first);
+                rest = after;
+            }
+        }
+    }
+    bytes
+}
+
+/// Whether `bytes` are an animation, which a still would stop.
+pub(crate) fn moves(bytes: &[u8]) -> bool {
+    let head = &bytes[..bytes.len().min(64)];
+    head.starts_with(b"GIF8") || (head.starts_with(b"RIFF") && head.windows(4).any(|w| w == b"ANIM"))
 }
 
 /// The size in a `data:` URL's header.

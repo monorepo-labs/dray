@@ -5,8 +5,9 @@
 //! script: `./snap settings-spaces spaces --script <this part>/fixtures/drag.json --at 0.6`.
 
 use part_settings_spaces::SettingsSpaces;
-use rune::{El, TextStyle, col, el, row, text};
-use ui_base::{App, Part, Place, Value, fixture, json, snapshot};
+use rune::{El, TextStyle, Tx, col, el, row, text};
+use ui_base::servers::{LOCAL, fixture::server_json};
+use ui_base::{App, Chord, Part, Place, Shortcut, Value, fixture, json, snapshot};
 use ui_settings_rows::with_heading;
 
 /// `text-lg/7 font-medium tracking-tight`, as the Settings page writes its titles.
@@ -70,10 +71,10 @@ fn main() {
         }),
         ("shortcuts-moved", |app| {
             set_up(app);
-            app.prefs.set(
-                "ade.shortcuts",
-                json!({ "zoom.in": "mod+alt+pageup", "settings": null, "search": "mod+shift+!" }),
-            );
+            let page_up = chord("PageUp", false, true);
+            app.set_chord(Shortcut::ZoomIn, page_up);
+            app.set_chord(Shortcut::Search, chord("!", true, false));
+            app.clear_chord(Shortcut::Settings);
             app.prefs.set(
                 "ade.digitChords",
                 json!({ "session.jump": { "meta": true, "ctrl": false, "alt": true, "shift": true } }),
@@ -89,7 +90,7 @@ fn main() {
         // With `update.json`: a machine with nothing newer to take.
         ("projects-current", |app| {
             set_up(app);
-            app.answers(&[("list_servers", servers()), ("update_server", json!("current"))]);
+            app.answers(&[("update_server", json!("current"))]);
             SettingsSpaces.connected(app);
             app.store.projects[1].runs_on = Some("mini".into());
             show(app, "projects");
@@ -110,6 +111,7 @@ fn main() {
 fn set_up(app: &mut App) {
     app.use_parts(&[&SettingsSpaces]);
     fixture::world(app);
+    app.heard_from(LOCAL, "servers_changed", servers(), &mut Tx::default());
     app.prefs.set("ade.spaces", json!(["Work", "Personal", "Side"]));
     app.store
         .projects
@@ -117,25 +119,42 @@ fn set_up(app: &mut App) {
     app.store.projects[0].space = Some("Work".into());
     app.store.projects[0].remote = Some("github.com/ada/dray".into());
     app.answers(&[
-        (
-            "list_servers",
-            json!([
-                { "id": "mini", "name": "Mac mini", "kind": "mac", "status": "connected", "release": "0.20.0" },
-                { "id": "box", "name": "Studio box", "kind": "linux", "status": "connected", "release": "0.36.0" },
-            ]),
-        ),
         ("sandbox_plugins", json!([{ "id": "cubicle", "name": "Cubicle" }])),
+        (
+            "plugin_listings",
+            json!([{ "name": "cubicle", "kind": "sandbox", "title": "Cubicle", "description": "", "author": "", "repo": "", "commit": "", "version": "", "icon": CUBICLE }]),
+        ),
         ("boat_account", json!({ "connected": true })),
         ("update_server", json!("restarting")),
         ("move_project", json!([])),
     ]);
+    app.answer_elsewhere(|_, cmd, _| match cmd {
+        "boat_account" => Ok(json!({ "connected": true })),
+        _ => Err(json!(format!("unknown command: {cmd}"))),
+    });
     SettingsSpaces.connected(app);
 }
 
+fn chord(key: &'static str, shift: bool, alt: bool) -> Chord {
+    Chord {
+        key: key.into(),
+        meta: true,
+        shift,
+        alt,
+        code: None,
+    }
+}
+
+/// The picture its marketplace listing has.
+const CUBICLE: &str = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiI+PGNpcmNsZSBjeD0iOCIgY3k9IjgiIHI9IjciIGZpbGw9ImhzbCgyODAgNzAlIDYwJSkiLz48L3N2Zz4=";
+
 fn servers() -> Value {
     json!([
-        { "id": "mini", "name": "Mac mini", "kind": "mac", "status": "connected", "release": "0.20.0" },
-        { "id": "box", "name": "Studio box", "kind": "linux", "status": "connected", "release": "0.36.0" },
+        server_json(
+            "mini",
+            json!({ "name": "Mac mini", "kind": "mac", "release": "0.20.0" })
+        ),
+        server_json("box", json!({ "name": "Studio box", "release": "0.36.0" })),
     ])
 }
 

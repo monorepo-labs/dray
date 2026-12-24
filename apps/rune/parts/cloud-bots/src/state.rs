@@ -1,16 +1,16 @@
 //! What the page holds, and the steps React takes in its effects. Those run
 //! here from [`settle`], after anything they watch has moved.
 
-use std::collections::HashMap;
-
 use rune::Tx;
 use ui_base::cloud::{
     Cancel, CloudBotsState, Error, LOCAL, MachineSignIns, Server, ServerStatus, SignInAgent, server_of_path,
 };
 use ui_base::dray_core::bots::Bot;
-use ui_base::dray_core::store::SessionIndexItem;
-use ui_base::store::time;
-use ui_base::{Action, App, Reply, Value, error_text, json};
+use ui_base::dray_core::events::ApprovalPolicy;
+use ui_base::dray_core::harness::Harness;
+use ui_base::dray_core::models::default_model_for;
+use ui_base::new_task::{models_of, usable_pick};
+use ui_base::{Action, App, ModelPick, Reply, Value, error_text, json};
 
 use crate::agents;
 use crate::page::{ADD_MENU, HOURS_MENU};
@@ -24,13 +24,6 @@ pub const BOT_NAME: &str = "Cloud Bot";
 /// the sign-ins last read are.
 #[derive(Default)]
 pub struct CloudTab {
-    /// The server list has been told since this connection's own read of it.
-    heard: bool,
-    /// The server list has landed. Until it has, whether a bot lives on Cloud
-    /// can't be told, and `dray-serve` alone has no word for it.
-    listed: bool,
-    /// The bots on each server but this one. `machines` is to own these.
-    pub bots: HashMap<String, Vec<Bot>>,
     /// What the page was last brought in line with.
     seen: Seen,
     /// The page, while it is on screen.
@@ -44,13 +37,22 @@ pub struct CloudTab {
 struct Seen {
     account: CloudBotsState,
     servers: Vec<Server>,
+    /// The list has landed. Until it has, whether a bot lives on Cloud can't be told.
+    listed: bool,
+    /// A bot lives on the reader's machine, while that is on.
+    has_bot: bool,
 }
 
 impl Seen {
     fn now(app: &App) -> Seen {
+        let servers = app.cloud.servers();
+        let on = servers.iter().find(|s| s.cloud_bot).filter(|s| s.on);
+        let has_bot = on.is_some_and(|m| app.store.bots.iter().any(|b| server_of_path(&b.path) == m.id));
         Seen {
             account: app.cloud.cloud_bots(),
-            servers: app.cloud.servers(),
+            listed: app.machines.servers.listed,
+            has_bot,
+            servers,
         }
     }
 
@@ -229,75 +231,36 @@ fn drop_floats(app: &mut App) {
     }
 }
 
-/// Reads the server list as a connection opens. Told of a newer one before the
-/// answer lands, it keeps that.
-pub fn read_machines(app: &mut App) {
-    app.part_mut::<CloudTab>().heard = false;
-    app.call("list_servers", json!({}), |app, reply, _| land_first(app, reply));
-}
-
-/// That read's answer.
-pub(crate) fn land_first(app: &mut App, reply: Reply) {
-    match reply {
-        _ if app.part_mut::<CloudTab>().heard => {}
-        Ok(list) => land_machines(app, list),
-        Err(e) => log::warn!("list_servers: {}", error_text(&e)),
-    }
-}
-
-/// The server list as told, whenever it moves.
-pub fn hear_machines(app: &mut App, list: Value) {
-    app.part_mut::<CloudTab>().heard = true;
-    land_machines(app, list);
-}
-
-pub fn land_machines(app: &mut App, list: Value) {
-    let Ok(servers) = serde_json::from_value::<Vec<Server>>(list) else {
-        return log::warn!("could not read the server list");
-    };
-    let was = app.cloud.servers();
-    let came_up: Vec<String> = servers
-        .iter()
-        .filter(|s| up(s) && !was.iter().any(|w| w.id == s.id && up(w)))
-        .map(|s| s.id.clone())
-        .collect();
-    app.cloud.set_servers(servers);
-    app.part_mut::<CloudTab>().listed = true;
-    for id in came_up {
-        read_bots(app, &id, |_, _| {});
-    }
-    settle(app, true);
-}
-
 /// Reads the bots on `server` again. One that can't be reached keeps what it last said.
 pub fn read_bots(app: &mut App, server: &str, then: impl FnOnce(&mut App, &mut Tx) + Send + 'static) {
     let id = server.to_string();
     app.call_to(Some(server), "list_bots", json!({}), move |app, reply, tx| {
         let bots = match reply {
-            Ok(list) => serde_json::from_value(list).ok(),
+            Ok(list) => Some(list),
             // From before bots: it has none to list.
-            Err(e) => error_text(&e).contains("unknown command").then(Vec::new),
+            Err(e) => error_text(&e).contains("unknown command").then(|| json!([])),
         };
         if let Some(bots) = bots {
-            app.part_mut::<CloudTab>().bots.insert(id, bots);
+            app.land_bots(&id, bots);
             settle(app, false);
         }
         then(app, tx);
     });
 }
 
-/// Settles the page where `app.cloud` moved under it: another part may read the
-/// account or land the server list too. Answers whether it did.
+/// Settles the page where what it is drawn from moved under it: another part
+/// may read the account, and a machine's bots land by themselves. Answers
+/// whether it did.
 pub fn catch_up(app: &mut App) -> bool {
     let Some(tab) = app.part::<CloudTab>().filter(|t| t.page.is_some()) else {
         return false;
     };
     let now = Seen::now(app);
-    let moved = now.servers != tab.seen.servers;
-    if !moved && now.same_account(&tab.seen) {
+    let still = now.listed == tab.seen.listed && now.has_bot == tab.seen.has_bot;
+    if still && now.servers == tab.seen.servers && now.same_account(&tab.seen) {
         return false;
     }
-    settle(app, moved);
+    settle(app, false);
     true
 }
 
@@ -309,14 +272,13 @@ pub fn settle(app: &mut App, machines_moved: bool) {
     let machine = seen.servers.iter().find(|s| s.cloud_bot);
     let id = machine.map(|m| m.id.clone());
     let up = machine.is_some_and(up);
-    let on = machine.filter(|m| m.on).map(|m| m.id.clone());
     let shown = match signed_out(seen.account.error.as_deref()) {
         true => None,
         false => seen.account.bots.as_ref().map(|b| b.plan.is_some()),
     };
     let tab = app.part_mut::<CloudTab>();
+    let (listed, has_bot) = (seen.listed, seen.has_bot);
     tab.seen = seen;
-    let has_bot = on.is_some_and(|id| tab.bots.get(&id).is_some_and(|b| !b.is_empty()));
     tab.visits += 1;
     let made = tab.visits;
     let Some(page) = &mut tab.page else { return };
@@ -330,7 +292,7 @@ pub fn settle(app: &mut App, machines_moved: bool) {
     if !planned {
         page.hours_error = None;
     }
-    let wants_setup = planned && tab.listed && (!has_bot || page.adding);
+    let wants_setup = planned && listed && (!has_bot || page.adding);
     let swapped = match (&page.body, wants_setup) {
         (Body::Setup(_), true) | (Body::Machine(_), false) => false,
         (was, setup) => {
@@ -481,14 +443,6 @@ pub fn pick(app: &mut App, bot: Option<String>) {
     }
 }
 
-/// What Subscribe and Buy hours do until `machines` lands: this app can't start
-/// the machine, so nobody may pay for one here. [`subscribe`] and the hours menu,
-/// with [`buy_hours`] behind it, are theirs again then.
-pub fn not_yet(app: &mut App, tx: &mut Tx) {
-    let note = "Can't buy this here yet\nThis app can't start Cloud machines yet, so nothing was opened or charged.";
-    app.act(Action::Notice(note.into()), tx);
-}
-
 /// Opens the plan's checkout and follows it. It goes on past the page closing:
 /// the reader is in their browser.
 pub fn subscribe(app: &mut App) {
@@ -621,9 +575,9 @@ fn move_here(
     agent: SignInAgent,
     done: impl FnOnce(&mut App, Reply, &mut Tx) + Send + 'static,
 ) {
-    app.wait(app.cloud.move_bot(&bot.id, LOCAL, &to), move |app, moved, tx| {
+    app.wait(app.cloud.move_bot(&bot, LOCAL, &to), move |app, moved, tx| {
         let moved = match moved {
-            Ok((bot, _)) => bot,
+            Ok(bot) => bot,
             Err(Error { text, .. }) => return done(app, Err(text.into()), tx),
         };
         app.read(ui_base::store::Read::Bots);
@@ -631,32 +585,14 @@ fn move_here(
         read_bots(app, &server, move |app, _| {
             // Read from the machine itself: this app hears of the moved chat in
             // its own time, and looking too soon would start a second one.
-            let args = json!({ "archived": false });
-            let server = to.clone();
-            app.call_to(
-                Some(&server),
-                "list_session_index_items",
-                args,
-                move |app, items, tx| match items.map(|items| chat_of(&items, &moved)) {
-                    Ok(Some(chat)) => done(app, Ok(chat), tx),
-                    Ok(None) => start_chat(app, to, moved.id, agent, done),
-                    Err(e) => done(app, Err(e), tx),
-                },
-            );
+            let chat = app.cloud.bot_chat(&to, &moved);
+            app.wait(chat, move |app, chat, tx| match chat {
+                Ok(Some(chat)) => done(app, Ok(chat), tx),
+                Ok(None) => start_chat(app, to, moved.id, agent, done),
+                Err(e) => done(app, Err(e.text.into()), tx),
+            });
         });
     });
-}
-
-/// `bot`'s chat among `items`: the newest in its folder that is no routine's run.
-fn chat_of(items: &Value, bot: &Bot) -> Option<Value> {
-    let trim = |p: &str| p.trim_end_matches('/').to_string();
-    let at = trim(&bot.path);
-    let chat = |v: &&Value| {
-        serde_json::from_value::<SessionIndexItem>((*v).clone())
-            .is_ok_and(|i| !i.archived && i.routine_run.is_none() && trim(&i.cwd) == at)
-    };
-    let made = |v: &&Value| time::millis(v["created"].as_str().unwrap_or_default());
-    items.as_array()?.iter().filter(chat).max_by_key(made).cloned()
 }
 
 /// The chat's model is asked of the machine: what an agent serves depends on
@@ -669,23 +605,27 @@ fn start_chat(
     agent: SignInAgent,
     done: impl FnOnce(&mut App, Reply, &mut Tx) + Send + 'static,
 ) {
-    let args = json!({ "harness": agent.harness() });
+    // Of what the machine signs in to, GitHub alone is no agent.
+    let on = agent.harness().unwrap_or(Harness::ClaudeCode);
+    let args = json!({ "harness": on });
     let server = to.clone();
     app.call_to(Some(&server), "list_models", args, move |app, models, _| {
-        let models = models.unwrap_or_default();
-        let ids: Vec<String> = models
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|m| Some(m["id"].as_str()?.to_string()))
-            .collect();
+        // The agent's default where the machine serves it, else its first.
+        let first = ModelPick {
+            harness: on,
+            model: default_model_for(on).unwrap_or_default(),
+            effort: None,
+            fast: false,
+        };
+        let model = usable_pick(first, &models_of(models.ok())).model;
+        let stance = app.store.stance_for(on, ApprovalPolicy::Auto, true, &to);
         let args = json!({
             "id": bot,
-            "harness": agent.harness(),
-            "model": agents::usable_model(&ids, agents::default_model(agent)),
+            "harness": on,
+            "model": model,
             "effort": null,
             "fast": false,
-            "permissionMode": agents::stance(agent),
+            "permissionMode": stance,
         });
         app.call_to(Some(&to), "start_bot", args, done);
     });

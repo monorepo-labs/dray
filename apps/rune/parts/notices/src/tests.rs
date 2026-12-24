@@ -2,7 +2,7 @@
 
 use super::*;
 use ui_base::store::fixture::project;
-use ui_base::{Sound, fixture};
+use ui_base::{Page, Sound, fixture, json};
 
 /// What is asked of other parts: the tidying, and the sidebar's filter to follow.
 struct Tidies;
@@ -89,6 +89,32 @@ fn a_turn_ending_off_screen_is_a_card_and_a_sound() {
     finish(&mut app, "working");
     assert_eq!(up(&app), [card("working", Completed)]);
     assert_eq!(said(&mut app), ["Notification"]);
+}
+
+#[test]
+fn a_turn_ending_in_a_split_pane_says_nothing() {
+    let mut app = app(&[("mark_session_read", Value::Null)]);
+    app.open("idle");
+    app.store.set_panes(&["idle".into(), "working".into()]);
+    finish(&mut app, "working");
+    assert_eq!(up(&app), []);
+    assert_eq!(said(&mut app), [""; 0]);
+}
+
+#[test]
+fn an_ask_on_a_card_in_the_open_chat_is_a_sound_alone() {
+    let ask = |of: &str| {
+        let mut app = app(&[]);
+        app.open(of);
+        announce::announce(&mut app, "child", Asking, "Approval needed", &mut tx());
+        (up(&app).len(), said(&mut app))
+    };
+    assert_eq!(
+        ask("working"),
+        (0, vec!["Notification".to_string()]),
+        "its parent's chat"
+    );
+    assert_eq!(ask("idle"), (1, vec!["Notification".to_string()]));
 }
 
 #[test]
@@ -234,6 +260,41 @@ fn a_hidden_tasks_finish_is_its_parents_to_report_and_read_at_once() {
 }
 
 #[test]
+fn a_task_in_a_pane_beside_the_open_one_is_read_there() {
+    let mut app = app(&[("mark_session_read", Value::Null)]);
+    app.open("done");
+    app.chats(|store| store.set_panes(&["site".into()]));
+    finish(&mut app, "site");
+    agent(&mut app, "site", json!({ "type": "permission_requested" }));
+    assert_eq!((up(&app), said(&mut app)), (vec![], vec![]));
+    assert_eq!(app.store.status_of("site"), SessionStatus::Idle);
+}
+
+#[test]
+fn a_subtasks_ask_is_carded_only_where_the_open_chat_draws_none() {
+    let mut app = app(&[("mark_session_read", Value::Null)]);
+    app.open("working");
+    app.nav.page = Page::Task;
+    agent(&mut app, "child", json!({ "type": "permission_requested" }));
+    // It is over the composer already. The sound still says so.
+    assert_eq!(up(&app), []);
+    for hide in [
+        |app: &mut App| app.nav.page = Page::Issues,
+        |app: &mut App| (app.nav.page, app.nav.settings) = (Page::Task, Some(Default::default())),
+        |app: &mut App| (app.nav.settings, app.nav.view) = (None, ui_base::View::Browser),
+        |app: &mut App| (app.nav.view, app.nav.group) = (ui_base::View::Chat, Some("split".into())),
+    ] {
+        hide(&mut app);
+        agent(&mut app, "child", json!({ "type": "permission_requested" }));
+        assert_eq!(up(&app), [card("child", Asking)]);
+        dismiss(&mut app, "child", None);
+    }
+    app.nav.group = None;
+    finish(&mut app, "child");
+    assert_eq!(up(&app), [card("child", Completed)]);
+}
+
+#[test]
 fn another_space_is_silent_and_entering_one_drops_its_cards() {
     let mut app = app(&[]);
     let mut work = project(fixture::SITE);
@@ -317,17 +378,6 @@ fn a_banners_click_opens_its_session_or_where_a_hidden_one_is_drawn() {
     app.answers(&[("session_index_item", json!(child))]);
     app.open("idle");
     assert_eq!(click(&mut app, "child").as_deref(), Some("site"));
-}
-
-#[test]
-fn the_later_of_two_clicks_wins() {
-    let mut app = app(&[]);
-    let slow = following(&mut app);
-    let last = following(&mut app);
-    slow(&mut app, ("idle".into(), None), &mut tx());
-    assert_eq!(app.on_screen(), None, "its lookup answered last");
-    last(&mut app, ("site".into(), None), &mut tx());
-    assert_eq!(app.on_screen(), Some("site"));
 }
 
 #[test]
@@ -470,6 +520,14 @@ fn a_tree_already_gone_is_tidied_without_a_word() {
 }
 
 #[test]
+fn a_held_settle_that_kept_its_worktree_says_so() {
+    let mut app = app(&[]);
+    let told = json!({ "sessionId": "idle", "title": "Fix", "error": "It has changes." });
+    Notices.event(WORKTREE_KEPT, &told, &mut app, &mut tx());
+    assert_eq!(up(&app), [card("idle", WorktreeFailed)]);
+}
+
+#[test]
 fn a_refused_removal_is_a_card_and_can_be_tried_again() {
     let mut app = app(&[]);
     push(
@@ -477,11 +535,16 @@ fn a_refused_removal_is_a_card_and_can_be_tried_again() {
         Notice::new("idle", Worktree, "Delete worktree?").detail("x"),
         &mut tx(),
     );
-    delete(&mut app, "idle");
-    assert_eq!(up(&app), [card("idle", Worktree), card("idle", WorktreeFailed)]);
-    app.answers(&[("remove_session_worktree", settled("idle"))]);
-    delete(&mut app, "idle");
-    assert_eq!(up(&app), [card("idle", Worktree)]);
+    let mut rt = ui_base::offscreen(app);
+    let mut press = |answers: &[(&str, Value)]| {
+        rt.state.answers(answers);
+        delete(&mut rt.state, "idle");
+        rt.frame(0.1);
+        up(&rt.state)
+    };
+    assert_eq!(press(&[]), [card("idle", Worktree), card("idle", WorktreeFailed)]);
+    let gone = [("remove_session_worktree", settled("idle"))];
+    assert_eq!(press(&gone), [card("idle", Worktree)]);
 }
 
 #[test]

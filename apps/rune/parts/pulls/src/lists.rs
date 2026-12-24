@@ -1,14 +1,14 @@
 //! What a pull request's row is made of: its state's glyph, its counts, the
 //! chip of its tasks, and the page's search field.
 
-use rune::{Cursor, El, LoopSpec, TextStyle, icon, row, text, text_input};
+use rune::{Cursor, El, TextStyle, icon, row, text, text_input};
 use ui_base::dray_core::bots::Bot;
-use ui_base::dray_core::github::{PrChecksState, PrMark, PrMarkState};
 use ui_base::dray_core::store::SessionIndexItem;
 use ui_base::icons::{hero, lucide};
 use ui_base::kit::{focus_ring, kbd};
+use ui_base::store::one_line;
 use ui_base::theme::Theme;
-use ui_base::{Action, App, Shortcut, faces, keycaps, type_};
+use ui_base::{App, Shortcut, faces, keycaps, type_};
 
 use crate::inbox::InboxRow;
 use crate::{State, data, page, reads, state};
@@ -22,37 +22,9 @@ pub const FIGURES: TextStyle = TextStyle {
 /// `Bot · title` for a bot's task, else its title alone.
 pub fn task_name(bot: Option<&Bot>, item: &SessionIndexItem) -> String {
     match bot {
-        Some(bot) => format!("{} · {}", bot.name, item.title),
-        None => item.title.clone(),
+        Some(bot) => format!("{} · {}", bot.name, one_line(&item.title)),
+        None => one_line(&item.title),
     }
-}
-
-/// `PrStateIcon.tsx`. Failing checks recolour an open one's own glyph, and its
-/// label says so too, since colour alone would not.
-pub fn state_icon(look: &Theme, mark: &PrMark) -> El {
-    let c = &look.c;
-    let (glyph, ink, label) = match mark.state {
-        PrMarkState::Merged => (&lucide::GIT_MERGE, c.accent_merged, "Merged"),
-        PrMarkState::Open if mark.is_draft => (&lucide::GIT_PULL_REQUEST_DRAFT, c.muted_foreground, "Draft"),
-        PrMarkState::Open => (&lucide::GIT_PULL_REQUEST, c.accent_add, "Open"),
-    };
-    let failing = mark.checks_state == PrChecksState::Failing && matches!(mark.state, PrMarkState::Open);
-    if failing {
-        icon(glyph, 14.0)
-            .color(c.destructive)
-            .label(format!("{label}, checks failing"))
-    } else {
-        icon(glyph, 14.0).color(ink).label(label)
-    }
-}
-
-/// Checks still going, turning slowly.
-pub fn running_icon(look: &Theme) -> El {
-    icon(&lucide::CIRCLE_DASHED, 14.0)
-        .color(look.c.accent_command)
-        .label("Checks running")
-        .icon_stroke_scale(0.75)
-        .looping(LoopSpec::rotation(3.0))
 }
 
 /// Lines added and removed, the minus a real one so it matches the plus.
@@ -110,13 +82,13 @@ pub fn task_chip(app: &App, row_: &InboxRow, tasks: &[&SessionIndexItem]) -> Opt
         .hover_group()
         .child(mark)
         .children(count);
-    let (id, own) = (latest.session_id.clone(), row_.clone());
+    let (open, own) = (data::opening(app, latest), row_.clone());
     Some(
         focus_ring(look, chip).on_press(move |app: &mut App, tx: &mut rune::Tx| {
             if several {
                 page::toggle(app, &own);
             } else {
-                app.act(Action::Open(id.clone()), tx);
+                app.act(open.clone(), tx);
             }
         }),
     )
@@ -148,13 +120,16 @@ pub fn search(app: &App) -> El {
                 .get_or_insert_with(|| rune::TextEdit::new(""))
         })
         .on_input_change(|app: &mut App, _| typed(app))
-        .on_input_key(|app: &mut App, key, _| {
-            let clears = key.key == rune::Key::Escape && !state(app).query_text().is_empty();
-            if clears {
+        .on_input_key(|app: &mut App, key, tx| {
+            let escape = key.key == rune::Key::Escape;
+            if escape && !state(app).query_text().is_empty() {
                 app.part_mut::<State>().field = Some(focused_blank());
                 typed(app);
+            } else if escape {
+                app.last_key(key, tx);
             }
-            clears
+            // With nothing to clear too, or the caret would leave the field.
+            escape
         });
     let caps = if edit.focused {
         let esc = (!edit.text.is_empty()).then(|| "Esc".to_string());

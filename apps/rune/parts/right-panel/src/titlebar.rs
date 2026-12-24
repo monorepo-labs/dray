@@ -2,11 +2,11 @@
 //! button that opens the panel, which a task's pull request stands in for.
 
 use dray_proto::is_scratch_path;
-use rune::{Cursor, El, LoopSpec, Shadow, Side, Tx, icon, row, text};
+use rune::{Cursor, El, Shadow, Side, Tx, row, text};
 use ui_base::dray_core::github::{PrChecksState, PrMark, PrMarkState};
-use ui_base::icons::{dray, lucide};
-use ui_base::kit::{self, Button, Size, Variant, shadows};
-use ui_base::{Action, App, Page, PanelTab, Shortcut, View, keycaps, radius, type_};
+use ui_base::icons::{self, checks_running, dray};
+use ui_base::kit::{self, Button, Size, Tip, Variant, shadows};
+use ui_base::{Action, App, Page, PanelTab, Shortcut, hint, radius, type_};
 use ui_open_with::{DIR_OPENER, FILE_OPENER, open_in_button};
 
 use crate::{is_open, pick, tabs, toggle};
@@ -21,7 +21,7 @@ pub fn end(app: &App) -> Option<El> {
                 Some(pr) => pull_button(app, pr),
                 None => toggle_button(app).on_press(|app: &mut App| toggle(app)),
             };
-            let end = row().gap(8.0).items_center().children(open_in(app, session));
+            let end = row().gap(8.0).items_center().children(actions(app));
             Some(end.child(button))
         }
         Page::Issues | Page::Pulls if app.nav.panel.is_some() => {
@@ -32,31 +32,33 @@ pub fn end(app: &App) -> Option<El> {
     }
 }
 
-/// Over the Files view alone: the file on screen, or the task's folder where
-/// none is open.
-fn open_in(app: &App, session: &str) -> Option<El> {
-    if app.nav.view != View::Files {
-        return None;
-    }
-    if let Some(file) = app.store.files.of(session).current() {
-        return open_in_button(app, "titlebar", &file.path, &FILE_OPENER, file.line);
-    }
-    let cwd = &app.store.session(session)?.cwd;
-    open_in_button(app, "titlebar", cwd, &DIR_OPENER, None)
+/// `PanelActions`: Save and Read/Edit for the file on screen where it is a
+/// document, and Open in, on the folder where no file is open.
+fn actions(app: &App) -> Vec<El> {
+    let Some((files, cwd)) = app.files_shown() else {
+        return Vec::new();
+    };
+    let Some(file) = app.store.files.of(&files).current() else {
+        return open_in_button(app, "titlebar", &cwd, &DIR_OPENER, None)
+            .into_iter()
+            .collect();
+    };
+    let mut all = ui_docs::controls(app, &ui_docs::files_key(&files), &file.path);
+    all.extend(open_in_button(app, "titlebar", &file.path, &FILE_OPENER, file.line));
+    all
 }
 
 fn toggle_button(app: &App) -> El {
-    Button::new("panel-toggle")
+    let button = Button::new("panel-toggle")
         .name("Toggle panel")
         .icon(&dray::PANEL_RIGHT)
         .icon_size(18.0)
         .variant(Variant::Ghost)
         .size(Size::IconSm)
         .muted()
-        .build(app.look())
-        .help("Toggle Panel")
-        .help_keys(keycaps(app, Shortcut::PanelToggle))
-        .help_side(Side::Left)
+        .build(app.look());
+    let tip = Tip::new("Toggle Panel").keys(hint(app, &[Shortcut::PanelToggle]));
+    app.tip("panel-toggle", button, tip.side(Side::Left))
 }
 
 /// The pull request that stands in for the toggle, merged too. Off the sidebar's
@@ -64,13 +66,14 @@ fn toggle_button(app: &App) -> El {
 /// the panel's own tab.
 pub fn face<'a>(app: &'a App, session: &str) -> Option<&'a PrMark> {
     let item = app.store.session(session)?;
-    let tab = app.panel_tab(PanelTab::Pull, session)?;
-    if tab.count.is_some() || tabs::bot(app, session).is_some() || is_scratch_path(&item.cwd) {
+    // With no tab there is no count, as where GitHub can't be read.
+    let counted = app
+        .panel_tab(PanelTab::Pull, session)
+        .is_some_and(|tab| tab.count.is_some());
+    if counted || tabs::bot(app, session).is_some() || is_scratch_path(&item.cwd) {
         return None;
     }
-    // What the tab read is on the branch git reports; the index only remembers one.
-    let read = ui_prs::prs(app, ui_prs::TASK_VIEW).prs.first();
-    let branch = ui_prs::session_branch(item, read.map(|pr| pr.head_ref_name.as_str()));
+    let branch = ui_prs::branch_here(app, item);
     ui_prs::pr_for(app, &item.project_path, branch.as_deref())
 }
 
@@ -117,12 +120,9 @@ fn pull_button(app: &App, pr: &PrMark) -> El {
         ),
         false => tab,
     };
-    kit::focus_ring(look, tab)
-        .help("Toggle panel")
-        .help_keys(keycaps(app, Shortcut::PanelToggle))
-        .help_side(Side::Bottom)
-        .help_delay(0.7)
-        .on_press(open_pull)
+    let tab = kit::focus_ring(look, tab).on_press(open_pull);
+    let tip = Tip::new("Toggle panel").keys(hint(app, &[Shortcut::PanelToggle]));
+    app.tip("panel-toggle", tab, tip.side(Side::Bottom).delay(0.7))
 }
 
 /// Opens the panel on the pull request, or shuts it.
@@ -135,29 +135,9 @@ pub fn open_pull(app: &mut App) {
 
 /// `PrStateIcon`, or the ring that turns while an open one's checks run.
 fn glyph(app: &App, pr: &PrMark) -> El {
-    let c = &app.look().c;
-    let open = pr.state == PrMarkState::Open;
-    if open && pr.checks_state == PrChecksState::Running {
-        return icon(&lucide::CIRCLE_DASHED, 14.0)
-            .icon_stroke_scale(0.75)
-            .color(c.accent_command)
-            .looping(LoopSpec::rotation(3.0))
-            .role("img")
-            .label("Checks running");
+    let look = app.look();
+    if pr.state == PrMarkState::Open && pr.checks_state == PrChecksState::Running {
+        return checks_running(look, 14.0);
     }
-    let (shape, ink, word) = match pr.state {
-        PrMarkState::Merged => (&lucide::GIT_MERGE, c.accent_merged, "Merged"),
-        _ if pr.is_draft => (&lucide::GIT_PULL_REQUEST_DRAFT, c.muted_foreground, "Draft"),
-        _ => (&lucide::GIT_PULL_REQUEST, c.accent_add, "Open"),
-    };
-    let failing = open && pr.checks_state == PrChecksState::Failing;
-    let word = if failing {
-        format!("{word}, checks failing")
-    } else {
-        word.into()
-    };
-    icon(shape, 14.0)
-        .color(if failing { c.destructive } else { ink })
-        .role("img")
-        .label(word)
+    icons::PrMark::of(pr).icon(look, 14.0, 2.0)
 }

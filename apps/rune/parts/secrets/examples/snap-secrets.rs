@@ -3,6 +3,8 @@
 //! The same made-up asks as the React demo pages `demo/secrets.html` and
 //! `demo/signin-card.html`, so the two can be laid side by side.
 
+use std::sync::Arc;
+
 use part_secrets::State;
 use part_secrets::state::{Answer, Choice, Sharing, SignAnswer, VaultRow};
 use rune::{Side, col, el};
@@ -11,8 +13,8 @@ use ui_base::dray_core::vault::{Keeper, VaultState};
 use ui_base::kit::At;
 use ui_base::store::{Load, fixture::event_json};
 use ui_base::{App, Place, Value, fixture, json, snapshot};
+use ui_vault::LOCAL;
 use ui_vault::fixture::{machine, status, vault_is};
-use ui_vault::{LOCAL, Machines};
 
 /// A chat whose machine is this one, and a bot's whose tasks run elsewhere.
 const TASK: &str = "idle";
@@ -68,11 +70,7 @@ fn holds(app: &mut App, kept: &[(&'static str, &[&str])]) {
         .iter()
         .map(|(server, names)| (*server, names.iter().map(|n| json!({ "name": n })).collect()))
         .collect();
-    app.answer_with(&["vault_status", "list_secrets", "server_invoke"], move |cmd, args| {
-        let (server, cmd) = match args["cmd"].as_str() {
-            Some(cmd) => (args["server"].as_str().unwrap_or_default(), cmd),
-            None => (LOCAL, cmd),
-        };
+    let says = Arc::new(move |server: &str, cmd: &str| {
         Ok(match cmd {
             "list_secrets" => kept
                 .iter()
@@ -81,6 +79,9 @@ fn holds(app: &mut App, kept: &[(&'static str, &[&str])]) {
             _ => status(Keeper::Passphrase, VaultState::Open),
         })
     });
+    let there = says.clone();
+    app.answer_with(&["vault_status", "list_secrets"], move |cmd, _| says(LOCAL, cmd));
+    app.answer_elsewhere(move |server, cmd, _| there(server, cmd));
 }
 
 /// How `server`'s passphrase vault stands. Hearing it reads its names again.
@@ -89,7 +90,7 @@ fn vault(app: &mut App, server: &str, state: VaultState) {
 }
 
 fn alone(app: &mut App) {
-    app.part_mut::<Machines>().servers.clear();
+    app.machines.servers.list.clear();
 }
 
 fn ask(name: &str, more: Value) -> Value {
@@ -506,6 +507,12 @@ fn main() {
             let c = state(app).sign_in("s");
             c.code.replace_text("abc#def");
             c.error = Some("the code was not accepted".into());
+        }),
+        ("signin-paste-sending", |app| {
+            chat(app, TASK, 230.0, vec![claude()]);
+            let c = state(app).sign_in("s");
+            c.code.replace_text("abc#def");
+            c.sending = Some(SignAnswer::Send);
         }),
         ("signin-sending", |app| {
             chat(app, TASK, 240.0, vec![github(None)]);

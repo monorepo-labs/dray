@@ -4,7 +4,9 @@
 use rune::{El, col, el, row};
 use ui_base::kit::{Look, shadows};
 use ui_base::theme::{fade, motion};
-use ui_base::{radius, shell::COLUMN};
+use ui_base::{App, radius, shell::COLUMN};
+
+use crate::said;
 
 /// A prompt's width, a tool row's, and an answer's lines.
 type Turn = (f32, f32, &'static [f32]);
@@ -16,7 +18,29 @@ const TURNS: [Turn; 2] = [
 
 /// Two made-up turns, at the foot as a chat opens, breathing as one. `still`
 /// where nothing is trying to reach the server: that would promise an answer.
-pub fn skeleton(look: &Look, still: bool) -> El {
+/// `session`'s prompts waiting on its machine to wake stand under them.
+pub fn skeleton(app: &App, session: &str, still: bool) -> El {
+    let turns = turns(app.look(), still);
+    let turns = row()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .justify_center()
+        .clip_y()
+        .child(turns);
+    let held = said::held(app, session);
+    let held = (!held.is_empty()).then(|| {
+        // No Esc hint: a cancel goes to the machine, which is what is down.
+        let rows = said::waiting(app, session, &held, false);
+        let rows = col().w_full().max_w(COLUMN).px(24.0).pb(24.0).child(rows);
+        row().w_full().justify_center().child(rows)
+    });
+    crate::measured(col().w_full().h_full(), session)
+        .child(turns)
+        .children(held)
+}
+
+fn turns(look: &Look, still: bool) -> El {
     let ink = |alpha| fade(look.c.muted_foreground, alpha);
     let bar = |alpha| el().h(10.0).radius(5.0).fill(ink(alpha));
     let turn = |(prompt, tool, answer): Turn| {
@@ -50,6 +74,5 @@ pub fn skeleton(look: &Look, still: bool) -> El {
         .mask_fade_y(0.45, 0.0)
         .a11y_hidden()
         .children(TURNS.map(turn));
-    let turns = if still { turns } else { motion::pulse(turns) };
-    row().w_full().h_full().justify_center().clip_y().child(turns)
+    if still { turns } else { motion::pulse(turns) }
 }

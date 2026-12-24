@@ -10,8 +10,10 @@ env_logger.workspace = true
 log.workspace = true
 rune.workspace = true
 ui-base.workspace = true
+ui-carry.workspace = true
 ui-dictation.workspace = true
 ui-issues.workspace = true
+ui-markdown.workspace = true
 ui-pictures.workspace = true
 ui-prs.workspace = true
 ui-term.workspace = true
@@ -58,6 +60,7 @@ part-runs.workspace = true
 part-sandbox-bases.workspace = true
 part-sandboxes.workspace = true
 part-secrets.workspace = true
+part-server.workspace = true
 part-servers.workspace = true
 part-settings.workspace = true
 part-settings-extras.workspace = true
@@ -75,6 +78,10 @@ part-transcript.workspace = true
 part-updates.workspace = true
 part-vault-settings.workspace = true
 ui-vault.workspace = true
+
+# The icon and version in the `.exe`, written without the Windows SDK's tools.
+[target.'cfg(windows)'.build-dependencies]
+rune-update = { workspace = true, features = ["win-resources"] }
 
 [lints]
 workspace = true

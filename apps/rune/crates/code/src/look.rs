@@ -65,6 +65,8 @@ pub(crate) struct Inks {
     pub number: Color,
     /// Under a fold's words.
     pub fold: Color,
+    /// The bar under code that scrolls sideways.
+    pub context: Color,
     /// The stripes where one side has no line, and that side's gutter.
     pub stripe: Color,
     pub stripe_gutter: Color,
@@ -107,6 +109,7 @@ impl<'a> CodeLook<'a> {
             fg,
             number: lab_mix(fg, 0.65, bg),
             fold: lab_mix(bg, pick(0.96, 0.85), ink),
+            context,
             stripe: lab_mix(bg, 0.92, ink),
             stripe_gutter: lab_mix(context, pick(0.90, 0.45), bg),
             added: tint(chrome.added, 0x0dbe4e, 0x5ecc71),

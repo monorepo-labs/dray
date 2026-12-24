@@ -1,13 +1,13 @@
 use std::time::Duration;
 
 use rune::{Cursor, El, HasPopup, Key, KeyEvent, Side, Tx, el, icon, row, text};
-use ui_base::icons::lucide;
+use ui_base::icons::{Ink, app_icon, lucide};
 use ui_base::kit::{self, At, Entry, Item, Menu};
 use ui_base::{App, fade, radius, type_};
 
 use crate::apps::OpenWith;
 use crate::launch::{native, open_with};
-use crate::{ExternalApp, Opener, app_icon, apps, refresh};
+use crate::{ExternalApp, Opener, apps, refresh};
 
 /// How long a failed launch stays on the button.
 const FAILED: Duration = Duration::from_secs(4);
@@ -89,7 +89,7 @@ fn split(
     };
     let mark = match &failure {
         Some(_) => icon(&lucide::TRIANGLE_ALERT, 16.0).color(ink).group_color(c.foreground),
-        None => app_icon(pick, 16.0, ink).group_color(c.foreground),
+        None => app_icon(pick.icon.as_deref(), 16.0, Ink::lit(ink, c.foreground)),
     };
     let label = opener.label.map_or_else(|| "Open".into(), |label| label(pick));
     let hint = opener
@@ -192,7 +192,7 @@ fn entries(app: &App, choices: Vec<&ExternalApp>, pick: &ExternalApp, opener: &'
         last = Some(choice.kind);
         let path = choice.path.clone();
         let mut item = Item::new(&choice.name)
-            .lead(app_icon(choice, 16.0, ink))
+            .lead(app_icon(choice.icon.as_deref(), 16.0, ink))
             .truncate()
             .pointer()
             .on_select(move |app: &mut App, _| app.prefs.set(opener.key, path.as_str()));

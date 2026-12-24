@@ -120,26 +120,6 @@ fn unshifted(c: char) -> char {
         .map_or(c.to_ascii_lowercase(), |(k, _)| *k)
 }
 
-/// Whether `press` is on a digit row the window takes before the terminal hears
-/// it: ⌥1–0 for sessions, ⌘1–9 (Ctrl off a Mac) for tabs. The defaults, until
-/// base holds the reader's own.
-pub fn digit_row(press: &Press, platform: KeyPlatform) -> bool {
-    let Named::Text(text, base) = &press.key else {
-        return false;
-    };
-    let digit = base.or(text.chars().next()).map(unshifted);
-    let (own, other) = match platform {
-        KeyPlatform::Mac => (press.meta, press.ctrl),
-        _ => (press.ctrl, press.meta),
-    };
-    match (own, press.alt) {
-        _ if other || press.shift || press.alt_graph => false,
-        (true, false) => matches!(digit, Some('1'..='9')),
-        (false, true) => matches!(digit, Some('0'..='9')),
-        _ => false,
-    }
-}
-
 /// `press` as a terminal takes it. `app_cursor` is DECCKM.
 pub fn evaluate(press: &Press, app_cursor: bool, platform: KeyPlatform) -> Outcome {
     let mac = platform == KeyPlatform::Mac;
@@ -461,21 +441,6 @@ mod tests {
         assert_eq!(f5("ca", KeyPlatform::Windows), Outcome::Pass);
         assert_eq!(f5("a", KeyPlatform::Linux), Outcome::Send("\x1b[15;3~".into()));
         assert_eq!(f5("ca", KeyPlatform::Mac), Outcome::Send("\x1b[15;7~".into()));
-    }
-
-    #[test]
-    fn the_app_s_digit_rows_never_arrive() {
-        let on = |key, mods, platform| digit_row(&press(key, mods), platform);
-        let (mac, linux) = (KeyPlatform::Mac, KeyPlatform::Linux);
-        assert!(on(Named::Text("¡".into(), Some('1')), "a", mac));
-        assert!(on(text("0"), "a", linux));
-        assert!(on(text("9"), "m", mac));
-        assert!(on(text("3"), "c", linux));
-        assert!(!on(text("0"), "c", linux));
-        assert!(!on(text("3"), "c", mac));
-        assert!(!on(text("3"), "ca", linux));
-        assert!(!on(text("3"), "", linux));
-        assert!(!on(text("a"), "a", linux));
     }
 
     #[test]

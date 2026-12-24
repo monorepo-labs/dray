@@ -10,7 +10,8 @@ use ui_base::cloud::{
 };
 use ui_base::dray_core::byo_boat::{AutoRebuild, BoatBase, SignIns};
 use ui_base::dray_core::projects::GithubRepo;
-use ui_base::{Action, App, error_text};
+use ui_base::{Action, App};
+use ui_signin::Failure;
 
 use crate::model::{has_base, older_than, same_repo};
 use crate::page::Page;
@@ -31,7 +32,9 @@ pub struct Bases {
 /// One connected account's bases, as last read.
 #[derive(Default)]
 pub struct Account {
-    /// What its server says it runs. This Mac says none, and is never too old.
+    /// The server holding its key.
+    pub server: String,
+    /// What that server says it runs. This Mac says none, and is never too old.
     pub release: Option<String>,
     pub signed: Option<SignIns>,
     pub bases: Vec<BoatBase>,
@@ -41,7 +44,7 @@ pub struct Account {
     pub sizes: Option<BoatSizes>,
     /// The base whose agents were just checked and are all current.
     pub current: Option<String>,
-    pub error: Option<Fail>,
+    pub error: Option<Failure>,
     pub picking: Option<Picking>,
     pub log: Option<Log>,
     /// How often it is read again now, and which timer is the live one.
@@ -49,19 +52,12 @@ pub struct Account {
     turn: u64,
 }
 
-/// Why a call failed: its server predates the call, or its own sentence.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Fail {
-    TooOld,
-    Said(String),
-}
-
 /// The Base from GitHub dialog.
 #[derive(Default)]
 pub struct Picking {
     pub query: TextEdit,
     pub repos: Option<Vec<GithubRepo>>,
-    pub error: Option<Fail>,
+    pub error: Option<Failure>,
     pub picked: Option<String>,
 }
 
@@ -69,7 +65,7 @@ pub struct Picking {
 pub struct Log {
     pub title: String,
     pub text: Option<String>,
-    pub error: Option<Fail>,
+    pub error: Option<Failure>,
     pub copied: bool,
     /// Counts copies, so an earlier one's timer leaves a later one's tick up.
     copies: u32,
@@ -141,30 +137,35 @@ fn account<'a>(app: &'a mut App, id: &str) -> Option<&'a mut Account> {
     bases(app).accounts.get_mut(id)
 }
 
-/// Whether `error` is a server that has never heard of the command.
-fn fail(error: &Value) -> Fail {
-    let said = error_text(error);
-    if said.contains("unknown command") {
-        Fail::TooOld
-    } else {
-        Fail::Said(said)
-    }
+/// The server holding account `id`'s key, and what it says it runs.
+fn holder(app: &App, id: &str) -> (String, Option<String>) {
+    let server = app.cloud.boat_key_server(id);
+    let release = app.machines.servers.get(&server).and_then(|s| s.release.clone());
+    (server, release)
 }
 
-/// Asks This Mac's server about account `id`. The first Boat account's calls
-/// name no provider, as every app before the others did.
+/// Names what [`moved`] lines a section up with. The store tells no part when it
+/// moves, so the section draws something keyed by this that asks as it mounts.
+pub fn shape(app: &App, id: &str) -> String {
+    format!("{:?}", holder(app, id))
+}
+
+/// Asks the server holding account `id`'s key about it. The first Boat account's
+/// calls name no provider, as every app before the others did.
 pub fn call(
     app: &mut App,
     id: &str,
     cmd: &str,
     mut args: Value,
-    land: impl FnOnce(&mut App, Result<Value, Fail>, &mut Tx) + Send + 'static,
+    land: impl FnOnce(&mut App, Result<Value, Failure>, &mut Tx) + Send + 'static,
 ) {
     if id != "boat" {
         args["provider"] = id.into();
     }
-    app.call(cmd, args, move |app, reply, tx| {
-        land(app, reply.map_err(|e| fail(&e)), tx)
+    let server = app.cloud.boat_key_server(id);
+    let asked = server.clone();
+    app.call_to(Some(&server), cmd, args, move |app, reply, tx| {
+        land(app, reply.map_err(|e| Failure::newer(&e, &asked)), tx)
     });
 }
 
@@ -176,7 +177,7 @@ pub fn base_list(list: Value) -> Vec<BoatBase> {
 }
 
 /// A reply as `T`, or `None` where it failed or reads as nothing known.
-pub fn parsed<T: serde::de::DeserializeOwned>(reply: Result<Value, Fail>) -> Option<T> {
+pub fn parsed<T: serde::de::DeserializeOwned>(reply: Result<Value, Failure>) -> Option<T> {
     serde_json::from_value(reply.ok()?)
         .map_err(|e| log::warn!("a sandbox reply did not read: {e}"))
         .ok()
@@ -193,10 +194,23 @@ pub fn later(app: &App, ms: u64, f: impl FnOnce(&mut App, &mut Tx) + Send + 'sta
 
 /// The section came on screen.
 pub fn mounted(app: &mut App, id: &str) {
-    bases(app).accounts.entry(id.into()).or_default();
+    let (server, release) = holder(app, id);
+    let held = bases(app).accounts.entry(id.into()).or_default();
+    (held.server, held.release) = (server, release);
     // Names a plugin's provider, and lets the composer's sizes be read again.
     app.cloud.want_sandboxes();
-    // Where the server's list of machines says its release, that goes on `release`.
+    read_all(app, id);
+}
+
+/// Its key is held on another server now, or that one came back on another
+/// release: what was read is about neither.
+pub fn moved(app: &mut App, id: &str) {
+    let now = holder(app, id);
+    let Some(held) = account(app, id) else { return };
+    if (&held.server, &held.release) == (&now.0, &now.1) {
+        return;
+    }
+    (held.server, held.release) = now;
     read_all(app, id);
 }
 
@@ -304,21 +318,27 @@ fn tick(app: &mut App, id: &str) {
     let (Some(ms), turn, of) = (a.every, a.turn, id.to_string()) else {
         return;
     };
-    later(app, ms, move |app, _| {
+    later(app, ms, move |app, tx| {
         if account(app, &of).is_some_and(|a| a.turn == turn) {
             tick(app, &of);
-            read(app, &of);
+            // The account and sign-ins above the bases with them, as this part reads its own.
+            app.act(Action::SandboxChanged(of), tx);
         }
     });
 }
 
-/// `boat_bases_changed`: a build this page did not start is news from the server.
-pub fn changed(app: &mut App) {
+/// `boat_bases_changed` from `server`: a build this page did not start is news from it.
+pub fn changed(app: &mut App, server: &str) {
     let ids: Vec<String> = bases(app).accounts.keys().cloned().collect();
     for id in ids {
-        read_bases(app, &id, false);
+        if app.cloud.boat_key_server(&id) == server {
+            read_bases(app, &id, false);
+        }
     }
-    crate::page::reread(app);
+    let open = bases(app).page.as_ref().map(|p| p.account.clone());
+    if open.is_some_and(|id| app.cloud.boat_key_server(&id) == server) {
+        crate::page::reread(app);
+    }
 }
 
 /// Sends a change, says why where it failed, and reads the account again either way.
@@ -327,7 +347,7 @@ fn act(app: &mut App, id: &str, cmd: &str, args: Value, then: impl FnOnce(&mut A
         a.error = None;
     }
     let of = id.to_string();
-    call(app, id, cmd, args, move |app, reply, _| {
+    call(app, id, cmd, args, move |app, reply, tx| {
         match reply {
             Ok(v) => then(app, v),
             Err(e) => {
@@ -336,7 +356,7 @@ fn act(app: &mut App, id: &str, cmd: &str, args: Value, then: impl FnOnce(&mut A
                 }
             }
         }
-        read(app, &of);
+        app.act(Action::SandboxChanged(of), tx);
     });
 }
 

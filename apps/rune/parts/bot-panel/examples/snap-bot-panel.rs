@@ -7,6 +7,7 @@ use ui_base::dray_core::events::BackgroundTask;
 use ui_base::kit::At;
 use ui_base::store::fixture::event_json;
 use ui_base::{Action, App, More, Place, Value, fixture, json, snapshot};
+use ui_docs::library_key;
 
 const CHAT: &str = "bot-chat";
 
@@ -78,6 +79,14 @@ fn doc(app: &mut App) {
     ];
     open_with(app, 440.0, &answers);
     state::open_doc(app, CHAT, Some("doc:plan.md"));
+}
+
+/// Opens the doc's editor and leaves `text` in it.
+fn typed(app: &mut App, text: &str) {
+    let store = library_key(CHAT);
+    let path = ui_docs::docs(app, &store)[0].path.clone();
+    ui_docs::set_mode(app, &store, &path, ui_docs::Mode::Edit);
+    *ui_docs::edit(app, &store, &path).expect("read") = TextEdit::new(text);
 }
 
 fn routine(app: &mut App) {
@@ -216,7 +225,19 @@ fn main() {
         ("doc", doc),
         ("doc-loading", |app| {
             doc(app);
-            app.part_mut::<State>().docs.clear();
+            let path = ui_docs::docs(app, &library_key(CHAT))[0].path.clone();
+            ui_docs::close_doc(app, &library_key(CHAT), &path);
+        }),
+        ("doc-edit", |app| {
+            doc(app);
+            typed(app, "# Mine\n");
+        }),
+        ("doc-stale", |app| {
+            doc(app);
+            typed(app, "# Mine\n");
+            let store = library_key(CHAT);
+            let path = ui_docs::docs(app, &store)[0].path.clone();
+            ui_docs::sync_doc(app, &store, &path, "# Theirs\n");
         }),
         ("doc-error", |app| {
             open_with(

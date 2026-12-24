@@ -66,7 +66,7 @@ fn new_task(app: &mut App) {
     stage(app);
     app.nav.page = Page::NewTask;
     app.nav.session = None;
-    app.part_mut::<Start>().project = Some(fixture::DRAY.into());
+    app.store.project = Some(fixture::DRAY.into());
     app.stage((800.0, 260.0), page);
 }
 

@@ -14,8 +14,9 @@ use std::collections::{HashMap, HashSet};
 
 use rune::{El, KeyEvent, Tx};
 use ui_base::dray_core::events::{AgentEvent, AgentEventPayload as P};
+use ui_base::servers::held::{Card, Closes, answer_card};
 use ui_base::store::request_of;
-use ui_base::{Action, App, Part, Place, Value, error_text, unreached};
+use ui_base::{App, Part, Place, Value, error_text};
 
 use form::Form;
 
@@ -41,14 +42,15 @@ struct State {
     preferred: Option<String>,
     /// How wide a command or a preview is, and the room it has.
     widths: HashMap<String, [f32; 2]>,
-    /// The chat all this was drawn in.
+    /// The chat that has the keys, and the visit it was opened on: another pane
+    /// of the same grid takes the first and not the second.
     chat: Option<String>,
+    visit: u64,
 }
 
 impl State {
     /// Another chat came on screen: its cards start as new, but for their answers.
-    fn arrive(&mut self, chat: Option<String>) {
-        self.chat = chat;
+    fn arrive(&mut self) {
         self.sent.clear();
         self.focused.clear();
         self.picks.clear();
@@ -56,27 +58,30 @@ impl State {
         for request in std::mem::take(&mut self.decided) {
             self.forms.remove(&request);
         }
-        self.preferred = None;
         self.forms.values_mut().for_each(Form::put_away);
     }
 }
 
-/// Answers a card on the server that asked.
+/// Answers a card on the server that asked. While that one is down the card
+/// closes here, and the answer goes once it is back.
 fn respond(app: &mut App, session: &str, request: &str, cmd: &'static str, what: (&str, Value)) {
     if !app.part_mut::<State>().sent.insert(request.into()) {
         return;
     }
     let mut args = ui_base::json!({ "sessionId": session, "requestId": request });
     args[what.0] = what.1;
-    let request = request.to_string();
-    app.call(cmd, args, move |app, reply, tx| {
-        let Err(e) = reply else { return };
-        let e = error_text(&e);
-        // Nobody heard it, so it can be given again: the agent still waits.
-        if unreached(&e) {
-            app.part_mut::<State>().sent.remove(&request);
+    let card = Card {
+        session: session.into(),
+        harness: app.store.session(session).map(|s| s.harness.wire_name()),
+        // The store closes one of these by its request alone.
+        seq: 0,
+        closes: Closes::Permission(request.into()),
+    };
+    let here = app.store.here();
+    answer_card(app, cmd, args, card, move |app, reply| {
+        if let Err(e) = reply {
+            app.store.fail(here, error_text(&e));
         }
-        app.act(Action::Notice(e), tx);
     });
 }
 
@@ -90,13 +95,18 @@ impl Part for Cards {
     }
 
     fn frame(&self, _: f64, app: &mut App, _: &mut Tx) -> bool {
-        let chat = app.nav.session.clone();
+        let (chat, visit) = (app.nav.session.clone(), app.nav.visit);
         let state = app.part_mut::<State>();
         let moved = state.chat != chat;
         if moved {
-            state.arrive(chat);
+            state.chat = chat;
+            state.preferred = None;
         }
-        moved
+        let came = std::mem::replace(&mut state.visit, visit) != visit;
+        if came {
+            state.arrive();
+        }
+        moved || came
     }
 
     fn event(&self, name: &str, payload: &Value, app: &mut App, _: &mut Tx) {
@@ -114,19 +124,22 @@ impl Part for Cards {
     }
 
     fn draw(&self, place: Place, app: &App) -> Option<El> {
-        let Place::Ask(ask) = place else { return None };
-        let request = request_of(ask)?;
-        let card = match &ask.payload {
-            P::PermissionRequested { .. } => permission::draw(app, ask, request)?,
-            P::QuestionsAsked { questions, .. } => question::draw(app, ask, request, questions)?,
+        let (ask, beside) = match place {
+            Place::Ask(ask) => (ask, false),
+            Place::AskBeside(ask) => (ask, true),
             _ => return None,
         };
-        Some(keys::claims(app, ask, request, card))
+        let request = request_of(ask)?;
+        let card = match &ask.payload {
+            P::PermissionRequested { .. } => permission::draw(app, ask, request, beside)?,
+            P::QuestionsAsked { questions, .. } => question::draw(app, ask, request, questions, beside)?,
+            _ => return None,
+        };
+        Some(keys::claims(request, card, beside))
     }
 }
 
-/// Whether `ask` is for another session than the one whose chat is open: a
-/// child's, beside its parent's.
-fn beside(app: &App, ask: &AgentEvent) -> bool {
-    app.nav.session.as_ref() != Some(&ask.session_id)
+/// Whether `ask` is the open chat's own. In a grid, only the focused pane's is.
+fn own(app: &App, ask: &AgentEvent) -> bool {
+    app.nav.session.as_ref() == Some(&ask.session_id)
 }

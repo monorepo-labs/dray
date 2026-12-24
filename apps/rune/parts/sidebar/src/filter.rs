@@ -7,9 +7,8 @@ use std::time::Duration;
 
 use rune::{Align, El, Key, KeyEvent, Side, TextStyle, Tx, col, icon, row, text};
 use ui_base::icons::hero;
-use ui_base::kit::{Entry, Item, Menu, SHADOW_XS, focus_ring, kbd, shadows};
-use ui_base::store::Read;
-use ui_base::{Action, App, Page, Shortcut, fade, json, keycaps, radius, type_};
+use ui_base::kit::{Entry, Item, Menu, SHADOW_XS, TRANSITION, kbd, shadows};
+use ui_base::{Action, App, Page, Shortcut, fade, keycaps, radius, type_};
 
 use crate::hover::{self, PROJECTS, SPACES};
 use crate::scope::{self, Scope};
@@ -138,7 +137,7 @@ fn land(app: &mut App, turn: u64, tx: &mut Tx) {
     let scope = Scope::of(app);
     let key = scope.filter.clone().unwrap_or_default();
     let pick = app.part::<Filter>().and_then(|f| f.picks.get(&key).cloned().flatten());
-    let settled = state(app).settled;
+    let settled = app.nav.settled;
     let action = match pick {
         // The settled list has no bots, and opening one would leave it.
         Some(Pick::Bot(id)) if !settled && app.store.bots.iter().any(|b| b.id == id) => Action::OpenBot(id),
@@ -152,7 +151,7 @@ fn land(app: &mut App, turn: u64, tx: &mut Tx) {
 /// can have been settled, deleted or moved out of the space since.
 fn listed(app: &App, scope: &Scope, id: &str) -> bool {
     let store = &app.store;
-    let item = match state(app).settled {
+    let item = match app.nav.settled {
         true => store.settled.iter().flatten().find(|i| i.session_id == id),
         false => store.sessions.iter().find(|i| i.session_id == id),
     };
@@ -162,11 +161,7 @@ fn listed(app: &App, scope: &Scope, id: &str) -> bool {
 
 /// Where the next new task goes, which the server remembers.
 fn select_project(app: &mut App, path: String) {
-    app.call("set_last_selected_project", json!({ "path": path }), |app, reply, _| {
-        if reply.is_ok() {
-            app.read(Read::Projects);
-        }
-    });
+    app.chats(|store| store.select_project(Some(&path)));
 }
 
 /// One place along the filter, wrapping: the chords, a tap and a swipe alike.
@@ -195,11 +190,7 @@ pub fn change_space(app: &mut App, next: Option<String>, tx: &mut Tx) {
     if moved {
         flash(app, SPACES);
     }
-    let scope = Scope::of(app);
-    let outside = scope.current().is_some_and(|path| !scope.holds(path));
-    if let Some(first) = scope.first().filter(|_| outside) {
-        select_project(app, first.into());
-    }
+    // The composer's pick is `new-task`'s to move: a bot with no chat stays.
     keep_in_space(app, tx);
 }
 
@@ -259,7 +250,7 @@ pub fn keep_in_space(app: &mut App, tx: &mut Tx) {
 /// The filter is on screen. With no project in the space it has nothing to
 /// narrow, unless something it controls is still in force.
 pub fn shown(app: &App, scope: &Scope) -> bool {
-    scope.first().is_some() || scope.filter.is_some() || state(app).settled || state(app).drafts_shown
+    scope.first().is_some() || scope.filter.is_some() || app.nav.settled || state(app).drafts_shown
 }
 
 fn flashing(app: &App, menu: &str) -> bool {
@@ -340,6 +331,7 @@ pub fn band(app: &App, scope: &Scope) -> El {
         .font(type_::UI)
         .color(c.muted_foreground)
         .group_color(c.foreground)
+        .group_motion(TRANSITION, TRANSITION)
         .truncate()
         .max_w(160.0);
     let showing = flashing(app, PROJECTS);
@@ -434,6 +426,7 @@ fn initial(app: &App, name: &str) -> El {
         .radius(4.0)
         .fill(c.muted_foreground)
         .group_fill(c.foreground)
+        .group_motion(TRANSITION, TRANSITION)
         .child(text(letter).font(font).color(c.background))
 }
 
@@ -458,7 +451,8 @@ impl RailBand<'_> {
             Some(name) => initial(app, name),
             None => icon(self.all, 16.0)
                 .color(look.c.muted_foreground)
-                .group_color(look.c.foreground),
+                .group_color(look.c.foreground)
+                .group_motion(TRANSITION, TRANSITION),
         };
         let flashing = self.flashing;
         let key = self.key;
@@ -474,6 +468,7 @@ impl RailBand<'_> {
             .radius(radius::MD)
             .cursor(rune::Cursor::Pointer)
             .hover_fill(fade(look.sidebar_selected(), 0.5))
+            .hover_motion(TRANSITION, TRANSITION)
             .child(glyph)
             .child(dots::track(look, self.count, self.at, |e| reveal(e, flashing)))
             .on_press(tap);
@@ -487,7 +482,7 @@ impl RailBand<'_> {
                 hover::over_trigger(app, id, hover::at(key, Side::Right), on)
             });
         }
-        focus_ring(look, band)
+        crate::pressable(app, band)
     }
 }
 
@@ -598,7 +593,8 @@ fn hint(app: &App) -> El {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use ui_base::{Part, Place, fixture};
+    use ui_base::store::Read;
+    use ui_base::{Part, Place, fixture, json};
 
     const DRAY: &str = fixture::DRAY;
     const SITE: &str = fixture::SITE;
@@ -651,10 +647,10 @@ pub(crate) mod tests {
         app.prefs.set("ade.spaces", vec!["Empty".to_string()]);
         app.prefs.set("ade.space", "Empty");
         assert!(!shown(&app, &Scope::of(&app)));
-        app.part_mut::<crate::State>().settled = true;
+        app.nav.settled = true;
         assert!(shown(&app, &Scope::of(&app)), "its toggle is the way back");
-        let state = app.part_mut::<crate::State>();
-        (state.settled, state.drafts_shown) = (false, true);
+        app.nav.settled = false;
+        app.part_mut::<crate::State>().drafts_shown = true;
         assert!(shown(&app, &Scope::of(&app)), "and so is the drafts' own");
     }
 
@@ -674,6 +670,25 @@ pub(crate) mod tests {
         change(&mut app, Some(SITE.into()));
         settle(&mut app);
         assert_eq!(at(&app), task("site"));
+    }
+
+    #[test]
+    fn the_next_new_task_goes_where_the_filter_is() {
+        let mut app = app();
+        change(&mut app, Some(SITE.into()));
+        assert_eq!(app.store.project.as_deref(), Some(SITE));
+        change(&mut app, None);
+        assert_eq!(app.store.project.as_deref(), Some(SITE), "All names no project");
+    }
+
+    #[test]
+    fn leaving_a_space_shows_every_project() {
+        let mut app = app();
+        app.prefs.set("ade.space", "Work");
+        app.prefs.set(scope::FILTER, DRAY);
+        app.act(ui_base::Action::LeaveSpace, &mut Tx::default());
+        let scope = Scope::of(&app);
+        assert_eq!((scope.space, scope.filter), (None, None));
     }
 
     #[test]
@@ -763,6 +778,18 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_bot_with_no_chat_yet_stays_the_pick_in_every_space() {
+        let mut app = app();
+        app.store.land_projects(projects(Some("Work")));
+        let bot = app.store.bots[0].path.clone();
+        app.chats(|store| store.set_project(Some(bot.clone())));
+        change_space(&mut app, Some("Work".into()), &mut Tx::default());
+        assert_eq!(app.store.project.as_ref(), Some(&bot));
+        change_space(&mut app, None, &mut Tx::default());
+        assert_eq!(app.store.project, Some(bot));
+    }
+
+    #[test]
     fn a_project_filed_elsewhere_takes_its_open_task_with_it() {
         let mut app = app();
         app.store.land_projects(projects(Some("Work")));
@@ -794,10 +821,10 @@ pub(crate) mod tests {
             { "id": "new", "name": "New", "path": "/bots/new", "created": "2026-01-01T00:00:00Z" },
         ]));
         app.open("idle");
-        app.part_mut::<crate::State>().settled = true;
+        app.nav.settled = true;
         app.act(Action::OpenBot("new".into()), &mut tx);
         assert_eq!(at(&app), (Page::NewTask, None, Some("new".into())));
-        assert!(!state(&app).settled, "the settled list has no bots' chats");
+        assert!(!app.nav.settled, "the settled list has no bots' chats");
         app.act(Action::Go(Page::Issues), &mut tx);
         assert_eq!(
             current_pick(&app),

@@ -4,13 +4,13 @@ use std::hash::{Hash, Hasher};
 
 use rune::{Align, Color, Curve, El, Side, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit_core::{ScrollBar, ScrollBarStyle};
-use ui_base::App;
+use ui_base::{App, Part, Place};
 use ui_icons::lucide;
 use ui_kit::{Button, SHADOW_MD, Size, Variant, shadows};
 use ui_text::table::{TableFormat, serialize_table};
 use ui_theme::{Theme, fade, radius};
 
-use crate::render::{Copying, Draw, Place, keeps_sideways, stack};
+use crate::render::{self, Copying, Draw, keeps_sideways, stack};
 use crate::run::Ink;
 use crate::state::{self, Menu, Reading};
 use crate::tree::{Element, Node};
@@ -95,6 +95,7 @@ impl Draw<'_> {
         let c = &self.look.c;
         let drawn: Vec<Row> = rows(table).iter().map(|line| self.table_row(line, ink)).collect();
         let widths = columns(&drawn);
+        self.widen(|| widths.iter().sum::<f32>() + 2.0);
         let lines = drawn.into_iter().map(|line| {
             let mut at = 0;
             let cells = line.cells.into_iter().map(|cell| {
@@ -183,9 +184,10 @@ impl Draw<'_> {
             };
             let outer = self.widest.replace(0.0);
             let first = line.cells.is_empty();
-            let place = Place {
+            let place = render::Place {
                 room: CAP,
                 column: true,
+                indent: 0.0,
                 ..self.place.get()
             };
             let blocks = self.within(place, || self.flow_other(&cell.kids, ink, Copying::Cell { first }));
@@ -218,6 +220,7 @@ impl Draw<'_> {
             .iter()
             .any(|(f, _)| self.reading.is_some_and(|r| r.is_copied(&copy_id(id, *f))));
         let (menu, key, near) = (id.to_string(), id.to_string(), id.to_string());
+        let under = id.to_string();
         let (over, within) = (cells.clone(), cells.clone());
         let button = Button::new(format!("{id}/copy"))
             .name("Copy table")
@@ -232,6 +235,13 @@ impl Draw<'_> {
             .group_focus_within(format!("{id}/copying"))
             .group_motion(Curve::ease_in_out(0.15), Curve::ease_in_out(0.15))
             .child(button)
+            // The open menu is laid over the window, and scrolls along only when drawn again.
+            .on_layout_tx(move |app: &mut App, _, tx: &mut Tx| {
+                let menu = app.part::<Reading>().and_then(|r| r.menu.as_ref());
+                if menu.is_none_or(|m| m.id != under) {
+                    tx.live_only();
+                }
+            })
             .on_hover_change(move |app: &mut App, on, _: &mut Tx| hold_menu(app, &menu, Hold::Over(on), &over))
             .on_focus_within_change(move |app: &mut App, on, _: &mut Tx| {
                 hold_menu(app, &near, Hold::Within(on), &within)
@@ -309,17 +319,22 @@ fn hold_menu(app: &mut App, id: &str, hold: Hold, cells: &[Vec<String>]) {
     }
 }
 
-/// The open copy menu, where it is one of `key`'s tables.
-pub fn float_menu(app: &App, key: &str) {
-    let Some(reading) = app.part::<Reading>() else { return };
-    let Some(Menu { id, cells, .. }) = &reading.menu else {
-        return;
-    };
-    if !id.strip_prefix(key).is_some_and(|rest| rest.starts_with('/')) {
-        return;
+/// Floats a table's open copy menu. Not where the table is drawn: the rows of a
+/// chat are, after the window's menus have been, and it would come a frame late.
+pub struct TableMenu;
+
+impl Part for TableMenu {
+    fn id(&self) -> &'static str {
+        "table-menu"
     }
-    let menu = menu(app.look(), id, cells, reading);
-    app.float(|layer| layer.push(menu));
+
+    fn draw(&self, place: Place, app: &App) -> Option<El> {
+        let reading = app.part::<Reading>().filter(|_| matches!(place, Place::Overlay))?;
+        let Menu { id, cells, .. } = reading.menu.as_ref()?;
+        let menu = menu(app.look(), id, cells, reading);
+        app.float(|layer| layer.push(menu));
+        None
+    }
 }
 
 const ROW: TextStyle = TextStyle {
@@ -354,12 +369,11 @@ fn menu(look: &Theme, id: &str, cells: &[Vec<String>], reading: &Reading) -> El 
             .on_press(move |app: &mut App, tx: &mut Tx| copy(app, &table, &cells, format, tx))
     });
     let sheet = shadows(col(), SHADOW_MD)
-        // The line round it is a ring, so it stands outside the box.
         .min_w(144.0)
-        .padding(5.0)
-        .radius(radius::LG + 1.0)
+        .padding(4.0)
+        .radius(radius::LG)
         .fill(c.popover)
-        .border(1.0, fade(c.foreground, 0.1))
+        .outline(1.0, 0.0, fade(c.foreground, 0.1))
         .children(rows);
     let sheet = if c.popover.a < 1.0 {
         sheet.backdrop_blur(24.0)
@@ -372,7 +386,8 @@ fn menu(look: &Theme, id: &str, cells: &[Vec<String>], reading: &Reading) -> El 
     col()
         .key(format!("{id}/formats"))
         .fill(Color::TRANSPARENT)
-        .pt(4.0)
+        // React's button stands on a line of text, 2.75px taller than itself.
+        .pt(6.75)
         .anchored(format!("{id}/copy"), Side::Bottom, Align::End, 0.0)
         .child(sheet)
         .on_hover_change(move |app: &mut App, on, _: &mut Tx| hold_menu(app, &open, Hold::Over(on), &over))

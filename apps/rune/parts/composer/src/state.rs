@@ -2,15 +2,13 @@
 //! and the effects of `ChatInput.tsx` that follow the selection).
 
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
 
 use rune::Tx;
 use ui_base::cloud::join_draft;
 use ui_base::dray_core::harness::Harness;
-use ui_base::dray_core::harness::claude_code::commands::SlashCommand;
-use ui_base::kit::Typing as Notes;
+use ui_base::kit::{Typing as Notes, in_dialog};
 use ui_base::store::place::is_stand_in;
-use ui_base::{Action, App, Page, Start, Typing, View, json};
+use ui_base::{Action, App, Page, Start, Typing, View, ask_slash_commands, composer_field, json, slash_commands};
 use ui_editor::{Editor, Parse};
 use ui_text::slash::inline_names;
 
@@ -27,10 +25,6 @@ pub struct State {
     texts: HashMap<Key, String>,
     pub shown: Option<Shown>,
     notes: Notes,
-    commands: HashMap<(Harness, String), Rc<Vec<SlashCommand>>>,
-    asked: HashSet<(Harness, String)>,
-    /// Prompts kept on disk while a machine wakes, by the send they are of.
-    pub held: HashMap<String, String>,
     /// The row the text and the controls share, and the controls.
     pub row: f32,
     pub controls: f32,
@@ -41,6 +35,8 @@ pub struct State {
     pub attaching: Option<String>,
     /// The composer's page is up, so coming back to one gives it the caret.
     up: bool,
+    /// It came up and has not had the keyboard yet: a dialog over it had it.
+    owed: bool,
 }
 
 /// The composer on screen. Its undo is its own: kept over a move to another
@@ -63,7 +59,7 @@ pub fn of(app: &App) -> Option<&State> {
 
 /// The box's key in the tree.
 pub fn field(key: &Key) -> String {
-    format!("composer-{}", key.as_deref().unwrap_or("new"))
+    composer_field(key.as_deref())
 }
 
 /// The composer the page up now shows, whether or not its tab is the one drawn.
@@ -108,6 +104,7 @@ pub fn sync(app: &mut App, tx: &mut Tx) -> bool {
     let up = visible(app);
     let was_up = std::mem::replace(&mut state(app).up, up);
     let came_up = up && !was_up;
+    state(app).owed &= up;
     // A page over the whole app leaves its fields where they were, and focused.
     if was_up
         && app.cover().is_some()
@@ -117,9 +114,8 @@ pub fn sync(app: &mut App, tx: &mut Tx) -> bool {
         tx.blur();
     }
     if state(app).shown.as_ref().is_some_and(|s| s.key == key) {
-        if came_up {
-            focus(app, tx);
-        }
+        state(app).owed |= came_up;
+        claim(app, tx);
         return reparse(app);
     }
     show(app, key, tx);
@@ -136,9 +132,8 @@ fn show(app: &mut App, key: Key, tx: &mut Tx) {
         parsed,
     });
     fit::again(app);
-    if visible(app) {
-        focus(app, tx);
-    }
+    state(app).owed = visible(app);
+    claim(app, tx);
     ask_commands(app);
     tell(app, tx);
 }
@@ -149,6 +144,15 @@ pub fn emptied(app: &mut App, key: &Key, tx: &mut Tx) {
     if let Some(editor) = editor(app, key) {
         editor.set("", 0);
         tell(app, tx);
+    }
+}
+
+/// Gives a composer that came up the keyboard, once no dialog has it: New bot
+/// opened from a task brings this page up behind its own name field.
+fn claim(app: &mut App, tx: &mut Tx) {
+    if state(app).owed && !in_dialog(tx) {
+        state(app).owed = false;
+        focus(app, tx);
     }
 }
 
@@ -211,7 +215,7 @@ pub fn note(app: &mut App) {
         return;
     };
     if state(app).notes.due(&id, std::time::Instant::now()) {
-        app.send("note_typing", json!({ "sessionId": id }));
+        app.call("note_typing", json!({ "sessionId": id }), |_, _, _| {});
     }
 }
 
@@ -286,7 +290,7 @@ pub fn insert(app: &mut App, text: &str, tx: &mut Tx) {
 pub fn pasted(app: &mut App, key: &Key, words: String, tx: &mut Tx) {
     let Some(editor) = editor(app, key) else {
         let next = format!("{}{words}", text(app, key));
-        return hold(app, key, &next);
+        return write(app, key, next, tx);
     };
     editor.insert(&words);
     editor.reveal(&field(key), tx);
@@ -298,7 +302,7 @@ pub fn pasted(app: &mut App, key: &Key, words: String, tx: &mut Tx) {
 pub fn hold_back(app: &mut App) {
     for held in app.cloud.take_held() {
         let next = join_draft(text(app, &held.key), &held.message);
-        hold(app, &held.key, &next);
+        write(app, &held.key, next, &mut Tx::default());
     }
 }
 
@@ -308,7 +312,7 @@ pub fn aimed(app: &App, key: &Key) -> Option<String> {
     let session = key.as_deref().and_then(|id| app.store.session(id));
     match session {
         Some(session) => Some(session.cwd.clone()),
-        None => app.part::<Start>()?.project.clone(),
+        None => app.store.project.clone(),
     }
 }
 
@@ -327,32 +331,16 @@ pub fn harness(app: &App, key: &Key) -> Harness {
 /// The commands a `/` past the start of the text may name: Claude Code's alone.
 pub fn commands(app: &App, key: &Key) -> HashSet<String> {
     let harness = harness(app, key);
-    let held = cwd(app, key).and_then(|cwd| of(app)?.commands.get(&(harness, cwd)));
+    let held = cwd(app, key).and_then(|cwd| slash_commands(app, harness, &cwd));
     held.map_or_else(HashSet::new, |all| inline_names(all, Some(harness)))
 }
 
 fn ask_commands(app: &mut App) {
     let Some(key) = current(app) else { return };
     let harness = harness(app, &key);
-    let Some(cwd) = cwd(app, &key).filter(|_| harness == Harness::ClaudeCode) else {
-        return;
-    };
-    if !state(app).asked.insert((harness, cwd.clone())) {
-        return;
+    if let Some(cwd) = cwd(app, &key).filter(|_| harness == Harness::ClaudeCode) {
+        ask_slash_commands(app, harness, &cwd);
     }
-    let args = json!({ "cwd": cwd, "harness": harness });
-    app.call("list_slash_commands", args, move |app, reply, _| {
-        let state = state(app);
-        match reply
-            .ok()
-            .and_then(|r| serde_json::from_value::<Vec<SlashCommand>>(r).ok())
-        {
-            Some(all) => drop(state.commands.insert((harness, cwd), Rc::new(all))),
-            // Asked again the next time this folder comes up.
-            None => drop(state.asked.remove(&(harness, cwd))),
-        }
-        reparse(app);
-    });
 }
 
 /// A parser for a box drawn before [`sync`] has made one, as in a snapshot.

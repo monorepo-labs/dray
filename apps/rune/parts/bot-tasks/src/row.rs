@@ -1,19 +1,20 @@
 //! One task's row: its face, its title, its pull request, and Merge once GitHub
 //! says it can land.
 
-use rune::{Color, Cursor, El, Key, LoopSpec, Side, TextStyle, Tx, col, el, icon, row, text};
-use ui_base::dray_core::github::{PrChecksState, PrMark, PrMarkState};
+use rune::{Color, Cursor, El, Key, Side, TextStyle, Tx, col, el, icon, row, text};
+use ui_base::dray_core::github::{PrMark, PrMarkState};
 use ui_base::dray_core::store::SessionIndexItem;
 use ui_base::faces::{Face, Mood, Orb, OrbState};
-use ui_base::icons::{hero, lucide};
+use ui_base::icons::{self, checks_running, hero, lucide, machine_mark};
 use ui_base::kit::{At, Button, Size, Variant, focus_ring, shadows};
-use ui_base::{Action, App, error_text, fade, json, radius, type_};
+use ui_base::{Action, App, fade, radius, type_};
 use ui_prs::{MergeMethod, PrStatus, pr_status, ready_to_merge, tone_ink};
 
 use crate::pr;
 use crate::rails::{indent, rails};
-use crate::{Elsewhere, State, crew, menu, merge_via, pr_of, state};
+use crate::{State, menu, merge_via, pr_of, state};
 use ui_base::store::crew::CrewRow;
+use ui_base::store::one_line;
 
 /// `text-[12px]`, which keeps the row's own leading.
 const SMALL: TextStyle = TextStyle {
@@ -76,7 +77,7 @@ pub fn task(app: &App, r: &CrewRow, guides: &[bool], opens: bool) -> El {
         .gap(8.0)
         .children(face)
         .child(title(app, r, ink, lit, settles))
-        .children(crate::machine(app, &id).map(|m| machine(app, &m.name)))
+        .children(crate::machine(app, &id).and_then(|m| machine_mark(app.look(), &m.name)))
         .children(r.serving.first().map(|port| {
             let on: Vec<_> = r.serving.iter().map(|p| format!("localhost:{p}")).collect();
             text(format!(":{port}"))
@@ -109,9 +110,9 @@ pub fn task(app: &App, r: &CrewRow, guides: &[bool], opens: bool) -> El {
     });
 
     let label = if r.asking && !sub {
-        format!("{}, waiting for you", r.item.title)
+        format!("{}, waiting for you", one_line(&r.item.title))
     } else {
-        r.item.title.clone()
+        one_line(&r.item.title)
     };
     let half = fade(c.muted, 0.5);
     let mid = if sub { 14.0 } else { 16.0 };
@@ -188,7 +189,7 @@ fn drawn(status: PrStatus) -> bool {
 /// The title, and its two buttons over the tail of it. Room of their own would
 /// push Merge along under the pointer on every hover.
 fn title(app: &App, r: &CrewRow, ink: Color, lit: bool, settles: bool) -> El {
-    let words = text(r.item.title.clone()).font(type_::UI).color(ink).truncate();
+    let words = text(one_line(&r.item.title)).font(type_::UI).color(ink).truncate();
     let bar = row().grow(1.0).min_w(0.0).h_full().items_center();
     let words = if lit {
         // Clear for this far from the end, then 24px of fade.
@@ -234,30 +235,19 @@ fn buttons(app: &App, id: &str, lit: bool, settles: bool) -> El {
             .help("Settle")
             .help_side(Side::Bottom)
             .help_delay(0.6)
-            .on_press(move |app: &mut App| settle(app, &id))
+            .on_press(move |app: &mut App, tx: &mut Tx| app.act(Action::Settle(id.clone()), tx))
     });
     row()
         .gap(2.0)
         .items_center()
         .child(more)
         .children(settle)
-        .pin(None, Some(4.0), Some(0.0), None)
+        .pin(None, Some(0.0), Some(0.0), Some(0.0))
         .layer_opacity(if lit { 1.0 } else { 0.0 })
         .on_focus_within_change(move |app: &mut App, on: bool, tx: &mut Tx| {
             let on = on && tx.focus_visible();
             mark(&mut app.part_mut::<State>().focused, &focus, on);
         })
-}
-
-/// A server glyph for a task on another machine, the name in its tooltip.
-fn machine(app: &App, name: &str) -> El {
-    let says = format!("Runs on {name}");
-    row()
-        .role("img")
-        .label(says.clone())
-        .child(icon(&lucide::SERVER, 12.0).color(app.look().c.muted_foreground))
-        .help(says)
-        .help_side(Side::Bottom)
 }
 
 /// The pull request's mark and number, which open it.
@@ -266,17 +256,9 @@ fn pr_button(app: &App, id: &str, pr: &PrMark, status: PrStatus) -> El {
     let c = &look.c;
     let conflict = status == PrStatus::Conflict;
     let glyph = if status == PrStatus::ChecksRunning {
-        icon(&lucide::CIRCLE_DASHED, 14.0)
-            .color(c.accent_command)
-            .looping(LoopSpec::rotation(3.0))
+        checks_running(look, 14.0)
     } else {
-        let (glyph, ink) = match (pr.state, pr.is_draft) {
-            (PrMarkState::Merged, _) => (&lucide::GIT_MERGE, c.accent_merged),
-            (_, true) => (&lucide::GIT_PULL_REQUEST_DRAFT, c.muted_foreground),
-            _ => (&lucide::GIT_PULL_REQUEST, c.accent_add),
-        };
-        let failing = pr.checks_state == PrChecksState::Failing && pr.state == PrMarkState::Open;
-        icon(glyph, 14.0).color(if failing { c.destructive } else { ink })
+        icons::PrMark::of(pr).icon(look, 14.0, 1.5)
     };
     let ring = rune::Shadow {
         x: 0.0,
@@ -316,13 +298,7 @@ fn pr_button(app: &App, id: &str, pr: &PrMark, status: PrStatus) -> El {
         .radius(4.0)
         .cursor(Cursor::Pointer)
         .hover_group()
-        // Lucide draws at 2px; a list's marks are 1.5.
-        .child(
-            row()
-                .size(14.0, 14.0)
-                .child(glyph.icon_stroke_scale(0.75))
-                .children(dot),
-        )
+        .child(row().size(14.0, 14.0).child(glyph).children(dot))
         .child(number)
         .help(help)
         .help_side(Side::Bottom)
@@ -335,7 +311,7 @@ fn pr_button(app: &App, id: &str, pr: &PrMark, status: PrStatus) -> El {
         // ⌘-click is the system's browser; a click is the task's own.
         if tx.mods().cmd {
             if tx.open_url(&url).is_err() {
-                app.act(Action::Notice(format!("Could not open {url}")), tx);
+                log::warn!("could not open a pull request");
             }
         } else {
             app.act(Action::OpenUrl(url.clone()), tx);
@@ -362,14 +338,14 @@ fn merge(app: &App, r: &CrewRow, pr: &PrMark) -> El {
     let run = format!("merge/{id}#{}", pr.number);
     let what = Landing {
         run: run.clone(),
-        task: Settling::of(r.item),
+        task: r.item.clone(),
         cwd: match &via {
             Some(via) => ui_prs::slug_key(&via.slug),
             None => r.item.project_path.clone(),
         },
         number: pr.number,
-        // Settling would stop its turn, and a machine that is down hears nothing.
-        settles: !r.busy && via.is_none(),
+        // Settling would stop its turn.
+        settles: !r.busy,
     };
     ui_prs::merge_control(app, &run, pr.squash_on_merge, false, false, move |app, method, _| {
         let what = what.clone();
@@ -388,7 +364,7 @@ fn merge(app: &App, r: &CrewRow, pr: &PrMark) -> El {
 #[derive(Clone)]
 struct Landing {
     run: String,
-    task: Settling,
+    task: SessionIndexItem,
     /// The repo's root, a task's worktree being gone already, or its name.
     cwd: String,
     number: u64,
@@ -398,7 +374,7 @@ struct Landing {
 fn land(app: &mut App, what: Landing, method: MergeMethod) {
     let cwd = what.cwd.clone();
     ui_prs::merge(app, &cwd, what.number, method, move |app, answer, _| match answer {
-        Ok(()) if what.settles => set_archived(app, what.task, move |app| {
+        Ok(()) if what.settles => app.settle_merged(&what.task, move |app| {
             ui_prs::merge_done(app, &what.run, Ok(()));
         }),
         answer => ui_prs::merge_done(app, &what.run, answer),
@@ -407,10 +383,12 @@ fn land(app: &mut App, what: Landing, method: MergeMethod) {
 
 /// Keeps asked whether this machine may merge for the tasks under `id` whose own is down.
 pub fn watch_merges(app: &mut App, id: &str) {
-    if app.part::<Elsewhere>().is_none_or(|e| e.0.is_empty()) {
+    if app.machines.servers.list.is_empty() {
         return;
     }
-    let merges = crew(app, id)
+    let merges = app
+        .store
+        .crew_of(id)
         .iter()
         .filter_map(|r| {
             let pr = pr_of(app, r).filter(|pr| ready_to_merge(*pr) == Some(true))?;
@@ -418,66 +396,4 @@ pub fn watch_merges(app: &mut App, id: &str) {
         })
         .collect();
     ui_prs::watch_merges(app, merges);
-}
-
-/// Settles a task, and drops the worktree nobody else will: a bot's task runs in
-/// a tree the reader never sees.
-pub fn settle(app: &mut App, id: &str) {
-    if let Some(item) = app.store.session(id) {
-        let done = Settling::of(item);
-        set_archived(app, done, |_| {});
-    }
-}
-
-/// A task as it was when the reader settled it. The server files it among the
-/// settled before it answers, and then it may be on no list held here.
-#[derive(Clone)]
-pub struct Settling {
-    session: String,
-    title: String,
-    /// It has a worktree to drop.
-    treed: bool,
-}
-
-impl Settling {
-    /// What settling `item` will need once its row is gone.
-    pub fn of(item: &SessionIndexItem) -> Settling {
-        Settling {
-            session: item.session_id.clone(),
-            title: item.title.clone(),
-            treed: item.worktree_name.is_some() && !item.worktree_removed,
-        }
-    }
-}
-
-/// Settles it, then drops its worktree where it had one.
-pub fn set_archived(app: &mut App, what: Settling, then: impl FnOnce(&mut App) + Send + 'static) {
-    let args = json!({ "sessionId": what.session, "archived": true });
-    let at = (app.nav.page, app.nav.session.clone());
-    app.call("set_session_flags", args, move |app, reply, tx| {
-        then(app);
-        match reply {
-            // It names no session any more, so nothing was settled.
-            Ok(serde_json::Value::Null) => {}
-            Ok(_) if what.treed => drop_worktree(app, what),
-            Ok(_) => {}
-            Err(e) => crate::fail_unless_left(app, &at, &e, tx),
-        }
-    });
-}
-
-fn drop_worktree(app: &mut App, what: Settling) {
-    // A second ask, after the first moved the task out of its tree, is refused
-    // and would read as a failure.
-    if !app.part_mut::<State>().removing.insert(what.session.clone()) {
-        return;
-    }
-    let args = json!({ "sessionId": what.session });
-    app.call("remove_session_worktree", args, move |app, reply, tx| {
-        if let Err(e) = reply {
-            app.part_mut::<State>().removing.remove(&what.session);
-            let said = format!("Worktree cleanup failed: {}: {}", what.title, error_text(&e));
-            app.act(Action::Notice(said), tx);
-        }
-    });
 }

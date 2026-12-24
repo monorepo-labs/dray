@@ -25,7 +25,7 @@ mod tree;
 use std::cell::{Cell, RefCell};
 use std::hash::{Hash, Hasher};
 
-use rune::{El, TextStyle, Tx, memo};
+use rune::{Color, El, TextStyle, Tx, memo};
 use ui_base::App;
 use ui_theme::{Theme, shell, type_};
 
@@ -33,9 +33,10 @@ pub use doc::markdown_doc;
 pub use file_link::file_link;
 pub use inline_mark::{inline_button, inline_link, inline_mark};
 pub use link_dialog::{ask_link, link_dialog};
-pub use render::{OpenFile, Whose, open_url};
+pub use render::{OpenFile, Whose, file_id, follow, open_url, url_id};
 pub use run::{Ink, Run, Underline};
-pub use state::{Menu, Reading};
+pub use state::{Menu, Reading, fold_all};
+pub use table::TableMenu;
 pub use tree::Paths;
 
 /// A text to draw as Markdown.
@@ -45,9 +46,26 @@ pub struct Markdown {
     streaming: bool,
     paths: Paths,
     font: TextStyle,
+    color: Option<Color>,
     width: f32,
+    hugs: bool,
+    joined: bool,
+    plain: bool,
+    swaps: Option<Swaps>,
     whose: Whose,
 }
+
+/// A picture or a link a caller may draw itself.
+pub struct Named<'a> {
+    pub url: &'a str,
+    /// A picture's words. A link's where it holds text alone, or else its address.
+    pub name: &'a str,
+    pub picture: bool,
+}
+
+/// What stands on a line of its own in place of the one named, and how wide it
+/// would like to be. The key is its own.
+pub type Swaps = fn(&App, String, Named) -> Option<(El, f32)>;
 
 impl Markdown {
     /// `source`, drawn under `key`, which no other text on screen may have.
@@ -58,7 +76,12 @@ impl Markdown {
             streaming: false,
             paths: Paths::Off,
             font: type_::CHAT,
+            color: None,
             width: shell::COLUMN,
+            hugs: false,
+            joined: false,
+            plain: false,
+            swaps: None,
             whose: Whose::default(),
         }
     }
@@ -105,15 +128,48 @@ impl Markdown {
         self
     }
 
+    /// Its words' colour, the look's foreground unless said.
+    pub fn ink(mut self, color: Color) -> Self {
+        self.color = Some(color);
+        self
+    }
+
     /// The most room a picture in a line may take, the chat's column unless said.
     pub fn width(mut self, width: f32) -> Self {
         self.width = width;
         self
     }
 
+    /// As wide as its widest line asks for, up to its [`Markdown::width`], for a
+    /// bubble round it.
+    pub fn hug(mut self) -> Self {
+        self.hugs = true;
+        self
+    }
+
+    /// Its words are part of the selection of what is round it, as a chat's are,
+    /// and no selection of their own.
+    pub fn joined(mut self) -> Self {
+        self.joined = true;
+        self
+    }
+
+    /// Its links look like the words round them and its pictures stand bare, as a
+    /// page's do where it gives them no style of its own.
+    pub fn plain(mut self) -> Self {
+        self.plain = true;
+        self
+    }
+
+    /// Has `swaps` draw the pictures and links it knows. It may read anything, so
+    /// the text is drawn anew each time.
+    pub fn swapping(mut self, swaps: Swaps) -> Self {
+        self.swaps = Some(swaps);
+        self
+    }
+
     /// Draws it, with its folds, copies and pictures as the app holds them.
     pub fn render(mut self, app: &App) -> El {
-        table::float_menu(app, &self.key);
         self.whose.open = self.whose.open.map(|open| state::opens_with(&self.key, open));
         self.draw(app.look(), Some(app))
     }
@@ -130,12 +186,20 @@ impl Markdown {
                 key: &self.key,
                 paths: self.paths,
                 font: self.font,
+                color: self.color.unwrap_or(look.c.foreground),
                 streaming: self.streaming,
+                plain: self.plain,
+                swaps: self.swaps,
                 whose: self.whose.clone(),
                 place: Cell::new(render::Place {
-                    room: reading.map_or(self.width, |r| self.width.min(r.width(&self.key))),
+                    room: match reading.filter(|_| !self.hugs) {
+                        Some(r) => self.width.min(r.width(&self.key)),
+                        // What it takes is no measure of the room it has.
+                        None => self.width,
+                    },
                     item: false,
-                    column: false,
+                    column: self.hugs,
+                    indent: 0.0,
                 }),
                 met: Cell::new(0),
                 shown: Cell::new(0),
@@ -147,8 +211,12 @@ impl Markdown {
                 fits: Cell::new(false),
             };
             draw.gather(&nodes);
-            draw.root(&nodes)
+            draw.root(&nodes, self.hugs.then_some(self.width))
+                .selection_group(!self.joined)
         };
+        if self.swaps.is_some() {
+            return build();
+        }
         // A recording plays, and its player is drawn new each frame.
         if self.paths != Paths::Off && app.is_some() && names_video(&self.source) {
             return build();
@@ -163,12 +231,23 @@ impl Markdown {
     fn version(&self, look: &Theme, reading: Option<&Reading>) -> u64 {
         let mut hash = std::hash::DefaultHasher::new();
         self.source.hash(&mut hash);
-        (self.streaming, self.paths, look.version()).hash(&mut hash);
+        (
+            self.streaming,
+            self.hugs,
+            self.joined,
+            self.plain,
+            self.paths,
+            look.version(),
+        )
+            .hash(&mut hash);
         (
             self.font.size.to_bits(),
             self.font.line_height.to_bits(),
             self.width.to_bits(),
         )
+            .hash(&mut hash);
+        self.color
+            .map(|c| [c.r, c.g, c.b, c.a].map(f32::to_bits))
             .hash(&mut hash);
         (&self.whose.session, &self.whose.cwd, self.whose.local).hash(&mut hash);
         self.whose.open.is_some().hash(&mut hash);

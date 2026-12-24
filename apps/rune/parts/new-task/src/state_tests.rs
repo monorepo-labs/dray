@@ -9,6 +9,10 @@ const DRAY: &str = fixture::DRAY;
 const SITE: &str = fixture::SITE;
 const REMOTE: &str = "github.com/ada/dray";
 
+fn picked(app: &App) -> Option<&str> {
+    app.store.project.as_deref()
+}
+
 fn project(path: &str, last: &str, remote: Option<&str>) -> Value {
     json!({ "path": path, "name": "p", "space": null, "lastSelected": last, "remote": remote })
 }
@@ -30,8 +34,8 @@ fn app_with(branches_: Value, more: &[(&str, Value)]) -> App {
         (
             "list_projects",
             json!([
-                project(DRAY, "2026-01-02", Some(REMOTE)),
-                project(SITE, "2026-01-01", None)
+                project(DRAY, "2025-12-02", Some(REMOTE)),
+                project(SITE, "2025-12-01", None)
             ]),
         ),
         ("list_branches", branches_),
@@ -69,7 +73,15 @@ fn ended(app: &mut App, id: &str, made: bool) {
         return act(app, Action::PromptSent(prompt));
     }
     let (to, append) = (None, false);
-    act(app, Action::GiveBack(GiveBack { prompt, to, append }));
+    act(
+        app,
+        Action::GiveBack(GiveBack {
+            prompt,
+            to,
+            append,
+            taken: false,
+        }),
+    );
 }
 fn typed(app: &mut App, key: Option<&str>, text: &str) {
     let typing = ui_base::Typing {
@@ -93,8 +105,20 @@ fn drafts(app: &App) -> Vec<&str> {
 #[test]
 fn opens_on_the_project_last_picked_and_its_branch() {
     let app = app();
-    assert_eq!(start(&app).project.as_deref(), Some(DRAY));
+    assert_eq!(picked(&app), Some(DRAY));
     assert_eq!(start(&app).branch.as_deref(), Some("main"));
+}
+
+#[test]
+fn never_opens_on_another_machines_project_however_lately_picked() {
+    let mut app = app();
+    let there = json!([project("dray://box/api", "2027-01-01", None)]);
+    app.store
+        .projects
+        .extend(serde_json::from_value::<Vec<_>>(there).unwrap());
+    app.store.project = None;
+    connected(&mut app);
+    assert_eq!(app.store.project.as_deref(), Some(DRAY));
 }
 
 #[test]
@@ -107,7 +131,7 @@ fn picking_a_project_stamps_it_newest_and_a_stand_in_reads_no_branches() {
         &mut app,
         Action::PickProject(Some("/h/.dray/scratch/2026-01-01-a1b2c3".into())),
     );
-    assert_eq!(start(&app).project.as_deref(), Some("/:no-project"));
+    assert_eq!(picked(&app), Some("/:no-project"));
     assert!(start(&app).branches.is_none());
     assert_eq!(store_last(&app), SITE);
 }
@@ -159,6 +183,7 @@ struct Ears;
 struct Heard {
     asked: Vec<Action>,
     warmed: Vec<Value>,
+    told: Vec<Action>,
 }
 
 impl ui_base::Part for Ears {
@@ -166,10 +191,18 @@ impl ui_base::Part for Ears {
         "ears"
     }
 
+    /// A composer taller than the window it is tested in.
+    fn draw(&self, place: ui_base::Place, _: &App) -> Option<rune::El> {
+        matches!(place, ui_base::Place::Composer(None)).then(|| rune::el().key("composer").w_full().h(500.0))
+    }
+
     fn act(&self, action: &Action, app: &mut App, _: &mut Tx) -> bool {
         let asked = matches!(action, Action::AskSwitch { .. });
         if asked {
             app.part_mut::<Heard>().asked.push(action.clone());
+        }
+        if matches!(action, Action::Raise(_) | Action::Play(_)) {
+            app.part_mut::<Heard>().told.push(action.clone());
         }
         asked
     }
@@ -216,10 +249,10 @@ fn a_project_taken_away_leaves_the_composer_on_the_first() {
     let mut app = app();
     app.store.projects = vec![store::fixture::project(SITE)];
     act(&mut app, Action::Picked);
-    assert_eq!(start(&app).project.as_deref(), Some(SITE));
+    assert_eq!(picked(&app), Some(SITE));
     app.store.projects.clear();
     act(&mut app, Action::Picked);
-    assert_eq!(start(&app).project, None);
+    assert_eq!(app.store.project, None);
 }
 
 #[test]
@@ -240,9 +273,9 @@ fn the_chords_step_projects_and_the_machines_that_are_up() {
     let mut app = app();
     assert_eq!(next_server(&app), None);
     assert!(next_project(&mut app));
-    assert_eq!(start(&app).project.as_deref(), Some(SITE));
+    assert_eq!(picked(&app), Some(SITE));
     next_project(&mut app);
-    assert_eq!(start(&app).project.as_deref(), Some(DRAY));
+    assert_eq!(picked(&app), Some(DRAY));
 
     let there = serde_json::from_value(project("dray://box/srv/dray", "", Some(REMOTE))).unwrap();
     app.store.projects.push(there);
@@ -289,6 +322,9 @@ fn a_draft_is_saved_out_of_the_composer_and_only_its_own_text_leaves() {
     }
     assert!(!of(&app).text.contains_key(&None));
     assert_eq!(start(&app).draft, None);
+    let card = Notice::new(id, NoticeKind::DraftSaved, "Saved as draft");
+    let told = std::mem::take(&mut app.part_mut::<Heard>().told);
+    assert_eq!(told, [Action::Raise(card), Action::Play(Sound::Notification)]);
 }
 
 #[test]
@@ -323,7 +359,7 @@ fn an_open_draft_brings_its_picks_and_saves_itself() {
     assert_eq!(drafts(&app), ["Plan it"]);
     act(&mut app, Action::OpenDraft("d".into()));
     let now = start(&app).clone();
-    assert_eq!(now.project.as_deref(), Some(SITE));
+    assert_eq!(picked(&app), Some(SITE));
     assert_eq!((now.worktree, now.base.as_deref()), (true, Some("next")));
     assert_eq!(now.composer_key().as_deref(), Some("draft:d"));
     let picks = app.store.pick();
@@ -374,7 +410,7 @@ fn a_sent_draft_goes_and_a_failed_send_puts_it_back() {
         // The task it makes comes up as part of the send.
         act(app, Action::Open("s".into()));
         assert_eq!(app.nav.session.as_deref(), Some("s"));
-        assert_eq!(start(app).project.as_deref(), Some(SITE));
+        assert_eq!(picked(app), Some(SITE));
     };
     let mut made = app_with(branches("main", 0), &listed);
     send(&mut made);
@@ -491,7 +527,7 @@ fn a_bots_folder_is_picked_without_a_stamp_and_has_no_pickers() {
     let mut app = app();
     let bot = app.store.bots[0].path.clone();
     act(&mut app, Action::PickProject(Some(bot.clone())));
-    assert_eq!(start(&app).project.as_ref(), Some(&bot));
+    assert_eq!(app.store.project.as_ref(), Some(&bot));
     assert_eq!(store_last(&app), DRAY);
     assert!(crate::tools::row(&app).is_none());
     assert_eq!(to_warm(&app), None);
@@ -504,9 +540,9 @@ fn projects_an_import_attached_never_move_the_pick() {
     app.answers(&[("list_projects", project), ("list_branches", branches("main", 0))]);
     event(&mut app, "projects_changed");
     assert_eq!(app.store.projects.len(), 1);
-    assert_eq!(start(&app).project, None);
+    assert_eq!(app.store.project, None);
     connected(&mut app);
-    assert_eq!(start(&app).project.as_deref(), Some(DRAY));
+    assert_eq!(picked(&app), Some(DRAY));
 }
 
 #[test]
@@ -607,22 +643,24 @@ fn tick(app: &mut App) -> bool {
 #[test]
 fn the_pick_stays_in_the_space_and_a_settled_page_asks_for_no_frame() {
     let mut app = app();
-    app.store.projects[1].space = Some("Work".into());
+    let mut projects = json!(app.store.projects);
+    projects[1]["space"] = "Work".into();
+    app.store.land_projects(projects);
     app.prefs.set("ade.space", "Work");
     assert!(tick(&mut app));
-    assert_eq!(start(&app).project.as_deref(), Some(SITE));
+    assert_eq!(picked(&app), Some(SITE));
     assert!(!tick(&mut app));
     assert!(!next_project(&mut app));
     app.prefs.set("ade.spaces", json!(["Empty"]));
     app.prefs.set("ade.space", "Empty");
     assert!(tick(&mut app));
-    assert_eq!(start(&app).project, None);
+    assert_eq!(app.store.project, None);
     assert!(!tick(&mut app));
     // No project is in every space, and a bot's folder in none and all.
     for path in ["/:no-project".to_string(), app.store.bots[0].path.clone()] {
         act(&mut app, Action::PickProject(Some(path.clone())));
         assert!(!tick(&mut app));
-        assert_eq!(start(&app).project, Some(path));
+        assert_eq!(app.store.project, Some(path));
     }
 }
 
@@ -638,7 +676,7 @@ fn a_bot_with_no_chat_opens_on_its_folder_and_the_pick_it_was_made_with() {
     act(&mut app, Action::OpenBot("new".into()));
     assert_eq!(app.nav.new_bot.as_deref(), Some("new"));
     assert!(tick(&mut app));
-    assert_eq!(start(&app).project.as_ref(), Some(&path));
+    assert_eq!(app.store.project.as_ref(), Some(&path));
     let picks = app.store.pick();
     assert_eq!((picks.model.as_str(), picks.fast), ("gpt", false));
     assert!(!tick(&mut app));
@@ -650,7 +688,7 @@ fn a_bot_with_no_chat_opens_on_its_folder_and_the_pick_it_was_made_with() {
     ended(&mut app, "s", false);
     assert_eq!(app.nav.new_bot.as_deref(), Some("new"));
     assert!(!tick(&mut app));
-    assert_eq!(start(&app).project.as_ref(), Some(&path));
+    assert_eq!(app.store.project.as_ref(), Some(&path));
 
     // The store has put the reader back itself by now, with what went wrong.
     act(&mut app, Action::Sending("s2".into()));
@@ -664,7 +702,7 @@ fn a_bot_with_no_chat_opens_on_its_folder_and_the_pick_it_was_made_with() {
     assert_eq!(app.store.error.as_deref(), Some("no agent"));
 
     act(&mut app, Action::Go(Page::NewTask));
-    assert_eq!(start(&app).project.as_deref(), Some(DRAY));
+    assert_eq!(picked(&app), Some(DRAY));
     assert!(!tick(&mut app));
 }
 
@@ -708,5 +746,104 @@ fn a_new_task_in_a_project_leaves_the_task_for_its_last_machine() {
     act(&mut app, Action::Open("idle".into()));
     act(&mut app, Action::NewTaskIn(SITE.into()));
     assert_eq!((app.nav.page, app.nav.session.as_deref()), (Page::NewTask, None));
-    assert_eq!(start(&app).project.as_deref(), Some(SITE));
+    assert_eq!(picked(&app), Some(SITE));
+}
+
+const LONG: &str = "worktree-a-branch-with-a-name-far-too-long-for-any-menu-to-show-on-one-line";
+
+/// The toolbar in a window, over a repo with these branches.
+fn window(branches: &[&str], worktree: bool, size: (f32, f32)) -> rune::Runtime<App> {
+    let held = json!({ "current": "main", "branches": branches, "remoteBranches": [], "defaultBase": "origin/main", "dirty": 0 });
+    let mut app = app_with(held, &[]);
+    if worktree != start(&app).worktree {
+        toggle_worktree(&mut app);
+    }
+    app.stage(size, |app| {
+        let stance = rune::el().key("stance").size(60.0, 28.0).shrink_by(0.0);
+        rune::col()
+            .w_full()
+            .h_full()
+            .child(rune::row().w_full().children(crate::tools::row(app)).child(stance))
+    });
+    let mut rt = ui_base::snapshot::headless(app);
+    rt.frame(0.0);
+    rt.frame(0.1);
+    rt
+}
+fn at(rt: &rune::Runtime<App>, key: &str) -> [f32; 4] {
+    let found = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key) && !e.exiting);
+    found.unwrap_or_else(|| panic!("no {key}")).target
+}
+fn open_at(rt: &mut rune::Runtime<App>, key: &str) {
+    let [x, y, w, h] = at(rt, key);
+    rt.pointer_move(x + w / 2.0, y + h / 2.0);
+    rt.pointer_down(x + w / 2.0, y + h / 2.0);
+    rt.pointer_up(x + w / 2.0, y + h / 2.0);
+    for _ in 0..3 {
+        rt.frame(0.1);
+    }
+}
+
+#[test]
+fn a_narrow_toolbar_cuts_the_branch_then_the_project_and_keeps_what_follows_in_reach() {
+    let width = |rt: &rune::Runtime<App>, key| at(rt, key)[2];
+    for worktree in [false, true] {
+        let branch = ["new-task/branch", "new-task/base"][usize::from(worktree)];
+        let wide = window(&["main", "next"], worktree, (800.0, 100.0));
+        let project = width(&wide, "new-task/project");
+        let [x, _, w, _] = at(&wide, "stance");
+        let missing = width(&wide, branch) - 28.0;
+
+        let tight = window(&["main", "next"], worktree, (x + w - missing, 100.0));
+        assert!((width(&tight, "new-task/project") - project).abs() < 0.5);
+        assert!((width(&tight, branch) - 28.0).abs() < 0.5);
+
+        let end = x + w - missing - 20.0;
+        let tighter = window(&["main", "next"], worktree, (end, 100.0));
+        let [x, _, w, _] = at(&tighter, "stance");
+        assert!(x + w <= end + 0.5, "ends at {}", x + w);
+        assert!((width(&tighter, "new-task/project") - (project - 20.0)).abs() < 0.5);
+    }
+}
+
+#[test]
+fn a_long_branch_name_stays_on_one_line_of_the_menu() {
+    let mut rt = window(&["main", LONG], false, (800.0, 600.0));
+    open_at(&mut rt, "new-task/branch");
+    let height = |key| at(&rt, key)[3];
+    assert_eq!(height("new-task/branch-menu/1"), height("new-task/branch-menu/0"));
+}
+
+#[test]
+fn under_the_branch_filter_the_row_pointed_at_lights() {
+    let many: Vec<String> = (0..10).map(|i| format!("b{i}")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    let mut rt = window(&many, true, (800.0, 600.0));
+    open_at(&mut rt, "new-task/base");
+    let on = |rt: &rune::Runtime<App>| rt.elements().into_iter().find(|e| e.focused)?.key;
+    assert_eq!(on(&rt).as_deref(), Some("new-task/base-filter"));
+    let [x, y, w, h] = at(&rt, "new-task/base-menu/3");
+    rt.pointer_move(x + w / 2.0, y + h / 2.0);
+    rt.frame(0.1);
+    assert_eq!(on(&rt).as_deref(), Some("new-task/base-menu/3"));
+}
+
+#[test]
+fn a_page_taller_than_the_window_shows_its_scroll_bar() {
+    let width = |high| {
+        let mut app = app();
+        app.stage((600.0, high), |app| {
+            ui_base::Part::draw(&NewTask, ui_base::Place::Page(Page::NewTask), app).expect("a page")
+        });
+        let mut rt = ui_base::offscreen(app);
+        for i in 0..3 {
+            rt.frame(f64::from(i) / 60.0);
+        }
+        let composer = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("composer"));
+        composer.expect("drawn").rect[2]
+    };
+    assert_eq!([width(780.0), width(300.0)], [600.0, 592.0]);
 }

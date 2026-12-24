@@ -4,7 +4,7 @@ use rune::{Cx, Env, Runtime, col};
 use ui_theme::Palette;
 
 use super::*;
-use crate::{Orb, OrbState, reduce_motion, tick};
+use crate::{Orb, OrbState, hide, reduce_motion, tick};
 
 /// What a test's window shows, and what it saw.
 #[derive(Default)]
@@ -88,6 +88,21 @@ fn a_waking_face_moves_every_frame_without_building_a_view() {
     run(&mut rt, 0.1);
     assert_eq!(only().scale.get(), 1.0);
     assert_eq!(run(&mut rt, 1.0), 0);
+}
+
+#[test]
+fn nothing_moves_while_the_window_is_off_screen() {
+    let mut rt = window(face);
+    rt.update(|app, _| app.mood = Mood::Alive(1.0));
+    run(&mut rt, 0.5);
+    rt.update(|_, tx| hide(true, tx));
+    run(&mut rt, 0.1);
+    let rev = only().rev.get();
+    assert_eq!(run(&mut rt, 3.0), 0);
+    assert_eq!(only().rev.get(), rev);
+    rt.update(|_, tx| hide(false, tx));
+    run(&mut rt, 1.0);
+    assert!(only().rev.get() - rev >= 55, "{}", only().rev.get() - rev);
 }
 
 #[test]

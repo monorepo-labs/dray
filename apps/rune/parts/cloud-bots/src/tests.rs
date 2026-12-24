@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex};
 use rune::{Cx, Env, Runtime, Side, Tx, col};
 use ui_base::cloud::{MachineSignIns, SignInAgent};
 use ui_base::kit::At;
-use ui_base::{Action, App, Part, Place, Reply, Value, json};
+use ui_base::servers::LOCAL;
+use ui_base::servers::fixture::server_json;
+use ui_base::{App, Place, Reply, Value, json};
 
 use crate::far::answer_far;
 use crate::page::{ADD_MENU, HOURS_MENU};
@@ -23,7 +25,8 @@ struct World {
 type Over = &'static [(&'static str, fn() -> Reply)];
 
 fn machine(status: &str) -> Value {
-    json!([{ "id": "m1", "name": "Cloud", "on": true, "status": status, "cloud": true, "cloudBot": true, "boat": null }])
+    let more = json!({ "name": "Cloud", "status": status, "cloud": true, "cloudBot": true, "kind": "cloud" });
+    json!([server_json("m1", more)])
 }
 
 fn account_json(plan: bool) -> Value {
@@ -63,13 +66,16 @@ fn usual(name: &str) -> Reply {
         "m1:get_integrations" => json!({ "github": { "userName": "ada" } }),
         "m1:create_bot" => bot("new", "/cloud/new"),
         // As the wire hands it over: a snapshot's own answers are never qualified.
-        "m1:import_bot" => bot("moved", "dray://m1/cloud/moved"),
-        "m1:list_models" => json!([{ "id": "gpt-6.2-luna" }, { "id": "gpt-6.2-terra" }]),
+        "m1:finish_bot_move" => bot("moved", "dray://m1/cloud/moved"),
+        "m1:list_models" => ["gpt-6.2-luna", "gpt-6.2-terra"]
+            .map(|id| json!({ "id": id, "label": id, "arg": id, "efforts": [], "defaultEffort": null, "supportsFast": false }))
+            .into(),
         "m1:start_bot" => chat("started", "/cloud/new", "2026-01-01T12:00:00Z", Value::Null),
-        "export_bot" => json!({ "path": "/tmp/packed", "bytes": 1 }),
+        "begin_bot_move" => json!({ "path": "/tmp/packed", "bytes": 1 }),
         "carry_bot" => json!("/cloud/landed"),
-        "leave_bot" => json!({ "kept": false, "tasks": 0 }),
-        "drop_bot_export" | "m1:drop_bot_export" | "resume_boat" => Value::Null,
+        // Asked how it ended, the old server says it gave the bot up.
+        "leave_bot_move" | "drop_bot_move" => json!({ "kept": false, "tasks": 0 }),
+        "m1:receive_bot_move" | "resume_boat" => Value::Null,
         other => return Err(format!("unexpected `{other}`").into()),
     })
 }
@@ -83,6 +89,8 @@ impl World {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let mut app = App::with_parts(&[&CloudBots]);
         let kept = calls.clone();
+        let known = over.iter().find(|(cmd, _)| *cmd == "list_servers");
+        let servers = known.map_or_else(|| usual("list_servers"), |(_, answer)| answer());
         let answer = Arc::new(move |name: &str, args: Value| {
             kept.lock().unwrap().push((name.to_string(), args));
             let own = over.iter().find(|(cmd, _)| *cmd == name);
@@ -90,29 +98,38 @@ impl World {
         });
         let cmds = [
             "cloud_api",
-            "list_servers",
             "list_bots",
             "start_cloud_machine",
             "resume_boat",
-            "export_bot",
+            "begin_bot_move",
             "carry_bot",
-            "leave_bot",
-            "drop_bot_export",
+            "receive_bot_move",
+            "leave_bot_move",
+            "drop_bot_move",
+            "finish_bot_move",
+            "list_session_index_items",
             "agent_accounts",
             "get_integrations",
-            "import_bot",
         ];
         let here = answer.clone();
         app.answer_with(&cmds, move |cmd, args| {
             // The cloud store's own calls reach a snapshot with no server's name.
-            let there = matches!(cmd, "agent_accounts" | "get_integrations" | "import_bot")
-                || cmd == "drop_bot_export" && args["path"] == "/cloud/landed";
+            let there = matches!(
+                cmd,
+                "agent_accounts"
+                    | "get_integrations"
+                    | "receive_bot_move"
+                    | "finish_bot_move"
+                    | "list_session_index_items"
+            );
             let name = if there { format!("m1:{cmd}") } else { cmd.into() };
             here(&name, args.clone())
         });
         answer_far(&app, move |name, args| answer(name, args));
         before(&mut app);
-        CloudBots.connected(&mut app);
+        if let Ok(list) = servers {
+            land(&mut app, list);
+        }
         state::opened(&mut app);
         (app, World { calls })
     }
@@ -134,6 +151,15 @@ impl World {
     }
 }
 
+/// The app's list of servers is now `list`, and each one up says hello.
+fn land(app: &mut App, list: Value) {
+    app.heard_from(LOCAL, "servers_changed", list, &mut Tx::default());
+    if app.machines.servers.connected("m1") {
+        app.heard_from("m1", "live_state", json!({}), &mut Tx::default());
+    }
+    state::catch_up(app);
+}
+
 fn text(v: &Value) -> &str {
     v.as_str().unwrap_or_default()
 }
@@ -153,6 +179,10 @@ fn on_machine(app: &App) -> bool {
 
 fn down() -> Reply {
     Ok(machine("disconnected"))
+}
+
+fn nothing() -> Reply {
+    Ok(Value::Null)
 }
 
 fn refused() -> Reply {
@@ -206,7 +236,7 @@ fn the_machine_is_made_once_and_a_failure_waits_for_retry() {
     let (mut app, world) = World::open(&[("list_servers", || Ok(json!([]))), ("start_cloud_machine", refused)]);
     assert_eq!(world.count("start_cloud_machine"), 1);
     assert_eq!(setup(&app).start.error.as_deref(), Some("refused"));
-    state::land_machines(&mut app, machine("connecting"));
+    land(&mut app, machine("connecting"));
     assert_eq!(world.count("start_cloud_machine"), 1);
     state::start_machine(&mut app);
     assert_eq!(world.count("start_cloud_machine"), 2);
@@ -216,11 +246,11 @@ fn the_machine_is_made_once_and_a_failure_waits_for_retry() {
 fn a_machine_that_pauses_later_is_woken_again() {
     let (mut app, world) = World::open(&[("list_servers", down)]);
     assert_eq!(world.count("start_cloud_machine"), 1);
-    state::land_machines(&mut app, machine("connected"));
-    state::land_machines(&mut app, machine("disconnected"));
+    land(&mut app, machine("connected"));
+    land(&mut app, machine("disconnected"));
     assert_eq!(world.count("start_cloud_machine"), 2);
     // Still down says nothing new.
-    state::land_machines(&mut app, machine("disconnected"));
+    land(&mut app, machine("disconnected"));
     assert_eq!(world.count("start_cloud_machine"), 2);
 }
 
@@ -228,12 +258,12 @@ fn a_machine_that_pauses_later_is_woken_again() {
 fn a_bot_on_cloud_shows_the_machine_and_a_sleeping_one_is_left_asleep() {
     let (mut app, world) = World::open(&[("m1:list_bots", has_a_bot)]);
     assert!(on_machine(&app));
-    state::land_machines(&mut app, machine("disconnected"));
+    land(&mut app, machine("disconnected"));
     world.asked();
     state::closed(&mut app);
     state::opened(&mut app);
     // `list_servers` answers up here, so the page is put to sleep by hand.
-    state::land_machines(&mut app, machine("disconnected"));
+    land(&mut app, machine("disconnected"));
     let page = app.part::<CloudTab>().unwrap().page.as_ref().unwrap();
     assert_eq!(page.signs().unwrap().who(SignInAgent::Grok), Some("ada@x.ai"));
     assert!(!world.asked().contains(&"start_cloud_machine".to_string()));
@@ -278,7 +308,8 @@ fn create_makes_the_bot_and_its_chat_on_the_agent_signed_in() {
             "m1:start_bot",
             // The chat opened, for its composer's picker.
             "m1:list_models",
-            "m1:get_session_by_id"
+            "m1:get_session_by_id",
+            "m1:set_open_chats"
         ]
     );
     // The wire learnt where the chat lives, so it is read from there too.
@@ -327,23 +358,34 @@ fn moving(over: Over) -> (App, World) {
 fn move_carries_the_bot_over_and_opens_the_chat_it_had() {
     let (app, world) = moving(&[("m1:list_session_index_items", || {
         Ok(json!([
-            chat("newest", "/cloud/moved/", "2026-01-03T00:00:00Z", Value::Null),
-            chat("older", "/cloud/moved", "2026-01-01T00:00:00Z", Value::Null),
+            chat("newest", "dray://m1/cloud/moved/", "2026-01-03T00:00:00Z", Value::Null),
+            chat("older", "dray://m1/cloud/moved", "2026-01-01T00:00:00Z", Value::Null),
             chat(
                 "settled",
-                "/cloud/moved",
+                "dray://m1/cloud/moved",
                 "2026-01-04T00:00:00Z",
                 json!({ "archived": true })
             ),
-            chat("elsewhere", "/cloud/other", "2026-01-05T00:00:00Z", Value::Null),
+            chat(
+                "elsewhere",
+                "dray://m1/cloud/other",
+                "2026-01-05T00:00:00Z",
+                Value::Null
+            ),
         ]))
     })]);
     assert_eq!(
         world.args("carry_bot"),
         json!({ "from": "local", "to": "m1", "path": "/tmp/packed" })
     );
-    assert_eq!(world.args("m1:import_bot"), json!({ "path": "/cloud/landed" }));
-    assert_eq!(world.args("leave_bot"), json!({ "id": "a", "export": "/tmp/packed" }));
+    let id = world.args("begin_bot_move")["moveId"].clone();
+    assert_eq!(world.args("begin_bot_move"), json!({ "id": "a", "moveId": id }));
+    assert_eq!(
+        world.args("m1:receive_bot_move"),
+        json!({ "moveId": id, "path": "/cloud/landed" })
+    );
+    assert_eq!(world.args("leave_bot_move"), json!({ "moveId": id }));
+    assert_eq!(world.args("m1:finish_bot_move"), json!({ "moveId": id }));
     assert_eq!(world.count("m1:start_bot"), 0);
     assert_eq!(app.nav.session.as_deref(), Some("newest"));
 }
@@ -355,19 +397,28 @@ fn a_moved_bot_with_no_chat_starts_one() {
 }
 
 #[test]
-fn a_move_that_cant_be_carried_drops_its_export() {
-    let (app, world) = moving(&[("carry_bot", refused)]);
-    assert_eq!(world.args("drop_bot_export"), json!({ "path": "/tmp/packed" }));
-    assert_eq!(world.count("m1:drop_bot_export"), 0);
+fn a_move_that_cant_be_carried_is_undone_at_both_ends() {
+    let (app, world) = moving(&[
+        ("carry_bot", refused),
+        ("drop_bot_move", nothing),
+        ("m1:drop_bot_move", nothing),
+    ]);
+    let undone = ["drop_bot_move", "m1:drop_bot_move"].map(|cmd| world.count(cmd));
+    assert_eq!(undone, [1, 1]);
+    assert_eq!(world.count("m1:finish_bot_move"), 0);
     assert_eq!(setup(&app).add.error.as_deref(), Some("refused"));
 }
 
 #[test]
-fn a_move_the_machine_wont_take_drops_both_ends() {
-    let (app, world) = moving(&[("m1:import_bot", || Err("unknown command import_bot".into()))]);
-    assert_eq!(world.args("drop_bot_export"), json!({ "path": "/tmp/packed" }));
-    assert_eq!(world.args("m1:drop_bot_export"), json!({ "path": "/cloud/landed" }));
-    assert_eq!(world.count("leave_bot"), 0);
+fn a_move_the_machine_wont_take_never_asks_the_bot_to_go() {
+    let (app, world) = moving(&[
+        ("m1:receive_bot_move", || Err("unknown command receive_bot_move".into())),
+        ("drop_bot_move", nothing),
+        ("m1:drop_bot_move", nothing),
+    ]);
+    assert_eq!(world.count("leave_bot_move"), 0);
+    let undone = ["drop_bot_move", "m1:drop_bot_move"].map(|cmd| world.count(cmd));
+    assert_eq!(undone, [1, 1]);
     assert_eq!(setup(&app).add.error.as_deref(), Some("Cloud needs an update"));
 }
 
@@ -376,10 +427,12 @@ fn a_move_wakes_the_machine_first() {
     // Read while up, then gone to sleep before the press.
     let (mut app, world) = World::with(&[], |app| app.store.land_bots(json!([bot("a", "/bots/a")])));
     state::pick(&mut app, Some("a".into()));
-    state::land_machines(&mut app, machine("disconnected"));
+    land(&mut app, machine("disconnected"));
     world.asked();
     state::add_bot(&mut app);
-    assert_eq!(&world.asked()[..2], ["resume_boat", "export_bot"]);
+    let asked = world.asked();
+    let at = |cmd: &str| asked.iter().position(|c| c == cmd).expect(cmd);
+    assert!(at("resume_boat") < at("begin_bot_move"));
 }
 
 #[test]
@@ -396,30 +449,15 @@ fn closing_the_page_keeps_only_the_account_and_the_skip() {
     assert!(!setup(&app).add.busy);
 }
 
-#[test]
-fn a_list_told_during_the_read_is_kept_and_the_next_connection_reads_again() {
-    let (mut app, _) = World::open(&[]);
-    let up = |app: &App| app.cloud.server_connected("m1");
-    state::hear_machines(&mut app, machine("disconnected"));
-    state::land_first(&mut app, Ok(machine("connected")));
-    assert!(!up(&app));
-    // What was heard before a reconnect says nothing about the list after it.
-    CloudBots.connected(&mut app);
-    assert!(up(&app));
-}
-
-/// `dray-serve` alone, or a list still to come: a paid reader sees the plan,
+/// The list is still to come: a paid reader sees the plan,
 /// not steps that can't work, and nothing is started for them.
 #[test]
 fn with_no_server_list_there_are_no_steps_and_no_machine_is_started() {
-    let unknown: Over = &[("list_servers", || Err("unknown command list_servers".into()))];
-    for over in [unknown, &[("list_servers", refused)]] {
-        let (mut app, world) = World::open(over);
-        assert!(on_machine(&app));
-        assert_eq!(world.count("start_cloud_machine"), 0);
-        state::hear_machines(&mut app, machine("connected"));
-        setup(&app);
-    }
+    let (mut app, world) = World::open(&[("list_servers", refused)]);
+    assert!(on_machine(&app));
+    assert_eq!(world.count("start_cloud_machine"), 0);
+    land(&mut app, machine("connected"));
+    setup(&app);
 }
 
 #[test]
@@ -469,7 +507,7 @@ fn a_menu_goes_with_the_page_and_with_its_button() {
     assert!(app.menu.is_none());
     state::opened(&mut app);
     open(&mut app, ADD_MENU);
-    app.part_mut::<CloudTab>().bots.clear();
+    app.land_bots("m1", json!([]));
     state::settle(&mut app, false);
     assert!(app.menu.is_none());
     // Another part's is not this page's to close.
@@ -480,7 +518,7 @@ fn a_menu_goes_with_the_page_and_with_its_button() {
 
 #[test]
 fn step_3_starts_over_once_its_agent_signs_out() {
-    let (mut app, _) = World::with(&[("export_bot", refused)], |app| {
+    let (mut app, _) = World::with(&[("begin_bot_move", refused), ("drop_bot_move", nothing)], |app| {
         app.store.land_bots(json!([bot("a", "/bots/a")]))
     });
     state::pick(&mut app, Some("a".into()));
@@ -531,33 +569,17 @@ fn a_failed_payment_page_says_so_beside_its_own_button() {
     assert!(!page.plan.busy);
 }
 
-/// Hears what the page hands to the app.
-struct Ears;
-
-#[derive(Default)]
-struct Heard(Vec<String>);
-
-impl Part for Ears {
-    fn id(&self) -> &'static str {
-        "ears"
-    }
-
-    fn act(&self, action: &Action, app: &mut App, _: &mut Tx) -> bool {
-        let Action::Notice(note) = action else { return false };
-        app.part_mut::<Heard>().0.push(note.clone());
-        true
-    }
-}
-
-/// Until this app can start the machine, neither button may reach a checkout.
 #[test]
-fn subscribe_and_buy_hours_only_say_that_nothing_can_be_bought() {
+fn subscribe_and_buy_hours_lead_to_a_checkout() {
     for (plan, button) in [(false, "cloud/subscribe"), (true, "cloud/buy-hours")] {
-        let mut app = App::with_parts(&[&CloudBots, &Ears]);
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let kept = calls.clone();
+        let mut app = App::with_parts(&[&CloudBots]);
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let kept = asked.clone();
         app.answer_with(&["cloud_api"], move |_, args| {
-            kept.lock().unwrap().push(text(&args["method"]).to_string());
+            if args["method"] == "POST" {
+                kept.lock().unwrap().push(text(&args["path"]).to_string());
+                return refused();
+            }
             Ok(account_json(plan))
         });
         state::opened(&mut app);
@@ -569,12 +591,12 @@ fn subscribe_and_buy_hours_only_say_that_nothing_can_be_bought() {
         rt.frame(0.0);
         rt.click(button);
         rt.frame(0.0);
-        assert!(rt.state.menu.is_none());
-        assert!(rt.find_all_by_role("menuitem", "83 h").is_empty());
-        let heard = &rt.state.part::<Heard>().expect("a notice").0;
-        assert_eq!(heard.len(), 1, "{button}");
-        assert!(heard[0].starts_with("Can't buy this here yet"));
-        assert_eq!(*calls.lock().unwrap(), ["GET"], "{button} asked the site for something");
+        let hours = rt.find_all_by_role("menuitem", "83 h").len();
+        let asked = asked.lock().unwrap();
+        match plan {
+            false => assert_eq!((asked.as_slice(), hours), (["bots/checkout".to_string()].as_slice(), 0)),
+            true => assert_eq!((asked.len(), hours), (0, 1)),
+        }
     }
 }
 
@@ -600,13 +622,13 @@ fn a_sign_in_opens_on_the_machine_reads_again_and_goes_with_its_page() {
     app.part_mut::<ui_signin::Machines>().call = |_, _, _, _, _| ();
     state::sign_in(&mut app, SignInAgent::Gh);
     assert!(signin::is_open(&app));
-    state::land_machines(&mut app, machine("connected"));
+    land(&mut app, machine("connected"));
     assert!(signin::is_open(&app));
     state::closed(&mut app);
     assert!(!signin::is_open(&app));
     // So does one whose machine is gone.
     state::opened(&mut app);
     state::sign_in(&mut app, SignInAgent::Grok);
-    state::land_machines(&mut app, json!([]));
+    land(&mut app, json!([]));
     assert!(!signin::is_open(&app));
 }

@@ -13,7 +13,7 @@ const WARM: f64 = 0.3;
 ///
 /// Radix's rules: it opens on hover or on focus the keyboard gave, closes on
 /// leaving, blur, a press or Escape, and once closed under the pointer stays
-/// closed until the pointer has left.
+/// closed until the pointer has left and moved over it again.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Tips {
     key: String,
@@ -22,6 +22,9 @@ pub struct Tips {
     inside: bool,
     focus: bool,
     spent: bool,
+    /// The pointer left while it was spent. A menu shutting puts a still pointer
+    /// back on the control it covered, and only a move opens a tooltip.
+    left: bool,
     /// When a delayed one opens, on [`Tx::clock`].
     due: Option<f64>,
     /// When the last one shut, on the same clock.
@@ -74,9 +77,20 @@ impl Tips {
         } else if self.key == key {
             self.over = false;
             self.focus = false;
-            self.spent = false;
+            self.left = self.spent;
             self.due = None;
         }
+    }
+
+    /// The pointer moved over `key`. Whether that lets its tooltip open again.
+    pub fn moved(&mut self, key: &str, due: Option<f64>) -> bool {
+        let again = self.key == key && self.left;
+        if again {
+            self.left = false;
+            self.spent = false;
+            self.due = due;
+        }
+        again
     }
 
     /// The pointer came onto `key`'s tooltip or left it.
@@ -97,7 +111,7 @@ impl Tips {
             };
         } else if !on && self.key == key {
             self.focus = false;
-            self.spent = self.over;
+            self.spent = self.over || self.left;
         }
     }
 
@@ -106,6 +120,15 @@ impl Tips {
         self.spent = true;
         self.inside = false;
         self.due = None;
+    }
+
+    /// Shuts what is up for an Escape, which is then spent. Whether any was.
+    pub fn escape(&mut self, clock: f64) -> bool {
+        let up = self.up();
+        if up {
+            self.change(clock, Tips::close);
+        }
+        up
     }
 
     /// Opens a delayed one whose time has come. Whether it did.
@@ -266,10 +289,13 @@ impl Tip {
     ) -> El {
         let owned = || key.to_string();
         let (k, delay, alone) = (owned(), self.delay, self.alone);
+        let opens = move |tips: &Tips, clock: f64| {
+            let waits = delay > 0.0 && (alone || !tips.warm(clock));
+            waits.then_some(clock + delay)
+        };
         let hover = BoolHandler::new(move |s: &mut S, on: bool, tx: &mut Tx| {
             let clock = tx.clock();
-            let waits = delay > 0.0 && (alone || !at(s).warm(clock));
-            let due = waits.then_some(clock + delay);
+            let due = opens(at(s), clock);
             at(s).change(clock, |tips| tips.hover(&k, on, due));
             if let (true, Some(due)) = (on, due) {
                 tx.wake_at(due);
@@ -280,8 +306,16 @@ impl Tip {
                 at(s).change(tx.clock(), Tips::close);
             }
         });
-        let k = owned();
+        let (k, moving) = (owned(), owned());
         let mut trigger = trigger
+            .on_pointer_move_local(move |s: &mut S, _, tx: &mut Tx| {
+                let due = opens(at(s), tx.clock());
+                match (at(s).moved(&moving, due), due) {
+                    (true, Some(due)) => tx.wake_at(due),
+                    (true, None) => {}
+                    (false, _) => tx.live_only(),
+                }
+            })
             .chain_on_hover_change_handler(hover)
             .chain_on_pressing_change_handler(press)
             .chain_on_key_preview(move |s: &mut S, key: &KeyEvent, tx: &mut Tx| {
@@ -376,9 +410,23 @@ mod tests {
         let mut tips = over("a");
         tips.close();
         assert!(!tips.is_open("a"));
+        assert!(!tips.moved("a", None), "it has not left");
         tips.hover("a", false, None);
+        tips.focus("a", false, false);
         tips.hover("a", true, None);
-        assert!(tips.is_open("a"));
+        assert!(!tips.is_open("a"), "a menu shut over a still pointer");
+        assert!(tips.moved("a", None) && tips.is_open("a"));
+    }
+
+    #[test]
+    fn an_escape_is_spent_only_on_one_that_is_up() {
+        let mut tips = over("a");
+        assert!(tips.escape(0.0) && !tips.is_open("a"));
+        assert!(!tips.escape(0.0), "nothing is left to shut");
+        let mut waits = Tips::default();
+        waits.hover("a", true, Some(1.0));
+        assert!(!waits.escape(0.0));
+        assert!(waits.tick(1.0) && waits.is_open("a"), "one still to open is left alone");
     }
 
     #[test]

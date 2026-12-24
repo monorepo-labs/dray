@@ -19,10 +19,12 @@ ui-code.workspace = true
 ui-faces.workspace = true
 ui-icons.workspace = true
 ui-kit.workspace = true
+ui-machines.workspace = true
 ui-store.workspace = true
 ui-theme.workspace = true
 ui-turns.workspace = true
 ui-wire.workspace = true
+unicode-segmentation = "1"
 uuid.workspace = true
 
 [lints]

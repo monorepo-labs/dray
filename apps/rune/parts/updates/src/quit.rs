@@ -3,16 +3,16 @@
 
 use rune::{Color, Tx};
 use ui_base::kit::{Button, Dialog, Size, Variant};
-use ui_base::{App, json, type_};
+use ui_base::{App, Cover, json, type_};
 
 /// Whether the question is on screen, unanswered.
 #[derive(Default)]
 struct Asking(bool);
 
-/// Puts the question up. False where a page covers the app, over the sign-in gate
-/// and onboarding: nothing would draw it, and no session can be running yet.
+/// Puts the question up. False where the sign-in gate or onboarding covers the
+/// app: React's opens behind the gate, where nobody can answer it.
 pub fn ask(app: &mut App) -> bool {
-    let ask = app.cover().is_none();
+    let ask = app.cover() <= Some(Cover::Veil);
     app.part_mut::<Asking>().0 = ask;
     ask
 }
@@ -70,7 +70,7 @@ pub fn dialog(app: &App) {
 
 #[cfg(test)]
 mod tests {
-    use ui_base::{Action, Cover, Part, Value, Work};
+    use ui_base::{Action, Part, Value, Work};
 
     use super::*;
     use crate::Updates;
@@ -79,7 +79,7 @@ mod tests {
     #[derive(Default)]
     struct Said {
         calls: Vec<String>,
-        gate: bool,
+        cover: Option<Cover>,
     }
 
     struct Desktop;
@@ -90,7 +90,7 @@ mod tests {
         }
 
         fn cover(&self, app: &App) -> Option<Cover> {
-            app.part::<Said>().is_some_and(|s| s.gate).then_some(Cover::Instead)
+            app.part::<Said>()?.cover
         }
 
         fn answer(&self, cmd: &str, args: &Value, app: &mut App) -> Option<Work> {
@@ -126,10 +126,18 @@ mod tests {
     #[test]
     fn a_screen_with_no_sessions_behind_it_quits_at_once() {
         let mut app = App::with_parts(&[&Updates, &Desktop]);
-        app.part_mut::<Said>().gate = true;
+        app.part_mut::<Said>().cover = Some(Cover::Instead);
         assert!(!quit(&mut app));
         assert!(!app.part::<Asking>().unwrap().0);
-        app.part_mut::<Said>().gate = false;
+        app.part_mut::<Said>().cover = None;
         assert!(quit(&mut app));
+    }
+
+    #[test]
+    fn a_break_does_not_let_a_quit_through_unasked() {
+        let mut app = App::with_parts(&[&Updates, &Desktop]);
+        app.part_mut::<Said>().cover = Some(Cover::Veil);
+        assert!(quit(&mut app));
+        assert!(app.part::<Asking>().unwrap().0);
     }
 }

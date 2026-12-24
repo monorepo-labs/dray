@@ -9,22 +9,23 @@ use rune::{App as Host, Chord, KeyEvent, MenuItem, QuitReason, Tx, WindowHandle}
 use serde::Serialize;
 use serde_json::{Value, json};
 use ui_base::dray_core::{self, apps};
+use ui_base::servers::{LOCAL, SERVER_CONNECTED};
 use ui_base::{Action, App, Part, Work};
 
 #[cfg(target_os = "linux")]
-mod appimage;
+pub mod appimage;
 mod attention;
 mod banner;
 mod idle;
 mod island;
 mod place;
 mod quit;
-mod server;
+pub mod server;
 mod viewing;
 
-/// The one macOS and D-Bus know this app by. Not the shipped app's own, which
-/// may be running beside it.
-const APP_ID: &str = "com.yogesh.dray.rune";
+/// The one macOS, D-Bus and Windows' banners know this app by: the shipped
+/// app's own, which it is installed over.
+const APP_ID: &str = "com.yogesh.dray";
 
 pub struct Desktop;
 
@@ -105,6 +106,7 @@ fn menus(host: Host<App>) -> Host<App> {
             Ok(key) => full.menu("View").key_equivalent(key),
             Err(_) => full.menu("View"),
         })
+        .menu_item(MenuItem::new("Zoom", |_: &mut App, tx: &mut Tx| tx.toggle_maximized()).menu("Window"))
 }
 
 impl Part for Desktop {
@@ -126,6 +128,7 @@ impl Part for Desktop {
         #[cfg(target_os = "linux")]
         if !cfg!(debug_assertions) && appimage::running() {
             // Never installed, so it names itself the scheme's handler.
+            appimage::forget_moved("dray");
             let claimed = host.handle().register_url_scheme("dray");
             std::thread::spawn(move || {
                 if let Err(e) = rt().block_on(claimed) {
@@ -137,18 +140,36 @@ impl Part for Desktop {
         viewing::watch(place::restore(host, app), app)
     }
 
+    /// The window is the one it was, and nothing says these again.
+    fn reloaded(&self, before: &mut App, app: &mut App) {
+        let was = std::mem::take(before.part_mut::<State>());
+        *app.part_mut::<State>() = State {
+            window: was.window,
+            attention: was.attention,
+            place: was.place,
+            ..State::default()
+        };
+    }
+
     fn frame(&self, _: f64, app: &mut App, _: &mut Tx) -> bool {
         attention::count(app);
         viewing::show(app);
         false
     }
 
-    fn connected(&self, app: &mut App) {
-        viewing::reconnected(app);
-    }
-
     fn focus(&self, on: bool, app: &mut App, tx: &mut Tx) {
         focused(app, on, tx);
+    }
+
+    fn event(&self, name: &str, _: &Value, app: &mut App, _: &mut Tx) {
+        let server = app.machines.from().to_string();
+        if name == SERVER_CONNECTED && server != LOCAL {
+            viewing::reconnected(app, &server);
+        }
+    }
+
+    fn connected(&self, app: &mut App) {
+        viewing::reconnected(app, LOCAL);
     }
 
     /// The React app's menu has no Close, so ⌘W never shuts its window. Rune's

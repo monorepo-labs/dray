@@ -3,9 +3,10 @@
 use rune::{El, Side, TextEdit, Tx, col, icon, row, text};
 use ui_base::dray_core::org_link::LinkedOrg;
 use ui_base::icons::lucide;
-use ui_base::kit::{At, Button, Dialog, Item, Layer, Menu, Size, Variant, input, pill_segmented};
+use ui_base::kit::{At, Button, Dialog, Item, Layer, Menu, Size, Variant, input, menu_trigger, pill_segmented};
 use ui_base::{Action, App, Reply, ServerAsk, Value, json, new_id, type_};
 use ui_settings_rows::{command_chip, org_badge};
+use ui_vault::{secret_field, secret_form};
 
 use crate::wire::{Failure, Fix, HostKey, Stage};
 use crate::{State, host_key, setup, state};
@@ -327,7 +328,10 @@ fn form(app: &App, add: &Add) -> El {
                 "In serve-token, in the server's Dray directory.",
                 &add.token,
                 "",
-                |e| e.secure().on_edit_opt(|app: &mut App| editing(app, |a| &mut a.token)),
+                |e| {
+                    let field = e.secure().on_edit_opt(|app: &mut App| editing(app, |a| &mut a.token));
+                    secret_field(&format!("{TOKEN}/text"), field)
+                },
             ));
     }
     let hint = "Optional. Names this server in a session's tab and after its projects.";
@@ -365,8 +369,10 @@ fn form(app: &App, add: &Add) -> El {
         .disabled(add.busy() || !add.ready())
         .build(look)
         .on_press(|app: &mut App| submit(app));
-    form.child(other.ml(-8.0).self_start())
-        .child(row().justify_end().gap(8.0).child(cancel).child(go))
+    let form = form
+        .child(other.ml(-8.0).self_start())
+        .child(row().justify_end().gap(8.0).child(cancel).child(go));
+    secret_form(app, form, &[format!("{TOKEN}/text")])
 }
 
 fn editing(app: &mut App, field: fn(&mut Add) -> &mut TextEdit) -> Option<&mut TextEdit> {
@@ -493,7 +499,8 @@ fn orgs(app: &App, add: &Add, picked: &LinkedOrg) -> El {
                 .preserve_focus_on_press(true)
                 .on_press(move |app: &mut App| pick_org(app, &id))
         })
-        .self_start();
+        .self_start()
+        .max_w_full();
     }
     let name = text(picked.name.clone())
         .font(rune::TextStyle {
@@ -506,7 +513,7 @@ fn orgs(app: &App, add: &Add, picked: &LinkedOrg) -> El {
         .grow(1.0)
         .min_w(0.0);
     let chevron = icon(&lucide::CHEVRON_DOWN, 16.0).color(look.c.muted_foreground);
-    Button::new(ORG_MENU)
+    let trigger = Button::new(ORG_MENU)
         .name(picked.name.clone())
         .variant(Variant::Outline)
         .menu_open(app.menu(ORG_MENU).is_some())
@@ -514,8 +521,10 @@ fn orgs(app: &App, add: &Add, picked: &LinkedOrg) -> El {
         .justify_start()
         .child(org_badge(app.look(), Some(picked)))
         .child(name)
-        .child(chevron)
-        .on_press(|app: &mut App| app.open_menu(ORG_MENU, At::Key(ORG_MENU.into(), Side::Bottom)))
+        .child(chevron);
+    menu_trigger(trigger, |app: &mut App, _| {
+        app.open_menu(ORG_MENU, At::Key(ORG_MENU.into(), Side::Bottom))
+    })
 }
 
 fn org_menu(app: &App, add: &Add, layer: &mut Layer) {

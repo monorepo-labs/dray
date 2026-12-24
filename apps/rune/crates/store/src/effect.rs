@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use dray_core::attachments::Attachment;
 use dray_core::events::ReplyRef;
+use dray_core::harness::Harness;
 use serde_json::{Value, json};
 
 use crate::Store;
@@ -16,10 +17,22 @@ pub type Reply = Result<Value, String>;
 pub(crate) type Land = Box<dyn FnOnce(&mut Store, Reply) + Send>;
 type Tick = Box<dyn FnOnce(&mut Store) + Send>;
 
+/// Hears once whether an action landed, after everything it led to has.
+pub type Then = Box<dyn FnOnce(&mut Store, bool) + Send>;
+
+/// For an action nobody waits on.
+pub fn nobody() -> Then {
+    Box::new(|_, _| {})
+}
+
 /// One thing for the app to do.
 pub enum Effect {
     /// A read is in the store, or failed: the parts may look again.
-    Landed(crate::Read),
+    Landed {
+        from: ServerId,
+        read: crate::Read,
+        ok: bool,
+    },
     /// Ask `server`, and hand the store its answer.
     Call {
         server: ServerId,
@@ -42,8 +55,16 @@ pub enum Effect {
     GiveBack(GiveBack),
     /// A send its server took, for whoever kept a draft of it.
     Sent(Prompt),
-    /// A send that failed once its reader had left the task: its words are gone.
-    Dropped(Prompt),
+    /// Whether the action the app follows under this number landed.
+    Done(u64, bool),
+    /// A session's worktree is gone.
+    CleanedUp(String),
+    /// A worktree the reader was told is gone is not.
+    CleanupFailed {
+        session: String,
+        title: String,
+        why: String,
+    },
     /// Work a send waits on that needs another machine. Its answer goes to
     /// [`Store::ran`] under this number.
     Errand(u64, Errand),
@@ -56,7 +77,11 @@ pub enum Effect {
 pub enum Errand {
     /// Make a machine of its own for a task of this project. Answered with
     /// [`Ran::Placed`].
-    Place { project: String, prompt: Prompt },
+    Place {
+        project: String,
+        harness: Harness,
+        prompt: Prompt,
+    },
     /// Hear whether the machine can reach a repository it is to clone.
     Reach { pick: String, prompt: Prompt },
     /// Wake the session's machine and hand it the prompt's files. Answered with
@@ -102,6 +127,10 @@ pub struct Prompt {
     pub base_ref: Option<String>,
     /// The saved draft this starts.
     pub draft: Option<String>,
+    /// Sent by a button, not typed: no composer takes it back.
+    pub pressed: bool,
+    /// What keeps the words on disk until the send is over, one way or another.
+    pub held: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -112,6 +141,8 @@ pub struct GiveBack {
     /// Under what is there already. Otherwise only an empty composer takes the
     /// words. The attachments come back either way, and a reply where none is set.
     pub append: bool,
+    /// The reader took it back themselves, so their next key goes on with it.
+    pub taken: bool,
 }
 
 /// By what was sent, an attachment being the file it came from.
@@ -135,6 +166,11 @@ impl Store {
     /// Whether anything asked for still waits to be carried out.
     pub fn wants(&self) -> bool {
         !self.effects.is_empty()
+    }
+
+    /// What tells the app how the action it follows under `ticket` went.
+    pub fn followed(ticket: u64) -> Then {
+        Box::new(move |store, went| store.ask(Effect::Done(ticket, went)))
     }
 
     pub(crate) fn ask(&mut self, effect: Effect) {
@@ -206,8 +242,13 @@ impl Store {
         });
     }
 
+    /// Where the reader is, for [`Store::fail`].
+    pub fn here(&self) -> u64 {
+        self.moves
+    }
+
     /// Says a failure over the composer, unless the reader has moved since `here`.
-    pub(crate) fn fail(&mut self, here: u64, why: impl Into<String>) {
+    pub fn fail(&mut self, here: u64, why: impl Into<String>) {
         if here == self.moves {
             self.say(why);
         }
@@ -267,9 +308,18 @@ impl Store {
     pub fn fork(&mut self, session: &str, worktree: bool) {
         let fork = uuid::Uuid::new_v4().to_string();
         let args = json!({ "sessionId": session, "forkId": fork, "worktree": worktree });
-        self.act(session, "fork_session", args, |store, made| {
-            store.error = None;
-            store.forked(made);
+        // Its first events can beat the answer.
+        self.loads.forking.insert(fork.clone());
+        let here = self.moves;
+        self.call(session, "fork_session", args, move |store, reply| {
+            store.loads.forking.remove(&fork);
+            match reply {
+                Ok(made) => {
+                    store.error = None;
+                    store.forked(made);
+                }
+                Err(e) => store.fail(here, e),
+            }
         });
     }
 }

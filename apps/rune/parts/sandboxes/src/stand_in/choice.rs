@@ -1,11 +1,12 @@
 //! The choice between an agent's own login and an API key, for a dialog that
 //! signs one in (`SignInMethod.tsx`).
 
-use rune::{Cursor, El, Side, TextEdit, Tx, col, el, icon, row, text};
+use rune::{El, Side, TextEdit, Tx, col, el, icon, row, text};
 use serde::Deserialize;
 use ui_base::icons::lucide;
 use ui_base::kit::{At, Button, Item, Look, Menu, Size, Variant, grow, input, menu_trigger};
 use ui_base::{App, fade, radius, type_};
+use ui_vault::secret_field;
 
 /// Every way in a sign-in offers, the agent's own login first.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -93,7 +94,7 @@ pub fn choice(
         form = form.child(field(look, "Provider", provider(app, choices, pick, at)));
     }
     let key = input(look, "sign-in/key", &pick.key, "API key", |field| {
-        field
+        secret_field("sign-in/key/text", field)
             .secure()
             .autofocus()
             .on_edit_opt(move |app: &mut App| at(app).map(|p| &mut p.key))
@@ -120,7 +121,6 @@ fn radio(look: &Look, option: &AuthOption, on: bool) -> El {
         .py(6.0)
         .items_start()
         .radius(radius::LG)
-        .cursor(Cursor::Pointer)
         .child(dot)
         .child(
             text(option.label.clone())

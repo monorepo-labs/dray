@@ -4,9 +4,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use rune::{El, Runtime, Tx, col};
+use ui_base::theme::ScrollBar;
 use ui_base::{Action, App, Part, Shown, json, offscreen};
 
-use crate::{Markdown, Paths, Whose};
+use crate::{Markdown, Named, Paths, Whose};
 
 /// A drawing 7 by 5.
 const DRAWING: &str = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI3IiBoZWlnaHQ9IjUiPjxyZWN0IHdpZHRoPSI3IiBoZWlnaHQ9IjUiLz48L3N2Zz4=";
@@ -23,6 +24,7 @@ struct Heard {
     /// The late screenshot is on the disk.
     taken: Arc<AtomicBool>,
     opener: &'static str,
+    field: rune::TextEdit,
     opened: Vec<String>,
     viewed: Vec<(Vec<Shown>, usize)>,
 }
@@ -116,6 +118,28 @@ fn a_link_opens_with_the_newest_opener() {
     press(&mut w);
     let heard = w.state.part::<Heard>().unwrap();
     assert_eq!(heard.opened, ["first /repo/a.rs", "second /repo/a.rs"]);
+}
+
+#[test]
+fn a_link_takes_the_caret_out_of_the_field_it_was_in() {
+    let mut w = window("See [it](/repo/a.rs).".into());
+    w.state.stage((700.0, 500.0), |app| {
+        let heard = app.part::<Heard>().unwrap();
+        let field = rune::text_input(&heard.field, ui_base::type_::UI);
+        let field = field
+            .key("field")
+            .on_edit(|app: &mut App| &mut app.part_mut::<Heard>().field);
+        col().w_full().child(field).child(message(app))
+    });
+    w.update(|_, _| {});
+    wait(&mut w);
+    w.update(|_, tx| tx.focus("field", false));
+    wait(&mut w);
+    let typing = |w: &Runtime<App>| w.elements().iter().any(|e| e.focused);
+    assert!(typing(&w));
+    w.click("file:0:/repo/a.rs");
+    wait(&mut w);
+    assert!(!typing(&w));
 }
 
 #[test]
@@ -285,4 +309,139 @@ fn a_list_numbered_past_counting_still_draws() {
     ));
     wait(&mut w);
     assert!(w.find("m/1/copy").is_some());
+}
+
+/// A page that scrolls, as a chat does, with a table at its head.
+fn page_with_a_table() -> Runtime<App> {
+    let mut app = App::with_parts(&[&crate::TableMenu]);
+    app.stage((400.0, 300.0), |app| {
+        let rows = col()
+            .key("rows")
+            .w_full()
+            .growth(rune::GrowthSpec::default())
+            .virtual_rows(
+                1,
+                80.0,
+                |_, _| "row".into(),
+                |app: &App, _| {
+                    let said = format!("More.\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n{}", "More.\n\n".repeat(40));
+                    Markdown::new("m", said).render(app)
+                },
+            );
+        let page = col().key("page").size(400.0, 300.0).scroll(rune::ScrollSpec::default());
+        page.child(rows).scroll_bar_styled(app.look().scroll_bar())
+    });
+    let mut w = offscreen(app);
+    wait(&mut w);
+    w
+}
+
+#[test]
+fn a_tables_menu_opens_under_a_pointer_that_came_in_one_move_and_scrolls_with_it() {
+    let mut w = page_with_a_table();
+    let rect = |w: &Runtime<App>, key: &str| w.presented(key).map(|(rect, _)| rect);
+    let [x, y, wide, high] = rect(&w, "m/1/copy").expect("its button");
+    assert_eq!(rect(&w, "m/1/formats"), None);
+    w.pointer_move(x + wide / 2.0, y + high / 2.0);
+    w.frame(1.0 / 60.0);
+    w.frame(1.0 / 60.0);
+    let menu = rect(&w, "m/1/formats").expect("its menu");
+    assert_eq!(menu[1], y + high);
+    w.wheel_event(
+        rune::WheelEvent::new(0.0, -10.0)
+            .at(x + 2.0, y + high / 2.0)
+            .precise(true),
+    );
+    wait(&mut w);
+    let moved = rect(&w, "m/1/copy").expect("its button")[1];
+    assert_eq!(moved, y - 10.0);
+    assert_eq!(rect(&w, "m/1/formats").expect("its menu")[1], moved + high);
+    w.wheel_event(rune::WheelEvent::new(0.0, -2000.0).at(200.0, 200.0).precise(true));
+    w.pointer_move(200.0, 200.0);
+    wait(&mut w);
+    assert_eq!(rect(&w, "m/1/formats"), None);
+}
+
+#[test]
+fn a_block_makes_room_for_the_bar_under_it_only_where_it_scrolls() {
+    let high = |line: String| {
+        let w = window(format!("```\n{line}\n```\n"));
+        w.presented("m/1").expect("the block").0[3]
+    };
+    assert_eq!(high("a".repeat(400)), high("a".into()) + 8.0);
+}
+
+/// What a description names at `up.test`, by what it is and is called.
+fn swapped(source: &str) -> Vec<String> {
+    let mut app = App::with_parts(&[&Hears]);
+    app.part_mut::<Heard>().source = source.into();
+    app.stage((700.0, 500.0), |app| {
+        let swaps = |_: &App, key: String, of: Named| {
+            let host = "https://up.test/";
+            let kind = if of.picture { "picture" } else { "file" };
+            let said = format!("{kind} {}: {}", of.url.strip_prefix(host)?, of.name);
+            Some((rune::text(said).key(key), 100.0))
+        };
+        let source = app.part::<Heard>().unwrap().source.clone();
+        col()
+            .w_full()
+            .child(Markdown::new("m", source).plain().swapping(swaps).render(app))
+    });
+    let mut window = offscreen(app);
+    wait(&mut window);
+    window.elements().into_iter().filter_map(|e| e.text).collect()
+}
+
+/// `IssuePanel.tsx`'s `ASSETS`: a picture by its words, a link by its text or address.
+#[test]
+fn a_caller_draws_the_ones_it_knows_on_lines_of_their_own() {
+    let up = "https://up.test/a";
+    assert_eq!(
+        swapped(&format!(
+            "See ![the **new** `panel`]({up}) and\n\n[my \\[new\\].pdf]({up} \"x\")."
+        )),
+        ["See", "picture a: the new panel", "and", "file a: my [new].pdf", "."]
+    );
+    for (source, name) in [
+        (format!("[a_b &amp; d.txt]({up})"), "a_b & d.txt"),
+        (format!("[the log][1]\n\n[1]: {up}"), "the log"),
+        (format!("[**bold**]({up})"), up),
+        (format!("[]({up})"), up),
+        (format!("<{up}>"), up),
+        (up.to_string(), up),
+    ] {
+        assert_eq!(swapped(&source), [format!("file a: {name}")], "{source}");
+    }
+    assert_eq!(swapped(&format!("- One [log]({up})")).last().unwrap(), "file a: log");
+    assert_eq!(
+        swapped(&format!("|a|\n|-|\n|![b]({up})|")).last().unwrap(),
+        "picture a: b"
+    );
+    for code in [format!("`![a]({up})`"), format!("```md\n![a]({up})\n```")] {
+        assert!(swapped(&code).iter().all(|t| !t.starts_with("picture")), "{code}");
+    }
+}
+
+/// A page's own `<img>`: a line of its own, no button, no rounding or room round it.
+#[test]
+fn a_plain_texts_picture_stands_bare() {
+    let mut app = App::with_parts(&[&Hears]);
+    ui_pictures::supply(&mut app, "https://x.y/w.png", WEB);
+    app.stage((700.0, 500.0), |app| {
+        let said = "Before ![web](https://x.y/w.png) after.";
+        col().w_full().child(Markdown::new("m", said).plain().render(app))
+    });
+    let mut w = offscreen(app);
+    wait(&mut w);
+    let all = w.elements();
+    let at = |text: &str| all.iter().find(|e| e.text.as_deref() == Some(text)).unwrap().rect;
+    let picture = all
+        .iter()
+        .find(|e| e.key.as_deref() == Some("m/picture/1"))
+        .unwrap()
+        .rect;
+    assert_eq!(picture[2..], [7.0, 5.0]);
+    assert_eq!(picture[1], at("Before")[1] + at("Before")[3]);
+    assert_eq!(at("after.")[1], picture[1] + picture[3]);
+    assert!(w.find("m/picture/1/save").is_none());
 }

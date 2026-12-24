@@ -107,7 +107,7 @@ pub fn refresh_button(look: &Look, key: &str, loading: bool) -> El {
 }
 
 /// The 12px chevron after a line that folds: there on hover, and turned down
-/// for as long as it is open. Wants a `hover_group` above it.
+/// for as long as it is open. Wants a `hover_group_pointer` above it: focus shows none.
 pub fn fold_chevron(look: &Look, open: bool) -> El {
     let (turn, rest) = if open {
         (std::f32::consts::FRAC_PI_2, 1.0)

@@ -266,7 +266,7 @@ These are the browser entries of `APP_COMMANDS` in `DR/src/lib/transport.ts`.
 
 - Only the app's own server can: `dray --serve`, through `run_mac` in `DR/src-tauri/src/serve.rs`. It calls `listen` with `hosts` true.
 - `dray-serve` passes `hosts` false, so it ignores the host part of a hello. So does Remote access.
-- The code is also behind the `desktop` feature, which brings Tauri with it. `apps/rune` depends on `dray_core` with `serve` only.
+- The code is also behind the `desktop` feature, which brings Tauri with it. `apps/rune` depends on `dray_core` without it.
 - So one of two things is needed: ship the current `dray` binary as the server, or move the host path out from behind `desktop`. The second is an edit to the core. Decide it for the whole port, since dictation and machines need it too.
 
 ### The backend

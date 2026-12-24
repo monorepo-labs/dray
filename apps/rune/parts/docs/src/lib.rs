@@ -46,10 +46,6 @@ impl Part for Docs {
         })
     }
 
-    fn connected(&self, app: &mut App) {
-        ui_docs::rewatch(app);
-    }
-
     fn event(&self, name: &str, payload: &Value, app: &mut App, _: &mut Tx) {
         match name {
             "doc_changed" => {
@@ -66,6 +62,16 @@ impl Part for Docs {
             }
             _ => {}
         }
+    }
+
+    /// Save writes the file the caret is in, whatever else holds the chord.
+    fn key_first(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
+        let Some((store, path)) = ui_docs::typed_in(app, tx).filter(|_| pressed(app, Shortcut::DocSave, key, tx))
+        else {
+            return false;
+        };
+        ui_docs::save_if_dirty(app, &store, &path);
+        true
     }
 
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
@@ -171,6 +177,7 @@ fn effects(app: &App) -> El {
         .size(0.0, 0.0)
         .child(watched)
         .children(seen)
+        .children(file::front(app))
 }
 
 #[cfg(test)]

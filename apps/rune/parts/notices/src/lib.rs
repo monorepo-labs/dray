@@ -21,9 +21,11 @@ use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use rune::{AppHandle, El, KeyEvent, Tx};
-use serde_json::{Value, json};
-use ui_base::dray_core::store::{SessionIndexItem, SessionStatus};
-use ui_base::{Action, App, Notice, NoticeKind, Page, PanelTab, Part, Place, Shortcut, pressed};
+use serde_json::Value;
+use ui_base::dray_core::store::SessionStatus;
+use ui_base::servers::flags::WORKTREE_KEPT;
+use ui_base::store::Origin;
+use ui_base::{Action, App, Notice, NoticeKind, PanelTab, Part, Place, Shortcut, pressed};
 
 use stack::{ANSWERED_BY_OPENING, Key, Stack, key};
 
@@ -37,8 +39,6 @@ struct State {
     deleted: HashSet<String>,
     /// The space the cards up belong to.
     space: Option<String>,
-    /// Counts cards and banners followed, so the last one pressed wins.
-    opening: u64,
 }
 
 /// What tests heard and saw posted, in order.
@@ -101,11 +101,15 @@ impl Part for Notices {
                     }
                 }
             }
+            WORKTREE_KEPT => {
+                let text = |key: &str| payload[key].as_str().unwrap_or_default().to_string();
+                worktree::failed(app, id.into(), text("title"), text("error"), tx);
+            }
             "servers_changed" => boat::servers_changed(app, payload),
             // A banner's click, which has already brought the window forward.
             "notification_activated" => {
                 if let Some(session) = payload.as_str() {
-                    open_notice(app, session.into(), tx);
+                    app.act(Action::OpenNotice(session.into()), tx);
                 }
             }
             _ => {}
@@ -157,8 +161,6 @@ impl Part for Notices {
                 dismiss(app, id, Some(ANSWERED_BY_OPENING));
                 return false;
             }
-            // One failure, wherever it came from: the refused issue write's card.
-            Action::Notice(why) => push(app, Notice::new(why, NoticeKind::IssueFailed, why).detail(""), tx),
             Action::IssueFailed { identifier, why } => {
                 let card = Notice::new(identifier, NoticeKind::IssueFailed, "Could not update");
                 push(app, card.subject(identifier).detail(why), tx);
@@ -288,7 +290,7 @@ fn skip(app: &mut App, of: &Key) {
 /// The worktree card's Delete. "Deleted" is said at once, ahead of git: one
 /// that fails comes back as a card of its own.
 pub fn delete(app: &mut App, session: &str) {
-    worktree::remove(app, session);
+    app.chats(|store| store.remove_worktree(session, Origin::Card));
     let of = (session.to_string(), NoticeKind::Worktree);
     app.part_mut::<State>().stack.mark_acted(of.clone());
     run(app, &of);
@@ -301,92 +303,14 @@ fn take(app: &mut App, notice: &Notice, tx: &mut Tx) {
     let about = notice.about.clone();
     match notice.kind {
         // The pane too: the transcript says nothing about the pull request.
-        NoticeKind::Pr => {
-            let path = app.store.session(&about).map(|i| i.project_path.clone());
-            show(app, (about, path), tx);
-            app.act(Action::Panel(Some(PanelTab::Pull)), tx);
-        }
+        NoticeKind::Pr => app.open_following(&about, Some(PanelTab::Pull), tx),
         NoticeKind::DraftSaved => {
             app.prefs.set("ade.sidebarCollapsed", false);
             app.act(Action::OpenDrafts, tx);
         }
-        NoticeKind::Completed | NoticeKind::Asking | NoticeKind::WorktreeFailed => open_notice(app, about, tx),
+        NoticeKind::Completed | NoticeKind::Asking | NoticeKind::WorktreeFailed => {
+            app.act(Action::OpenNotice(about), tx)
+        }
         NoticeKind::Worktree | NoticeKind::IssueFailed => {}
     }
-}
-
-/// Opens what a card or a banner is about. A hidden session draws its cards
-/// beside its parent, so it opens the parent, where that still exists.
-fn open_notice(app: &mut App, session: String, tx: &mut Tx) {
-    // The page over the task goes at once, whatever the lookups find.
-    app.nav.settings = None;
-    if matches!(app.nav.page, Page::Issues | Page::Pulls | Page::Settings) {
-        let under = app.nav.session.is_some();
-        app.nav.page = if under { Page::Task } else { Page::NewTask };
-    }
-    let go = following(app);
-    find(app, session.clone(), tx, move |app, item, tx| {
-        let own = (session, item.as_ref().map(|i| i.project_path.clone()));
-        let up = item
-            .filter(|i| i.hidden)
-            .and_then(|i| i.adopted_by.or(i.parent_session_id));
-        match up {
-            None => go(app, own, tx),
-            Some(up) => find(app, up, tx, move |app, parent, tx| {
-                go(app, parent.map_or(own, |p| (p.session_id, Some(p.project_path))), tx);
-            }),
-        }
-    });
-}
-
-/// A session to show, and its project where that is known.
-type Led = (String, Option<String>);
-
-/// Opens what a card or a banner led to, once its lookups have answered. A move
-/// made meanwhile wins, a second card pressed included.
-fn following(app: &mut App) -> impl FnOnce(&mut App, Led, &mut Tx) + Send + 'static {
-    let state = app.part_mut::<State>();
-    state.opening += 1;
-    let mine = state.opening;
-    let at = |app: &App| {
-        let space = gate::active_space(app).map(str::to_string);
-        let filter = app.prefs.str("ade.projectFilter").map(str::to_string);
-        (app.on_screen().map(str::to_string), space, filter)
-    };
-    let was = at(app);
-    move |app, led, tx| {
-        if app.part_mut::<State>().opening == mine && at(app) == was {
-            show(app, led, tx);
-        }
-    }
-}
-
-/// Opens a session of any project, and takes the sidebar's filter to it, or no
-/// row there would be lit.
-fn show(app: &mut App, (session, path): Led, tx: &mut Tx) {
-    if let Some(path) = path {
-        app.act(Action::Follow(path), tx);
-    }
-    app.act(Action::Open(session), tx);
-}
-
-/// A session's entry, from the store or else the server, since a card can name
-/// one on the side of the settled split that is not held.
-fn find(
-    app: &mut App,
-    session: String,
-    tx: &mut Tx,
-    land: impl FnOnce(&mut App, Option<SessionIndexItem>, &mut Tx) + Send + 'static,
-) {
-    if let Some(item) = app.store.session(&session).cloned() {
-        return land(app, Some(item), tx);
-    }
-    app.call(
-        "session_index_item",
-        json!({ "sessionId": session }),
-        move |app, reply, tx| {
-            let item = reply.ok().and_then(|r| serde_json::from_value(r).ok());
-            land(app, item, tx);
-        },
-    );
 }

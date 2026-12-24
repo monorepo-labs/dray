@@ -2,11 +2,12 @@
 //! is new and unmerged; one line once merged, or once the reader has moved on.
 //! It never goes away unmerged.
 
-use rune::{Color, Cursor, El, Icon, TextDecoration, TextStyle, Tx, col, icon, row, text};
+use rune::{Color, Cursor, El, TextDecoration, TextStyle, Tx, col, row, text};
 use ui_base::dray_core::bots::Bot;
 use ui_base::dray_core::events::BackgroundTask;
 use ui_base::faces::{self, Avatar, Mood};
-use ui_base::icons::lucide;
+use ui_base::icons::{self, checks_running};
+use ui_base::store::one_line;
 use ui_base::theme::{Palette, Theme};
 use ui_base::{Action, App, fade, kit, radius, type_};
 use ui_prs::{MergeVerdict, PrChecksState, PrMark, PrMarkState, merge_verdict};
@@ -16,6 +17,8 @@ use crate::{Shown, State, auto_merge_hint, merge_control, state};
 
 /// `max-w-lg`.
 pub const WIDTH: f32 = 512.0;
+/// How long the browser waits before a `title`.
+const TITLE_DELAY: f64 = 0.5;
 /// How many of the reader's messages an unmerged card stays whole for. On the
 /// very next one it hid a pull request they had not got to yet.
 const FULL_FOR: usize = 3;
@@ -68,13 +71,17 @@ pub fn draw(app: &App, session: &str, card: Card) -> El {
     let bot = bot_of(app, session);
     let open = pr.filter(|pr| pr.state == PrMarkState::Open);
     let compact = compact(app, session, &card);
-    let title = app.store.session(&card.task).map_or(&card.title, |i| &i.title).clone();
+    let title = one_line(app.store.session(&card.task).map_or(&card.title, |i| &i.title));
     let tasks: &[BackgroundTask] = match merged {
         true => &[],
         false => app.store.tasks.get(&card.task).map_or(&[], Vec::as_slice),
     };
 
+    let ready = open.is_some_and(|pr| merge_verdict(pr) == MergeVerdict::Ready);
+    let via = ready.then(|| merge_control::via(app, &card)).flatten();
+    let blocked = via.and_then(|via| ui_prs::merge_block(app, &via));
     let control = open.and_then(|pr| match merge_verdict(pr) {
+        MergeVerdict::Ready if blocked.is_some() => None,
         MergeVerdict::Ready => Some(merge_control::merge(app, &card, pr, !compact, bot.is_some())),
         MergeVerdict::Conflict => Some(merge_control::fix_conflicts(app, &card, compact)),
         _ => None,
@@ -87,7 +94,7 @@ pub fn draw(app: &App, session: &str, card: Card) -> El {
     };
     let drawn = match compact {
         true => line.compact(pr, merged, tasks, control),
-        false => surface(look, line.whole(pr, tasks, control)),
+        false => surface(look, line.whole(pr, blocked, tasks, control)),
     };
     let hint = offered(app, session, &card).and_then(|bot| auto_merge_hint::draw(app, &card.id, bot));
 
@@ -127,6 +134,11 @@ pub fn offered<'a>(app: &'a App, session: &str, card: &Card) -> Option<&'a Bot> 
 }
 
 fn mount(app: &mut App, shown: Shown) {
+    // Said by the chat's own server, where no list has told us yet.
+    if shown.card.beside {
+        let server = app.wire().server_of_session(&shown.session);
+        app.note_session(&shown.card.task, &server);
+    }
     let here = app.nav.visit;
     let state = app.part_mut::<State>();
     state.shown.insert(shown.card.id.clone(), shown);
@@ -155,12 +167,15 @@ impl Line<'_> {
         format!("card/{}/{part}", self.card.id)
     }
 
-    fn whole(&self, pr: Option<&PrMark>, tasks: &[BackgroundTask], control: Option<El>) -> El {
+    fn whole(&self, pr: Option<&PrMark>, blocked: Option<String>, tasks: &[BackgroundTask], control: Option<El>) -> El {
         let look = self.app.look();
         let c = &look.c;
         let open = pr.filter(|pr| pr.state == PrMarkState::Open);
         let running = open.is_some_and(|pr| pr.checks_state == PrChecksState::Running);
-        let (said, tone) = status(look, pr);
+        let (said, tone) = match blocked {
+            Some(_) => ("Can't merge from here", c.muted_foreground),
+            None => status(look, pr),
+        };
         let title = self
             .words(&self.title, type_::medium(type_::CHAT), c.foreground, Some("title"))
             .truncate();
@@ -174,10 +189,15 @@ impl Line<'_> {
             line = line.child(self.dot());
         }
         if running {
-            line = line.child(checks_running(look));
+            // The card's is the pull request panel's, a line of 2.
+            line = line.child(checks_running(look, 14.0).icon_stroke_scale(1.0));
         }
         if !said.is_empty() {
-            let words = text(said).font(type_::UI).color(tone);
+            let words = text(said).font(type_::UI).color(tone).selectable(true);
+            let words = match blocked {
+                Some(why) => words.key(self.key("blocked")).help(why).help_delay(TITLE_DELAY),
+                None => words,
+            };
             // The running work is what gives way when the line runs out.
             line = line.child(if tasks.is_empty() {
                 words.truncate().shrink()
@@ -221,7 +241,8 @@ impl Line<'_> {
             true => format!("Merged #{}", self.card.number),
             false => format!("#{}", self.card.number),
         };
-        let title = text(self.title.clone())
+        let title = kit::swept(text(self.title.clone()))
+            .cursor(Cursor::Pointer)
             .font(type_::UI)
             .color(c.muted_foreground)
             .group_color(c.foreground)
@@ -248,6 +269,7 @@ impl Line<'_> {
 
     fn dot(&self) -> El {
         text("·")
+            .selectable(true)
             .font(type_::UI)
             .color(self.app.look().c.muted_foreground)
             .a11y_hidden()
@@ -267,6 +289,7 @@ impl Line<'_> {
     fn opens(&self, e: El, part: &str) -> El {
         let (task, bot) = (self.card.task.clone(), self.bot);
         let e = e.key(self.key(part)).role("button").cursor(Cursor::Pointer);
+        let e = e.click_slop(kit::STRAY);
         kit::focus_ring(self.app.look(), e).on_press(move |app: &mut App, tx: &mut Tx| {
             let (id, alone) = (task.clone(), tx.mods().cmd);
             let open = match bot {
@@ -291,7 +314,7 @@ impl Line<'_> {
             .key(self.key("number"))
             .role("button")
             .label(name)
-            .cursor(Cursor::Pointer);
+            .click_slop(kit::STRAY);
         kit::focus_ring(self.app.look(), e).on_press(move |app: &mut App, tx: &mut Tx| {
             open_link(app, &url, tx);
         })
@@ -299,7 +322,8 @@ impl Line<'_> {
 
     /// Words, underlined while the pointer is on them where `hover` names them.
     fn words(&self, said: &str, font: TextStyle, ink: Color, hover: Option<&str>) -> El {
-        let e = text(said.to_string()).font(font).color(ink);
+        let e = kit::swept(text(said.to_string())).cursor(Cursor::Pointer);
+        let e = e.font(font).color(ink);
         let Some(key) = hover.map(|part| self.key(part)) else {
             return e;
         };
@@ -362,32 +386,8 @@ pub fn open_link(app: &mut App, url: &str, tx: &mut Tx) {
     }
 }
 
-/// `PrStateIcon`, 14px at the sidebar's lighter stroke. `None` is a pull request
-/// not read yet, drawn open.
+/// `None` is a pull request not read yet, drawn open.
 fn state_icon(look: &Theme, pr: Option<&PrMark>) -> El {
-    let c = &look.c;
-    let (glyph, tone, label): (&'static Icon, Color, &str) = match pr {
-        Some(pr) if pr.state == PrMarkState::Merged => (&lucide::GIT_MERGE, c.accent_merged, "Merged"),
-        Some(pr) if pr.is_draft => (&lucide::GIT_PULL_REQUEST_DRAFT, c.muted_foreground, "Draft"),
-        _ => (&lucide::GIT_PULL_REQUEST, c.accent_add, "Open"),
-    };
-    let failing = pr.is_some_and(|pr| pr.checks_state == PrChecksState::Failing && pr.state != PrMarkState::Merged);
-    let (tone, label) = match failing {
-        true => (c.destructive, format!("{label}, checks failing")),
-        false => (tone, label.to_string()),
-    };
-    icon(glyph, 14.0)
-        .icon_stroke_scale(0.75)
-        .color(tone)
-        .role("img")
-        .label(label)
-}
-
-/// Checks still going: a dashed ring, once round in 3s.
-fn checks_running(look: &Theme) -> El {
-    icon(&lucide::CIRCLE_DASHED, 14.0)
-        .color(look.c.accent_command)
-        .role("img")
-        .label("Checks running")
-        .looping(rune::LoopSpec::rotation(3.0))
+    let mark = pr.map_or_else(|| icons::PrMark::new("OPEN", false, None), icons::PrMark::of);
+    mark.icon(look, 14.0, 1.5)
 }

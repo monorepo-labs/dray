@@ -5,6 +5,7 @@ use rune::{Anim, El, Side, Spring, SpringPair, Transition, Tx, el, icon, row, te
 use ui_base::cloud::LOCAL;
 use ui_base::icons::lucide;
 use ui_base::kit::{At, Entry, Menu, grow, menu_trigger};
+use ui_base::store::one_line;
 use ui_base::{App, Engine, Page, Place, Shortcut, TerminalPlace, View, fade, radius, type_};
 
 use crate::acts;
@@ -99,7 +100,7 @@ fn session_strip(app: &App, of: &Row) -> El {
 
     let mut far = Vec::new();
     // The lit task's, over a bot's row: it can run on another machine than the bot.
-    if let Some(name) = elsewhere(app, shown) {
+    if let Some(name) = elsewhere(app, shown).filter(|_| ui_splits::groups::active(app).is_none()) {
         far.push(row_machine(app, &name));
     }
     if let Some(branch) = app.draw(Place::Branch(shown)) {
@@ -116,7 +117,8 @@ fn session_strip(app: &App, of: &Row) -> El {
     let back = lead(app) - app.sidebar_width().unwrap_or(0.0).max(lead(app));
     row()
         .h_full()
-        .w_full()
+        // A set width would keep its end where the margin found it.
+        .grow(1.0)
         .min_w(0.0)
         .items_center()
         .gap(8.0)
@@ -182,14 +184,15 @@ fn crumb(app: &App, of: &Row) -> Option<El> {
     let parent = item_of(app, &hidden_parent(app, of)?)?;
     let c = &app.look().c;
     let id = parent.session_id.clone();
-    let title = text(format!("{} /", parent.title))
+    let name = format!("{} /", one_line(&parent.title));
+    let title = text(name.as_str())
         .font(type_::UI)
         .color(c.muted_foreground)
         .group_color(c.foreground)
         .truncate();
     let link = reached(app.look(), row())
         .key("tabs/crumb")
-        .label(format!("{} /", parent.title))
+        .label(name)
         .max_w(160.0)
         .hover_group_pointer()
         .cursor(rune::Cursor::Pointer)

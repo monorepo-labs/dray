@@ -1,8 +1,7 @@
 use rune::{El, LoopSpec, ScrollSpec, Side, Tx, col, icon, row, text};
 use ui_base::icons::{file_icon, lucide};
-use ui_base::kit::{Button, Size, Variant};
-use ui_base::theme::ScrollBar;
-use ui_base::{App, Shortcut, fade, keycaps, radius, type_};
+use ui_base::kit::{Button, Size, Tip, Variant};
+use ui_base::{App, Shortcut, fade, hint, keycaps, radius, type_};
 use ui_docs::{Body, Doc, Mode};
 use ui_markdown::{Paths, Whose};
 
@@ -202,7 +201,7 @@ fn refresh(app: &App, session: &str, current: Option<&Doc>) -> El {
     let glyph = icon(&lucide::REFRESH_CW, 12.0).color(fade(ink, 0.6)).group_color(ink);
     let reading = current.is_some_and(|doc| matches!(doc.body, Body::Loading));
     let session = session.to_string();
-    Button::new("docs/refresh")
+    let button = Button::new("docs/refresh")
         .name("Refresh")
         .trailing(if reading {
             glyph.looping(LoopSpec::rotation(1.0))
@@ -212,10 +211,9 @@ fn refresh(app: &App, session: &str, current: Option<&Doc>) -> El {
         .variant(Variant::Ghost)
         .size(Size::IconSm)
         .build(look)
-        .help("Refresh")
-        .help_keys(keycaps(app, Shortcut::PanelRefresh))
-        .help_side(Side::Left)
-        .on_press(move |app: &mut App, _: &mut Tx| ui_docs::refresh_active(app, &session))
+        .on_press(move |app: &mut App, _: &mut Tx| ui_docs::refresh_active(app, &session));
+    let tip = Tip::new("Refresh").keys(hint(app, &[Shortcut::PanelRefresh]));
+    app.tip("docs/refresh", button, tip.side(Side::Left))
 }
 
 fn body(app: &App, session: &str, doc: &Doc) -> El {
@@ -231,19 +229,20 @@ fn body(app: &App, session: &str, doc: &Doc) -> El {
     };
     if doc.mode == Mode::Edit {
         let editor = ui_docs::editor(app, session, doc, (12.0, 8.0));
-        return editor.map_or_else(rune::el, |e| e.scroll_bar_styled(look.scroll_bar()));
+        return editor.map_or_else(rune::el, |e| {
+            look.scroll_box(format!("doc/edit/{session}/{}", doc.path), e)
+        });
     }
     let key = format!("doc/read/{session}/{}", doc.path);
     let page = ui_markdown::markdown_doc(app, &key, &ready.draft(), Paths::Off, &Whose::default());
     // One box for every doc, as React's is, so the next opens as far down as the last.
-    col()
-        .key("docs/page")
+    let sheet = col()
         .scroll(ScrollSpec::default())
         .w_full()
         .h_full()
         .min_h(0.0)
-        .child(page)
-        .scroll_bar_styled(look.scroll_bar())
+        .child(page);
+    look.scroll_box("docs/page", sheet)
 }
 
 /// Drops the question with the session it was about.

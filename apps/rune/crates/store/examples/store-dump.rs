@@ -210,7 +210,7 @@ fn eviction() {
     for (n, id) in (0..).zip(&ids) {
         let here = Looking {
             session: Some(id.clone()),
-            away: false,
+            ..Looking::default()
         };
         scene.store.look(here, NOW + n * 1000);
         let effects = scene.store.take_effects();

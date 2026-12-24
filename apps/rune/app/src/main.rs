@@ -19,6 +19,7 @@ static PARTS: &[&dyn Part] = &[
     &part_settings::Settings,
     &ui_issues::IssueData,
     &ui_pictures::PictureViewer,
+    &ui_markdown::TableMenu,
     // Ahead of `PrData`: a turn's end is stamped before the read it sets off, or
     // that read looks older than the turn and posts no merge card.
     &part_bot_cards::BotCards,
@@ -46,8 +47,9 @@ static PARTS: &[&dyn Part] = &[
     &part_attachments::Attachments,
     &part_pickers::Pickers,
     &part_bot_tasks::BotTasks,
-    &part_composer_notices::ComposerNotices,
+    // Subtasks stand over a notice, which is the composer's own.
     &part_bot_waiting::BotWaiting,
+    &part_composer_notices::ComposerNotices,
     &part_handoff::Handoff,
     &part_right_panel::RightPanel,
     &part_bot_panel::BotPanel,
@@ -77,11 +79,13 @@ static PARTS: &[&dyn Part] = &[
     &part_plugin_market::PluginMarket,
     &part_updates::Updates,
     &part_holiday::Holiday,
+    // The last page is on top: setup, then the gate, then the bot's pages.
+    &part_first_run::FirstRun,
     &part_sign_in::SignIn,
     &part_onboarding::Onboarding,
-    &part_first_run::FirstRun,
     &part_notices::Notices,
     &part_desktop::Desktop,
+    &part_server::Server,
     // Last, so a break covers whatever is open, bar the quit question.
     &part_breaks::Breaks,
     &part_updates::QuitQuestion,
@@ -94,6 +98,13 @@ fn main() {
         eprintln!("a debug build needs DRAY_HOME: run ./scratch app");
         std::process::exit(1);
     }
+    // Ahead of all that is the window's: a server has none.
+    if part_server::asked() {
+        part_server::run();
+    }
+    // Or each git and gh the app runs opens a console window of its own.
+    #[cfg(windows)]
+    ui_base::dray_core::platform::hidden_console();
     // It sets a variable, so before anything starts a thread.
     #[cfg(target_os = "linux")]
     ui_dictation::engine::audio::adopt_pulse_server();
@@ -101,5 +112,5 @@ fn main() {
         return;
     }
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,ui_=info,part_=info")).init();
-    ui_base::run(PARTS);
+    ui_base::run_with(PARTS, ui_carry::over);
 }

@@ -4,6 +4,7 @@
 use std::rc::Rc;
 
 use rune::{El, ScrollSpec, Tx, col, memo};
+use ui_theme::{SCROLL_BAR, ScrollBar};
 
 use crate::held::{self, Code, Key};
 use crate::lines::{CodeLine, Lines, OnPress, Press, ch, digits, fixed, frame, grouped};
@@ -13,6 +14,8 @@ use crate::sides::ReadRange;
 
 /// A longer read scrolls inside its frame (`max-h-96`).
 const TALLEST: f32 = 384.0;
+/// Over the first line and under the last.
+const PAD: f32 = 8.0;
 
 /// The lines `range` holds, in a frame that scrolls past [`TALLEST`]. `opened`
 /// is which long lines are shown whole, and `press` gets the next one pressed.
@@ -24,11 +27,9 @@ pub fn code_view<S: 'static>(
     press: impl Fn(&mut S, Press, &mut Tx) + 'static,
 ) -> El {
     let key = key.into();
-    let scrolled = frame(look)
-        .key(key.clone())
-        .max_h(TALLEST)
-        .scroll(ScrollSpec::default());
     let code = held::code(range);
+    // Long lines wrap, so this is the least it stands.
+    let tall = code.text.len() as f32 * READ_FONT.line_height + 2.0 * PAD > TALLEST - 2.0;
     let named = Key::range(range);
     let of = named.content();
     let version = (
@@ -36,11 +37,18 @@ pub fn code_view<S: 'static>(
         (look.version(), rune::text::font_epoch()),
     );
     let press: OnPress<S> = Rc::new(press);
-    scrolled
-        .fill(look.ground())
-        .child(memo(format!("{key}-lines"), version, || {
-            lines(look, range, opened, &code, of, press)
-        }))
+    let lines = memo(format!("{key}-lines"), version, || {
+        lines(look, range, opened, &code, of, press)
+    });
+    // The ground stops short of the frame's line and the bar, which stand on the page.
+    let ground = col().w_full().fill(look.ground()).child(lines);
+    let ground = col().w_full().child(ground);
+    frame(look)
+        .key(key)
+        .max_h(TALLEST)
+        .scroll(ScrollSpec::default())
+        .child(ground.pr(if tall { SCROLL_BAR } else { 0.0 }))
+        .scroll_bar_styled(look.app.scroll_bar())
 }
 
 fn lines<S: 'static>(
@@ -84,7 +92,7 @@ fn lines<S: 'static>(
     });
     col()
         .w_full()
-        .py(8.0)
+        .py(PAD)
         .selection_group(true)
         .children(grouped(rows.collect()).map(|group| group.w_full()))
 }

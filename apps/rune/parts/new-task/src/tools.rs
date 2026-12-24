@@ -5,9 +5,10 @@ mod machine;
 mod project;
 
 use rune::{Cursor, El, Icon, TextStyle, Tx, el, icon, row as hrow, text};
-use ui_base::icons::lucide;
-use ui_base::kit::{At, Look, focus_ring, menu_trigger};
-use ui_base::{App, Shortcut, fade, keycaps, radius, type_};
+use ui_base::dray_core::projects::Project;
+use ui_base::icons::{Ink, lucide};
+use ui_base::kit::{At, Look, Tip, focus_ring, menu_trigger};
+use ui_base::{App, Shortcut, fade, hint, radius, type_};
 
 use crate::paths::{attach_remote, is_no_project};
 use crate::state;
@@ -23,18 +24,21 @@ const LABEL: TextStyle = type_::medium(type_::UI);
 /// `None` in a bot's first chat, which runs in its own folder.
 pub fn row(app: &App) -> Option<El> {
     let start = state::start(app);
-    if start.project.as_deref().is_some_and(|p| app.store.bot_at(p).is_some()) {
+    if state::project(app).is_some_and(|p| app.store.bot_at(p).is_some()) {
         return None;
     }
     let mut bar = hrow()
         .key("new-task/tools")
+        // What stands after this must stay in reach, so the branch gives way,
+        // and then the names before it.
+        .shrink()
         .min_w(0.0)
         .items_center()
         .gap(2.0)
         .child(project::trigger(app))
         .children(machine::trigger(app));
     // The rest describe a repo, so they wait for one.
-    let Some(path) = start.project.as_deref().filter(|p| !is_no_project(p)) else {
+    let Some(path) = state::project(app).filter(|p| !is_no_project(p)) else {
         return Some(bar);
     };
     // A sandbox always runs the task in a worktree.
@@ -50,6 +54,11 @@ pub fn row(app: &App) -> Option<El> {
         (None, true) => branch::base_trigger(app),
         (None, false) => branch::trigger(app),
     }))
+}
+
+/// The machine picker of a start box on another page.
+pub fn start_machine(app: &App, checkouts: &[Project], path: &str) -> Option<El> {
+    machine::start(app, checkouts, path)
 }
 
 /// The menu that is open, if it is one of these.
@@ -93,7 +102,7 @@ impl Trigger<'_> {
         if self.disabled {
             return e.disabled(true);
         }
-        e.hover_group().hover_fill(hover(look)).cursor(Cursor::Pointer)
+        e.hover_group_pointer().hover_fill(hover(look)).cursor(Cursor::Pointer)
     }
 }
 
@@ -111,21 +120,26 @@ fn control(look: &Look, key: &str, open: bool) -> El {
         .key(key)
         .h(28.0)
         .shrink()
+        .border(1.0, rune::Color::TRANSPARENT)
         // `px-1.5` inside a button's own clear border.
         .px(7.0)
         .gap(6.0)
         .items_center()
         .radius(radius::MD);
     let e = if open { e.fill(look.fill_soft()) } else { e };
-    focus_ring(look, e)
+    focus_ring(look, e).focus_border(look.c.ring)
 }
 
 /// Muted, with the full ink while its button is hovered or its menu is open.
 fn ink(app: &App, key: &str, e: El) -> El {
+    tint(app, key).on(e)
+}
+
+fn tint(app: &App, key: &str) -> Ink {
     let c = &app.look().c;
     match app.menu(key) {
-        Some(_) => e.color(c.foreground),
-        None => e.color(c.muted_foreground).group_color(c.foreground),
+        Some(_) => c.foreground.into(),
+        None => Ink::lit(c.muted_foreground, c.foreground),
     }
 }
 
@@ -174,8 +188,8 @@ fn aside<S>(look: &Look, words: impl Into<String>) -> ui_base::kit::Entry<S> {
 }
 
 /// What pressing the chord does, over the control it does it to.
-fn tip(app: &App, e: El, says: &str, shortcut: Shortcut) -> El {
-    e.help(says).help_keys(keycaps(app, shortcut))
+fn tip(app: &App, key: &str, e: El, says: &str, shortcut: Shortcut) -> El {
+    app.tip(key, e, Tip::new(says).keys(hint(app, &[shortcut])))
 }
 
 /// Off, the branch picker beside it decides where the task runs. On, that is
@@ -205,7 +219,8 @@ fn worktree(app: &App, on: bool) -> El {
         .role("switch")
         .label("Worktree")
         .checked(on)
-        .hover_group()
+        .shrink_by(0.0)
+        .hover_group_pointer()
         .hover_fill(hover(look))
         .press_offset(0.0, 1.0)
         .cursor(Cursor::Pointer)
@@ -215,5 +230,11 @@ fn worktree(app: &App, on: bool) -> El {
             state::toggle_worktree(app);
             state::settle(app);
         });
-    tip(app, e, "Run in a worktree", Shortcut::WorktreeToggle)
+    tip(
+        app,
+        "new-task/worktree",
+        e,
+        "Run in a worktree",
+        Shortcut::WorktreeToggle,
+    )
 }

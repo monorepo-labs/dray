@@ -1,6 +1,5 @@
-//! What placement needs to know of the other servers. A stand-in for
-//! `crates/machines`, which will hold the list itself: until then nothing calls
-//! [`Cloud::set_servers`] in the running app, so there is This Mac alone.
+//! What placement needs to know of the other servers, off `ui_machines`' list,
+//! which the app hands on with [`Cloud::set_servers`].
 
 use serde::Deserialize;
 pub use ui_wire::{LOCAL, server_of_path};
@@ -66,10 +65,15 @@ pub struct Server {
 impl Cloud {
     /// The remote servers as last listed. Whatever waits on one looks again.
     pub fn set_servers(&self, servers: Vec<Server>) {
-        self.state().servers = servers;
+        let was = std::mem::replace(&mut self.state().servers, servers);
         self.0.servers_moved.send_modify(|n| *n += 1);
         self.changed();
         self.ask_moved_servers();
+        for s in self.servers() {
+            if !was.iter().any(|w| w.id == s.id) {
+                self.settle_moves_with(&s.id);
+            }
+        }
     }
 
     pub fn servers(&self) -> Vec<Server> {

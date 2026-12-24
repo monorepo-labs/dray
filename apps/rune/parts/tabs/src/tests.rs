@@ -4,10 +4,13 @@
 mod holder;
 
 use holder::{Holder, Kept, terminal};
-use rune::{Key, KeyEvent, Mods, Tx};
+use rune::{El, Key, KeyEvent, Mods, Tx, col, el};
 use ui_base::kit::At;
 use ui_base::store::fixture::session_json;
-use ui_base::{Action, App, Page, Part, TerminalPlace, Turn, Value, View, fixture, json};
+use ui_base::{
+    Action, App, DigitRow, Page, Part, Place, Shortcut, TerminalPlace, Turn, Value, View, fixture, json, offscreen,
+    pressed,
+};
 
 use crate::row::{Row, Rows, items, own_view, project_title, row, rows, turns};
 use crate::tasks::PickKind;
@@ -76,6 +79,10 @@ fn chord(app: &mut App, c: char, shift: bool) -> bool {
         },
     };
     keys::key(&key, app, &mut tx())
+}
+
+fn digit(app: &mut App, slot: usize) -> bool {
+    Tabs.digit(DigitRow::TabPick, slot, app, &mut tx())
 }
 
 #[test]
@@ -154,25 +161,17 @@ fn reopening_puts_a_tab_back_in_its_slot_unlit() {
 fn chords_step_wrap_and_pick_by_position() {
     let mut app = mixed();
     let order = drawn(&app);
-    assert!(chord(&mut app, '[', true));
+    assert!(chord(&mut app, '{', true));
     assert_eq!(lit(&app).as_ref(), order.last());
-    assert!(chord(&mut app, ']', true));
+    assert!(chord(&mut app, '}', true));
     assert_eq!(lit(&app).as_deref(), Some("chat"));
-    assert!(chord(&mut app, '2', false));
+    assert!(digit(&mut app, 1));
     assert_eq!(lit(&app), Some(order[1].clone()));
-    assert!(chord(&mut app, '9', false));
+    assert!(digit(&mut app, 8));
     assert_eq!(lit(&app).as_ref(), order.last());
     // Past the row's end: taken, and nothing moves.
-    assert!(chord(&mut app, '8', false));
+    assert!(digit(&mut app, 7));
     assert_eq!(lit(&app).as_ref(), order.last());
-}
-
-#[test]
-fn a_shortcut_bound_to_a_digit_keeps_it() {
-    let mut app = mixed();
-    app.prefs.set("ade.shortcuts", json!({ "search": "mod+2" }));
-    assert!(!chord(&mut app, '2', false));
-    assert_eq!(lit(&app).as_deref(), Some("chat"));
 }
 
 #[test]
@@ -215,6 +214,90 @@ fn a_second_click_renames_and_saves_what_changed() {
     assert_eq!(title, app.store.session("idle").unwrap().title);
     rename::finish(&mut app, true);
     assert!(rows(&app).rename.is_none());
+}
+
+#[test]
+fn a_title_of_two_lines_is_drawn_on_one_and_left_as_it_is_kept() {
+    let mut app = mixed();
+    let kept = "Fix  the login\nand its test";
+    app.chats(|s| {
+        let item = s.sessions.iter_mut().find(|i| i.session_id == "idle").unwrap();
+        item.title = kept.into();
+    });
+    let labels: Vec<_> = items(&app, &shown(&app)).into_iter().map(|i| i.label).collect();
+    assert!(
+        labels.iter().any(|l| l.ends_with("/ Fix the login and its test")),
+        "{labels:?}"
+    );
+    press(&mut app, "chat");
+    press(&mut app, "chat");
+    assert_eq!(
+        rows(&app).rename.as_ref().expect("it is open").edit.text,
+        "Fix  the loginand its test"
+    );
+    assert!(!rename::finish(&mut app, true), "nothing was typed");
+}
+
+/// `if (!e.metaKey) e.stopPropagation()`, which off a Mac is every chord.
+#[test]
+fn a_title_being_edited_keeps_the_chords_it_is_typed_under() {
+    let mut app = mixed();
+    let new_page = KeyEvent {
+        key: Key::Command('t'),
+        mods: Mods {
+            cmd: true,
+            ..Mods::default()
+        },
+    };
+    assert!(!Tabs.key_first(&new_page, &mut app, &mut tx()));
+    press(&mut app, "chat");
+    press(&mut app, "chat");
+    let kept = Tabs.key_first(&new_page, &mut app, &mut tx());
+    assert_eq!(kept, cfg!(not(target_os = "macos")));
+}
+
+/// The field with a button before it, and the app's chords behind both.
+struct Titled;
+impl Part for Titled {
+    fn id(&self) -> &'static str {
+        "titled"
+    }
+    fn draw(&self, place: Place, app: &App) -> Option<El> {
+        let before = el().key("before").size(20.0, 20.0).role("button").focusable(true);
+        matches!(place, Place::Frame).then(|| col().child(before).children(rename::renaming(app, "idle")))
+    }
+    fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
+        let next = pressed(app, Shortcut::ModelNext, key, tx);
+        app.nav.panel_foot += f32::from(next);
+        next
+    }
+}
+
+#[test]
+fn shift_tab_leaves_the_title_and_never_changes_the_model() {
+    let mut app = App::with_parts(&[&Tabs, &Holder, &Titled]);
+    fixture::world(&mut app);
+    app.nav.page = Page::Task;
+    app.nav.session = Some("idle".into());
+    let mut rt = offscreen(app);
+    let back = |rt: &mut rune::Runtime<App>| {
+        let mods = Mods {
+            shift: true,
+            ..Mods::default()
+        };
+        rt.key(KeyEvent { key: Key::Tab, mods });
+        rt.frame(0.0);
+        rt.frame(0.0);
+    };
+    rt.frame(0.0);
+    rt.update(|app, tx| assert!(rename::start(app, "idle", tx)));
+    rt.frame(0.0);
+    rt.frame(0.0);
+    back(&mut rt);
+    assert!(rows(&rt.state).rename.is_none(), "it is left");
+    assert_eq!(rt.state.nav.panel_foot, 0.0, "the model stays");
+    back(&mut rt);
+    assert_eq!(rt.state.nav.panel_foot, 1.0, "the chord is the app's again");
 }
 
 #[test]
@@ -330,6 +413,36 @@ fn a_bots_diff_opens_on_its_newest_task_and_files_on_its_own_folder() {
         ["Developer", "Port the settings page", "Developer", "Developer"]
     );
     assert_eq!(app.nav.view, View::Pick);
+}
+
+#[test]
+fn an_unsaved_file_has_its_dot_on_its_tab() {
+    let mut app = on("idle");
+    app.store.files.open("idle", "/a.md", None);
+    let store = ui_docs::files_key("idle");
+    ui_docs::sync_doc(&mut app, &store, "/a.md", "one");
+    let dot = |app: App| {
+        let view = |app: &App, _: &mut rune::Cx<App>| {
+            let tab = crate::files::tabs(app, "idle").remove(0);
+            col().size(40.0, 40.0).items_start().child(tab.icon)
+        };
+        let mut rt = rune::Runtime::new(app, view, (40.0, 40.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        let dot = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.label.as_deref() == Some("Unsaved"));
+        (dot.map(|e| e.rect), rt.state)
+    };
+    let (clean, mut app) = dot(app);
+    assert_eq!(clean, None);
+    let draft = ui_docs::edit(&mut app, &store, "/a.md");
+    draft.expect("read").replace_text("two");
+    assert_eq!(
+        dot(app).0,
+        Some([10.0, -2.0, 6.0, 6.0]),
+        "on the icon's top right corner"
+    );
 }
 
 #[test]
@@ -488,22 +601,6 @@ fn a_tab_held_back_is_not_a_tab_closed() {
     assert!(before.contains(&"file:/a/ViewTabs.tsx".to_string()));
     acts::reopen(&mut app, &mut tx());
     assert_eq!(drawn(&app), before);
-}
-
-#[test]
-fn shift_leaves_a_digit_its_number() {
-    let mut app = mixed();
-    app.prefs.set(
-        "ade.digitChords",
-        json!({ "tab.pick": { "ctrl": true, "shift": true } }),
-    );
-    if cfg!(not(target_os = "macos")) {
-        app.nav.settings = Some("general");
-        assert!(!chord(&mut app, '@', true), "Settings is over the row");
-        app.nav.settings = None;
-        assert!(chord(&mut app, '@', true));
-        assert_eq!(lit(&app).as_deref(), Some("changes"));
-    }
 }
 
 #[test]
@@ -836,4 +933,57 @@ fn a_scratch_folder_reads_as_no_project() {
         "2026-01-01-fix-it-0a1b2z"
     );
     assert_eq!(project_title("C:\\code\\dray"), "dray");
+}
+
+/// `mixed`, its Diff split out beside the chat.
+fn grouped() -> App {
+    let mut app = mixed();
+    let panes = &mut app.part_mut::<ui_splits::Splits>().panes;
+    panes.add("idle", "chat", "changes", ui_splits::panes::Side::Right);
+    acts::tick(&mut app, &mut tx());
+    app
+}
+
+#[test]
+fn a_split_group_is_one_tab_that_only_a_member_closes() {
+    let whole = drawn(&mixed());
+    let mut app = grouped();
+    let left: Vec<String> = whole.iter().filter(|k| *k != "changes").cloned().collect();
+    assert_eq!(drawn(&app), left);
+    let held = items(&app, &shown(&app)).swap_remove(0);
+    let members: Vec<_> = held.group.unwrap().into_iter().map(|m| m.key).collect();
+    assert_eq!(members, ["chat", "changes"]);
+    // As a middle click would.
+    close(&mut app, "chat");
+    assert_eq!(drawn(&app), left);
+    // The chat has no cross; Diff's takes it off the row.
+    assert!(!acts::close_member(&mut app, "chat", &mut tx()));
+    assert!(acts::close_member(&mut app, "changes", &mut tx()));
+    assert_eq!(drawn(&app), left);
+    assert!(items(&app, &shown(&app)).iter().all(|i| i.group.is_none()));
+}
+
+#[test]
+fn a_member_reached_some_other_way_leaves_its_group() {
+    let mut app = grouped();
+    app.nav.view = View::Changes;
+    acts::tick(&mut app, &mut tx());
+    assert!(drawn(&app).contains(&"changes".to_string()));
+    assert_eq!(lit(&app).as_deref(), Some("changes"));
+}
+
+#[test]
+fn a_hint_does_not_outlive_the_tab_it_was_for() {
+    let mut app = grouped();
+    let panes = &mut app.part_mut::<ui_splits::Splits>().panes;
+    let (row, key) = ("idle".into(), "page:gone".into());
+    let side = ui_splits::panes::Side::Right;
+    panes.hint = Some(ui_splits::panes::Hint {
+        row,
+        key,
+        label: None,
+        side,
+    });
+    assert!(!acts::held_over(&mut app, "page:gone", None));
+    assert_eq!(ui_splits::of(&app).unwrap().panes.hint, None);
 }

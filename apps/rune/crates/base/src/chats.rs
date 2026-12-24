@@ -8,10 +8,10 @@ use std::time::Duration;
 use rune::{Tx, WakeKey};
 use serde_json::{Value, json};
 use ui_store::servers::LOCAL;
-use ui_store::{Effect, Looking, Read, Store, time};
+use ui_store::{Effect, Looking, Read, Store, Then, time};
 use ui_wire::{Cancel, Reply, error_text};
 
-use crate::{Action, App, Cover, Page};
+use crate::{Action, App, Cover, Notice, NoticeKind, Page};
 
 const WAKE: WakeKey = WakeKey::new(0x6368_6174);
 
@@ -28,8 +28,12 @@ pub(crate) struct Timers {
 /// What the store has to say, for the next handler that can pass it on.
 pub(crate) enum News {
     Act(Box<Action>),
-    Landed(Read),
+    Landed { from: String, read: Read, ok: bool },
+    Done(u64, bool),
 }
+
+/// Runs once an action has landed or failed.
+pub(crate) type Follow = Box<dyn FnOnce(&mut App, bool, &mut Tx)>;
 
 impl App {
     /// Changes the store and carries out what that asks for. Every change goes
@@ -43,8 +47,23 @@ impl App {
         };
         self.store.look(self.looked.clone(), now);
         let out = change(&mut self.store);
+        self.draw_held();
         self.carry_out();
         out
+    }
+
+    /// [`App::chats`] for an action the app follows: `then` hears whether it
+    /// landed, once everything it led to has. A settle that failed moved
+    /// nothing, so there is nothing to celebrate or go on from.
+    pub fn chats_then(
+        &mut self,
+        change: impl FnOnce(&mut Store, Then),
+        then: impl FnOnce(&mut App, bool, &mut Tx) + 'static,
+    ) {
+        self.followed += 1;
+        let ticket = self.followed;
+        self.follows.insert(ticket, Box::new(then));
+        self.chats(|store| change(store, Store::followed(ticket)));
     }
 
     /// The open task, which Settings and the other pages lie over without
@@ -53,6 +72,7 @@ impl App {
     fn looking(&self) -> Looking {
         Looking {
             session: self.nav.session.clone().filter(|_| !self.nav.page.is_new()),
+            hidden: self.hidden,
             away: !self.window.get().focused || self.cover() == Some(Cover::Instead),
         }
     }
@@ -73,8 +93,10 @@ impl App {
         for effect in moves.into_iter().chain(rest) {
             match effect {
                 // A snapshot has no frame coming to pass it on.
-                Effect::Landed(read) if self.handle().is_none() => self.landed(&read, &mut Tx::default()),
-                Effect::Landed(read) => self.owed.push(News::Landed(read)),
+                Effect::Landed { from, read, ok } if self.handle().is_none() => {
+                    self.landed(&from, &read, ok, &mut Tx::default());
+                }
+                Effect::Landed { from, read, ok } => self.owed.push(News::Landed { from, read, ok }),
                 Effect::Select(to) => self.show_session(to),
                 Effect::Call {
                     server,
@@ -89,6 +111,11 @@ impl App {
                         }
                         app.chats(|store| land(store, reply.map_err(|e| error_text(&e))));
                     };
+                    let held = args["sessionId"].as_str().filter(|_| cmd == "send_msg");
+                    if let Some(held) = held.and_then(|id| self.machines.flags.of(id)).cloned() {
+                        self.send_past_hold(&server, args, held, land);
+                        continue;
+                    }
                     let call = self.ask_server(&server, cmd, args, land);
                     // A snapshot's reply has already landed.
                     if let (Some(ticket), Some(call), true) = (ticket, call, self.handle().is_some()) {
@@ -104,7 +131,24 @@ impl App {
                 }
                 Effect::GiveBack(back) => self.owed.push(News::Act(Box::new(Action::GiveBack(back)))),
                 Effect::Sent(prompt) => self.owed.push(News::Act(Box::new(Action::PromptSent(prompt)))),
-                Effect::Dropped(prompt) => self.owed.push(News::Act(Box::new(Action::PromptDropped(prompt)))),
+                Effect::Done(ticket, went) if self.handle().is_none() => {
+                    if let Some(then) = self.follows.remove(&ticket) {
+                        then(self, went, &mut Tx::default());
+                    }
+                }
+                Effect::Done(ticket, went) => self.owed.push(News::Done(ticket, went)),
+                // It names the task, and can land in a space since switched to.
+                Effect::CleanupFailed { session, title, why } if self.may_announce(&session) => {
+                    let card = Notice::new(session, NoticeKind::WorktreeFailed, "Worktree cleanup failed");
+                    let raise = Action::Raise(card.subject(title).detail(why));
+                    self.owed.push(News::Act(Box::new(raise)));
+                }
+                Effect::CleanupFailed { .. } => {}
+                // One that worked retires the card about the one that didn't.
+                Effect::CleanedUp(session) => {
+                    let retire = Action::Retire(session, Some(NoticeKind::WorktreeFailed));
+                    self.owed.push(News::Act(Box::new(retire)));
+                }
                 Effect::NotPlaced(why) => self.owed.push(News::Act(Box::new(Action::NotPlaced(why)))),
                 Effect::Errand(id, errand) => self.owed.push(News::Act(Box::new(Action::Errand(id, errand)))),
             }
@@ -123,9 +167,10 @@ impl App {
         let Some(handle) = self.handle().filter(|_| ours) else {
             return Some(self.call_to(Some(server), cmd, args, |app, reply, _| land(app, reply)));
         };
+        let life = self.life;
         std::thread::spawn(move || {
             let reply = cloud_copy(&crate::window::home(), cmd, &args);
-            handle.update(move |app, _| land(app, reply));
+            handle.update(move |app, _| app.of(life, |app| land(app, reply)));
         });
         None
     }
@@ -146,6 +191,7 @@ impl App {
         }
         if self.nav.session != to {
             self.nav.visit += u64::from(to.is_some());
+            self.moves += 1;
             self.leave_session();
             self.nav.view = to.as_deref().map(|id| self.view_of(id)).unwrap_or_default();
             self.nav.session = to;
@@ -188,13 +234,21 @@ impl App {
         for news in owed {
             match news {
                 News::Act(action) => self.act(*action, tx),
-                News::Landed(read) => self.landed(&read, tx),
+                News::Landed { from, read, ok } => self.landed(&from, &read, ok, tx),
+                News::Done(ticket, went) => {
+                    if let Some(then) = self.follows.remove(&ticket) {
+                        then(self, went, tx);
+                    }
+                }
             }
         }
         any
     }
 
-    fn landed(&mut self, read: &Read, tx: &mut Tx) {
+    fn landed(&mut self, from: &str, read: &Read, ok: bool, tx: &mut Tx) {
+        if ok {
+            self.keep_landed(from, read);
+        }
         let parts = self.parts();
         parts.iter().for_each(|p| p.landed(read, self, tx));
     }

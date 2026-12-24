@@ -5,13 +5,16 @@ use std::time::{Duration, Instant};
 use rune::Tx;
 use ui_base::dray_core::store::SessionIndexItem;
 use ui_base::kit::At;
+use ui_base::store::bots::owner;
 use ui_base::{Action, App, TabAct, TerminalPlace, Turn, Value, View, json, new_id};
 
 use crate::files::FILE;
+use crate::marks::Mark;
 use crate::order::{Kept, Key, move_key, moved_to};
 use crate::rename;
 use crate::row::{
-    Item, Row, Rows, Watched, bot_tasks, browser_of, hidden_parent, items, keeper, own_view, row, row_of, rows,
+    Item, Row, Rows, Watched, all_items, bot_tasks, browser_of, hidden_parent, items, keeper, own_view, row, row_of,
+    rows,
 };
 use crate::tab::ease;
 use crate::tasks::{
@@ -146,6 +149,89 @@ pub fn close(app: &mut App, key: &str, tx: &mut Tx) {
     app.part_mut::<Rows>().closed.slot(&row.id, key, at);
 }
 
+/// A member closed from its group's tab closes the tab itself. The lead hands
+/// the main view to the next member first, as closing a lit tab hands it to its
+/// neighbour. False where it cannot be closed.
+pub fn close_member(app: &mut App, key: &str, tx: &mut Tx) -> bool {
+    let Some(row) = row(app) else { return false };
+    let all = all_items(app, &row);
+    let groups = ui_splits::of(app).map(|s| s.panes.groups(&row.id).to_vec());
+    let Some(group) = groups.into_iter().flatten().find(|g| g.keys.iter().any(|k| k == key)) else {
+        return false;
+    };
+    let own = all.iter().find(|i| i.key == key);
+    if own.is_some_and(|i| i.locked || !i.closes) || (own.is_none() && !key.starts_with("pick:")) {
+        return false;
+    }
+    let lit = all.iter().any(|i| i.key == group.lead && i.active);
+    app.part_mut::<ui_splits::Splits>().panes.remove(&row.id, key);
+    if let Some(next) = group
+        .keys
+        .iter()
+        .find(|k| *k != key)
+        .filter(|_| lit && key == group.lead)
+    {
+        match (all.iter().find(|i| i.key == *next), next.strip_prefix("pick:")) {
+            (Some(next), _) => pick(app, &row, next, tx),
+            (None, Some(id)) => show_pick(app, &row, id, tx),
+            _ => {}
+        }
+    }
+    let stand_in = Item::new(key, Mark::Folder, "", false);
+    if let Some(kept) = take(app, &row, own.unwrap_or(&stand_in), tx) {
+        app.part_mut::<Rows>().closed.push(&row.id, key, kept);
+    }
+    true
+}
+
+/// The view a tab dragged out joins, where it can be dragged out at all.
+fn split_lead(app: &App, key: &str) -> Option<(Row, Vec<Item>, String)> {
+    let (row, items, at) = find(app, key)?;
+    let drawn: Vec<_> = items.iter().map(|i| (i.key.as_str(), i.active)).collect();
+    let whole = ui_splits::row::splittable(key, items[at].group.is_some());
+    let lead = ui_splits::row::lead_for(&drawn, key).filter(|_| whole)?.to_string();
+    Some((row, items, lead))
+}
+
+/// A tab held off the row, or back on it. Answers whether letting go would split it out.
+pub fn held_over(app: &mut App, key: &str, at: Option<[f32; 2]>) -> bool {
+    let Some((row, ..)) = find(app, key) else {
+        // Closed in hand, by whoever else can: its hint must not outlive it.
+        app.part_mut::<ui_splits::Splits>().panes.hint = None;
+        return false;
+    };
+    let lead = split_lead(app, key).map(|l| l.2);
+    ui_splits::row::over(app, &row.id, lead.as_deref(), key, at)
+}
+
+/// A tab let go over the main view: a card beside the lit one's.
+pub fn split_out(app: &mut App, key: &str, tx: &mut Tx) {
+    let Some((row, items, lead)) = split_lead(app, key) else {
+        return;
+    };
+    let active = items.iter().any(|i| i.key == key && i.active);
+    // As it was before the lead, which may be another page, is brought forward.
+    let keeper = browser_of(app, &row.id).to_string();
+    let pages = app.tabs(View::Browser, &keeper).unwrap_or_default();
+    if let Some(lead) = items.iter().find(|i| i.key == lead).filter(|_| active) {
+        pick(app, &row, lead, tx);
+    }
+    if key.starts_with("page:") {
+        // The browser shows another of its pages, or its own would be up twice.
+        let split = |k: &str| ui_splits::of(app).is_some_and(|s| s.panes.is_split(&row.id, k));
+        let heir = pages
+            .iter()
+            .find(|p| p.key != key && p.key.starts_with("page:") && !split(&p.key));
+        let heir = heir
+            .filter(|_| pages.iter().any(|p| p.key == key && p.active))
+            .map(|p| p.key.clone());
+        if let Some(heir) = heir {
+            app.tab(&keeper, TabAct::Pick(&heir), tx);
+        }
+    }
+    ui_splits::row::split_out(app, &row.id, &lead, key);
+}
+
 /// Takes a tab out of the row, and answers what puts it back. `None` for a file
 /// or a terminal, which [`gone`] hears of once it has closed: unsaved edits can
 /// hold a file.
@@ -216,8 +302,14 @@ pub fn gone(app: &mut App, tabs: &str, key: &str) {
 /// Closes the lit tab the way its cross does. False where it cannot be closed.
 pub fn close_lit(app: &mut App, tx: &mut Tx) -> bool {
     let Some(row) = row(app) else { return false };
-    let lit = items(app, &row).into_iter().find(|i| i.active && i.closes && !i.locked);
-    let Some(item) = lit else { return false };
+    let lit = |i: &Item| i.active && (i.closes || i.group.is_some()) && !i.locked;
+    let Some(item) = items(app, &row).into_iter().find(lit) else {
+        return false;
+    };
+    // A lit group closes its lead the way the lead's cross does.
+    if item.group.is_some() {
+        return close_member(app, &item.key, tx);
+    }
     close(app, &item.key, tx);
     true
 }
@@ -424,10 +516,14 @@ pub fn hover(app: &mut App, key: &str, on: bool, tx: &mut Tx) {
 /// of this bot, goes to it alone.
 pub fn open_task(app: &mut App, id: &str, alone: bool, tx: &mut Tx) {
     let row = row(app);
-    let Some(bot) = row.as_ref().and_then(Row::bot).filter(|_| !alone) else {
+    let bot = match &row {
+        Some(row) => row.bot().map(str::to_string),
+        // From a page there is no row yet, so it is the row of the task's own bot.
+        None => owner_of(app, id),
+    };
+    let Some(bot) = bot.filter(|_| !alone) else {
         return open_alone(app, id, tx);
     };
-    let bot = bot.to_string();
     let lit = row.is_some_and(|r| r.lit_task().is_some());
     let known = bot_tasks(app, &bot).into_iter().find(|t| t.session_id == id);
     let listed = || app.store.sessions.iter().find(|i| lit && i.session_id == id);
@@ -445,6 +541,13 @@ pub fn open_task(app: &mut App, id: &str, alone: bool, tx: &mut Tx) {
         Some(task) => climb(app, bot, task.clone(), task, 0, tx),
         None => open_alone(app, &id, tx),
     });
+}
+
+/// The bot whose task `id` is, settled ones and parents counted.
+fn owner_of(app: &App, id: &str) -> Option<String> {
+    let store = &app.store;
+    let all: Vec<_> = store.sessions.iter().chain(store.settled.iter().flatten()).collect();
+    Some(owner(&store.bots, &all, id)?.id.clone())
 }
 
 fn open_alone(app: &mut App, id: &str, tx: &mut Tx) {
@@ -569,9 +672,10 @@ fn watched(app: &App) -> Option<Watched> {
 /// [`settle`]s ahead of the frame that would show the row before it.
 pub fn tick(app: &mut App, tx: &mut Tx) -> bool {
     app.nav.row = row_of(app).filter(|r| r.lit_task().is_some()).map(|r| r.id);
+    let split = row(app).is_some_and(|r| crate::row::split(app, &r));
     let now = watched(app);
     if rows(app).watched == now {
-        return false;
+        return split;
     }
     app.part_mut::<Rows>().watched = now;
     settle(app, tx);

@@ -10,7 +10,7 @@ mod titlebar;
 
 use std::time::Duration;
 
-use rune::{El, KeyEvent, Tx, col, el};
+use rune::{Anim, El, KeyEvent, Tx, col, el};
 use ui_base::kit::frame::{AppShell, CONTROLS_TRAIL, Panel};
 use ui_base::resize::{Edge, handle};
 use ui_base::store::terminals::NEW_TASK_ROW;
@@ -127,12 +127,17 @@ fn size_panes(app: &mut App, clock: f64, tx: &mut Tx) -> bool {
     // The new task has none, so the next task's comes up at its own width.
     let mounted = app.nav.main() != Page::NewTask;
     let on_screen = ((SIDEBAR_WIDTH, sidebar), mounted.then_some((key.as_str(), panel)));
+    let rail = app.rail();
     let moved = app.panes.tick(&app.prefs, facts, on_screen, clock, tx);
-    if moved {
+    let turned = rail != app.rail();
+    if turned {
+        // The rail's foot slides in and out on its own.
+        tx.animated();
+    } else if moved {
         // The spring here is the motion; the layout's own would chase it.
         tx.instant();
     }
-    moved
+    moved || turned
 }
 
 fn frame(app: &App) -> El {
@@ -172,7 +177,8 @@ fn frame(app: &App) -> El {
     }
     if let Some(id) = session {
         shell.share = app.panes.share;
-        shell.beside = [true, false].map(|left| app.draw_all(Place::SplitCards(id, left)));
+        let cards = |left| (0..).map_while(move |n| app.draw(Place::SplitCards(id, left, n)));
+        shell.beside = [true, false].map(|left| cards(left).collect());
     }
     let content = match session {
         Some(id) => app.draw(Place::RightPanel(id)),
@@ -246,7 +252,9 @@ fn main_column(app: &App, centered: bool, welcome: Option<El>) -> El {
             .children(app.draw(Place::Composer(task(app))))
     });
     let over = centered.then(|| app.draw(Place::Over(page))).flatten();
+    // Rune fades what leaves; a page gives way at once.
     col()
+        .child_exit_motion(Anim::INSTANT)
         .w_full()
         .h_full()
         .min_h(0.0)
@@ -258,6 +266,7 @@ fn main_column(app: &App, centered: bool, welcome: Option<El>) -> El {
                 .grow(1.0)
                 .min_h(0.0)
                 .clip_soft(0.0)
+                .child_exit_motion(Anim::INSTANT)
                 .children(layers),
         )
         .children(foot)

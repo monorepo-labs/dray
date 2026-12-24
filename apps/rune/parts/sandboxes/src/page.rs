@@ -74,11 +74,10 @@ fn header(app: &App) -> El {
         app.open_menu(ADD, At::Key(ADD.into(), Side::Bottom))
     });
     if let Some(open) = app.menu(ADD) {
-        let ink = look.var("--popover-foreground");
         let mut entries = vec![prompt_item(app), Entry::Separator];
         entries.extend(app.cloud.sandbox_providers().into_iter().map(|p| {
             Item::new(label(app, &p))
-                .lead(marks::sandbox(app, &p, 14.0).color(ink).mr(2.0))
+                .lead(marks::sandbox(app, &p, 14.0).mr(2.0))
                 .on_select(move |app: &mut App, _: &mut Tx| connect::add(app, &p))
                 .into()
         }));
@@ -113,11 +112,11 @@ fn prompt_item(app: &App) -> Entry<App> {
         .gap(4.0)
         // React's 16px, and what its 8px row gap has over the kit's 6.
         .pl(18.0)
-        .child(icon(mark, 14.0).color(quiet).group_color(lit))
+        .child(icon(mark, 16.0).color(quiet).group_color(lit))
         .child(text(says).font(type_::UI).color(quiet).group_color(lit));
     Item::new("Plug in any sandbox")
         .lead(
-            icon(&lucide::PLUG, 14.0)
+            icon(&lucide::PLUG, 16.0)
                 .color(look.var("--popover-foreground"))
                 .mr(2.0),
         )

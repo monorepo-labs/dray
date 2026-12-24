@@ -5,12 +5,12 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-chrono.workspace = true
 log.workspace = true
 rune.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 ui-base.workspace = true
+ui-docs.workspace = true
 ui-markdown.workspace = true
 
 [dev-dependencies]

@@ -5,7 +5,6 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-base64 = "0.23"
 dray_core.workspace = true
 log.workspace = true
 rune.workspace = true
@@ -13,6 +12,7 @@ serde.workspace = true
 serde_json.workspace = true
 ui-base.workspace = true
 ui-issues.workspace = true
+ui-vault.workspace = true
 
 [lints]
 workspace = true

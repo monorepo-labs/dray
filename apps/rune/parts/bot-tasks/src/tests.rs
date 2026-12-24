@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use rune::{Cx, Env, Key, KeyEvent, Mods, Runtime, col};
 use serde_json::json;
+use ui_base::servers::fixture::server;
 use ui_base::store::fixture::{event_json, session_json};
 use ui_base::{Reply, Wire, fixture};
 
@@ -27,7 +28,7 @@ impl Part for Ears {
 
     fn draw(&self, place: Place, _: &App) -> Option<El> {
         match place {
-            Place::Ask(ask) => Some(rune::el().key(format!("drawn/{}", ask.id)).size(100.0, 40.0)),
+            Place::AskBeside(ask) => Some(rune::el().key(format!("drawn/{}", ask.id)).size(100.0, 40.0)),
             _ => None,
         }
     }
@@ -80,11 +81,19 @@ fn answers(app: &mut App, over: &[(&str, Reply)]) -> Asked {
     let asked = Asked::default();
     let ok = [
         ("merge_pr", json!(null)),
-        ("set_session_flags", json!({})),
+        (
+            "set_session_flags",
+            session_json("t", "t", "2026-01-01T11:00:00Z", json!({ "archived": true })),
+        ),
+        (
+            "worktree_disposition",
+            json!({ "exists": true, "changedFiles": 0, "unpushedCommits": 0, "unchecked": false }),
+        ),
         ("remove_session_worktree", json!(null)),
         ("delete_session", json!(null)),
         ("detach_session", json!(null)),
         ("fork_session", json!(null)),
+        ("hold_session_settle", json!(null)),
         ("get_session_by_id", json!(null)),
     ];
     let mut replies: HashMap<String, Reply> = ok.map(|(cmd, v)| (cmd.to_string(), Ok(v))).into();
@@ -117,6 +126,8 @@ fn composer(app: &App, _: &mut Cx<App>) -> El {
 
 fn drive(app: App, view: fn(&App, &mut Cx<App>) -> El) -> Runtime<App> {
     let mut rt = Runtime::new(app, view, (420.0, 800.0), Env::new(true, 1.0));
+    // The app's own tick, which passes on what the store has to say.
+    rt.poll = ui_base::offscreen(App::with_parts(&[])).poll;
     rt.frame(0.0);
     rt
 }
@@ -149,6 +160,7 @@ fn ready() -> [(&'static str, Value, Value); 1] {
 fn merge(rt: &mut Runtime<App>) {
     rt.click("merge/t#7/merge");
     rt.click("merge/t#7/confirm");
+    rt.frame(0.0);
 }
 
 #[test]
@@ -170,7 +182,7 @@ fn a_click_opens_a_tab_and_a_chord_switches_to_the_task() {
 }
 
 #[test]
-fn a_merge_is_asked_twice_then_settles_the_task_and_drops_its_tree() {
+fn a_merge_is_asked_twice_then_settles_the_task() {
     let (app, asked) = app(&ready());
     let mut rt = drive(app, tab);
     rt.click("merge/t#7/merge");
@@ -178,18 +190,39 @@ fn a_merge_is_asked_twice_then_settles_the_task_and_drops_its_tree() {
     rt.click("merge/t#7/cancel");
     assert!(named(&rt, "button", "Merge") && cmds(&asked).is_empty());
     merge(&mut rt);
-    assert_eq!(
-        cmds(&asked),
-        ["merge_pr", "set_session_flags", "remove_session_worktree"]
-    );
+    assert_eq!(cmds(&asked), ["merge_pr", "set_session_flags", "worktree_disposition"]);
     let sent = asked.lock().unwrap().clone();
     assert_eq!(
         sent[0].1,
         json!({ "cwd": fixture::DRAY, "number": 7, "method": "squash" })
     );
-    assert_eq!(sent[1].1, json!({ "sessionId": "t", "archived": true }));
+    let flags = &sent[1].1;
+    assert_eq!((&flags["sessionId"], &flags["archived"]), (&json!("t"), &json!(true)));
     // Working the button never opened the row under it.
     assert!(!heard(&rt).iter().any(|a| matches!(a, Action::OpenTask { .. })));
+}
+
+#[test]
+fn a_merge_asks_before_unsaved_work_goes_with_the_tree() {
+    let holds = |files: u32, exists: bool| json!({ "exists": exists, "changedFiles": files, "unpushedCommits": 0, "unchecked": false });
+    for (tree, asks) in [
+        (Ok(holds(0, true)), false),
+        (Ok(holds(2, true)), true),
+        (Ok(holds(0, false)), false),
+        (Err(json!("no git")), true),
+    ] {
+        let (mut app, _) = app(&ready());
+        let asked = answers(&mut app, &[("worktree_disposition", tree.clone())]);
+        let mut rt = drive(app, tab);
+        merge(&mut rt);
+        let said = heard(&rt);
+        let mut deleted = said.iter().filter_map(|a| match a {
+            Action::DeleteWorktree { session, ask, .. } => Some((session.as_str(), *ask)),
+            _ => None,
+        });
+        assert_eq!(deleted.next(), Some(("t", asks)), "{tree:?}");
+        assert!(!cmds(&asked).contains(&"remove_session_worktree".to_string()));
+    }
 }
 
 #[test]
@@ -213,61 +246,39 @@ fn a_refused_merge_says_so_and_settles_nothing() {
 }
 
 #[test]
-fn a_tree_that_would_not_go_is_said_and_asked_again() {
-    let (mut app, _) = app(&ready());
-    let asked = answers(&mut app, &[("remove_session_worktree", Err(json!("It has changes")))]);
-    let mut rt = drive(app, tab);
-    merge(&mut rt);
-    let notices = |rt: &Runtime<App>| {
-        let said = |a: &Action| matches!(a, Action::Notice(why) if why == "Worktree cleanup failed: t: It has changes");
-        heard(rt).iter().filter(|a| said(a)).count()
-    };
-    assert_eq!(notices(&rt), 1);
-    rt.update(|app, _| row::settle(app, "t"));
-    assert_eq!((notices(&rt), cmds(&asked).len()), (2, 5));
-}
-
-/// The first removal is still under way when the second settle lands.
-#[test]
-fn a_tree_already_going_is_not_asked_twice() {
-    let (mut app, asked) = app(&ready());
-    row::settle(&mut app, "t");
-    row::settle(&mut app, "t");
-    let trees = cmds(&asked).iter().filter(|c| *c == "remove_session_worktree").count();
-    assert_eq!(trees, 1);
-}
-
-#[test]
 fn a_task_merged_elsewhere_offers_settle_on_hover() {
-    let (app, asked) = app(&[("t", json!({}), json!({ "state": "MERGED" }))]);
+    let (app, _) = app(&[("t", json!({}), json!({ "state": "MERGED" }))]);
     let mut rt = drive(app, tab);
     let (x, y) = rt.find("task/t").expect("a row");
     rt.pointer_move(x, y);
     rt.frame(0.0);
     rt.click("task/t/Settle");
-    assert_eq!(cmds(&asked), ["set_session_flags", "remove_session_worktree"]);
+    assert!(settled(&rt));
 }
 
-/// The server says the task moved to the settled list before it answers.
 #[test]
-fn a_task_already_filed_as_settled_still_loses_its_tree() {
-    let (mut app, asked) = app(&ready());
-    let mut item = serde_json::to_value(app.store.session("t")).unwrap();
-    let what = row::Settling::of(app.store.session("t").unwrap());
-    item["archived"] = json!(true);
-    app.store.event("session_changed", &item);
-    assert!(app.store.session("t").is_none());
-    row::set_archived(&mut app, what, |_| {});
-    assert_eq!(cmds(&asked), ["set_session_flags", "remove_session_worktree"]);
+fn the_menu_settles_a_task() {
+    let (app, _) = app(&[("t", json!({}), json!(null))]);
+    let mut rt = drive(app, tab);
+    pick(&mut rt, "Settle");
+    assert!(settled(&rt));
 }
 
-/// The reader may be looking at the task by the time its merge lands.
+/// The whole app's settle was asked for: its sound, and the worktree after it.
+fn settled(rt: &Runtime<App>) -> bool {
+    matches!(heard(rt).last(), Some(Action::Settle(id)) if id == "t")
+}
+
 #[test]
-fn a_merge_moves_the_reader_nowhere() {
-    let (mut app, _) = app(&ready());
-    (app.nav.page, app.nav.session) = (Page::Task, Some("t".into()));
-    row::settle(&mut app, "t");
-    assert_eq!((app.nav.page, app.nav.session.as_deref()), (Page::Task, Some("t")));
+fn a_refused_write_is_said_over_the_composer() {
+    for name in ["Pin", "Detach from bot"] {
+        let (mut app, _) = app(&[("t", json!({}), json!(null))]);
+        let no = Err(json!("disk full"));
+        answers(&mut app, &[("set_session_flags", no.clone()), ("detach_session", no)]);
+        let mut rt = drive(app, tab);
+        pick(&mut rt, name);
+        assert_eq!(rt.state.store.error.as_deref(), Some("disk full"), "{name}");
+    }
 }
 
 #[test]
@@ -276,18 +287,6 @@ fn deleting_the_task_on_screen_leaves_it() {
     (app.nav.page, app.nav.session) = (Page::Task, Some("t".into()));
     menu::delete(&mut app, "t".into());
     assert_eq!((app.nav.page, app.nav.session), (Page::NewTask, None));
-}
-
-#[test]
-fn an_error_is_said_only_where_the_reader_still_is() {
-    let (mut app, _) = app(&ready());
-    let said = |app: &App| app.part::<Heard>().map_or(0, |h| h.0.len());
-    let at = (app.nav.page, app.nav.session.clone());
-    fail_unless_left(&mut app, &at, &json!("no"), &mut Tx::default());
-    assert_eq!(said(&app), 1);
-    app.nav.session = Some("t".into());
-    fail_unless_left(&mut app, &at, &json!("no"), &mut Tx::default());
-    assert_eq!(said(&app), 1);
 }
 
 #[test]
@@ -308,15 +307,17 @@ fn enter_opens_a_row_and_space_does_not() {
     assert!(rt.state.menu(&menu::id("t")).is_some());
 }
 
+/// Puts the task on a machine nothing reaches.
+fn on_studio(app: &mut App) {
+    let studio = server("box", json!({ "name": "Studio", "status": "disconnected" }));
+    app.machines.servers.list = vec![studio];
+    app.wire().note_session("t", "box");
+}
+
 #[test]
 fn a_machine_that_is_down_holds_merge_back_and_says_why() {
     let (mut app, asked) = app(&ready());
-    let machine = Machine {
-        id: "box".into(),
-        name: "Studio".into(),
-        down: true,
-    };
-    app.part_mut::<Elsewhere>().0.insert("t".into(), machine);
+    on_studio(&mut app);
     let rt = drive(app, tab);
     assert!(rt.find("task/t/blocked").is_some());
     assert!(!named(&rt, "button", "Merge") && cmds(&asked).is_empty());
@@ -327,19 +328,24 @@ fn its_repo_is_merged_by_name_once_this_machine_may() {
     let (mut app, _) = app(&ready());
     let may = Ok(json!({ "login": "ada", "canMerge": true }));
     let asked = answers(&mut app, &[("merge_access", may)]);
-    let machine = Machine {
-        id: "box".into(),
-        name: "Studio".into(),
-        down: true,
-    };
-    app.part_mut::<Elsewhere>().0.insert("t".into(), machine);
+    on_studio(&mut app);
     BotTasks.pulls_read(&mut app, &mut Tx::default());
     let mut rt = drive(app, tab);
     merge(&mut rt);
-    let (cmd, args) = last(&asked);
+    let sent = asked.lock().unwrap().clone();
+    let [.., (cmd, args), (held, settle)] = &sent[..] else {
+        panic!("{sent:?}")
+    };
     assert_eq!(
         (cmd.as_str(), &args["cwd"]),
         ("merge_pr", &json!(ui_prs::slug_key("o/r")))
+    );
+    // It settles there once that machine is back.
+    assert_eq!(held, "hold_session_settle");
+    let want = json!({ "machine": "box", "sessionId": "t", "removeWorktree": true });
+    assert!(
+        want.as_object().unwrap().iter().all(|(k, v)| settle[k] == *v),
+        "{settle}"
     );
 }
 
@@ -363,14 +369,14 @@ fn the_menu_flags_a_task() {
             json!({ "pinned": true, "aside": false }),
         ),
         (json!({ "aside": true }), "Bring back", json!({ "aside": false })),
-        (json!({}), "Settle", json!({ "archived": true })),
     ] {
         let (app, asked) = app(&[("t", item, json!(null))]);
         let mut rt = drive(app, tab);
         pick(&mut rt, name);
         let mut want = want;
         want["sessionId"] = json!("t");
-        let sent = asked.lock().unwrap()[0].clone();
+        let mut sent = asked.lock().unwrap()[0].clone();
+        sent.1.as_object_mut().unwrap().retain(|_, v| !v.is_null());
         assert_eq!(sent, ("set_session_flags".into(), want), "{name}");
         assert!(rt.state.menu.is_none());
     }
@@ -612,16 +618,16 @@ fn a_task_left_only_serving_shows_its_port_until_its_tasks_move() {
         event_json("t", "bg", 3, moved)
     };
     hear(&mut app, tasks(running.clone()));
-    assert!(crew(&app, BOT)[0].background);
+    assert!(app.store.crew_of(BOT)[0].background);
     let serving = json!({ "sessionId": "t", "ports": [5173, 5174] });
-    BotTasks.event("session_serving", &serving, &mut app, &mut Tx::default());
-    let row = &crew(&app, BOT)[0];
+    app.store.event("session_serving", &serving);
+    let row = &app.store.crew_of(BOT)[0];
     assert_eq!((&row.serving[..], row.background), (&[5173, 5174][..], false));
-    hear(&mut app, tasks(running));
-    assert!(crew(&app, BOT)[0].serving.is_empty());
-    let live = json!({ "serving": [{ "sessionId": "t", "ports": [8080] }] });
-    BotTasks.event("live_state", &live, &mut app, &mut Tx::default());
-    assert_eq!(crew(&app, BOT)[0].serving, [8080]);
+    hear(&mut app, tasks(running.clone()));
+    assert!(app.store.crew_of(BOT)[0].serving.is_empty());
+    let live = json!({ "tasks": [tasks(running)], "serving": [{ "sessionId": "t", "ports": [8080] }] });
+    app.store.event("live_state", &live);
+    assert_eq!(app.store.crew_of(BOT)[0].serving, [8080]);
 }
 
 #[test]

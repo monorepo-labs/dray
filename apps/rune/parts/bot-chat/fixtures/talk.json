@@ -1,0 +1,23 @@
+[
+  ["2026-01-01T09:00", {"type": "user_message", "text": "Tell both tasks to use the new wire, and ask Ops about the outage.", "images": [], "issues": [], "baseline": null, "queued": false, "from": null, "cwd": null}],
+  ["2026-01-01T09:00", {"type": "tool_call_started", "callId": "s1", "name": "Bash", "toolType": "shell", "input": {"command": "dray session send 01a1d000-0000-7000-8000-000000000901 \"Use the new wire.\""}, "rawInput": null, "title": null}],
+  ["2026-01-01T09:00", {"type": "tool_call_completed", "callId": "s1", "result": {"text": "sent", "isError": false, "images": []}}],
+  ["2026-01-01T09:00", {"type": "tool_call_started", "callId": "s2", "name": "Bash", "toolType": "shell", "input": {"command": "dray session send 01a1d000-0000-7000-8000-000000000912 \"Use the new wire.\""}, "rawInput": null, "title": null}],
+  ["2026-01-01T09:00", {"type": "tool_call_completed", "callId": "s2", "result": {"text": "sent", "isError": false, "images": []}}],
+  ["2026-01-01T09:01", {"type": "assistant_text", "block": null, "text": "Told them both."}],
+  ["2026-01-01T09:01", {"type": "tool_call_started", "callId": "s3", "name": "Bash", "toolType": "shell", "input": {"command": "dray session send 01a1d000-0000-7000-8000-000000000913 \"Any news?\""}, "rawInput": null, "title": null}],
+  ["2026-01-01T09:01", {"type": "tool_call_completed", "callId": "s3", "result": {"text": "sent", "isError": false, "images": []}}],
+  ["2026-01-01T09:01", {"type": "tool_call_started", "callId": "s4", "name": "Bash", "toolType": "shell", "input": {"command": "dray bot send Ops \"Is the outage over?\""}, "rawInput": null, "title": null}],
+  ["2026-01-01T09:01", {"type": "tool_call_completed", "callId": "s4", "result": {"text": "sent", "isError": false, "images": []}}],
+  ["2026-01-01T09:01", {"type": "tool_call_started", "callId": "s5", "name": "Bash", "toolType": "shell", "input": {"command": "dray bot send Gone \"Hello?\""}, "rawInput": null, "title": null}],
+  ["2026-01-01T09:01", {"type": "tool_call_completed", "callId": "s5", "result": {"text": "sent", "isError": false, "images": []}}],
+  ["2026-01-01T09:01", {"type": "turn_completed", "stopReason": null, "finalText": null, "usage": null, "durationMs": 900, "status": "success"}],
+  ["2026-01-01T09:05", {"type": "user_message", "text": "Yes, since 08:40. The relay ran out of disk.", "images": [], "issues": [], "baseline": null, "queued": false, "from": {"sessionId": "ops-chat", "title": "Ops", "botId": "ops", "reply": true}, "cwd": null}],
+  ["2026-01-01T09:05", {"type": "assistant_text", "block": null, "text": "The outage is over: the relay ran out of disk."}],
+  ["2026-01-01T09:05", {"type": "turn_completed", "stopReason": null, "finalText": null, "usage": null, "durationMs": 900, "status": "success"}],
+  ["2026-01-01T10:30", {"type": "user_message", "text": "Which pull request changed the relay last?", "images": [], "issues": [], "baseline": null, "queued": false, "from": {"sessionId": "ops-chat", "title": "Ops", "botId": "ops", "ask": true}, "cwd": null}],
+  ["2026-01-01T10:31", {"type": "assistant_text", "block": null, "text": "Number 912."}],
+  ["2026-01-01T10:31", {"type": "turn_completed", "stopReason": null, "finalText": "Number 912.", "usage": null, "durationMs": 900, "status": "success"}],
+  ["2026-01-01T10:32", {"type": "assistant_text", "block": null, "text": "Ops asked which pull request changed the relay last. I said 912."}],
+  ["2026-01-01T10:32", {"type": "turn_completed", "stopReason": null, "finalText": "API Error: 529 Overloaded. Try again in a moment.", "usage": null, "durationMs": 900, "status": "error"}]
+]

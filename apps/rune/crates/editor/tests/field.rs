@@ -368,6 +368,12 @@ fn a_draft_put_in_scrolls_to_its_caret_on_request() {
 }
 
 #[test]
+fn a_word_longer_than_the_line_breaks_onto_the_next() {
+    let width = App::on(&"abcdefghij".repeat(12)).measure().width;
+    assert!(width <= 400.0, "it runs {width} wide");
+}
+
+#[test]
 fn escape_does_not_take_the_focus() {
     let mut app = App::on("see @src/a.ts");
     app.typed("x");
@@ -909,4 +915,72 @@ fn keys_that_share_a_frame_land_in_order() {
         }
         assert_eq!(app.0.state.editor.value(), words, "{run} keys to a frame");
     }
+}
+
+#[test]
+fn a_word_wider_than_the_box_goes_on_over_the_next_line() {
+    let mut app = App::on("");
+    app.act(|s, _| s.editor.write("x".repeat(200)));
+    let drawn = app.measure();
+    assert!(drawn.lines > 2 && drawn.width <= 400.0, "{drawn:?}");
+}
+
+#[test]
+fn the_scroll_bar_takes_its_width_from_a_draft_too_long_for_the_box() {
+    let mut app = App::on("");
+    let width = |app: &mut App, lines| {
+        app.act(move |s, _| s.editor.write("line\n".repeat(lines)));
+        app.frame();
+        let field = app
+            .0
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("editor"));
+        field.expect("drawn").rect[2]
+    };
+    assert_eq!([width(&mut app, 3), width(&mut app, 40)], [400.0, 392.0]);
+    assert_eq!(width(&mut app, 3), 400.0);
+}
+
+/// Read off the page, over the same draft.
+#[cfg(target_os = "linux")]
+#[test]
+fn word_keys_stop_where_the_pages_do() {
+    let draft = "one, two @src/theme.ts  three";
+    let ctrl = Mods {
+        ctrl: true,
+        cmd: true,
+        ..Mods::NONE
+    };
+    let mut app = App::on(draft);
+    let mut walk = |key: Key, times: usize| -> Vec<usize> {
+        (0..times)
+            .map(|_| {
+                app.key(key.clone(), ctrl);
+                app.now().1
+            })
+            .collect()
+    };
+    assert_eq!(walk(Key::Left, 5), [24, 9, 5, 3, 0]);
+    assert_eq!(walk(Key::Right, 5), [3, 4, 8, 22, 29]);
+
+    let mut app = App::on(draft);
+    let mut cut = |key: Key, times: usize| -> Vec<String> {
+        (0..times)
+            .map(|_| {
+                app.key(key.clone(), ctrl);
+                app.value().to_string()
+            })
+            .collect()
+    };
+    let back = ["one, two @src/theme.ts  ", "one, two ", "one, "];
+    assert_eq!(cut(Key::Backspace, 3), back);
+    let mut app = App::on(draft);
+    app.key(Key::Home, ctrl);
+    for left in [", two", " two", ""] {
+        app.key(Key::Delete, ctrl);
+        assert_eq!(app.value(), format!("{left} @src/theme.ts  three"));
+    }
+    app.key(Key::Delete, ctrl);
+    assert_eq!(app.value(), "  three");
 }

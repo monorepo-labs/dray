@@ -8,14 +8,15 @@ use dray_core::byo_boat::plugin::{Field, Maker};
 use dray_core::issues::plugin::field_url;
 use rune::{El, TextDecoration, TextEdit, TextStyle, Tx, col, el, icon, row, text, text_input};
 use ui_base::icons::lucide;
-use ui_base::kit::{Button, Dialog, FieldState, Look, Size, Variant, input_box, spinner};
+use ui_base::kit::{Button, Dialog, FieldState, Look, Size, Variant, busy_field, input_box, spinner};
 use ui_base::{App, type_};
-use ui_issues::{open_or_closed, tracker_of_id};
+use ui_issues::{open_or_closed, tracker_icon, tracker_of_id};
+use ui_vault::{keep_caret, secret_field, secret_form};
 
 use crate::market::{self, Offer, open_url, plugin_maker};
 use crate::offers::{Spot, error_line, listed_icon};
 use crate::rows::icon_tile;
-use crate::{Done, State, mark, state};
+use crate::{Done, State, state};
 
 /// The dialog that is up.
 pub struct Connect {
@@ -175,7 +176,12 @@ fn check(app: &mut App, _: &mut Tx) {
     ui_issues::recheck(app, tracker_of_id(&id), landed);
 }
 
-fn submit(app: &mut App, _: &mut Tx) {
+fn secret_keys(fields: &[Field]) -> Vec<String> {
+    let secret = fields.iter().filter(|f| f.secret);
+    secret.map(|f| format!("{}/text", field_key(&f.id))).collect()
+}
+
+fn submit(app: &mut App, tx: &mut Tx) {
     let Some(id) = dialog(app).map(|d| d.offer.id.clone()) else {
         return;
     };
@@ -183,6 +189,7 @@ fn submit(app: &mut App, _: &mut Tx) {
     if busy(app) || missing(&fields, &given) {
         return;
     }
+    keep_caret(app, &secret_keys(&fields), tx);
     if let Some(up) = &mut state(app).dialog {
         up.error = None;
     }
@@ -227,14 +234,17 @@ pub fn float(app: &App) {
     let Some(up) = dialog(app) else { return };
     let look = app.look();
     let (step, busy) = (step(app, &up.offer.id), busy(app));
-    // Every field drops its focus while it is off, and a plugin's arrive while
-    // the dialog is already open: a new one of these is each of those moments.
+    // A plugin's fields arrive while the dialog is already open. A field that
+    // kept focus through a check keeps it.
     let settled = el()
         .key(format!("connect/settled/{step:?}/{busy}/{}", up.refusals))
         .absolute(0.0, 0.0)
         .size(0.0, 0.0)
         .on_mount(move |app: &mut App, tx: &mut Tx| {
-            if !busy {
+            let held = tx
+                .focused()
+                .is_some_and(|key| key.starts_with("connect/field/") && key.ends_with("/text"));
+            if !busy && !held {
                 focus_empty(app, tx);
             }
         });
@@ -265,16 +275,28 @@ pub fn float(app: &App) {
             (body, button.on_press(submit))
         }
     };
-    for e in body.into_iter().chain(error) {
-        frame = frame.child(e);
-    }
     let cancel = Button::new("connect/cancel")
         .label("Cancel")
         .variant(Variant::Ghost)
         .disabled(busy)
         .build(look)
         .on_press(close);
-    frame = frame.footer([cancel, main]);
+    frame = if step == Step::Form {
+        let fields = fields(app, &up.offer.id).unwrap_or_default();
+        let form = col()
+            .key("connect/form")
+            .w_full()
+            .gap(16.0)
+            .children(body)
+            .children(error);
+        let form = form.child(row().justify_end().gap(8.0).child(cancel).child(main));
+        frame.child(secret_form(app, form, &secret_keys(&fields)))
+    } else {
+        body.into_iter()
+            .chain(error)
+            .fold(frame, Dialog::child)
+            .footer([cancel, main])
+    };
     if busy {
         frame = frame.held().no_cross();
     }
@@ -308,7 +330,7 @@ fn heading(app: &App, up: &Connect) -> El {
         .gap(8.0)
         .child(icon_tile(
             look,
-            mark::mark(app, &offer.id, listed_icon(offer), |e| e.color(ink)),
+            tracker_icon(app, tracker_of_id(&offer.id), listed_icon(offer), 16.0, ink),
         ))
         .child(col().shrink().child(title).children(maker))
 }
@@ -408,15 +430,16 @@ fn field(app: &App, field: &Field, all: &[Field], given: &BTreeMap<String, Strin
         .part::<State>()
         .and_then(|s| s.given.get(&field.id))
         .unwrap_or(&blank);
-    let off = busy || waits(field, all, given);
+    let waits = waits(field, all, given);
     let (id, secret, name) = (field.id.clone(), field.secret, field.label.clone());
     let name = if field.optional {
         format!("{name} (optional)")
     } else {
         name
     };
+    let own = format!("{key}/text");
     let e = text_input(edit, INPUT)
-        .key(format!("{key}/text"))
+        .key(own.clone())
         .single_line()
         .color(c.foreground)
         .label(name)
@@ -424,12 +447,15 @@ fn field(app: &App, field: &Field, all: &[Field], given: &BTreeMap<String, Strin
         .no_focus_ring()
         .on_edit(move |app: &mut App| state(app).given.entry(id.clone()).or_default())
         .on_submit(submit)
-        .disabled(off);
+        .disabled(waits);
+    let e = busy_field(e, busy);
+    let e = if secret { secret_field(&own, e.secure()) } else { e };
     let boxed = FieldState {
         focused: edit.focused,
-        disabled: off,
+        disabled: waits,
+        busy,
         ..FieldState::default()
     };
-    let shell = input_box(look, &key, boxed, if secret { e.secure() } else { e });
+    let shell = input_box(look, &key, boxed, e);
     col().w_full().gap(6.0).child(head).child(shell)
 }

@@ -11,28 +11,12 @@
 
 mod call;
 mod files;
-pub mod keep;
 mod live;
 mod net;
 pub use net::unreached;
 mod paths;
 pub mod resync;
 mod route;
-
-// The desktop app's own files, built here by path: the core compiles
-// `network.rs` only with Tauri and keeps `netwatch.rs` to itself. They name
-// `crate::http`, `crate::relay` and `crate::sink`, which are the core's. Never
-// formatted from here, where the style differs.
-#[rustfmt::skip]
-#[allow(dead_code)]
-#[path = "../../../../desktop/src-tauri/src/netwatch.rs"]
-mod netwatch;
-#[rustfmt::skip]
-#[allow(dead_code, unexpected_cfgs)]
-#[path = "../../../../desktop/src-tauri/src/network.rs"]
-pub mod network;
-extern crate futures as futures_util;
-use dray_core::{http, relay, sink};
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -46,6 +30,7 @@ use live::{Host, Live};
 use route::{Sessions, on_this_mac, qualify_answer, qualify_as, qualify_event, unwrap_args};
 
 pub use call::{CANCELLED, Cancel, cancellable};
+pub use dray_core::network;
 pub use files::{Address, Ask, Fetched, Span};
 pub use paths::{LOCAL, display_path, qualify, server_of_path, split_path};
 pub use route::APP_COMMANDS;
@@ -301,6 +286,11 @@ impl Wire {
         if self.0.remotes.set(remotes).is_err() {
             log::warn!("the wire already reaches other machines");
         }
+    }
+
+    /// Whether [`Wire::reach`] has been told how.
+    pub fn reaches_others(&self) -> bool {
+        self.0.remotes.get().is_some()
     }
 
     /// Tells the app of another machine's event, its paths qualified and its

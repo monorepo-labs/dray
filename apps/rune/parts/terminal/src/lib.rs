@@ -15,8 +15,9 @@ use std::time::{Duration, Instant};
 
 use rune::{El, Key, KeyEvent, Tx, col, el};
 use serde_json::Value;
+use ui_base::servers::SERVER_CONNECTED;
+use ui_base::store::Store;
 use ui_base::store::terminals::{NEW_TASK_ROW, TermTab};
-use ui_base::store::{LOCAL, Store};
 use ui_base::{Action, App, Page, Part, Place, Shortcut, TermAct, View, error_text, pressed, radius};
 
 use crate::core::{Core, Id, Out, Shell, Then};
@@ -72,23 +73,35 @@ impl Part for Terminal {
         }
     }
 
-    fn connected(&self, app: &mut App) {
-        with(app, &mut Tx::default(), |core, _| core.connected(LOCAL));
-    }
-
     fn event(&self, name: &str, payload: &Value, app: &mut App, tx: &mut Tx) {
+        let from = app.machines.from().to_string();
         // Settled or deleted from anywhere, the CLI included.
         let gone = name == "session_deleted" || name == "session_changed" && payload["archived"] == true;
         if gone && let Some(id) = payload["sessionId"].as_str() {
             with(app, tx, |core, store| {
-                let own = store.server_of(id).to_string();
-                core.close_elsewhere(&mut store.terminals, id, &own);
+                core.close_elsewhere(&mut store.terminals, id, &from);
             });
+        } else if name == SERVER_CONNECTED {
+            with(app, tx, |core, _| core.connected(&from));
         } else if name.starts_with("terminal_") {
             with(app, tx, |core, store| {
-                core.event(&mut store.terminals, LOCAL, name, payload)
+                core.event(&mut store.terminals, &from, name, payload)
             });
         }
+    }
+
+    /// A shortcut goes to the parts ahead of what has the keyboard, and the
+    /// shell's own Ctrl keys are shortcuts off a Mac. The emulator has them first.
+    fn key_first(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
+        let pane = tx
+            .focused()
+            .and_then(|f| f.strip_prefix("terminal/"))
+            .map(str::to_string);
+        let Some(pane) = pane else { return false };
+        with(app, tx, |core, _| {
+            core.claimed(None, true);
+        });
+        typed(app, &pane, key, tx)
     }
 
     /// Off a Mac, Ctrl+W inside the terminal is the shell's delete-word: the
@@ -160,11 +173,9 @@ fn carry_out(app: &mut App, tx: &mut Tx, out: Out) {
             args,
             then,
         } => {
-            if server != LOCAL {
-                let why = Value::from(format!("{server} isn't connected"));
-                return answered(app, tx, then, Err(why));
-            }
-            app.call(cmd, args, move |app, reply, tx| answered(app, tx, then, reply));
+            app.call_to(Some(&server), cmd, args, move |app, reply, tx| {
+                answered(app, tx, then, reply)
+            });
         }
         Out::After(ms, timer) => {
             let Some(handle) = app.handle() else { return };
@@ -270,7 +281,7 @@ fn pane(app: &App, row: &str, tab: &TermTab, outside: bool) -> El {
     let screen = held.map(|p| p.engine.draw(&colours, p.focused));
 
     let own = || key.clone();
-    let (mounted, gone, sized, typed, focused) = (own(), own(), own(), own(), own());
+    let (mounted, gone, sized, here, focused) = (own(), own(), own(), own(), own());
     let row = row.to_string();
     let show = move |app: &mut App, tx: &mut Tx| {
         let mut id = None;
@@ -330,11 +341,14 @@ fn pane(app: &App, row: &str, tab: &TermTab, outside: bool) -> El {
                 pane.focused = on;
             }
         })
-        .on_key(move |app: &mut App, key, tx| {
-            let pane = app.part_mut::<State>().panes.get_mut(&typed);
-            pane.is_some_and(|p| p.engine.key(key, tx))
-        })
+        .on_key(move |app: &mut App, key, tx| typed(app, &here, key, tx))
         .child(grid)
+}
+
+/// Hands a key to `pane`'s emulator. False for one it has no use for.
+fn typed(app: &mut App, pane: &str, key: &KeyEvent, tx: &mut Tx) -> bool {
+    let pane = app.part_mut::<State>().panes.get_mut(pane);
+    pane.is_some_and(|p| p.engine.key(key, tx))
 }
 
 fn held_id(app: &mut App, key: &str) -> Option<Id> {
@@ -369,3 +383,6 @@ fn held_text(key: &KeyEvent) -> Option<String> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod tests;

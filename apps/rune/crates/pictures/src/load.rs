@@ -8,7 +8,7 @@
 //! Every step ends in [`settle`]: it plans the budget again and moves each
 //! picture whose tier changed one step on ([`advance`]).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -34,6 +34,8 @@ pub struct Pictures {
     pub(crate) sizes: Sizes,
     pub(crate) thumbs: Thumbs,
     pub(crate) viewer: Viewer,
+    /// What each viewer keeps read, by its key ([`viewer::keep`]).
+    pub(crate) kept: HashMap<&'static str, HashSet<String>>,
     /// Each scroller's box, by its key.
     pub(crate) roots: HashMap<String, [f32; 4]>,
     copies: HashMap<String, Copy>,
@@ -160,6 +162,12 @@ impl Pictures {
 
     pub(crate) fn touch(&mut self) {
         self.version += 1;
+    }
+
+    /// The bytes behind `key`, where a read of it left them here.
+    pub(crate) fn bytes(&self, key: &str) -> Option<Arc<[u8]>> {
+        let read = self.cache.cached(key).and_then(|c| self.cache.bytes(&c.source));
+        read.or_else(|| self.pics.get(key)?.body.clone())
     }
 
     fn pic(&mut self, key: &str) -> &mut Pic {
@@ -366,14 +374,18 @@ pub fn supply(app: &mut App, url: &str, bytes: &[u8]) {
 /// Lets the picture just sent, now archived at `path`, draw from what the
 /// composer already drew it from, so sending it blanks nothing.
 pub fn carry(app: &mut App, from: &Picture, path: &str) {
+    if let Some(image) = shown(app, &from.key).image.cloned() {
+        lend(app, path, image);
+    }
+}
+
+/// Has the picture `key` draw as `image`, decoded elsewhere, until its own is.
+pub fn lend(app: &mut App, key: &str, image: Image) {
     /// Each can be megabytes, and only a row just sent gains from one.
     const CARRIED_MAX: usize = 12;
     let pictures = app.part_mut::<Pictures>();
-    let Some((_, image)) = pictures.pics.get(&from.key).and_then(|p| p.image.clone()) else {
-        return;
-    };
-    pictures.carried.retain(|(p, _)| p != path);
-    pictures.carried.push_back((path.into(), image));
+    pictures.carried.retain(|(k, _)| k != key);
+    pictures.carried.push_back((key.into(), image));
     if pictures.carried.len() > CARRIED_MAX {
         pictures.carried.pop_front();
     }

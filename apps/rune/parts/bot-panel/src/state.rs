@@ -4,10 +4,13 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use rune::TextEdit;
+use rune::{TextEdit, Tx};
 use ui_base::dray_core::routines::Routine;
 use ui_base::dray_core::store::SessionStatus;
+use ui_base::store::place::qualify;
+use ui_base::store::{Store, server_of_path};
 use ui_base::{App, Page, Value, error_text, json};
+use ui_docs::library_key;
 
 pub use crate::library::Group;
 use crate::library::{self, Entry, Library};
@@ -38,8 +41,6 @@ pub struct State {
     open_doc: Option<(String, String)>,
     reading: Option<Reading>,
     pub doc_error: Option<String>,
-    /// Docs read so far, by [`doc_store`] key and path.
-    pub docs: HashMap<(String, String), String>,
 }
 
 /// What the Library section remembers while it is drawn.
@@ -95,12 +96,6 @@ impl Field {
     fn note(&mut self) {
         self.touched |= self.edit.text != self.from;
     }
-}
-
-/// The key a chat's Library files the doc it has open under (`libraryDocKey`),
-/// so its draft draws no chip in the Docs tab.
-pub fn doc_store(session: &str) -> String {
-    format!("library\n{session}")
 }
 
 pub fn state(app: &App) -> &State {
@@ -249,12 +244,25 @@ pub fn read_all(app: &mut App) {
     read_routines(app, |_| {});
 }
 
+/// A call about the bot on screen, to the machine it lives on.
+fn ask(
+    app: &mut App,
+    cmd: &str,
+    args: Value,
+    land: impl FnOnce(&mut App, Result<Value, Value>, &mut Tx) + Send + 'static,
+) {
+    let bot = &state(app).bot;
+    let bot = app.store.bots.iter().find(|b| b.id == *bot);
+    let server = bot.map(|b| server_of_path(&b.path).to_string());
+    app.call_to(server.as_deref(), cmd, args, land);
+}
+
 pub fn read_library(app: &mut App) {
     let bot = state(app).bot.clone();
     if bot.is_empty() {
         return;
     }
-    app.call("list_library", json!({ "botId": bot }), move |app, reply, _| {
+    ask(app, "list_library", json!({ "botId": bot }), move |app, reply, _| {
         let library = reply.ok().and_then(|v| serde_json::from_value(v).ok());
         let state = app.part_mut::<State>();
         // A reply for the bot before must not land in this one's list.
@@ -274,7 +282,7 @@ pub fn read_routines(app: &mut App, then: impl FnOnce(&mut State) + Send + 'stat
     if bot.is_empty() {
         return;
     }
-    app.call("list_routines", json!({ "botId": bot }), move |app, reply, _| {
+    ask(app, "list_routines", json!({ "botId": bot }), move |app, reply, _| {
         let routines = reply.ok().and_then(|v| serde_json::from_value(v).ok());
         let state = app.part_mut::<State>();
         if state.bot != bot {
@@ -296,7 +304,7 @@ fn failed(what: &str, reply: Result<Value, Value>) -> Option<String> {
 fn change_library(app: &mut App, cmd: &str, mut args: Value, what: &'static str) {
     let bot = state(app).bot.clone();
     args["botId"] = bot.clone().into();
-    app.call(cmd, args, move |app, reply, _| {
+    ask(app, cmd, args, move |app, reply, _| {
         let state = app.part_mut::<State>();
         if state.bot == bot {
             state.library_error = failed(what, reply);
@@ -322,7 +330,7 @@ fn change_routine(
     then: impl FnOnce(&mut State, bool) + Send + 'static,
 ) {
     let bot = state(app).bot.clone();
-    app.call(cmd, args, move |app, reply, _| {
+    ask(app, cmd, args, move |app, reply, _| {
         let state = app.part_mut::<State>();
         if state.bot == bot {
             let ok = reply.is_ok();
@@ -408,6 +416,11 @@ pub fn reload_doc(app: &mut App) {
     }
 }
 
+/// Where `entry` is, on the machine the chat runs on.
+pub fn doc_path(store: &Store, session: &str, entry: &Entry) -> String {
+    qualify(&entry.target, store.server_of(session))
+}
+
 /// Reads the open doc where the Library has seen its file move, which keeps
 /// one the bot rewrites current with no watcher of its own.
 fn read_doc(app: &mut App) {
@@ -417,9 +430,11 @@ fn read_doc(app: &mut App) {
         state.reading = None;
         return;
     };
+    let path = doc_path(&app.store, &session, &entry);
+    let state = app.part_mut::<State>();
     let next = Reading {
-        store: doc_store(&session),
-        path: entry.target,
+        store: library_key(&session),
+        path,
         at: entry.at,
         again: state.reading.as_ref().map_or(0, |r| r.again),
     };
@@ -441,17 +456,10 @@ fn ask_doc(app: &mut App, reading: Reading) {
         }
         match reply {
             Ok(text) => {
-                let text = text.as_str().unwrap_or_default().to_string();
                 state.doc_error = None;
-                state.docs.insert((reading.store, reading.path), text);
+                ui_docs::sync_doc(app, &reading.store, &reading.path, text.as_str().unwrap_or_default());
             }
             Err(e) => state.doc_error = Some(error_text(&e)),
         }
     });
-}
-
-/// Drops what a deleted session's docs held.
-pub fn forget(app: &mut App, session: &str) {
-    let store = doc_store(session);
-    app.part_mut::<State>().docs.retain(|(s, _), _| *s != store);
 }

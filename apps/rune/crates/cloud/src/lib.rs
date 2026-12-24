@@ -12,6 +12,7 @@ mod api;
 mod boat;
 mod bots;
 mod host;
+mod moves;
 mod place;
 mod release;
 mod sandbox;
@@ -24,6 +25,7 @@ mod warm;
 
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
+use futures::future::BoxFuture;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
@@ -34,6 +36,7 @@ pub use api::*;
 pub use boat::*;
 pub use bots::*;
 pub use host::{Error, Host, Runner};
+pub use moves::Unsent;
 pub use place::*;
 pub use release::*;
 pub use sandbox::*;
@@ -63,6 +66,7 @@ struct State {
     account: account::Account,
     bots: CloudBotsState,
     warm: warm::Warm,
+    moves: moves::Moves,
 }
 
 impl Cloud {
@@ -79,6 +83,7 @@ impl Cloud {
                 account: Default::default(),
                 bots: Default::default(),
                 warm: Default::default(),
+                moves: Default::default(),
             }),
             servers_moved: watch::Sender::new(0),
         }))
@@ -97,6 +102,7 @@ impl Cloud {
     /// One event from `server`. Only what something has wanted is read again.
     pub fn event(&self, server: &str, name: &str, payload: &Value) {
         match name {
+            "live_state" => self.settle_moves(server),
             "plugins_changed" => self.plugins_changed(),
             "account_changed" if server == LOCAL => self.account_changed(),
             "cloud_changed" if server == LOCAL => self.info_changed(payload),
@@ -126,12 +132,20 @@ impl Cloud {
     /// Changes one saved value in place, so two threads never lose each other's.
     fn edit<T: DeserializeOwned + Serialize + Default>(&self, key: &str, change: impl FnOnce(&mut T)) {
         let mut state = self.state();
-        let mut value = state
-            .saved
-            .get(key)
-            .and_then(|v| serde_json::from_value(v.clone()).ok());
-        change(value.get_or_insert_default());
+        let value = edited(&state, key, change);
         self.keep(&mut state, key, value);
+    }
+
+    /// [`Cloud::edit`], answered once the host's file has it.
+    fn edit_now<T: DeserializeOwned + Serialize + Default>(
+        &self,
+        key: &str,
+        change: impl FnOnce(&mut T),
+    ) -> BoxFuture<'static, Result<(), String>> {
+        let mut state = self.state();
+        let value = serde_json::to_value(edited(&state, key, change)).unwrap_or_default();
+        state.saved.insert(key.into(), value.clone());
+        self.host().save_now(key, value)
     }
 
     /// The host is told under the lock, so its file takes them in the same order.
@@ -145,4 +159,11 @@ impl Cloud {
     fn saved<T: DeserializeOwned>(&self, key: &str) -> Option<T> {
         serde_json::from_value(self.state().saved.get(key)?.clone()).ok()
     }
+}
+
+fn edited<T: DeserializeOwned + Default>(state: &State, key: &str, change: impl FnOnce(&mut T)) -> T {
+    let held = state.saved.get(key).and_then(|v| T::deserialize(v).ok());
+    let mut value = held.unwrap_or_default();
+    change(&mut value);
+    value
 }

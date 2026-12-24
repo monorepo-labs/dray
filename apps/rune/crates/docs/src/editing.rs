@@ -1,9 +1,9 @@
-use rune::{El, KeyEvent, LoopSpec, ScrollSpec, Span, Tx, col, el, icon, row, text, text_input};
+use rune::{El, LoopSpec, ScrollSpec, Span, Tx, col, el, icon, row, text, text_input};
 use ui_base::icons::lucide;
 use ui_base::kit::{Button, Dialog, Size, Variant, icon_toggle};
-use ui_base::{App, Shortcut, pressed, type_};
+use ui_base::{App, type_};
 
-use crate::{Doc, Mode, edit, file_name, find, reload_doc, save_doc, save_if_dirty, set_mode};
+use crate::{Doc, Mode, edit, file_name, find, reload_doc, save_doc, set_mode};
 
 /// Save, drawn only while there is something to write.
 pub fn save_button(app: &App, store: &str, doc: &Doc) -> Option<El> {
@@ -53,7 +53,7 @@ pub fn tab_icon(app: &App, store: &str, path: &str, icon: El) -> El {
     };
     let c = &app.look().c;
     let dot = dot(app, doc, c.foreground)
-        .pin(Some(-2.0), None, Some(-2.0), None)
+        .pin(None, Some(-2.0), Some(-2.0), None)
         .outline(2.0, 0.0, c.background);
     row().child(icon).child(dot)
 }
@@ -116,6 +116,11 @@ pub fn stale_strip(app: &App, store: &str, doc: &Doc) -> Option<El> {
     Some(strip.children(failed.map(|why| text(why).font(type_::UI).color(c.destructive).wrap())))
 }
 
+/// The key of [`editor`]'s own field: what `Tx::focused` says while the reader types there.
+pub(crate) fn field_key(store: &str, path: &str) -> String {
+    format!("doc/text/{store}/{path}")
+}
+
 /// The draft as plain text, `pad` points in from the sides and from the top.
 ///
 /// It scrolls, and the caller adds the bar: that goes on last, since it wraps
@@ -126,9 +131,8 @@ pub fn editor(app: &App, store: &str, doc: &Doc, pad: (f32, f32)) -> Option<El> 
     let c = &app.look().c;
     let ready = doc.ready()?;
     let bind = (store.to_string(), doc.path.clone());
-    let keys = bind.clone();
     let field = text_input(&ready.edit, type_::CODE)
-        .key("text")
+        .key(field_key(store, &doc.path))
         .label(doc.name())
         .color(c.foreground)
         .caret_color(c.foreground)
@@ -140,15 +144,7 @@ pub fn editor(app: &App, store: &str, doc: &Doc, pad: (f32, f32)) -> Option<El> 
         .return_inserts_newline(true)
         .indent_with_tab(false)
         .no_focus_ring()
-        .on_edit_opt(move |app: &mut App| edit(app, &bind.0, &bind.1))
-        // The file the caret is in, whatever else holds the chord.
-        .on_input_key(move |app: &mut App, key: &KeyEvent, tx: &mut Tx| {
-            let save = pressed(app, Shortcut::DocSave, key, tx);
-            if save {
-                save_if_dirty(app, &keys.0, &keys.1);
-            }
-            save
-        });
+        .on_edit_opt(move |app: &mut App| edit(app, &bind.0, &bind.1));
     let scroll = col()
         .key(format!("doc/edit/{store}/{}", doc.path))
         .scroll(ScrollSpec::default())

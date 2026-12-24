@@ -21,11 +21,12 @@ mod repo_access;
 mod state;
 mod text;
 mod types;
+mod work;
 
 pub use detail::{DetailRead, Picked};
 pub use draw::{counts, tone_ink};
 pub use marks::{Mentions, Watch};
-pub use merge::{forget_merge, merge_button, merge_control, merge_done};
+pub use merge::{forget_merge, merge_button, merge_control, merge_done, open_methods};
 pub use merge_access::MergeVia;
 pub use panel::{PanelRead, PrActing, PrAction};
 pub use paths::{LOCAL, qualify, server_of_path, split_path};
@@ -35,3 +36,4 @@ pub use repo_access::{attach_slug, blocks_clone, github_slug};
 pub use state::*;
 pub use text::*;
 pub use types::*;
+pub use work::{WorkStatus, arrive_at_work, branch_here, read_work, work_status};

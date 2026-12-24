@@ -12,7 +12,7 @@ use ui_signin::accounts::{self, Accounts};
 use ui_signin::{Account, AccountState, AgentAccounts, AuthOption};
 
 use crate::data::{Availability, Integrations, RegistryAgent, auth_id, read, read_list};
-use crate::machines::{self, LOCAL, Machine, call_on};
+use crate::machines::{self, LOCAL, call_on};
 use crate::{launch, marks};
 
 /// Looking again for a missing agent costs the server a login shell each, so
@@ -28,7 +28,6 @@ pub const CUSTOM_PROVIDER: &str = "__custom__";
 /// What outlives a visit to the tab.
 #[derive(Default)]
 pub struct State {
-    pub machines: Vec<Machine>,
     pub availability: HashMap<String, Vec<Availability>>,
     asking: HashSet<String>,
     rechecked: HashMap<String, Instant>,
@@ -284,10 +283,12 @@ pub fn open(app: &mut App, only: Option<&str>) {
     }
     let session = app.nav.session.as_deref().and_then(|id| app.store.session(id));
     // The task's own directory, else the project a new one would start in.
-    let picked = app.store.projects.iter().max_by_key(|p| &p.last_selected);
+    let start = app.store.project.clone();
+    let newest = || app.store.projects.iter().max_by_key(|p| &p.last_selected);
     let cwd = session
         .map(|s| s.cwd.clone())
-        .or_else(|| picked.map(|p| p.path.clone()));
+        .or(start)
+        .or_else(|| newest().map(|p| p.path.clone()));
     // A folder on another machine would send the question there, as this one's.
     let cwd = cwd.filter(|cwd| only.is_none() && server_of(cwd) == LOCAL);
     end(app);
@@ -319,11 +320,12 @@ fn end(app: &mut App) {
 /// machine asleep is woken, once per pick.
 pub fn set_server(app: &mut App, server: &str) {
     let asleep = machines::asleep(app, server);
-    let Some(tab) = tab(app).filter(|t| t.server != server) else {
-        return;
-    };
-    tab.server = server.into();
+    let Some(tab) = tab(app) else { return };
     tab.confirming = None;
+    if tab.server == server {
+        return;
+    }
+    tab.server = server.into();
     tab.acp.removing.clear();
     tab.github.account = None;
     tab.github.error = None;
@@ -737,11 +739,12 @@ pub fn remove_agent(app: &mut App, harness: &str) {
 
 /// Lets a bot merge by itself, or stops it. The switch moves once the server's
 /// own list says so.
-pub fn set_auto_merge(app: &mut App, bot: &str, on: bool) {
+pub fn set_auto_merge(app: &mut App, server: &str, bot: &str, on: bool) {
     state(app).merge_refused.remove(bot);
     let (id, args) = (bot.to_string(), json!({ "id": bot, "on": on }));
-    call_on(app, LOCAL, "set_bot_auto_merge", args, move |app, reply| match reply {
-        Ok(_) => app.read(ui_base::store::Read::Bots),
+    let from = server.to_string();
+    call_on(app, server, "set_bot_auto_merge", args, move |app, reply| match reply {
+        Ok(_) => app.read_from(&from, ui_base::store::Read::Bots),
         Err(e) => drop(state(app).merge_refused.insert(id, ui_base::error_text(&e))),
     });
 }

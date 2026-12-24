@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use rune::text::{RichLayoutOptions, measure_inline_with};
+use rune::text::{RichLayoutOptions, measure_inline_with, measure_lines_styled};
 use rune::{
     Align, Color, El, InlineAlign, InlineBox, Link, LinkPaint, Span, SpanBox, TextDecoration, TextStyle, Tx, rich,
 };
@@ -25,6 +25,8 @@ pub struct Ink {
     pub lift: f32,
     /// A URL written out, which breaks wherever the line ends.
     pub breaks: bool,
+    /// White space stays as it was typed (`whitespace-pre-wrap`).
+    pub keeps: bool,
     pub align: Align,
 }
 
@@ -41,6 +43,7 @@ impl Ink {
             code: false,
             lift: 0.0,
             breaks: false,
+            keeps: false,
             align: Align::Start,
         }
     }
@@ -71,6 +74,8 @@ pub struct Run {
 }
 
 const ZERO_WIDTH: char = '\u{200b}';
+/// Nothing seen, and no place for a line to end.
+const JOINER: char = '\u{2060}';
 
 impl Run {
     pub fn is_empty(&self) -> bool {
@@ -82,11 +87,11 @@ impl Run {
         self.text.len()
     }
 
-    /// Adds `text` with its white space collapsed, as a page's is.
+    /// Adds `text`, its white space collapsed as a page's is unless `ink` keeps it.
     pub fn push(&mut self, text: &str, ink: &Ink) {
         let start = self.at();
         for c in text.chars() {
-            if matches!(c, ' ' | '\n' | '\t' | '\r' | '\u{c}') {
+            if !ink.keeps && matches!(c, ' ' | '\n' | '\t' | '\r' | '\u{c}') {
                 if std::mem::take(&mut self.inked) {
                     self.text.push(' ');
                 }
@@ -173,6 +178,13 @@ impl Run {
         self.uncopied.into_iter().fold(text, |e, range| e.uncopied(range))
     }
 
+    /// Underlines everything since `start` in `color`.
+    pub fn underline(&mut self, start: usize, color: Color) {
+        // CSS counts its 2px from the baseline, Rune from the font's own line.
+        let line = TextDecoration::underline(start..self.at()).color(color).offset(0.5);
+        self.lines.push(line);
+    }
+
     /// Makes everything since `start` pressable, and underlines it as `line` says.
     pub fn link(&mut self, start: usize, id: String, help: Option<String>, line: Underline) {
         let range = start..self.at();
@@ -184,11 +196,7 @@ impl Run {
             link = link.help(help);
         }
         match line {
-            Underline::Always(color) => {
-                // CSS counts its 2px from the baseline, Rune from the font's own line.
-                self.lines
-                    .push(TextDecoration::underline(range).color(color).offset(0.5));
-            }
+            Underline::Always(color) => self.underline(start, color),
             Underline::OnHover(color) => link = link.hover(LinkPaint::new().underline(color)),
             Underline::Never => {}
         }
@@ -215,6 +223,11 @@ impl Run {
     /// Stands a list's marker at the start, where white space still counts for nothing.
     pub fn bullet(&mut self, size: (f32, f32), child: El) {
         self.slot(size, InlineAlign::Baseline, child);
+        // Rune puts a chip's room ahead of a slot at the same byte, which moved the
+        // marker of an item that opens with code.
+        let start = self.at();
+        self.text.push(JOINER);
+        self.uncopied.push(start..self.at());
         self.inked = false;
     }
 
@@ -243,12 +256,119 @@ impl Run {
         })
     }
 
-    /// The width it would take on one line.
+    /// The byte of the text that [`Run::faced`] takes to `at`. A place inside a
+    /// face is where it starts.
+    fn unfaced(&self, at: usize) -> usize {
+        // How much longer the text drawn so far is than what it stands for.
+        let mut grown = 0isize;
+        for (range, face) in &self.faces {
+            let start = range.start.strict_add_signed(grown);
+            if at <= start {
+                break;
+            }
+            if at < start + face.len() {
+                return range.start;
+            }
+            grown += face.len() as isize - range.len() as isize;
+        }
+        at.strict_add_signed(-grown)
+    }
+
+    /// What stands in the line beside its text: the slots, and the room inline code
+    /// keeps at its ends, which measuring knows no other way to be told of.
+    fn rooms(&self) -> Vec<(usize, InlineBox)> {
+        let room = |width: f32| InlineBox::new(width, 1.0).align(InlineAlign::Baseline);
+        let chips = self.boxes.iter().flat_map(|(range, chip)| {
+            let ends = [(range.start, chip.pad_left()), (range.end, chip.pad_right())];
+            ends.map(|(at, pad)| (self.faced(at), room(pad)))
+        });
+        let slots = self.slots.iter().map(|s| (self.faced(s.at), s.room));
+        let mut all: Vec<_> = slots.chain(chips).collect();
+        all.sort_by_key(|(at, _)| *at);
+        all
+    }
+
+    /// The width its longest line would take unwrapped.
     pub fn natural_width(&self, font: TextStyle) -> f32 {
         let (text, spans) = self.drawn();
-        let slots: Vec<_> = self.slots.iter().map(|s| (s.at.min(text.len()), s.room)).collect();
-        let (width, _) = measure_inline_with(&text, &spans, &slots, font, None, RichLayoutOptions::default());
-        width + 12.0 * self.boxes.len() as f32
+        measure_inline_with(&text, &spans, &self.rooms(), font, None, RichLayoutOptions::default()).0
+    }
+
+    /// How tall it is, wrapped at `width`.
+    pub fn height(&self, font: TextStyle, width: f32) -> f32 {
+        let (text, spans) = self.drawn();
+        let options = RichLayoutOptions::default().wrap_anywhere();
+        measure_inline_with(&text, &spans, &self.rooms(), font, Some(width), options).1
+    }
+
+    /// The text cut to `lines` lines at `width`, as CSS's `line-clamp` cuts it:
+    /// "…" after all of the last line, and not where the next word would run out
+    /// of room, which is where Rune puts its own. A copy still gets every word.
+    pub fn build_clamped(mut self, font: TextStyle, color: Color, (lines, width): (usize, f32), look: &Theme) -> El {
+        self.finish();
+        if let Some(at) = self.clamp_at(font, lines, width) {
+            self.hide(at);
+        }
+        self.build(font, color, Align::Start, look).max_lines(lines)
+    }
+
+    /// Where the words past the last line start. `None` where they all fit, and
+    /// past a slot or a chip, whose room a line is not measured with.
+    fn clamp_at(&self, font: TextStyle, lines: usize, width: f32) -> Option<usize> {
+        let (text, spans) = self.drawn();
+        let options = RichLayoutOptions::default().wrap_anywhere();
+        let all = measure_lines_styled(&text, &spans, font, Some(width), options);
+        let last = all.get(..lines).filter(|_| all.len() > lines)?.last()?.0.clone();
+        if self.rooms().first().is_some_and(|(at, _)| *at <= last.end) {
+            return None;
+        }
+        let mut end = last.end;
+        let fits = |end: usize| {
+            let line = format!("{}…", &text[last.start..end]);
+            let here = spans
+                .iter()
+                .filter(|s| (s.start as usize) < end && s.end as usize > last.start);
+            let here = here.map(|s| Span {
+                start: (s.start as usize).saturating_sub(last.start) as u32,
+                end: (s.end as usize).min(end) as u32 - last.start as u32,
+                ..*s
+            });
+            let here: Vec<_> = here.collect();
+            measure_inline_with(&line, &here, &[], font, None, options).0 <= width
+        };
+        while end > last.start && !fits(end) {
+            end = text[..end].char_indices().last()?.0;
+        }
+        Some(self.unfaced(end))
+    }
+
+    /// Draws "…" for everything from `at` on, in the text's own colour.
+    fn hide(&mut self, at: usize) {
+        let end = self.text.len();
+        self.spans.retain_mut(|s| {
+            s.end = s.end.min(at as u32);
+            s.start < s.end
+        });
+        self.links.retain_mut(|l| {
+            l.end = l.end.min(at as u32);
+            l.start < l.end
+        });
+        self.lines.retain(|l| l.range().start < at);
+        for line in &mut self.lines {
+            let range = line.range();
+            *line = line.with_range(range.start..range.end.min(at));
+        }
+        self.lifts.retain(|(range, _)| range.end <= at);
+        self.boxes.retain(|(range, _)| range.end <= at);
+        self.slots.retain(|s| s.at < at);
+        self.faces.retain(|(range, _)| range.end <= at);
+        self.faces.push((at..end, "…".into()));
+    }
+
+    /// How a selection shows over words in `ink`, on a bubble that has a colour of
+    /// its own, where the page's is lost.
+    pub fn selected_on(ink: Color) -> Color {
+        ink.alpha(0.3)
     }
 
     /// The text as an element, with whatever its links do still to be said.

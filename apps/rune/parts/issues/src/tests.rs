@@ -19,6 +19,10 @@ struct Shell;
 #[derive(Default)]
 struct Form(Option<(IssueTracker, Option<String>)>);
 
+/// The Escapes nothing on screen had a use for.
+#[derive(Default)]
+struct Left(usize);
+
 impl Part for Shell {
     fn id(&self) -> &'static str {
         "shell"
@@ -27,6 +31,11 @@ impl Part for Shell {
     fn act(&self, action: &Action, app: &mut App, _: &mut Tx) -> bool {
         let Action::NewIssue(on) = action else { return false };
         app.part_mut::<Form>().0 = on.clone();
+        true
+    }
+
+    fn key_last(&self, _: &KeyEvent, app: &mut App, _: &mut Tx) -> bool {
+        app.part_mut::<Left>().0 += 1;
         true
     }
 
@@ -230,6 +239,31 @@ fn escape_drops_the_search_and_keeps_the_caret() {
     assert_eq!(asked(&window).as_deref(), Some("x"), "the caret stayed");
 }
 
+/// With nothing to drop it goes on to the window, after a tooltip that is up.
+#[test]
+fn an_escape_in_an_empty_search_goes_on_once_no_tooltip_is_up() {
+    let (mut window, _) = launch("linear");
+    click(&mut window, "issues/search");
+    let left = |w: &Runtime<App>| w.state.part::<Left>().map_or(0, |l| l.0);
+    let tip = |w: &Runtime<App>| w.elements().iter().any(|e| !e.exiting && e.role == "tooltip");
+    let refresh = window
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("issues/refresh"));
+    let [x, y, w, h] = refresh.unwrap().rect;
+    window.pointer_move(x + w / 2.0, y + h / 2.0);
+    window.frame(0.0);
+    window.frame(0.0);
+    assert!(tip(&window));
+    press(&mut window, Key::Escape);
+    assert_eq!((tip(&window), left(&window)), (false, 0));
+    press(&mut window, Key::Escape);
+    assert_eq!(left(&window), 1);
+    types(&mut window, "x");
+    let asked = data(&window.state).page().unwrap().query().text.clone();
+    assert_eq!(asked.as_deref(), Some("x"), "the caret stayed");
+}
+
 #[test]
 fn the_form_opens_on_the_list_and_what_it_files_is_picked() {
     let (mut window, _) = launch("github");
@@ -332,6 +366,27 @@ fn a_model_newer_than_the_list_held_is_kept() {
     assert_eq!(model(&window).as_deref(), Some("newer"));
 }
 
+#[test]
+fn a_model_found_by_the_pickers_own_refresh_can_be_picked() {
+    let (mut window, server) = launch("linear");
+    window.update(|app, _| compose(app, &issue("DRA-168")));
+    window.frame(0.0);
+    let reads = server.times("list_models");
+    server.refuse("list_models");
+    window.update(|app, _| {
+        let on = crate::start::start(app).composer.picks.clone().unwrap().on;
+        let model = ui_base::dray_core::models::ModelId::new("newer");
+        crate::start::pick_model(app, ui_base::ModelPick { model, ..on });
+    });
+    window.frame(0.0);
+    assert_eq!(
+        server.times("list_models"),
+        reads + 1,
+        "read again, never judged by the old list"
+    );
+    assert_eq!(composed(&window).on.model.as_str(), "newer");
+}
+
 fn composed(window: &Runtime<App>) -> ui_base::new_task::TaskPicks {
     crate::start::start(&window.state).composer.picks.clone().unwrap()
 }
@@ -345,6 +400,118 @@ fn a_task_starts_in_the_issues_own_checkout() {
     assert_eq!((&args["model"], &args["effort"]), (&json!("sonnet"), &json!("high")));
     assert_eq!(args["issueIds"], json!(["ada/site#12"]));
     assert_eq!(server.times("clone_github_repo"), 0);
+}
+
+#[test]
+fn every_machine_up_without_a_checkout_offers_a_clone() {
+    use ui_base::servers::fixture::server;
+    let mut app = App::bare();
+    app.machines.servers.list = vec![
+        server("vps", json!({})),
+        server("off", json!({ "status": "disconnected" })),
+        server("task", json!({ "cloud": true })),
+    ];
+    let at = |path: &str| {
+        let mut p = ui_base::store::fixture::project(path);
+        p.remote = Some("github.com/ada/engine".into());
+        p
+    };
+    let offered = |app: &App| {
+        let m = crate::start::machines_for(app, &issue("ada/engine#7")).unwrap();
+        (m.places.into_iter().map(|p| p.path).collect::<Vec<_>>(), m.initial)
+    };
+    app.store.projects = vec![at("dray://off/engine"), at("dray://task/engine")];
+    let (places, initial) = offered(&app);
+    assert_eq!(
+        places,
+        ["dray://off/engine", "/~/dray/engine", "dray://vps/~/dray/engine"]
+    );
+    assert_eq!(initial, "dray://off/engine");
+    app.store.projects.remove(0);
+    assert_eq!(offered(&app).1, "/~/dray/engine");
+}
+
+#[test]
+fn a_task_starts_on_the_machine_picked() {
+    use ui_base::servers::fixture::server as machine;
+    let (mut window, server) = launch("github");
+    let told = Arc::<Mutex<Vec<(String, String, Value)>>>::default();
+    let log = told.clone();
+    window.update(|app, tx| {
+        app.machines.servers.list = vec![machine("vps", json!({}))];
+        app.answer_elsewhere(move |on, cmd, args| {
+            log.lock().unwrap().push((on.into(), cmd.into(), args.clone()));
+            Ok(match cmd {
+                "clone_github_repo" => json!([
+                    { "path": "/root/dray/site", "name": "site", "remote": "github.com/ada/site", "lastSelected": "" },
+                ]),
+                "list_models" => json!([]),
+                _ => json!({}),
+            })
+        });
+        app.prefs.set(crate::start::LAST_MODE, "task");
+        app.act(Action::OpenIssue(issue("ada/site#12")), tx);
+        let pick = Action::PickStartMachine("dray://vps/~/dray/site".into());
+        app.act(pick, tx);
+        crate::start::submit(app, issue("ada/site#12"), None, tx);
+    });
+    let told = told.lock().unwrap();
+    let sent = |cmd: &str| {
+        let call = told.iter().find(|(_, c, _)| c == cmd).expect("a call");
+        (call.0.clone(), call.2.clone())
+    };
+    let (on, args) = sent("clone_github_repo");
+    assert_eq!((on.as_str(), &args["slug"]), ("vps", &json!("ada/site")));
+    let (on, args) = sent("send_msg");
+    assert_eq!((on.as_str(), &args["cwd"]), ("vps", &json!("/root/dray/site")));
+    assert_eq!(server.times("send_msg"), 0);
+}
+
+#[test]
+fn a_picked_machine_that_drops_hands_the_models_back() {
+    use ui_base::servers::fixture::server as machine;
+    let (mut window, server) = launch("github");
+    window.update(|app, tx| {
+        app.machines.servers.list = vec![machine("vps", json!({}))];
+        app.answer_elsewhere(|_, _, _| Ok(json!([])));
+        app.act(Action::OpenIssue(issue("ada/site#12")), tx);
+        app.act(Action::PickStartMachine("dray://vps/~/dray/site".into()), tx);
+    });
+    let on = |w: &Runtime<App>| crate::start::start(&w.state).composer.server.clone();
+    assert_eq!(on(&window), "vps");
+    let reads = server.times("list_models");
+    let down = json!([ui_base::servers::fixture::server_json(
+        "vps",
+        json!({ "status": "disconnected" })
+    )]);
+    window.update(|app, tx| app.server_event("servers_changed", down, tx));
+    assert_eq!(on(&window), "local");
+    assert_eq!(server.times("list_models"), reads + 1);
+}
+
+#[test]
+fn an_issue_goes_to_the_bots_own_server() {
+    let (mut window, server) = launch("github");
+    let told = Arc::<Mutex<Vec<(String, String)>>>::default();
+    let log = told.clone();
+    window.update(|app, _| {
+        app.answer_elsewhere(move |on, cmd, _| {
+            log.lock().unwrap().push((on.into(), cmd.into()));
+            Ok(Value::Null)
+        });
+        let far =
+            json!([{ "id": "far", "name": "Far", "path": "dray://vps/root/.dray/bots/far", "created": "2025-12-01T09:00:00Z" }]);
+        let remote = ui_base::store::servers::Remote::default();
+        app.store.set_remotes([("vps".into(), remote)].into());
+        app.store.land_bots_of("vps", far);
+        crate::start::quick_send(app, issue("ada/site#12"), "far");
+    });
+    assert!(
+        told.lock()
+            .unwrap()
+            .contains(&("vps".into(), "send_issue_to_bot".into()))
+    );
+    assert_eq!(server.times("send_issue_to_bot"), 0);
 }
 
 #[test]

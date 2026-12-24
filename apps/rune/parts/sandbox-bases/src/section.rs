@@ -4,12 +4,14 @@ use rune::{Cursor, El, Side, Tx, col, icon, row, text};
 use ui_base::cloud::{BoatSize, DAYS, auto_label, auto_to_local, clock_time, github_slug};
 use ui_base::dray_core::byo_boat::{AutoRebuild, BaseJob, BaseStatus, BoatBase, Every};
 use ui_base::icons::{dray, lucide};
-use ui_base::kit::{self, At, Button, Entry, Item, Look, Menu, Size, Variant};
+use ui_base::kit::{self, At, Button, Entry, Item, Look, Menu, Size, Variant, menu_trigger};
 use ui_base::{App, radius, type_};
 use ui_settings_rows::{CardRow, IconTile, Section, card};
+use ui_signin::Failure;
+use ui_signin::failure::failure_line;
 
 use crate::model::{self, AUTO_START, has_base, same_repo};
-use crate::rows::{self, CHEVRON_DOWN};
+use crate::rows::CHEVRON_DOWN;
 use crate::state::{self, Account, Bases};
 use crate::{dialogs, page};
 
@@ -58,8 +60,15 @@ pub fn draw(app: &App, id: &str) -> El {
     });
     let failed = account.error.clone().or_else(|| {
         let error = account.home.as_ref()?.error.clone()?;
-        (!error.is_empty()).then_some(state::Fail::Said(error))
+        (!error.is_empty()).then_some(Failure::Said(error))
     });
+
+    let failed = failure_line(app, &format!("bases/{id}/failed"), failed.as_ref(), |_, _| {});
+    let of = id.to_string();
+    let follow = row()
+        .key(format!("bases/{id}/on/{}", state::shape(app, id)))
+        .absolute(0.0, 0.0)
+        .on_mount(move |app: &mut App, _: &mut Tx| state::moved(app, &of));
 
     if let Some(picking) = &account.picking {
         dialogs::pick_repo(app, id, picking, &account.bases);
@@ -84,8 +93,9 @@ pub fn draw(app: &App, id: &str) -> El {
         .gap(16.0)
         .on_mount(move |app: &mut App, _: &mut Tx| state::mounted(app, &shown))
         .on_unmount(move |app: &mut App, _: &mut Tx| state::unmounted(app, &gone))
+        .child(follow)
         .child(heading.child(notes).child(card(look, list)).build(look))
-        .children(failed.map(|f| col().w_full().px(4.0).child(rows::failure(look, &f))))
+        .children(failed.map(|f| col().w_full().px(4.0).child(f)))
 }
 
 /// The Base from GitHub row's key, for a script to press.
@@ -201,7 +211,7 @@ fn base_row(app: &App, id: &str, account: &Account, repo: &str, locked: bool, pr
             .variant(Variant::Ghost)
             .size(Size::IconSm)
             .menu_open(app.menu(&menu).is_some());
-        controls.push(b.build(look).on_press(move |app: &mut App| {
+        controls.push(menu_trigger(b.build(look), move |app: &mut App, _| {
             app.open_menu(open.clone(), At::Key(anchor.clone(), Side::Bottom));
         }));
         base_menu(app, account, id, repo, &menu, building, auto);
@@ -220,7 +230,13 @@ fn base_row(app: &App, id: &str, account: &Account, repo: &str, locked: bool, pr
 fn detail(app: &App, id: &str, account: &Account, base: &BoatBase, auto: Option<AutoRebuild>) -> Option<El> {
     let look = app.look();
     let c = &look.c;
-    let word = |s: &str| text(s.to_string()).font(type_::XS).color(c.muted_foreground);
+    let word = |s: &str| {
+        text(s.to_string())
+            .font(type_::XS)
+            .color(c.muted_foreground)
+            .wrap()
+            .shrink()
+    };
     let building = base.status == BaseStatus::Building;
     // A cancel puts the base back as it was, so the row says it happened.
     let cancelled = !building && base.status != BaseStatus::Failed && base.cancelled_at.is_some();
@@ -265,12 +281,13 @@ fn detail(app: &App, id: &str, account: &Account, base: &BoatBase, auto: Option<
             };
             line = line
                 .child(word("·"))
-                .child(text(said).font(type_::XS).color(c.destructive));
+                .child(text(said).font(type_::XS).color(c.destructive).wrap().shrink());
         }
     }
     if let Some(auto) = auto {
         let mark = icon(&lucide::REPEAT, 12.0)
             .color(c.muted_foreground)
+            .shrink_by(0.0)
             .label("Auto rebuild");
         line = line.child(word("·")).child(mark).child(word(&auto_label(auto)));
     }
@@ -431,7 +448,7 @@ pub fn size_row(app: &App, id: &str) -> Option<El> {
         .ui_text();
         app.float(|layer| menu.build(look, layer, |app: &mut App, _| app.menu = None));
     }
-    let button = b.build(look).on_press(move |app: &mut App| {
+    let button = menu_trigger(b.build(look), move |app: &mut App, _| {
         app.open_menu(menu.clone(), At::Key(key.clone(), Side::Bottom));
     });
     let line = CardRow::new("Default size")

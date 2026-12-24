@@ -7,15 +7,21 @@ use ui_base::dray_core::session::Harness;
 use ui_base::faces::{Avatar, COLOURS, Colour, Face, Mood, SHAPES, swatch};
 use ui_base::icons::dray;
 use ui_base::kit::{
-    At, Button, Dialog, Entry, Item, Layer, Menu, Size, Variant, focus_ring, input, menu_trigger, spinner,
+    At, Button, Dialog, Entry, Item, Layer, Menu, Size, Variant, input, menu_trigger, outline, spinner,
 };
-use ui_base::{App, Place, fade, stand_in, type_};
+use ui_base::store::STANCES;
+use ui_base::{App, Place, fade, type_};
 
-use crate::form::{Form, change, close, harness, shown_server, shut, submit, verb};
+use crate::State;
+use crate::form::{Form, SIGN_IN, can_submit, change, close, harness, shown_server, stance_for, submit, verb, working};
 use crate::server::{CLOUD, name, remotes};
-use crate::{State, stance};
 
 const KEY: &str = "bot-form";
+const WIDTH: f32 = 384.0;
+/// The kit field's own, each side.
+const NAME_PAD: f32 = 11.0;
+/// The name's own text, which is what takes the focus.
+pub const NAME_TEXT: &str = "bot-form/name/text";
 /// One seed for every face here, so they differ by shape and colour alone.
 const SEED: &str = "new-bot";
 const SERVER_MENU: &str = "bot-form/server";
@@ -26,6 +32,7 @@ pub fn float(app: &App) {
     let Some(state) = app.part::<State>() else { return };
     if let Some(form) = &state.form {
         app.float(|layer| dialog(app, form, layer));
+        ui_signin::dialog::float(app, SIGN_IN);
     }
     if let Some(bot) = &state.deleting {
         app.float(|layer| ask_delete(app, &bot.name, layer));
@@ -37,10 +44,18 @@ fn dialog(app: &App, form: &Form, layer: &mut Layer) {
     let title = if form.editing.is_some() { "Edit bot" } else { "New bot" };
     let face = Face::new(SEED, Some(&Avatar::from(&form.avatar))).size(96.0);
     let portrait = face.mood(Mood::Alive(0.0)).el(look);
+    // A browser starts a centred line that has outgrown its field at the left.
+    let room = WIDTH - 2.0 * 20.0 - 2.0 * NAME_PAD;
+    let outgrown = rune::text::measure(&form.name.text, &[], type_::UI, None).0 > room;
+    let align = if outgrown {
+        rune::Align::Start
+    } else {
+        rune::Align::Center
+    };
     let field = input(look, "bot-form/name", &form.name, "Name your bot", |field| {
         field
             .font(type_::UI)
-            .align(rune::Align::Center)
+            .align(align)
             .label("Bot name")
             .autofocus()
             .select_all_on_focus(true)
@@ -58,14 +73,14 @@ fn dialog(app: &App, form: &Form, layer: &mut Layer) {
     let mut go = Button::new("bot-form/go")
         .label(verb(app, form))
         .size(Size::Sm)
-        .disabled(!form.ready());
+        .disabled(!can_submit(app, form));
     if form.busy {
         go = go.leading(spinner(14.0, look.c.button_primary_foreground));
     }
     let go = go.build(look).on_press(submit);
 
     let mut card = Dialog::new(KEY, title)
-        .width(384.0)
+        .width(WIDTH)
         .gap(20.0)
         .child(row().w_full().justify_center().child(portrait))
         .child(field)
@@ -83,9 +98,6 @@ fn dialog(app: &App, form: &Form, layer: &mut Layer) {
     }
     if let Some(menu) = harness(app, form).and_then(|h| stance_menu(app, form, h)) {
         menu.build(look, layer, |app: &mut App, _: &mut Tx| app.menu = None);
-    }
-    if let Some(ask) = &form.sign_in {
-        sign_in(app, ask.agent.label(), layer);
     }
 }
 
@@ -125,7 +137,7 @@ fn radio(app: &App, key: String, name: &str, on: bool) -> El {
         .checked(on)
         .center()
         .cursor(rune::Cursor::Pointer);
-    focus_ring(app.look(), e)
+    outline(app.look(), e)
 }
 
 fn shapes(app: &App, form: &Form) -> El {
@@ -183,7 +195,7 @@ fn colours(app: &App, form: &Form) -> El {
 
 /// Where it runs, on what, and how freely.
 fn pickers(app: &App, form: &Form) -> El {
-    let harness = harness(app, form).filter(|h| stance::offered(*h));
+    let harness = harness(app, form).filter(|h| app.store.stances(*h, "").len() > 1);
     let model = form.editing.is_none().then(|| app.draw(Place::ModelPicker)).flatten();
     row()
         .w_full()
@@ -242,9 +254,9 @@ pub fn has_choice(app: &App) -> bool {
     has_cloud(app) || !remotes(app).is_empty()
 }
 
-/// Cloud is offered: the reader is signed in, and Cloud for bots is on.
+/// Cloud is offered: the reader is signed in, so its plan could be read.
 fn has_cloud(app: &App) -> bool {
-    app.part::<State>().is_some_and(|s| s.cloud) && app.cloud.cloud_bots().bots.is_some()
+    app.cloud.cloud_bots().bots.is_some()
 }
 
 fn server_trigger(app: &App, form: &Form) -> Option<El> {
@@ -258,8 +270,8 @@ fn server_trigger(app: &App, form: &Form) -> Option<El> {
     };
     // Locked once made: the bot lives on the server it was made on, and a retry
     // starts that one.
-    let button =
-        trigger(app, SERVER_MENU, "Server", name(app, &value), Some(glyph)).disabled(form.busy || form.made.is_some());
+    let locked = form.busy || form.made.is_some() || working(app, form);
+    let button = trigger(app, SERVER_MENU, "Server", name(app, &value), Some(glyph)).disabled(locked);
     let e = built(app, SERVER_MENU, button).gap(6.0).max_w(160.0);
     Some(opens(e, SERVER_MENU))
 }
@@ -322,8 +334,8 @@ fn tint(app: &App, mode: ApprovalPolicy) -> Option<Color> {
 fn stance_trigger(app: &App, form: &Form, harness: Harness) -> El {
     // The one that will be applied, not the one held: a milder name over a
     // wider behaviour is the worse way to be wrong.
-    let now = stance::stance_for(harness, form.stance);
-    let label = stance::MODES.iter().find(|(mode, _)| *mode == now);
+    let now = stance_for(app, harness, form.stance);
+    let label = STANCES.iter().find(|(mode, _)| *mode == now);
     let label = label.map_or("Permissions", |(_, label)| label);
     let button = trigger(app, STANCE_MENU, "Switch permission", label.into(), None);
     let e = opens(built(app, STANCE_MENU, button).help("Switch permission"), STANCE_MENU);
@@ -335,11 +347,10 @@ fn stance_trigger(app: &App, form: &Form, harness: Harness) -> El {
 
 fn stance_menu(app: &App, form: &Form, harness: Harness) -> Option<Menu<App>> {
     let open = app.menu(STANCE_MENU)?;
-    let now = stance::stance_for(harness, form.stance);
-    let offered = stance::MODES.iter().filter(|(mode, _)| stance::honours(harness, *mode));
+    let now = stance_for(app, harness, form.stance);
+    let offered = app.store.stances(harness, "").into_iter();
     let entries = offered.map(|(mode, label)| {
-        let mode = *mode;
-        let mut item = Item::new(*label)
+        let mut item = Item::new(label)
             .checked(mode == now)
             .on_select(move |app: &mut App, _| change(app, |f| f.stance = mode));
         if mode == ApprovalPolicy::BypassPermissions {
@@ -355,15 +366,6 @@ fn stance_menu(app: &App, form: &Form, harness: Harness) -> Option<Menu<App>> {
             .ui_text()
             .min_width(176.0),
     )
-}
-
-/// Signing the moved bot's agent in on its new machine. `ui_signin` draws the
-/// real one (PARTS.md, "signin"); closing it is what closes the form.
-fn sign_in(app: &App, agent: &str, layer: &mut Layer) {
-    let look = app.look();
-    Dialog::new("bot-form/sign-in", format!("Sign in to {agent}"))
-        .child(stand_in(look, "Signing in").h(96.0))
-        .build(look, layer, |app: &mut App, _: &mut Tx| shut(app));
 }
 
 /// `App.tsx`'s own alert: a bot's folder goes with it, so it is asked first.

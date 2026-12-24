@@ -5,7 +5,7 @@ use ui_base::dray_core::harness::Harness;
 use ui_base::dray_core::store::SessionIndexItem;
 use ui_base::store::Agent;
 
-use crate::away::{LOCAL, Server, Step};
+use crate::away::{Reach, Server, Step};
 use crate::{Notices, auth};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -70,6 +70,7 @@ struct Facts<'a> {
     agents: &'a [Agent],
     auth_turn: Option<&'a str>,
     held: &'a Notices,
+    reach: &'a Reach,
 }
 
 /// The notice over `session`'s composer now. `None` for a settled task, whose
@@ -81,12 +82,14 @@ pub fn current(app: &App, session: Option<&str>) -> Option<Notice> {
     };
     let chat = session.and_then(|id| app.store.chats.get(id));
     let fresh = Notices::default();
+    let reach = Reach::of(app, session);
     choose(&Facts {
         session: item,
         harness: app.harness(session),
-        agents: app.store.agents.as_deref().unwrap_or_default(),
+        agents: app.store.agents_on(&reach.active).unwrap_or_default(),
         auth_turn: chat.and_then(|c| auth::failed_turn(&c.events)),
         held: app.part::<Notices>().unwrap_or(&fresh),
+        reach: &reach,
     })
 }
 
@@ -94,7 +97,7 @@ fn choose(f: &Facts) -> Option<Notice> {
     let away = &f.held.away;
     let new_task = f.session.is_none();
     // A cloud machine is neither offline nor asleep: a send wakes it.
-    let server = away.servers.iter().find(|s| s.id == away.active && !s.cloud);
+    let server = f.reach.server.as_ref().filter(|s| !s.cloud);
     let asleep = server.filter(|s| s.asleep());
     let agent = f.agents.iter().find(|a| a.harness == f.harness);
     let moving = f.session.is_some_and(|s| s.harness != f.harness);
@@ -104,13 +107,13 @@ fn choose(f: &Facts) -> Option<Notice> {
     let logged_out = agent.filter(|_| turn.is_some());
     // An added agent says so on its own, before any turn could fail.
     let signed_out = agent.filter(|a| a.acp.as_ref().is_some_and(|acp| acp.signed_out));
-    let key = signed_out.map(|a| format!("{}:{}", away.active, a.harness.wire_name()));
+    let key = signed_out.map(|a| format!("{}:{}", f.reach.active, a.harness.wire_name()));
     let acp = logged_out
         .filter(|a| is_acp(a.harness))
         .or(signed_out.filter(|a| is_acp(a.harness) && key != f.held.acp_handled));
 
     if asleep.is_none() {
-        if let Some(s) = server.filter(|s| !new_task && s.status != crate::Status::Connected) {
+        if let Some(s) = server.filter(|s| !new_task && s.status != crate::away::Status::Connected) {
             return Some(Notice::ServerOffline(s.clone()));
         }
         // A session's own agent already ran, so only a picked one can be missing.
@@ -164,9 +167,8 @@ pub fn is_acp(harness: Harness) -> bool {
 
 /// Which agent signs in from here: the bots' cloud machine has no terminal to
 /// open, so its agents' own logins run there.
-pub fn signs_in_here(away: &crate::Away, harness: Harness) -> bool {
-    let bots = away.servers.iter().any(|s| s.id == away.active && s.cloud_bot);
-    bots && away.active != LOCAL && matches!(harness, Harness::ClaudeCode | Harness::Codex)
+pub fn signs_in_here(server: Option<&Server>, harness: Harness) -> bool {
+    server.is_some_and(|s| s.cloud_bot) && matches!(harness, Harness::ClaudeCode | Harness::Codex)
 }
 
 #[cfg(test)]

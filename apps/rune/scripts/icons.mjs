@@ -88,6 +88,8 @@ const add = (set, name, Component, props = {}) => {
 
 const lucide = await import(pathToFileURL(require.resolve("lucide-react")));
 for (const n of imported("lucide-react")) add("lucide", n, lucide[n]);
+// `fill-current`, which an outline can't be given once drawn.
+add("lucide", "FolderFilled", lucide.Folder, { fill: "currentColor" });
 const hero = require("@heroicons/react/16/solid");
 for (const n of imported("@heroicons/react/16/solid")) add("hero", n, hero[n]);
 for (const f of own) {

@@ -138,6 +138,11 @@ pub fn wall_clock<Z: TimeZone<Offset: std::fmt::Display>>(at: DateTime<Z>) -> St
     at.to_rfc3339_opts(SecondsFormat::Secs, false)
 }
 
+/// Now, as the index stamps it.
+pub fn now_iso() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
 /// "now", "4m", "3h", "2d", then "Mar 4".
 pub fn relative(stamp: &str, now: i64) -> String {
     let Ok(then) = DateTime::parse_from_rfc3339(stamp) else {
@@ -162,11 +167,11 @@ pub fn reset(stamp: &str, now: i64) -> String {
         return String::new();
     };
     let at = at.with_timezone(&Local);
-    let time = at.format("%-I:%M %p");
+    let time = clock(at.naive_local());
     match (at.date_naive() - now.date_naive()).num_days() {
-        ..=0 => time.to_string(),
+        ..=0 => time,
         1 => format!("{time} tomorrow"),
-        _ => format!("{time} on {}", at.format("%b %-d")),
+        _ => format!("{time} on {}", day(at.date_naive())),
     }
 }
 
@@ -187,13 +192,16 @@ mod tests {
             t.and_local_timezone(Local).unwrap().fixed_offset()
         };
         let now = local("2026-03-04 23:00").timestamp_millis();
-        for (at, want) in [
-            ("2026-03-04 23:30", "11:30 PM"),
-            ("2026-03-04 22:00", "10:00 PM"),
-            ("2026-03-05 01:01", "1:01 AM tomorrow"),
-            ("2026-03-06 12:00", "12:00 PM on Mar 6"),
+        let sixth = day(NaiveDate::from_ymd_opt(2026, 3, 6).unwrap());
+        for (at, after) in [
+            ("2026-03-04 23:30", String::new()),
+            ("2026-03-04 22:00", String::new()),
+            ("2026-03-05 01:01", " tomorrow".into()),
+            ("2026-03-06 12:00", format!(" on {sixth}")),
         ] {
-            assert_eq!(reset(&local(at).to_rfc3339(), now), want);
+            let at = local(at);
+            let time = clock(at.naive_local());
+            assert_eq!(reset(&at.to_rfc3339(), now), format!("{time}{after}"));
         }
         assert_eq!(reset("soon", now), "");
     }

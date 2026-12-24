@@ -22,6 +22,7 @@ use std::rc::Rc;
 
 use rune::{El, KeyEvent, TextEdit, Tx};
 use ui_base::dray_core::models::Model;
+use ui_base::store::Read;
 use ui_base::{Action, App, ModelPick, Page, PanelTab, Part, Place, Shortcut, Value, pressed};
 
 use inbox::{InboxRow, PrSearch, Section};
@@ -82,8 +83,9 @@ struct State {
 
     /// What the reader has written for each pull request, by its url.
     drafts: HashMap<String, TextEdit>,
-    models: HashMap<String, Vec<Model>>,
-    asked_models: HashSet<String>,
+    /// What each agent can run on each server.
+    models: HashMap<(String, String), Vec<Model>>,
+    asked_models: HashSet<(String, String)>,
     sent: Option<start::Sent>,
     missing: missing::State,
 }
@@ -96,8 +98,10 @@ struct Pane {
     url: String,
     ticked: HashSet<String>,
     starting: bool,
-    /// The repo being cloned, and git's last word on it.
-    cloning: Option<(String, String)>,
+    cloning: Option<start::Cloning>,
+    /// The machine a plain task runs on, by its checkout or stand-in: the one it
+    /// opened on, or the reader's pick.
+    machine: Option<String>,
     error: Option<String>,
     /// What a plain task runs on, and the task it was taken from. The reader's
     /// own pick is taken from nowhere and stays.
@@ -184,6 +188,14 @@ impl Part for Pulls {
         reads::reconnected(app);
     }
 
+    fn landed(&self, read: &Read, app: &mut App, _: &mut Tx) {
+        match read {
+            Read::Sessions | Read::Settled => start::seed(app),
+            Read::Projects => reads::machines_moved(app),
+            _ => {}
+        }
+    }
+
     fn focus(&self, on: bool, app: &mut App, _: &mut Tx) {
         if on {
             reads::returned(app);
@@ -194,9 +206,14 @@ impl Part for Pulls {
         match name {
             "clone_progress" => start::clone_progress(app, payload),
             // The list itself is read on the same event, so this waits for it.
-            "projects_changed" => reads::later(app, 500, |app, _| reads::sync(app)),
+            "projects_changed" => reads::later(app, 500, |app, _| {
+                reads::sync(app);
+                start::models_moved(app);
+            }),
             "agent_event" => pull_request_changed(app, payload),
             "session_status" => turn_ended(app, payload),
+            // One back is read through its own checkouts, one gone by repo.
+            "servers_changed" => reads::machines_moved(app),
             // A task may be the pull request's own, or in a repo not read yet.
             "session_created" | "session_changed" | "session_deleted" | "live_state" => {
                 start::seed(app);
@@ -215,7 +232,7 @@ impl Part for Pulls {
             page::toggle_pane(app);
         } else if is(Shortcut::PanelRefresh) {
             match data::listing(app).picked {
-                Some(_) => reads::pull(app, true),
+                Some(_) => app.act(Action::RefreshPanel(PanelTab::Pull), tx),
                 None => reads::refresh(app),
             }
         } else if is(Shortcut::IssuesSearch) {
@@ -231,6 +248,10 @@ impl Part for Pulls {
             Action::PickComments(keys) => {
                 app.part_mut::<State>().pane.ticked = keys.iter().cloned().collect();
             }
+            Action::PullWritten => {
+                reads::written(app);
+                return false;
+            }
             // Answered false: the pull request's own part reads its body again.
             Action::RefreshPanel(PanelTab::Pull) if app.nav.page == Page::Pulls => {
                 reads::pull(app, true);
@@ -241,11 +262,14 @@ impl Part for Pulls {
                 reads::pick(app, None);
                 return false;
             }
-            // Only this page asks for the picker yet; the issues page will too.
             Action::PickStartModel(pick) if app.nav.page == Page::Pulls => {
                 let pane = &mut app.part_mut::<State>().pane;
                 pane.picks = Some(pick.clone());
                 pane.touched = true;
+                start::models(app);
+            }
+            Action::PickStartMachine(path) if app.nav.page == Page::Pulls => {
+                app.part_mut::<State>().pane.machine = Some(path.clone());
                 start::models(app);
             }
             _ => return false,

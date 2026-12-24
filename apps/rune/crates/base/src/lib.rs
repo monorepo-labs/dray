@@ -5,22 +5,32 @@
 //! another part. Two parts talk through the [`Store`], through [`Action`]s, and
 //! by drawing each other's [`Place`]s without knowing who fills them.
 
+pub mod agents;
 mod app;
 mod appearance;
 mod backdrop;
 mod chats;
 mod chromium;
+mod commands;
+mod crash;
+mod digits;
+mod field_menu;
 pub mod fixture;
+pub mod format;
+mod held;
 pub mod holiday;
 mod host;
 mod hover;
 mod keys;
 mod listener;
+mod machines;
 pub mod new_task;
 mod new_task_browser;
 mod notice;
+pub mod onboarding;
 pub mod pages;
 mod part;
+pub mod platform;
 mod prefs;
 mod presence;
 mod reach;
@@ -28,6 +38,9 @@ mod reply;
 mod report;
 pub mod resize;
 mod runs;
+mod scrolls;
+mod settle_merged;
+pub mod shortlist;
 pub mod sign_in;
 pub mod snapshot;
 mod start;
@@ -41,18 +54,20 @@ mod window_controls;
 pub use app::{App, CardIssue, Nav, OpenMenu, SIDEBAR_WIDTH, WindowFacts};
 pub use backdrop::over_backdrop;
 pub use chromium::{Chromium, Engine};
+pub use digits::{DigitRow, Mods, digit_slot};
 pub use host::HostCall;
-pub use hover::prefetches;
-pub use keys::{SHORTCUTS, Shortcut, chord, hint, keycaps, label, pressed};
+pub use hover::{is_mod, prefetches};
+pub use keys::{Chord, Press, SHARED_CHORDS, Shortcut, ShortcutGroup, chord, hint, keycaps, label, pressed};
 pub use listener::{Heard, Listener};
 pub use new_task_browser::NewTaskBrowser;
 pub use notice::{Notice, NoticeKind, Sound};
 pub use part::{
-    Action, Cover, FailedCall, FileAsk, Landmark, ModelPick, More, Page, PanelTab, Part, Picture, Place, PullBody,
-    ServerAsk, Shown, TabFacts, Tailscale, TermAct, Tray, Typing, View, Work,
+    Action, CHANGELOG_PLAYER, Cover, FailedCall, FileAsk, Landmark, ModelPick, More, Page, PanelTab, Part, Picture,
+    Place, PullBody, QUESTION_FORM, ServerAsk, Shown, TabFacts, Tailscale, TermAct, Tray, Typing, View, Work,
+    composer_field,
 };
 pub use prefs::Prefs;
-pub use reply::{reply, set_reply, take_reply};
+pub use reply::{chat_scroller, reply, scroll_chat, set_reply, take_reply};
 pub use report::{BrowserTarget, Detail, Outcome, Report, onboarding_failure};
 pub use resize::{CHAT_MIN, Panes};
 pub use runs::{OpenRuns, RunTab};
@@ -60,7 +75,7 @@ pub use start::{DraftRow, Start, draft_key};
 pub use tab::{NEW_TASK_ROW, Tab, TabAct, TerminalPlace, Turn};
 pub use taggable::taggable;
 pub use updater::{ManualCheck, UpdateStatus, Updater};
-pub use window::{offscreen, run};
+pub use window::{home, offscreen, run, run_with};
 pub use window_controls::window_controls;
 
 /// What a part not written yet draws: its name, quietly, in the middle of its place.
@@ -71,6 +86,7 @@ pub fn stand_in(look: &ui_theme::Theme, name: &str) -> rune::El {
     rune::col().w_full().h_full().min_h(0.0).center().child(note)
 }
 
+pub use commands::{ask_slash_commands, known_slash_commands, slash_commands};
 pub use dray_core;
 pub use rune;
 pub use serde_json::{Value, json};
@@ -78,6 +94,7 @@ pub use ui_cloud as cloud;
 pub use ui_faces as faces;
 pub use ui_icons as icons;
 pub use ui_kit as kit;
+pub use ui_machines as servers;
 pub use ui_store as store;
 pub use ui_theme as theme;
 pub use ui_theme::{fade, mix, over, radius, shell, type_};

@@ -395,3 +395,90 @@ fn a_list_comes_back_where_it_was() {
     }
     assert_eq!(window.scroll_offset_f64(&list), Some((0.0, 20.0)));
 }
+
+#[test]
+fn a_file_in_a_card_is_read_and_watched_with_no_view_of_its_own() {
+    let (mut app, calls) = app();
+    let frame = |app: &mut App| Files.frame(0.0, app, &mut Tx::default());
+    app.store.files.open("working", &at("a.txt"), None);
+    let panes = &mut app.part_mut::<ui_splits::Splits>().panes;
+    let key = format!("file:{}", at("a.txt"));
+    panes.add("working", "chat", &key, ui_splits::panes::Side::Right);
+    assert!(frame(&mut app) && !frame(&mut app));
+    let watched = |paths: &[String]| json!({ "scope": format!("filepane:{}", at("a.txt")), "paths": paths });
+    assert_eq!(last(&calls, "watch_docs"), watched(&[at("a.txt")]));
+
+    let reads = count(&calls, "read_file");
+    Files.event("doc_changed", &json!(at("a.txt")), &mut app, &mut Tx::default());
+    assert_eq!(count(&calls, "read_file"), reads + 1);
+    // A change may have been missed. Its watch is the machines' to arm again.
+    Files.connected(&mut app);
+    assert_eq!(
+        (count(&calls, "read_file"), count(&calls, "watch_docs")),
+        (reads + 2, 1)
+    );
+
+    assert!(viewer::holds(&app, "working", &at("a.txt")));
+    app.part_mut::<ui_splits::Splits>().panes.remove("working", &key);
+    frame(&mut app);
+    assert_eq!(last(&calls, "watch_docs"), watched(&[]));
+    // Nothing draws it now, and a video would have played on.
+    assert!(!viewer::holds(&app, "working", &at("a.txt")));
+}
+
+#[test]
+fn two_picks_in_cards_each_keep_their_view_and_their_watch() {
+    let (mut app, calls) = app();
+    let (one, two) = ("pick:1:working", "pick:2:working");
+    let mut tx = Tx::default();
+    let panes = &mut app.part_mut::<ui_splits::Splits>().panes;
+    for key in ["pick:1", "pick:2"] {
+        panes.add("working", "chat", key, ui_splits::panes::Side::Right);
+    }
+    panes.light("working", Some("chat".into()));
+    app.store.files.open(one, &at("a.txt"), None);
+    app.store.files.open(two, &at("b.txt"), None);
+    arrive(&mut app, one, &mut tx);
+    arrive(&mut app, two, &mut tx);
+    assert!(view(&app, one).is_some() && view(&app, two).is_some());
+    let armed = |app: &App, scope: &str| state(app).watched[scope].clone();
+    assert_eq!(armed(&app, "pick:1"), [at("a.txt")]);
+    assert_eq!(armed(&app, "pick:2"), [at("b.txt")]);
+
+    let light = |app: &mut App, lead: Option<String>| {
+        app.part_mut::<ui_splits::Splits>().panes.light("working", lead);
+        Files.frame(0.0, app, &mut Tx::default())
+    };
+    let reads = count(&calls, "read_file");
+    assert!(light(&mut app, None) && on_screen(&app).is_empty());
+    // Its row left and come back to, with another tab lit.
+    leave(&mut app, one);
+    arrive(&mut app, one, &mut tx);
+    assert!(on_screen(&app).is_empty());
+    assert!(!light(&mut app, None));
+    assert_eq!(count(&calls, "read_file"), reads);
+    assert!(light(&mut app, Some("chat".into())));
+    assert_eq!((on_screen(&app).len(), count(&calls, "read_file")), (2, reads + 2));
+
+    app.part_mut::<ui_splits::Splits>().panes.remove("working", "pick:1");
+    leave(&mut app, one);
+    assert!(armed(&app, "pick:1").is_empty());
+    assert_eq!(armed(&app, "pick:2"), [at("b.txt")]);
+}
+
+#[test]
+fn a_bots_lit_pick_is_the_files_on_screen_off_its_own_tasks_folder() {
+    let (mut app, _) = shown();
+    let here = |app: &App| app.files_shown();
+    assert_eq!(here(&app), None, "on the chat");
+    app.nav.view = Tab::Files;
+    assert_eq!(here(&app), Some(("working".into(), CWD.into())));
+    app.nav.session = Some("bot-chat".into());
+    app.nav.view = Tab::Pick;
+    assert_eq!(here(&app), None, "a Diff pick, or none yet");
+    let pick = "pick:1:working";
+    arrive(&mut app, pick, &mut Tx::default());
+    assert_eq!(here(&app), Some((pick.into(), CWD.into())));
+    leave(&mut app, pick);
+    assert_eq!(here(&app), None);
+}

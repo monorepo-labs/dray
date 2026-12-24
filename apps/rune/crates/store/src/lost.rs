@@ -1,16 +1,16 @@
-//! Sends whose server never answered. One may have landed all the same, so the
-//! same words sent again ask that server first.
+//! Sends whose server never answered. One may have landed all the same, so
+//! sending its words again asks that server first.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use dray_core::events::{AgentEvent, AgentEventPayload as P};
+use dray_core::events::{AgentEvent, AgentEventPayload as P, ReplyRef};
 use dray_core::session::QueuedMessage;
 use dray_core::store::{SessionSnapshot, SessionStatus};
 use serde_json::{Value, json};
 
 use crate::servers::{LOCAL, ServerId};
-use crate::{FIRST_TURNS, Store};
+use crate::{FIRST_TURNS, Prompt, Store};
 
 /// How long a session with no prompt in its log may still be starting.
 const STARTING_MS: i64 = 60_000;
@@ -24,10 +24,17 @@ pub enum StartFrom {
 }
 
 struct Message {
-    words: String,
+    /// The send's own row, which names it.
+    row: String,
+    text: String,
+    files: Vec<String>,
+    reply_to: Option<ReplyRef>,
+    pressed: bool,
     /// The events and queued prompts held as it went, which tell it from an older one.
     held: HashSet<String>,
     queued: Vec<(String, String)>,
+    /// When it failed with no answer. `None` while it is out.
+    back: Option<u64>,
 }
 
 #[derive(Clone)]
@@ -40,7 +47,8 @@ pub(crate) struct Start {
 
 #[derive(Default)]
 pub(crate) struct Lost {
-    messages: HashMap<String, Message>,
+    /// Oldest first.
+    messages: HashMap<String, Vec<Message>>,
     starts: HashMap<StartFrom, Start>,
 }
 
@@ -83,10 +91,44 @@ pub(crate) fn offline_explains(error: &str) -> bool {
 }
 
 impl Lost {
-    pub(crate) fn sending(&mut self, session: &str, words: &str, held: HashSet<String>, queued: &[QueuedMessage]) {
-        let queued = queued.iter().map(|q| (q.id.clone(), q.text.clone())).collect();
-        let words = words.to_string();
-        self.messages.insert(session.into(), Message { words, held, queued });
+    /// Remembers a message as it goes out. `at` is when it was sent, by the
+    /// count `back` is in.
+    pub(crate) fn sending(
+        &mut self,
+        (session, row): (&str, &str),
+        prompt: &Prompt,
+        at: u64,
+        held: HashSet<String>,
+        queued: &[QueuedMessage],
+    ) {
+        let messages = self.messages.entry(session.into()).or_default();
+        // One back in the box before this left it has been asked after, or its
+        // words were taken out. A button's prompt never emptied the box.
+        messages.retain(|m| !m.back.is_some_and(|back| back < at) || (prompt.pressed && !m.pressed));
+        messages.push(Message {
+            row: row.into(),
+            text: prompt.text.clone(),
+            files: prompt.attachments.iter().map(|a| a.path.clone()).collect(),
+            reply_to: prompt.reply_to.clone(),
+            pressed: prompt.pressed,
+            held,
+            queued: queued.iter().map(|q| (q.id.clone(), q.text.clone())).collect(),
+            back: None,
+        });
+    }
+
+    /// A message is over: kept, as failed at `now`, only where nothing answered it.
+    pub(crate) fn over(&mut self, session: &str, row: &str, error: Option<&str>, now: u64) {
+        let Some(messages) = self.messages.get_mut(session) else {
+            return;
+        };
+        match messages.iter_mut().find(|m| m.row == row) {
+            Some(message) if error.is_some_and(unreached) => message.back = Some(now),
+            _ => messages.retain(|m| m.row != row),
+        }
+        if messages.is_empty() {
+            self.messages.remove(session);
+        }
     }
 
     pub(crate) fn starting(&mut self, from: StartFrom, words: &str, server: &str, session: &str, now: i64) {
@@ -99,48 +141,89 @@ impl Lost {
         self.starts.insert(from, start);
     }
 
-    /// Forgets a send its server has answered. A refusal is an answer too: the
+    /// Forgets a start its server has answered. A refusal is an answer too: the
     /// log may hold the words, written before the agent takes them.
     pub(crate) fn answered(&mut self, session: &str, error: Option<&str>) {
         if !error.is_some_and(unreached) {
-            self.messages.remove(session);
             self.starts.retain(|_, start| start.session != session);
         }
     }
 
-    /// Whether the last message to `session` was these words and never answered.
-    pub(crate) fn unsure(&self, session: &str, words: &str) -> bool {
-        self.messages.get(session).is_some_and(|m| m.words == words)
+    /// Whether `prompt`, sent at `at`, holds a message to `session` that came
+    /// back before it with no answer.
+    pub(crate) fn unsure(&self, session: &str, prompt: &Prompt, at: u64) -> bool {
+        let messages = self.messages.get(session).into_iter().flatten();
+        messages.into_iter().any(|m| m.held_by(prompt, at))
     }
 
-    /// Whether that message landed: queued, or logged after what was held.
-    /// `files` are the names of what was attached.
-    pub(crate) fn landed(
-        &self,
+    /// Takes out of `prompt` each such message that landed after all, by its
+    /// server's queue and log. Answers whether any did.
+    pub(crate) fn take_landed(
+        &mut self,
         session: &str,
-        text: &str,
-        files: &[&str],
+        prompt: &mut Prompt,
+        at: u64,
         queued: &[QueuedMessage],
         logged: &[Arc<AgentEvent>],
     ) -> bool {
-        let Some(last) = self.messages.get(session) else {
+        let Some(messages) = self.messages.get_mut(session) else {
             return false;
         };
-        let older: HashSet<&str> = last
+        let count = messages.len();
+        let mut claimed = HashSet::new();
+        messages.retain(|m| {
+            let landed = m.held_by(prompt, at) && m.landed(queued, logged, &mut claimed);
+            if landed {
+                m.leave(prompt);
+            }
+            !landed
+        });
+        messages.len() < count
+    }
+}
+
+impl Message {
+    fn held_by(&self, prompt: &Prompt, at: u64) -> bool {
+        let has = |file: &String| prompt.attachments.iter().any(|a| a.path == *file);
+        self.pressed == prompt.pressed
+            && self.back.is_some_and(|back| back < at)
+            && self.files.iter().all(has)
+            && without(&prompt.text, &self.text).is_some()
+    }
+
+    fn leave(&self, prompt: &mut Prompt) {
+        if let Some(rest) = without(&prompt.text, &self.text) {
+            prompt.text = rest;
+        }
+        prompt.attachments.retain(|a| !self.files.contains(&a.path));
+        if prompt.reply_to == self.reply_to {
+            prompt.reply_to = None;
+        }
+    }
+
+    /// Whether it is queued, or logged after what was held. Each place counts
+    /// for one message alone, so two of the same words need two: it goes in `claimed`.
+    fn landed(&self, queued: &[QueuedMessage], logged: &[Arc<AgentEvent>], claimed: &mut HashSet<String>) -> bool {
+        let text = self.text.as_str();
+        let older: HashSet<&str> = self
             .queued
             .iter()
             .filter(|(_, t)| t == text)
             .map(|(id, _)| id.as_str())
             .collect();
-        if queued.iter().any(|q| q.text == text && !older.contains(q.id.as_str())) {
+        let waits = |q: &&QueuedMessage| q.text == text && !older.contains(q.id.as_str()) && !claimed.contains(&q.id);
+        if let Some(waits) = queued.iter().find(waits) {
+            claimed.insert(waits.id.clone());
             return true;
         }
         // The same words queued before it are logged under a new id once they go.
         let gone = older.len() - queued.iter().filter(|q| older.contains(q.id.as_str())).count();
         let since = logged
             .iter()
-            .rposition(|e| last.held.contains(&e.id))
+            .rposition(|e| self.held.contains(&e.id))
             .map_or(0, |at| at + 1);
+        // By name: its path is another where the file was uploaded.
+        let files = self.files.iter().map(|f| f.rsplit(['/', '\\']).next().unwrap_or(f));
         let same = |event: &&Arc<AgentEvent>| match &event.payload {
             P::UserMessage {
                 text: said,
@@ -149,7 +232,7 @@ impl Lost {
                 ..
             } => {
                 if said == text {
-                    return files.is_empty() || !images.is_empty();
+                    return self.files.is_empty() || !images.is_empty();
                 }
                 // The core names a file on a line after the words, or alone.
                 let names = if text.trim().is_empty() {
@@ -158,12 +241,35 @@ impl Lost {
                     format!("{text}\n")
                 };
                 said.strip_prefix(&names)
-                    .is_some_and(|rest| files.iter().any(|f| rest.contains(f)))
+                    .is_some_and(|rest| files.clone().any(|f| rest.contains(f)))
             }
             _ => false,
         };
-        logged[since..].iter().filter(same).count() > gone
+        let mut found = logged[since..].iter().filter(|e| !claimed.contains(&e.id)).filter(same);
+        let Some(own) = found.nth(gone) else { return false };
+        claimed.insert(own.id.clone());
+        true
     }
+}
+
+/// `text` with the last whole lines that say `part` taken out. `None` where no
+/// lines do: words edited since are another message.
+fn without(text: &str, part: &str) -> Option<String> {
+    if part.is_empty() {
+        return Some(text.into());
+    }
+    let own_lines = |at: &usize| {
+        let (before, after) = (&text[..*at], &text[at + part.len()..]);
+        (before.is_empty() || before.ends_with('\n')) && (after.is_empty() || after.starts_with('\n'))
+    };
+    let at = text.rmatch_indices(part).map(|(at, _)| at).find(own_lines)?;
+    let (before, after) = (text[..at].trim_end(), text[at + part.len()..].trim_start_matches('\n'));
+    let join = if before.is_empty() || after.is_empty() {
+        ""
+    } else {
+        "\n"
+    };
+    Some(format!("{before}{join}{after}"))
 }
 
 /// What came of asking after a start.
@@ -283,25 +389,87 @@ mod tests {
         serde_json::from_value(q).unwrap()
     }
 
+    fn typed(text: &str, files: &[&str]) -> Prompt {
+        let file = |path: &&str| {
+            let of = json!({ "path": path, "name": path, "size": 1, "mime": null, "url": null, "isImage": false });
+            serde_json::from_value(of).unwrap()
+        };
+        Prompt {
+            text: text.into(),
+            attachments: files.iter().map(file).collect(),
+            ..Prompt::default()
+        }
+    }
+
+    /// Those texts sent to `s` one by one, each back with no answer.
+    fn lost(prompts: &[Prompt], held: &[&str], waiting: &[QueuedMessage]) -> Lost {
+        let mut lost = Lost::default();
+        for (prompt, row) in prompts.iter().zip(["0", "1", "2"]) {
+            let held = held.iter().map(|id| id.to_string()).collect();
+            lost.sending(("s", row), prompt, 0, held, waiting);
+        }
+        for (_, row) in prompts.iter().zip(["0", "1", "2"]) {
+            lost.over("s", row, Some(LOST), 1);
+        }
+        lost
+    }
+
+    /// What is left to send of `text`.
+    fn left(mut lost: Lost, text: &str, logged: &[Arc<AgentEvent>], waiting: &[QueuedMessage]) -> String {
+        let mut prompt = typed(text, &[]);
+        lost.take_landed("s", &mut prompt, 2, waiting, logged);
+        prompt.text
+    }
+
     #[test]
     fn a_message_is_asked_after_only_where_the_server_never_answered() {
-        let mut lost = Lost::default();
-        lost.sending("s", "hi", HashSet::new(), &[]);
-        assert!(!lost.unsure("s", "other"));
-        lost.answered("s", Some(LOST));
-        assert!(lost.unsure("s", "hi"));
-        lost.answered("s", Some("This task is settled."));
-        assert!(!lost.unsure("s", "hi"));
-        lost.sending("s", "hi", HashSet::new(), &[]);
-        lost.answered("s", None);
-        assert!(!lost.unsure("s", "hi"));
+        let hi = typed("hi", &[]);
+        let mut out = Lost::default();
+        out.sending(("s", "r"), &hi, 0, HashSet::new(), &[]);
+        assert!(!out.unsure("s", &hi, 9), "still out");
+        out.over("s", "r", Some("This task is settled."), 1);
+        assert!(!out.unsure("s", &hi, 2));
+        out.sending(("s", "r"), &hi, 0, HashSet::new(), &[]);
+        out.over("s", "r", None, 1);
+        assert!(!out.unsure("s", &hi, 2));
+
+        let out = lost(std::slice::from_ref(&hi), &[], &[]);
+        assert!(out.unsure("s", &hi, 2));
+        assert!(!out.unsure("s", &hi, 0), "typed before the first came back");
+        assert!(!out.unsure("t", &hi, 2));
+        assert!(!out.unsure("s", &typed("other", &[]), 2));
+        assert!(!out.unsure("s", &typed("hi there", &[]), 2), "edited since");
+        assert!(out.unsure("s", &typed("typed since\nhi", &[]), 2));
+        assert!(out.unsure("s", &typed("typed\nhi\nafter", &[]), 2));
+        let button = Prompt {
+            pressed: true,
+            ..typed("hi", &[])
+        };
+        assert!(!out.unsure("s", &button, 2), "the box still holds it");
+    }
+
+    #[test]
+    fn a_later_send_forgets_what_the_reader_took_out_of_the_box() {
+        let (hi, other) = (typed("hi", &[]), typed("other", &[]));
+        let button = Prompt {
+            pressed: true,
+            ..typed("commit", &[])
+        };
+        let mut out = lost(std::slice::from_ref(&hi), &[], &[]);
+        out.sending(("s", "b"), &button, 2, HashSet::new(), &[]);
+        assert!(out.unsure("s", &hi, 3), "a button's prompt leaves the box as it is");
+        out.sending(("s", "o"), &other, 0, HashSet::new(), &[]);
+        assert!(out.unsure("s", &hi, 3), "one in line behind it knew nothing of it");
+        out.sending(("s", "p"), &other, 2, HashSet::new(), &[]);
+        assert!(!out.unsure("s", &hi, 3));
     }
 
     #[test]
     fn it_landed_where_the_log_holds_it_after_what_was_held_or_the_queue_does() {
-        let mut lost = Lost::default();
-        lost.sending("s", "ok", HashSet::from(["old".into()]), &[queued("q1")]);
-        let landed = |logged: &[Arc<AgentEvent>], q: &[QueuedMessage]| lost.landed("s", "ok", &[], q, logged);
+        let landed = |logged: &[Arc<AgentEvent>], waiting: &[QueuedMessage]| {
+            let out = lost(&[typed("ok", &[])], &["old"], &[queued("q1")]);
+            left(out, "ok", logged, waiting).is_empty()
+        };
         let old = prompt("old", "ok", 0);
         assert!(!landed(std::slice::from_ref(&old), &[]));
         assert!(landed(&[old.clone(), prompt("new", "ok", 0)], &[queued("q1")]));
@@ -317,12 +485,47 @@ mod tests {
     }
 
     #[test]
+    fn only_what_landed_is_taken_out_of_what_is_sent() {
+        let two = || lost(&[typed("one", &[]), typed("two\nlines", &[])], &[], &[]);
+        let (one, both) = (prompt("1", "one", 0), prompt("2", "two\nlines", 0));
+        let box_of = "typed since\none\ntwo\nlines";
+        assert_eq!(left(two(), box_of, &[], &[]), box_of);
+        assert_eq!(
+            left(two(), box_of, std::slice::from_ref(&one), &[]),
+            "typed since\ntwo\nlines"
+        );
+        assert_eq!(
+            left(two(), box_of, std::slice::from_ref(&both), &[]),
+            "typed since\none"
+        );
+        assert_eq!(left(two(), box_of, &[one.clone(), both.clone()], &[]), "typed since");
+        assert_eq!(left(two(), "one\ntwo\nlines", &[one, both], &[]), "");
+    }
+
+    #[test]
+    fn the_same_words_lost_twice_count_twice() {
+        let twice = || lost(&[typed("ok", &[]), typed("ok", &[])], &[], &[]);
+        let (one, two) = (prompt("1", "ok", 0), prompt("2", "ok", 0));
+        assert_eq!(left(twice(), "ok\nok", std::slice::from_ref(&one), &[]), "ok");
+        assert_eq!(left(twice(), "ok\nok", &[one.clone(), two], &[]), "");
+        assert_eq!(left(twice(), "ok\nok", &[one], &[queued("q")]), "");
+    }
+
+    #[test]
     fn one_with_a_file_is_known_by_its_words_and_the_file_beside_them() {
-        let mut lost = Lost::default();
-        lost.sending("s", &words_of("look", &["/a.png".into()]), HashSet::new(), &[]);
-        assert!(!lost.unsure("s", "look"));
-        let landed =
-            |text, file: &str, said, images| lost.landed("s", text, &[file], &[], &[prompt("n", said, images)]);
+        let landed = |text, file: &str, said, images| {
+            let path = format!("/{file}");
+            let mut out = lost(&[typed(text, &[&path])], &[], &[]);
+            assert!(!out.unsure("s", &typed(text, &[]), 2), "without its file it is another");
+            let mut sent = typed(text, &[&path, "/b.txt"]);
+            let landed = out.take_landed("s", &mut sent, 2, &[], &[prompt("n", said, images)]);
+            let files: Vec<_> = sent.attachments.iter().map(|a| a.path.as_str()).collect();
+            match landed {
+                true => assert_eq!((&*sent.text, files), ("", vec!["/b.txt"])),
+                false => assert_eq!((&*sent.text, files.len()), (text, 2)),
+            }
+            landed
+        };
         assert!(!landed("look", "a.png", "look", 0));
         assert!(landed("look", "a.png", "look", 1));
         assert!(landed("look", "a.txt", "look\n@/up/a.txt", 0));

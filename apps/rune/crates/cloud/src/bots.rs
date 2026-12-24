@@ -7,10 +7,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use dray_core::bots::Bot;
 use dray_core::harness::Harness;
 use futures::FutureExt;
-use futures::future::{BoxFuture, join, try_join};
+use futures::future::{BoxFuture, join};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::time::Instant;
@@ -172,15 +171,6 @@ pub struct AgentLogin {
     pub code: Option<String>,
 }
 
-/// What became of a bot on the server it left.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(default)]
-pub struct BotLeft {
-    /// Kept for its unsettled tasks, routines paused; else deleted.
-    pub kept: bool,
-    pub tasks: u32,
-}
-
 /// Each server's sign-ins as last read in full.
 const KEPT: &str = "dray.cloudSignIns";
 /// Each machine's as saved, so one that can't be read costs no other its own.
@@ -216,11 +206,6 @@ struct Integrations {
 #[derive(Deserialize)]
 struct Checkout {
     url: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct Exported {
-    path: String,
 }
 
 impl Cloud {
@@ -370,38 +355,12 @@ impl Cloud {
         }
         .boxed()
     }
-
-    /// Moves `bot` from its server to `to`: packed there, carried by this app,
-    /// made anew on `to`. The old one is deleted where it has no unsettled task,
-    /// and otherwise stays for them with its routines paused.
-    pub fn move_bot(&self, bot: &str, from: &str, to: &str) -> Answer<(Bot, BotLeft)> {
-        // Both ends do work, so a sleeping cloud machine on either is woken first.
-        let woken = try_join(self.wake_if_asleep(from), self.wake_if_asleep(to));
-        let (cloud, bot, from, to) = (self.clone(), bot.to_string(), from.to_string(), to.to_string());
-        async move {
-            woken.await?;
-            let packed: Exported = cloud.invoke_newer(&from, "export_bot", json!({ "id": bot })).await?;
-            let forget = |server: &str, path: &str| cloud.tell(server, "drop_bot_export", json!({ "path": path }));
-            let args = json!({ "from": from, "to": to, "path": packed.path });
-            let landed: Result<String, Error> = cloud.invoke(LOCAL, "carry_bot", args).await;
-            let landed = landed.inspect_err(|_| forget(&from, &packed.path))?;
-            let made: Result<Bot, Error> = cloud.invoke_newer(&to, "import_bot", json!({ "path": landed })).await;
-            let made = made.inspect_err(|_| {
-                forget(&to, &landed);
-                forget(&from, &packed.path);
-            })?;
-            let left = json!({ "id": bot, "export": packed.path });
-            let left = cloud.invoke_newer(&from, "leave_bot", left).await?;
-            Ok((made, left))
-        }
-        .boxed()
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{Fake, server, settle};
+    use crate::testing::{Fake, settle};
 
     #[test]
     fn each_sign_in_names_its_agent() {
@@ -464,63 +423,6 @@ mod tests {
         cloud.signed_in("m1").await;
         assert!(cloud.kept_sign_ins("m1").is_some());
         assert_eq!(cloud.saved::<Kept>(KEPT).unwrap()["mac"], mac, "kept as it was");
-    }
-
-    fn movable() -> (Fake, Cloud) {
-        let fake = Fake::new();
-        let cloud = fake.cloud();
-        cloud.set_servers(vec![server(
-            "m1",
-            json!({ "cloud": true, "boat": { "phase": "stopped" } }),
-        )]);
-        fake.on("resume_boat", |_, _| Ok(Value::Null));
-        fake.on("export_bot", |_, _| Ok(json!({ "path": "/a/bot.zip", "bytes": 9 })));
-        fake.on("carry_bot", |_, _| Ok(json!("/b/bot.zip")));
-        fake.on("import_bot", |_, _| {
-            Ok(json!({ "id": "new", "name": "Dev", "path": "/bots/dev", "created": "2026-01-01T00:00:00Z" }))
-        });
-        fake.on("leave_bot", |_, _| Ok(json!({ "kept": true, "tasks": 2 })));
-        (fake, cloud)
-    }
-
-    #[tokio::test]
-    async fn a_bot_is_packed_carried_made_anew_and_leaves() {
-        let (fake, cloud) = movable();
-        let (made, left) = cloud.move_bot("b", LOCAL, "m1").await.unwrap();
-        assert_eq!((made.id.as_str(), left.kept, left.tasks), ("new", true, 2));
-        assert_eq!(fake.calls("resume_boat"), [(LOCAL.into(), json!({ "id": "m1" }))]);
-        assert_eq!(
-            fake.calls("carry_bot"),
-            [(LOCAL.into(), json!({ "from": LOCAL, "to": "m1", "path": "/a/bot.zip" }))]
-        );
-        assert_eq!(
-            fake.calls("import_bot"),
-            [("m1".into(), json!({ "path": "/b/bot.zip" }))]
-        );
-        assert_eq!(
-            fake.calls("leave_bot"),
-            [(LOCAL.into(), json!({ "id": "b", "export": "/a/bot.zip" }))]
-        );
-        assert!(fake.calls("drop_bot_export").is_empty());
-    }
-
-    #[tokio::test]
-    async fn a_move_that_fails_leaves_no_copy_behind_and_the_bot_where_it_was() {
-        let (fake, cloud) = movable();
-        fake.on("import_bot", |_, _| Err("no room".into()));
-        assert_eq!(
-            cloud.move_bot("b", LOCAL, "m1").await.unwrap_err(),
-            Error::new("no room")
-        );
-        let there = ("m1".to_string(), json!({ "path": "/b/bot.zip" }));
-        let here = (LOCAL.to_string(), json!({ "path": "/a/bot.zip" }));
-        assert_eq!(fake.calls("drop_bot_export"), [there, here.clone()]);
-
-        let (fake, cloud) = movable();
-        fake.on("carry_bot", |_, _| Err("the link dropped".into()));
-        assert!(cloud.move_bot("b", LOCAL, "m1").await.is_err());
-        assert_eq!(fake.calls("drop_bot_export"), [here]);
-        assert!(fake.calls("leave_bot").is_empty());
     }
 
     fn till(polls: usize) -> (Fake, Cloud) {

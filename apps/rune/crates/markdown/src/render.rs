@@ -19,6 +19,7 @@ use ui_theme::{Theme, fade, radius, type_};
 use crate::run::{Ink, Run, Underline};
 use crate::state::{self, Reading};
 use crate::tree::{Element, Face, Node, Paths};
+use crate::{Named, Swaps};
 
 /// Something shown that has to be read first.
 #[derive(Clone, PartialEq)]
@@ -69,7 +70,10 @@ pub struct Draw<'a> {
     pub key: &'a str,
     pub paths: Paths,
     pub font: TextStyle,
+    pub color: Color,
     pub streaming: bool,
+    pub plain: bool,
+    pub swaps: Option<Swaps>,
     pub whose: Whose,
     /// Tables, folds and fences met so far, which names each.
     pub met: Cell<usize>,
@@ -98,8 +102,11 @@ pub struct Place {
     pub room: f32,
     /// Somewhere inside a list's item, where a list is indented.
     pub item: bool,
-    /// In a table's cell, whose column asks how wide this would like to be.
+    /// In a table's cell, whose column asks how wide this would like to be, or
+    /// in a message that hugs its words.
     pub column: bool,
+    /// How far in from there it is drawn.
+    pub indent: f32,
 }
 
 /// Something that takes a line of its own, and the room it asks for around it.
@@ -172,6 +179,7 @@ impl Wrap {
 /// How a text parts from its neighbours when copied together, and what goes before it.
 #[derive(Clone, Copy)]
 pub enum Copying {
+    /// A blank line after it, which a heading has none of.
     Paragraph,
     Line,
     /// A table's cell: a tab between two, a new line after a row.
@@ -209,9 +217,10 @@ fn is_block(tag: &str) -> bool {
 }
 
 impl<'a> Draw<'a> {
-    /// The whole message, its first and last margins dropped.
-    pub fn root(&self, nodes: &[Node]) -> El {
-        let ink = Ink::new(self.font, self.look.c.foreground);
+    /// The whole message, its first and last margins dropped. With `hug` it
+    /// takes only what its widest line asks for, up to that.
+    pub fn root(&self, nodes: &[Node], hug: Option<f32>) -> El {
+        let ink = Ink::new(self.font, self.color);
         let stack = stack(self.flow(nodes, ink, In::Root, Copying::Paragraph));
         // Here and not where each is drawn: one that fails gives its place back
         // to the words round it, and must go on being watched.
@@ -229,10 +238,13 @@ impl<'a> Draw<'a> {
         let message = col()
             .key(self.key.to_string())
             .w_full()
-            .selection_group(true)
             .on_unmount(gone)
             .children(stack.rows)
             .children(asks.collect::<Vec<_>>());
+        if let Some(most) = hug {
+            // A hair over, or rounding wraps the last word of the widest line.
+            return message.w((self.widest.get() + 0.5).ceil().min(most));
+        }
         if !self.fits.get() {
             return message;
         }
@@ -284,7 +296,8 @@ impl<'a> Draw<'a> {
     /// else asks, and measuring a text costs as much as laying it out.
     pub fn widen(&self, width: impl FnOnce() -> f32) {
         if self.place.get().column {
-            self.widest.set(self.widest.get().max(width()));
+            let width = width() + self.place.get().indent;
+            self.widest.set(self.widest.get().max(width));
         }
     }
 
@@ -433,10 +446,12 @@ impl<'a> Draw<'a> {
 }
 
 /// `e`, whose links go where `whose` say. A middle click does nothing, as in React.
+/// A press takes the caret out of the composer, since a browser's focuses the link.
 pub fn linked(e: El, whose: &Whose) -> El {
     let whose = whose.clone();
     e.on_link::<App>(move |app, id, tx| {
         if tx.button() != PointerButton::Middle {
+            tx.blur();
             follow(app, &whose, id, tx);
         }
     })
@@ -587,7 +602,7 @@ impl<'d, 'a> Flow<'d, 'a> {
         draw.widen(|| run.natural_width(draw.font));
         let e = linked(run.build(draw.font, ink.color, ink.align, draw.look), &draw.whose).w_full();
         let e = match self.copy {
-            Copying::Paragraph => e.copy_breaks(2, 2),
+            Copying::Paragraph => e.copy_breaks(1, 2),
             Copying::Line => e.copy_breaks(1, 1),
             Copying::Cell { first: true } => e.copy_breaks(1, 0),
             Copying::Cell { first: false } => e.copy_breaks(0, 0).copy_prefix("\t"),
@@ -634,7 +649,7 @@ impl<'d, 'a> Flow<'d, 'a> {
                 }
                 let ink = Ink { weight: 600.0, ..ink };
                 let level = e.tag.as_bytes()[1] - b'0';
-                let stack = stack(draw.flow(&e.kids, ink, In::Line, Copying::Paragraph));
+                let stack = stack(draw.flow(&e.kids, ink, In::Line, Copying::Line));
                 let heading = col().w_full().role("heading").level(level.into()).children(stack.rows);
                 self.blocks.push(Block::new(heading, top, bottom));
             }
@@ -651,6 +666,7 @@ impl<'d, 'a> Flow<'d, 'a> {
                 let place = draw.place.get();
                 let place = Place {
                     room: place.room - 24.0,
+                    indent: place.indent + 24.0,
                     ..place
                 };
                 let stack = stack(draw.within(place, || draw.flow(&e.kids, ink, In::Other, Copying::Paragraph)));
@@ -712,7 +728,8 @@ impl<'d, 'a> Flow<'d, 'a> {
         let inside = Place {
             room,
             item: true,
-            ..self.draw.place.get()
+            indent: place.indent + if place.item { 24.0 } else { 0.0 },
+            ..place
         };
         for node in &e.kids {
             let Some(item) = node.el() else { continue };
@@ -776,7 +793,7 @@ impl<'d, 'a> Flow<'d, 'a> {
         let at = e.kids.iter().position(|n| n.is("summary"));
         let own = [Node::Text("Details".into())];
         let head = at.and_then(|i| e.kids[i].el()).map_or(&own[..], |s| &s.kids);
-        let mut flow = Flow::new(draw, In::Other, Copying::Paragraph);
+        let mut flow = Flow::new(draw, In::Other, Copying::Line);
         let side = ink.size * TRIANGLE;
         let mark = crate::file_link::triangle(side, open, ink.color);
         flow.run.bullet((ink.size * TRIANGLE_ROOM, side), mark);
@@ -807,6 +824,9 @@ impl<'d, 'a> Flow<'d, 'a> {
     }
 
     fn inline(&mut self, e: &Element, ink: Ink) {
+        if e.tag == "a" && self.draw.swaps.is_some() && self.swapped(e.attr("href"), &link_name(e), false, ink) {
+            return;
+        }
         let c = &self.draw.look.c;
         let small = 14.0 / type_::CHAT.size * self.draw.font.size;
         let inside = match e.tag.as_str() {
@@ -838,6 +858,7 @@ impl<'d, 'a> Flow<'d, 'a> {
                 lift: small * -0.25,
                 ..ink
             },
+            "a" if self.draw.plain => ink,
             "a" => {
                 let words = e.kids.iter().map(Node::text).collect::<String>();
                 let written = matches!(e.kids.as_slice(), [Node::Text(_)]) && is_address(&words);
@@ -860,7 +881,10 @@ impl<'d, 'a> Flow<'d, 'a> {
                 let link = Wrapping::Link {
                     id: url_id(e.attr("href").unwrap_or_default()),
                     help: e.attr("title").map(str::to_string),
-                    line: Underline::Always(c.primary),
+                    line: match self.draw.plain {
+                        true => Underline::Never,
+                        false => Underline::Always(c.primary),
+                    },
                 };
                 self.wrapped(link, &e.kids, inside);
             }
@@ -1029,6 +1053,12 @@ impl<'d, 'a> Flow<'d, 'a> {
     /// A picture off the web, in the line it was written in.
     fn web(&mut self, e: &Element, ink: Ink) {
         let src = e.attr("src").unwrap_or_default();
+        if self.swapped(Some(src), e.attr("alt").unwrap_or_default(), true, ink) {
+            return;
+        }
+        if self.draw.plain {
+            return self.bare(e, src, ink);
+        }
         let look = self.draw.look;
         let key = self.draw.next_picture();
         if src == INCOMPLETE {
@@ -1058,6 +1088,50 @@ impl<'d, 'a> Flow<'d, 'a> {
         let picture = el().key(key.clone()).radius(radius::LG).pixels(&pixels).label(alt);
         let picture = self.pressable(picture);
         self.stand(size, self.savable(picture, src, &key), margin);
+    }
+
+    /// A picture off the web as a page draws one it gives no style: on a line of its
+    /// own, no wider than its room. One that did not load is its words.
+    fn bare(&mut self, e: &Element, src: &str, ink: Ink) {
+        let key = self.draw.next_picture();
+        let alt = e.attr("alt").unwrap_or_default();
+        match self.draw.web_picture(src) {
+            Come::In(size, Some(pixels)) => {
+                let picture = el().w_full().max_w(size.0).aspect_ratio(size.0 / size.1);
+                let picture = picture.key(key).pixels(&pixels).label(alt);
+                let picture = self.pressable(picture);
+                self.close(ink);
+                self.draw.widen(|| size.0);
+                self.push(
+                    vec![Block::new(row().w_full().child(picture), 0.0, 0.0)],
+                    0.0,
+                    self.root_gap(),
+                );
+            }
+            Come::Failed if !alt.is_empty() => {
+                self.close(ink);
+                self.run.push(alt, &ink);
+                self.close(ink);
+            }
+            _ => {}
+        }
+    }
+
+    /// Puts what the caller draws for `url` on a line of its own, if it does.
+    fn swapped(&mut self, url: Option<&str>, name: &str, picture: bool, ink: Ink) -> bool {
+        let (Some(app), Some(swaps), Some(url)) = (self.draw.app, self.draw.swaps, url) else {
+            return false;
+        };
+        let key = format!("{}/swap/{}", self.draw.key, self.draw.shown.get());
+        let Some((e, wide)) = swaps(app, key, Named { url, name, picture }) else {
+            return false;
+        };
+        self.draw.shown.set(self.draw.shown.get() + 1);
+        self.close(ink);
+        self.draw.widen(|| wide);
+        // Tailwind's `my-1`, in place of what a message keeps under its children.
+        self.blocks.push(Block::new(e, 4.0, 4.0));
+        true
     }
 
     /// A picture in a sentence sits flush; one between blocks keeps its room.
@@ -1189,7 +1263,7 @@ const PULSE: Cycle = Cycle {
 const DISC: f32 = 0.333;
 const DISC_ROOM: f32 = 1.367;
 const TRIANGLE: f32 = 0.667;
-const TRIANGLE_ROOM: f32 = 0.86;
+const TRIANGLE_ROOM: f32 = 1.06;
 
 /// A picture `size` large with a line round it, or its place until it is in.
 fn framed(pixels: Option<&Pixels>, size: (f32, f32), radius: f32, look: &Theme) -> El {
@@ -1235,6 +1309,14 @@ fn lone_picture(e: &Element) -> Option<&Node> {
     match e.kids.as_slice() {
         [one] if one.is("img") => Some(one),
         _ => None,
+    }
+}
+
+/// What a link is called: its text where it holds nothing else, or its address.
+fn link_name(e: &Element) -> String {
+    match e.kids.as_slice() {
+        [Node::Text(words)] => words.to_string(),
+        _ => e.attr("href").unwrap_or_default().to_string(),
     }
 }
 

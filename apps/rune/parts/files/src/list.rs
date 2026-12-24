@@ -5,12 +5,12 @@ use std::time::Duration;
 
 use rune::{Cursor, Drag, El, Icon, Key, KeyEvent, Phase, ScrollSpec, Side, Tx, col, el, icon, row, text, text_input};
 use serde::Deserialize;
-use ui_base::icons::lucide;
+use ui_base::icons::{file_icon, lucide};
 use ui_base::kit::focus_ring;
 use ui_base::{App, Place, error_text, fade, json, radius, type_};
 
 use crate::resize::{self, Pull};
-use crate::tree::{self, file_icon, note_line};
+use crate::tree::{self, note_line};
 use crate::{State, open_relative, view, view_mut};
 
 const SIDE: &str = "ade.filesListSide";
@@ -241,17 +241,17 @@ pub fn list(app: &App, key: &str) -> El {
 /// What the filter found, best first.
 fn found(app: &App, key: &str) -> El {
     let look = app.look();
+    let found_key = format!("found:{key}");
     let list = col()
-        .key("found")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .py(4.0)
         .scroll(ScrollSpec::default());
     let Some(view) = view(app, key).filter(|v| !v.matches.is_empty()) else {
-        return list.child(note_line(app, "No files match."));
+        return look.scroll_box(found_key, list.child(note_line(app, "No files match.")));
     };
-    list.children(view.matches.iter().enumerate().map(|(i, found)| {
+    let rows = view.matches.iter().enumerate().map(|(i, found)| {
         let (hover, press) = (key.to_string(), key.to_string());
         let accent = look.var("--sidebar-accent");
         let name = text(found.name.clone())
@@ -275,7 +275,7 @@ fn found(app: &App, key: &str) -> El {
             .py(4.0)
             .help(found.path.clone())
             .help_delay(tree::NATIVE_TITLE)
-            .child(file_icon(app, &found.path, false))
+            .child(file_icon(&found.path, false, 16.0))
             .child(
                 row()
                     .grow(1.0)
@@ -296,7 +296,8 @@ fn found(app: &App, key: &str) -> El {
             }
         })
         .on_press(move |app: &mut App, tx: &mut Tx| pick(app, &press, i, tx))
-    }))
+    });
+    look.scroll_box(found_key, list.children(rows))
 }
 
 /// A bare 14px glyph that lights under the pointer.

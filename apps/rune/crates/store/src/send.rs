@@ -18,7 +18,7 @@ use ui_turns::queue::{self, Queued};
 use crate::effect::{Effect, Errand, GiveBack, Prompt, Ran};
 use crate::lost::{Landed, Lost, StartFrom, words_of};
 use crate::provisional::{Events, next_main_seq, provisional_id};
-use crate::servers::{qualify, server_of, split_path};
+use crate::servers::{qualify, server_of};
 use crate::{FIRST_TURNS, Store, place, time};
 
 /// Queued ids remembered per session past their row, well over any queue a
@@ -29,6 +29,8 @@ const TITLE_CHARS: usize = 60;
 #[derive(Default)]
 pub(crate) struct Sends {
     pub(crate) lost: Lost,
+    /// Counts sends and their failures, which tells what one could know of the others.
+    clock: u64,
     /// Per session with a send out, those waiting on it. Sent beside one
     /// carrying a screenshot a prompt would arrive first, and beside the one
     /// starting the task it would reach a server that has no such task.
@@ -63,8 +65,9 @@ struct Sending {
     stance: ApprovalPolicy,
     fast: bool,
     worktree: bool,
-    words: String,
     start: String,
+    /// When it was sent, among the sends that failed.
+    at: u64,
     /// Where the reader was, so a failure is only said to one still there.
     here: u64,
     /// The row drawn for it.
@@ -134,7 +137,9 @@ impl Store {
                 format!("{}|{}|{agent}|{words}", server_of(&cwd), repo.to_lowercase())
             }
         };
+        self.sends.clock += 1;
         let sending = Sending {
+            at: self.sends.clock,
             starts,
             moves: moving && !switches,
             project: item
@@ -147,7 +152,6 @@ impl Store {
             stance: self.stance_for(harness, self.controls.permission_mode, starts, server_of(&cwd)),
             fast: self.fast(),
             worktree: starts && prompt.use_worktree && self.bot_at(&cwd).is_none(),
-            words,
             here: self.moves,
             row: provisional_id(),
             uploaded: None,
@@ -198,10 +202,14 @@ impl Store {
             return self.begin(sending);
         }
         if sending.prompt.own_machine {
-            let (project, prompt) = (sending.cwd.clone(), sending.prompt.clone());
-            return self.errand(Errand::Place { project, prompt }, move |store, ran| match ran {
+            let place = Errand::Place {
+                project: sending.cwd.clone(),
+                harness: sending.harness,
+                prompt: sending.prompt.clone(),
+            };
+            return self.errand(place, move |store, ran| match ran {
                 Ok(Ran::Placed { path, projects }) => {
-                    store.projects_of(server_of(&path), projects);
+                    store.set_projects_of(server_of(&path), projects);
                     (sending.cwd, sending.project) = (path.clone(), path);
                     (sending.placed, sending.worktree) = (true, true);
                     // The checkout's own branch, which this machine never saw. A
@@ -258,7 +266,7 @@ impl Store {
             store.cloning = None;
             let list = reply.and_then(|r| serde_json::from_value::<Vec<Project>>(r).map_err(|e| e.to_string()));
             let made = list.and_then(|list| {
-                store.projects_of(&server, list);
+                store.set_projects_of(&server, list);
                 let is = |p: &&Project| {
                     p.remote
                         .as_deref()
@@ -287,13 +295,6 @@ impl Store {
         });
     }
 
-    /// One machine's projects as it just listed them, in place of what was held of it.
-    fn projects_of(&mut self, server: &str, list: Vec<Project>) {
-        self.projects.retain(|p| server_of(&p.path) != server);
-        self.projects.extend(list);
-        self.list_version += 1;
-    }
-
     fn errand(&mut self, errand: Errand, then: impl FnOnce(&mut Store, Result<Ran, Option<String>>) + Send + 'static) {
         self.sends.errand += 1;
         let id = self.sends.errand;
@@ -310,19 +311,7 @@ impl Store {
 
     /// The pick moves onto the clone its machine just made, as the newest one.
     fn pick_clone(&mut self, path: &str) {
-        self.project = Some(path.into());
-        let now = time::rfc3339(self.now);
-        if let Some(clone) = self.projects.iter_mut().find(|p| p.path == path) {
-            clone.last_selected = now;
-        }
-        let (server, theirs) = split_path(path);
-        // Lost, it costs one stale pick at the next launch.
-        self.call_server(
-            server.into(),
-            "set_last_selected_project",
-            json!({ "path": theirs }),
-            |_, _| {},
-        );
+        self.select_project(Some(path));
     }
 
     /// Refused before there was a task: the words go back where they were typed,
@@ -337,7 +326,13 @@ impl Store {
     }
 
     fn give_back(&mut self, prompt: Prompt, to: Option<String>, append: bool) {
-        self.ask(Effect::GiveBack(GiveBack { prompt, to, append }));
+        let taken = false;
+        self.ask(Effect::GiveBack(GiveBack {
+            prompt,
+            to,
+            append,
+            taken,
+        }));
     }
 
     /// Draws the send and takes its place in line.
@@ -366,10 +361,7 @@ impl Store {
             // server answers this very send would never be drawn.
             self.upsert(sending.shell(self.now));
         } else {
-            let now = self.now;
-            if let Some(chat) = self.chat(&id) {
-                chat.event(sending.drawn(next_main_seq(&chat.events), now));
-            }
+            self.draw(&sending);
         }
         match self.sends.lines.get_mut(&id) {
             Some(line) => line.push_back(sending),
@@ -422,30 +414,32 @@ impl Store {
 
     fn dispatch(&mut self, sending: Sending) {
         let id = sending.session.clone();
-        // The same words after a send with no answer: that one may have landed.
-        if !sending.starts && !sending.moves && self.sends.lost.unsure(&id, &sending.words) {
-            return self.last_turns(&sending, FIRST_TURNS, move |store, sending, logged| {
+        // Words that came back with no answer may have landed, to another agent too.
+        if !sending.starts && self.sends.lost.unsure(&id, &sending.prompt, sending.at) {
+            return self.last_turns(&sending, FIRST_TURNS, move |store, mut sending, logged| {
                 let logged = match logged {
                     Ok(logged) => logged,
                     Err(e) => return store.failed(sending, Some(e), false),
                 };
-                let paths = sending.prompt.attachments.iter();
-                let files: Vec<&str> = paths
-                    .map(|a| a.path.rsplit(['/', '\\']).next().unwrap_or(&a.path))
-                    .collect();
                 let waiting = store.waiting(&id);
-                if !store
-                    .sends
-                    .lost
-                    .landed(&id, &sending.prompt.text, &files, &waiting, &logged)
-                {
+                let sent = sending.prompt.attachments.clone();
+                let (prompt, at) = (&mut sending.prompt, sending.at);
+                if !store.sends.lost.take_landed(&id, prompt, at, &waiting, &logged) {
                     return store.switch_first(sending);
                 }
-                store.sends.lost.answered(&id, None);
                 store.undraw(&sending);
-                store.release(&id);
                 store.refresh_held(&id);
-                store.took(sending);
+                let left = |path: &String| sending.prompt.attachments.iter().any(|a| a.path == *path);
+                if let Some(uploaded) = &mut sending.uploaded {
+                    let mut sent = sent.iter();
+                    uploaded.retain(|_| sent.next().is_some_and(|a| left(&a.path)));
+                }
+                if sending.prompt.text.is_empty() && sending.prompt.attachments.is_empty() {
+                    store.release(&id);
+                    return store.took(sending);
+                }
+                store.draw(&sending);
+                store.switch_first(sending);
             });
         }
         self.switch_first(sending);
@@ -493,9 +487,10 @@ impl Store {
 
     fn note_message(&mut self, sending: Sending, held: HashSet<String>) {
         let waiting = self.waiting(&sending.session);
+        let own = (&*sending.session, &*sending.row);
         self.sends
             .lost
-            .sending(&sending.session, &sending.words, held, &waiting);
+            .sending(own, &sending.prompt, sending.at, held, &waiting);
         self.deliver(sending);
     }
 
@@ -513,7 +508,7 @@ impl Store {
 
     fn answered(&mut self, sending: Sending, outcome: SendOutcome) {
         let id = sending.session.clone();
-        self.sends.lost.answered(&id, None);
+        self.over(&sending, None);
         if !sending.starts {
             self.sent_pick(&id, sending.edit);
             // Another client moved the model while this was out, and that stands.
@@ -543,6 +538,16 @@ impl Store {
         self.took(sending);
     }
 
+    /// A send that went out is done, `error` being what came of it.
+    fn over(&mut self, sending: &Sending, error: Option<&str>) {
+        self.sends.clock += 1;
+        let (lost, now) = (&mut self.sends.lost, self.sends.clock);
+        match sending.starts {
+            true => lost.answered(&sending.session, error),
+            false => lost.over(&sending.session, &sending.row, error, now),
+        }
+    }
+
     fn took(&mut self, sending: Sending) {
         self.ask(Effect::Sent(sending.prompt));
         self.leave(&sending.session, true);
@@ -552,7 +557,7 @@ impl Store {
     fn failed(&mut self, mut sending: Sending, why: Option<String>, out: bool) {
         let id = sending.session.clone();
         if out {
-            self.sends.lost.answered(&id, why.as_deref());
+            self.over(&sending, why.as_deref());
         }
         self.release(&id);
         self.undraw(&sending);
@@ -569,7 +574,7 @@ impl Store {
         if let Some(why) = why {
             self.fail(sending.here, why);
         }
-        if stayed || sending.prompt.id.is_some() {
+        if sending.prompt.id.is_some() {
             if !stayed {
                 // Only the page that sent it hears. Its composer has moved on.
                 sending.prompt.attachments.clear();
@@ -577,7 +582,10 @@ impl Store {
             let to = sending.prompt.session.clone().filter(|_| stayed);
             self.give_back(sending.prompt, to, !stayed);
         } else {
-            self.ask(Effect::Dropped(sending.prompt));
+            // To its own chat wherever the reader is now, and under what they typed
+            // there since. React drops the words in both cases.
+            let to = sending.prompt.session.clone();
+            self.give_back(sending.prompt, to, true);
         }
         self.leave(&id, !sending.starts);
     }
@@ -606,6 +614,13 @@ impl Store {
         if said != Some(SessionStatus::InProgress) {
             self.working.remove(id);
             self.set_status(id, SessionStatus::Idle);
+        }
+    }
+
+    fn draw(&mut self, sending: &Sending) {
+        let now = self.now;
+        if let Some(chat) = self.chat(&sending.session) {
+            chat.event(sending.drawn(next_main_seq(&chat.events), now));
         }
     }
 
@@ -801,7 +816,12 @@ impl Store {
                 attachments: row.map(|q| q.attachments).unwrap_or_default(),
                 ..Prompt::default()
             };
-            store.give_back(prompt, Some(session), true);
+            store.ask(Effect::GiveBack(GiveBack {
+                prompt,
+                to: Some(session),
+                append: true,
+                taken: true,
+            }));
         });
     }
 
@@ -958,7 +978,11 @@ mod tests {
 
     fn look(store: &mut Store, session: Option<&str>) {
         let session = session.map(str::to_string);
-        store.look(Looking { session, away: false }, 1);
+        let at = Looking {
+            session,
+            ..Looking::default()
+        };
+        store.look(at, 1);
     }
 
     /// A store on the open task `s`, up and quiet.
@@ -1101,7 +1125,7 @@ mod tests {
         assert_eq!(ids(&store, "s"), "a");
         assert!(!store.busy("s"));
         assert_eq!(store.error.as_deref(), Some("This task is settled."));
-        assert_eq!(given_back(&mut store), [(Some("s".into()), "go".into(), false)]);
+        assert_eq!(given_back(&mut store), [(Some("s".into()), "go".into(), true)]);
 
         store.send(says(Some("s"), "again"));
         let send = the(&mut store, "send_msg");
@@ -1113,7 +1137,8 @@ mod tests {
         send.fails(&mut store, "no");
         assert!(store.busy("s"), "a turn it did not start is still running");
         assert_eq!(store.error, None, "said only to a reader still there");
-        assert_eq!(given_back(&mut store), []);
+        let own = (Some("s".into()), "again".into(), true);
+        assert_eq!(given_back(&mut store), [own], "and waits in the chat it was typed in");
     }
 
     #[test]
@@ -1139,7 +1164,7 @@ mod tests {
         assert_eq!(store.selected(), None);
         assert!(!store.chats.contains_key(&id));
         let back = given_back(&mut store);
-        assert_eq!(back[0], (None, "make it\nblue".into(), false));
+        assert_eq!(back[0], (None, "make it\nblue".into(), true));
         assert_eq!(
             back[1],
             (None, "and round".into(), true),
@@ -1291,7 +1316,7 @@ mod tests {
         assert!(matches!(errand(&mut store), Errand::Wake { prompt, .. } if prompt.text == "two"));
         ran(&mut store, Err(Some("It would not wake.".into())));
         assert_eq!(store.error.as_deref(), Some("It would not wake."));
-        assert_eq!(given_back(&mut store), [(Some("s".into()), "two".into(), false)]);
+        assert_eq!(given_back(&mut store), [(Some("s".into()), "two".into(), true)]);
     }
 
     /// Its draft goes back on the list whoever is looking.
@@ -1462,6 +1487,64 @@ mod tests {
         store.send(says(Some("s"), "go"));
         the(&mut store, "get_session_by_id").answers(&mut store, tail("s", vec![said("s", "a", 4)], None));
         the(&mut store, "send_msg");
+    }
+
+    #[test]
+    fn a_follow_up_that_landed_goes_out_no_second_time_under_newer_words() {
+        let mut store = open();
+        store.send(says(Some("s"), "go on"));
+        the(&mut store, "send_msg").fails(&mut store, LOST);
+        store.take_effects();
+        // The box put it under what was typed since, and the reader sends that.
+        store.send(says(Some("s"), "typed since\ngo on"));
+        let log = || {
+            let landed = prompt_event("p", 5, "go on", false);
+            tail("s", vec![said("s", "a", 4), landed], None)
+        };
+        the(&mut store, "get_session_by_id").answers(&mut store, log());
+        let send = the(&mut store, "send_msg");
+        assert_eq!(send.args["prompt"], "typed since");
+        assert!(matches!(
+            &store.chats["s"].events.last().unwrap().payload,
+            P::UserMessage { text, .. } if text == "typed since"
+        ));
+
+        // Lost as well: only its own words are asked after, and come back.
+        send.fails(&mut store, LOST);
+        assert_eq!(given_back(&mut store), [(Some("s".into()), "typed since".into(), true)]);
+        store.send(says(Some("s"), "typed since"));
+        the(&mut store, "get_session_by_id").answers(&mut store, log());
+        assert_eq!(the(&mut store, "send_msg").args["prompt"], "typed since");
+    }
+
+    #[test]
+    fn one_that_landed_is_not_sent_to_another_agent_either() {
+        let mut store = open();
+        store.send(says(Some("s"), "go on"));
+        the(&mut store, "send_msg").fails(&mut store, LOST);
+        store.set_harness(Harness::Codex);
+        store.take_effects();
+        store.send(says(Some("s"), "go on"));
+        let landed = prompt_event("p", 5, "go on", false);
+        the(&mut store, "get_session_by_id").answers(&mut store, tail("s", vec![said("s", "a", 4), landed], None));
+        assert!(
+            Asked::all(&mut store)
+                .iter()
+                .all(|a| a.cmd != "send_msg" && a.cmd != "switch_agent")
+        );
+    }
+
+    #[test]
+    fn a_buttons_prompt_that_fails_says_it_was_not_typed() {
+        let mut store = open();
+        store.send(Prompt {
+            pressed: true,
+            ..says(Some("s"), "Commit your changes")
+        });
+        the(&mut store, "send_msg").fails(&mut store, "no");
+        assert_eq!(store.error.as_deref(), Some("no"));
+        let back = |e: &Effect| matches!(e, Effect::GiveBack(b) if b.prompt.pressed);
+        assert!(store.take_effects().iter().any(back));
     }
 
     #[test]

@@ -4,9 +4,11 @@
 use rune::{El, TextStyle, Tx, row, text};
 use ui_base::dray_core::store::{SessionIndexItem, SessionStatus};
 use ui_base::kit::{Button, Size, Variant};
+use ui_base::servers::LOCAL;
+use ui_base::store::server_of_path;
 use ui_base::to_task::fix_conflicts_prompt;
-use ui_base::{Action, App, Value, error_text, json, type_};
-use ui_prs::{MergeMethod, PrMark, merge_control, merge_done, session_branch};
+use ui_base::{App, error_text, json, type_};
+use ui_prs::{MergeMethod, MergeVia, PrMark, merge_control, merge_done, session_branch};
 
 use crate::card::Card;
 use crate::{State, state, visit};
@@ -67,7 +69,41 @@ fn find_task(
     );
 }
 
+/// The merge the chat's machine would run for a card whose task's own is down.
+/// `None` where that one is up, and nobody else's `gh` is involved.
+pub fn via(app: &App, card: &Card) -> Option<MergeVia> {
+    let servers = &app.machines.servers;
+    let on = match app.store.session(&card.task) {
+        Some(task) => server_of_path(&task.cwd).to_string(),
+        None => app.wire().server_of_session(&card.task),
+    };
+    if !servers.shown_offline(&on) {
+        return None;
+    }
+    let here = MergeVia::here(&on, servers.name(&on), ui_prs::pr_repo_slug(&card.url)?);
+    Some(match server_of_path(&card.repo) {
+        LOCAL => here,
+        chat => MergeVia {
+            via: chat.into(),
+            via_name: servers.name(chat),
+            ..here
+        },
+    })
+}
+
+/// Asks the machine that would merge once more first: its `gh` may have signed
+/// in as someone else since the button was drawn.
 fn start(app: &mut App, card: Card, method: MergeMethod, settle: bool, tx: &mut Tx) {
+    let Some(via) = via(app, &card) else {
+        return confirmed(app, card, method, settle, tx);
+    };
+    ui_prs::confirm_merge(app, via, move |app, answer, tx| match answer {
+        Ok(()) => confirmed(app, card, method, settle, tx),
+        Err(why) => merge_done(app, &key(&card.id), Err(why)),
+    });
+}
+
+fn confirmed(app: &mut App, card: Card, method: MergeMethod, settle: bool, tx: &mut Tx) {
     if !settle {
         return merge_pr(app, card, method, None);
     }
@@ -92,36 +128,7 @@ fn merge_pr(app: &mut App, card: Card, method: MergeMethod, task: Option<Session
         let landed = merged.is_ok();
         merge_done(app, &key(&card.id), merged);
         if let Some(task) = task.filter(|_| landed) {
-            tidy(app, task);
-        }
-    });
-}
-
-/// Settles a landed task, then deletes its worktree. Whatever the tree still
-/// holds is left over, so nothing asks.
-fn tidy(app: &mut App, task: SessionIndexItem) {
-    let id = task.session_id.clone();
-    let args = json!({ "sessionId": id, "archived": true });
-    let at = (app.nav.page, app.nav.session.clone());
-    app.call("set_session_flags", args, move |app, reply, tx| match reply {
-        // No such session: a write that did not happen.
-        Ok(Value::Null) => {}
-        Ok(_) if task.worktree_name.is_some() && !task.worktree_removed => remove_worktree(app, task),
-        Ok(_) => {}
-        // `failUnlessLeft`: said only while the reader is still where they pressed.
-        Err(e) if at == (app.nav.page, app.nav.session.clone()) => app.act(Action::Notice(error_text(&e)), tx),
-        Err(e) => log::warn!("could not settle {id}: {}", error_text(&e)),
-    });
-}
-
-fn remove_worktree(app: &mut App, task: SessionIndexItem) {
-    let args = json!({ "sessionId": task.session_id });
-    app.call("remove_session_worktree", args, move |app, reply, tx| match reply {
-        // The server tells nobody else where the task went.
-        Ok(moved) => app.chats(|store| store.event("session_changed", &moved)),
-        Err(e) => {
-            let why = format!("Worktree cleanup failed: {}. {}", task.title, error_text(&e));
-            app.act(Action::Notice(why), tx);
+            app.settle_merged(&task, |_| {});
         }
     });
 }
@@ -196,12 +203,34 @@ fn ask(app: &mut App, card: Card, compact: bool, tx: &mut Tx) {
 mod tests {
     use std::sync::{Arc, Mutex};
 
+    use ui_base::servers::{ServerStatus, fixture::server};
     use ui_base::store::fixture::session_json;
+    use ui_base::{Action, Part, Value};
     use ui_prs::PrData;
 
     use super::*;
 
     type Calls = Arc<Mutex<Vec<(String, Value)>>>;
+
+    /// Stands for the part that deletes a worktree, and keeps what it was told.
+    struct Trees;
+
+    #[derive(Default)]
+    struct Told(Vec<(String, bool)>);
+
+    impl Part for Trees {
+        fn id(&self) -> &'static str {
+            "trees"
+        }
+
+        fn act(&self, action: &Action, app: &mut App, _: &mut Tx) -> bool {
+            let Action::DeleteWorktree { session, ask, .. } = action else {
+                return false;
+            };
+            app.part_mut::<Told>().0.push((session.clone(), *ask));
+            true
+        }
+    }
 
     fn card() -> Card {
         Card {
@@ -211,30 +240,37 @@ mod tests {
             repo: "/repo".into(),
             branch: "b".into(),
             number: 7,
-            url: "u".into(),
+            url: "https://github.com/o/r/pull/7".into(),
+            beside: false,
         }
     }
 
     /// One task on `task`'s fields, and every call made about it.
     fn app(task: Value, refuses: &'static str) -> (App, Calls) {
-        let mut app = App::with_parts(&[&PrData, &crate::BotCards]);
+        let mut app = App::with_parts(&[&PrData, &crate::BotCards, &Trees]);
         let calls = Calls::default();
         let log = calls.clone();
         let cmds = [
             "merge_pr",
+            "merge_access",
+            "hold_session_settle",
             "set_session_flags",
-            "remove_session_worktree",
+            "worktree_disposition",
             "send_msg",
             "session_index_item",
         ];
         app.answer_with(&cmds, move |cmd, args| {
             log.lock().unwrap().push((cmd.into(), args.clone()));
-            let gone = cmd == "remove_session_worktree";
             match cmd {
                 _ if cmd == refuses => Err(json!("No.")),
-                "set_session_flags" | "remove_session_worktree" => {
-                    let more = json!({ "archived": true, "worktreeRemoved": gone });
+                "merge_access" => Ok(json!({ "login": "ada", "canMerge": true })),
+                "set_session_flags" => {
+                    let more = json!({ "archived": true });
                     Ok(session_json("task", "Fix", "2026-01-01T00:00:00Z", more))
+                }
+                "worktree_disposition" => {
+                    let files = u32::from(refuses == "a clean tree");
+                    Ok(json!({ "exists": true, "changedFiles": files, "unpushedCommits": 0, "unchecked": false }))
                 }
                 _ => Ok(Value::Null),
             }
@@ -244,9 +280,17 @@ mod tests {
         (app, calls)
     }
 
+    /// A merge pressed in the running app, whose tick passes on what the store says.
+    fn landed(app: App, settle: bool) -> rune::Runtime<App> {
+        let mut rt = ui_base::offscreen(app);
+        rt.update(|app, tx| start(app, card(), MergeMethod::Squash, settle, tx));
+        rt.frame(0.0);
+        rt
+    }
+
     fn merged(task: Value, settle: bool, refuses: &'static str) -> Vec<String> {
-        let (mut app, calls) = app(task, refuses);
-        start(&mut app, card(), MergeMethod::Squash, settle, &mut Tx::default());
+        let (app, calls) = app(task, refuses);
+        landed(app, settle);
         let calls = calls.lock().unwrap();
         calls.iter().map(|(cmd, _)| cmd.clone()).collect()
     }
@@ -260,13 +304,22 @@ mod tests {
     }
 
     #[test]
-    fn a_merge_in_a_bots_chat_settles_the_task_and_deletes_its_worktree() {
-        let all = ["merge_pr", "set_session_flags", "remove_session_worktree"];
+    fn a_merge_in_a_bots_chat_settles_the_task_and_sees_to_its_worktree() {
+        let all = ["merge_pr", "set_session_flags", "worktree_disposition"];
         assert_eq!(merged(task(json!({})), true, ""), all);
         // Anywhere else the task is the reader's own to settle.
         assert_eq!(merged(task(json!({})), false, ""), all[..1]);
         for gone in [json!({ "worktreeRemoved": true }), json!({ "worktreeName": null })] {
             assert_eq!(merged(task(gone), true, ""), all[..2]);
+        }
+    }
+
+    #[test]
+    fn a_merge_asks_before_unsaved_work_goes_with_the_tree() {
+        for (refuses, asks) in [("", false), ("a clean tree", true), ("worktree_disposition", true)] {
+            let rt = landed(app(task(json!({})), refuses).0, true);
+            let told = rt.state.part::<Told>().map(|t| t.0.clone());
+            assert_eq!(told, Some(vec![("task".into(), asks)]), "{refuses}");
         }
     }
 
@@ -286,6 +339,34 @@ mod tests {
         assert_eq!(merged(task(json!({})), true, "merge_pr"), ["merge_pr"]);
         let all = ["merge_pr", "set_session_flags"];
         assert_eq!(merged(task(json!({})), true, "set_session_flags"), all);
+    }
+
+    #[test]
+    fn a_task_whose_machine_is_down_merges_through_the_chats_and_settles_later() {
+        let there = json!({ "cwd": "dray://box/repo", "projectPath": "dray://box/repo" });
+        let (mut app, calls) = app(task(there), "");
+        app.machines.servers.list = vec![server("box", json!({ "status": "disconnected" }))];
+        app.wire().note_session("task", "box");
+        let through = |repo: &str| Card {
+            repo: repo.into(),
+            ..card()
+        };
+        let here = via(&app, &through("github:o/r")).expect("another machine's merge");
+        assert_eq!((here.via.as_str(), here.slug.as_str()), (LOCAL, "o/r"));
+        let chat = via(&app, &through("dray://mini/github:o/r")).expect("the chat's merge");
+        assert_eq!(chat.via, "mini");
+        start(
+            &mut app,
+            through("github:o/r"),
+            MergeMethod::Squash,
+            true,
+            &mut Tx::default(),
+        );
+        let cmds: Vec<_> = calls.lock().unwrap().iter().map(|(cmd, _)| cmd.clone()).collect();
+        assert_eq!(cmds, ["merge_access", "merge_pr", "hold_session_settle"]);
+
+        app.machines.servers.list[0].status = ServerStatus::Connected;
+        assert!(via(&app, &through("github:o/r")).is_none());
     }
 
     fn fix(app: &App) -> &'static str {
@@ -326,15 +407,6 @@ mod tests {
         assert_eq!(ask(task(json!({})), "task", "send_msg"), "failed");
         assert_eq!(ask(task(json!({ "archived": true })), "task", ""), "failed");
         assert_eq!(ask(task(json!({})), "another", ""), "gone");
-    }
-
-    #[test]
-    fn the_task_is_drawn_without_its_worktree_once_it_is_deleted() {
-        let (mut app, _) = app(task(json!({})), "");
-        app.store.settled = Some(Vec::new());
-        start(&mut app, card(), MergeMethod::Squash, true, &mut Tx::default());
-        let settled = app.store.settled.as_ref().expect("loaded");
-        assert!(settled.iter().any(|t| t.session_id == "task" && t.worktree_removed));
     }
 
     #[test]

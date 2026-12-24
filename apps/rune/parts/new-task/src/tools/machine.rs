@@ -4,21 +4,59 @@
 //! A project only on this machine draws nothing: no name is what says local.
 //! One checkout on a server is named with nothing to choose. A GitHub project
 //! lists every machine: one without a checkout clones it on the send.
+//!
+//! The start boxes of the pull requests and issues pages draw it too, over their
+//! own repo's checkouts ([`start`]).
 
 use rune::{El, Icon, Tx, icon, row, text};
 use ui_base::cloud::{BoatSize, ConnectedSandbox, github_slug};
 use ui_base::dray_core::projects::Project;
-use ui_base::icons::{dray, lucide};
+use ui_base::icons::{Ink, dray, lucide};
 use ui_base::kit::{Entry, Item, Menu, grow};
-use ui_base::{App, Shortcut, type_};
+use ui_base::{Action, App, Shortcut, type_};
+use ui_plugins::sandbox_icon;
 
-use super::{LABEL, MACHINE, Trigger, drawn, glyph, ink, lit, said, tip, words};
+use super::{LABEL, MACHINE, Trigger, drawn, glyph, ink, lit, said, tint, tip, words};
 use crate::groups::{checkouts_of, in_space, key, next_checkout, sole_server};
-use crate::marks;
 use crate::paths::{
     LOCAL, NO_PROJECT_LABEL, attach_pick, attach_remote, basename, display, is_no_project, no_project, server_of,
 };
 use crate::state;
+
+/// The start box's trigger.
+const START: &str = "start/machine";
+
+/// What the picker is over.
+#[derive(Clone)]
+struct Of {
+    key: &'static str,
+    path: String,
+    projects: Vec<Project>,
+}
+
+impl Of {
+    /// The project the next task starts in.
+    fn next_task(app: &App) -> Option<Of> {
+        Some(Of {
+            key: MACHINE,
+            path: state::project(app)?.into(),
+            projects: in_space(app),
+        })
+    }
+
+    fn pick(&self, app: &mut App, path: Option<String>, tx: &mut Tx) {
+        if self.key == START {
+            if let Some(path) = path {
+                app.act(Action::PickStartMachine(path), tx);
+            }
+            return;
+        }
+        if path.is_some() {
+            state::select(app, path);
+        }
+        state::settle(app);
+    }
+}
 
 /// What the picker offers for the project picked.
 struct Choices {
@@ -34,8 +72,8 @@ struct Choices {
     on: Option<ConnectedSandbox>,
 }
 
-fn choices(app: &App) -> Option<Choices> {
-    let path = state::start(app).project.as_deref()?;
+fn choices(app: &App, of: &Of) -> Option<Choices> {
+    let path = of.path.as_str();
     let none = is_no_project(path);
     let stand_in = |path: String, name: &str, remote: Option<&str>| {
         let mut p = Project {
@@ -62,7 +100,7 @@ fn choices(app: &App) -> Option<Choices> {
             .map(|(server, _)| stand_in(no_project(server), NO_PROJECT_LABEL, None))
             .collect()
     } else {
-        checkouts_of(&in_space(app), path)
+        checkouts_of(&of.projects, path)
     };
     let remote = all.iter().find_map(|p| p.remote.as_deref()).filter(|_| !none);
     let missing: Vec<Project> = match remote.filter(|r| github_slug(Some(r)).is_some()) {
@@ -124,44 +162,40 @@ impl Choices {
     }
 }
 
+/// `MachineSelector.tsx`'s own, its light cut out of the lid.
+static LAPTOP: Icon = Icon::svg(
+    "new-task-laptop",
+    r#"<svg viewBox="0 0 24 24" fill="currentColor"><path fill-rule="evenodd" d="M5 8h14a3 3 0 0 1 3 3v3a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3v-3a3 3 0 0 1 3-3Zm1 3.5a1 1 0 1 0 0 2a1 1 0 1 0 0-2Z"/><rect x="6" y="18.5" width="12" height="1.5" rx="0.75"/></svg>"#,
+);
+
 fn mark(server: &str) -> &'static Icon {
-    if server == LOCAL {
-        &marks::LAPTOP
-    } else {
-        &marks::SERVER
-    }
+    if server == LOCAL { &LAPTOP } else { &dray::SERVER_FILLED }
 }
 
-/// A provider's own mark, else its name's first letter on a tile.
-fn sandbox_mark(app: &App, account: &ConnectedSandbox, tint: impl Fn(El) -> El) -> El {
-    let card = app.look().c.card;
-    let tile = |e: El| row().size(14.0, 14.0).center().child(e);
-    let two = |back: &'static Icon, front: &'static Icon| {
-        let front = icon(front, 14.0).color(card).pin(Some(0.0), Some(0.0), None, None);
-        tile(tint(icon(back, 14.0))).child(front)
-    };
-    match account.provider.as_str() {
-        "boat" => tint(icon(&dray::BOAT, 14.0)),
-        "instabox" => two(&marks::CUBE, &marks::CUBE_EDGES),
-        "agent37" => two(&marks::TILE, &marks::TILE_PROMPT),
-        "e2b" => two(&marks::TILE, &marks::TILE_BRACKETS),
-        plugin => {
-            let name = app.cloud.provider_label(plugin).to_uppercase();
-            let letter = text(name.chars().take(1).collect::<String>())
-                .font(rune::TextStyle {
-                    line_height: 10.0,
-                    ..rune::TextStyle::new(8.2, 700.0)
-                })
-                .color(card);
-            let letter = row().center().child(letter);
-            let letter = letter.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
-            tile(tint(icon(&marks::TILE, 14.0))).child(letter)
-        }
-    }
+fn sandbox_mark(app: &App, account: &ConnectedSandbox, ink: Ink) -> El {
+    let provider = account.provider.as_str();
+    let name = app.cloud.provider_label(provider);
+    sandbox_icon(app, provider, &name, 14.0, ink)
 }
 
 pub fn trigger(app: &App) -> Option<El> {
-    let c = choices(app)?;
+    picker(app, Of::next_task(app)?)
+}
+
+/// A start box's picker, its menu with it.
+pub fn start(app: &App, checkouts: &[Project], path: &str) -> Option<El> {
+    let of = Of {
+        key: START,
+        path: path.into(),
+        projects: checkouts.to_vec(),
+    };
+    float(app, &of);
+    picker(app, of)
+}
+
+fn picker(app: &App, of: Of) -> Option<El> {
+    let c = choices(app, &of)?;
+    let key = of.key;
     let server = server_of(&c.current.path);
     let only = c.only();
     if only && server == LOCAL {
@@ -172,23 +206,19 @@ pub fn trigger(app: &App) -> Option<El> {
             let name = app.cloud.sandbox_label(&account.id);
             let sizes = app.cloud.boat_sizes(&account.id);
             let size = sizes.as_ref().and_then(|s| s.sizes.iter().find(|z| z.id == s.picked));
-            let glyph = sandbox_mark(app, account, |e| ink(app, MACHINE, e));
-            (glyph, sized(app, &name, size), name)
+            let glyph = sandbox_mark(app, account, tint(app, key));
+            (glyph, sized(app, key, &name, size), name)
         }
         None => {
             // A task's own machine is no row, but it is among its project's.
             let mut among = c.rows.clone();
             among.extend(c.stranded.then(|| c.current.clone()));
             let name = c.label(app, &among, &c.current, |path| basename(path).into());
-            (
-                glyph(app, MACHINE, mark(server)),
-                words(app, MACHINE, name.clone()),
-                name,
-            )
+            (glyph(app, key, mark(server)), words(app, key, name.clone()), name)
         }
     };
     let trigger = Trigger {
-        key: MACHINE,
+        key,
         glyph,
         label,
         name: &name,
@@ -198,8 +228,8 @@ pub fn trigger(app: &App) -> Option<El> {
     if only {
         return Some(trigger.build(app));
     }
-    let e = trigger.opens(app, |app| {
-        for account in choices(app).map_or(Vec::new(), |c| c.accounts) {
+    let e = trigger.opens(app, move |app| {
+        for account in choices(app, &of).map_or(Vec::new(), |c| c.accounts) {
             let read = app.cloud.refresh_boat_sizes(&account.id);
             app.cloud.runner().spawn(read);
         }
@@ -207,17 +237,17 @@ pub fn trigger(app: &App) -> Option<El> {
     // On No project the chord does nothing and the hint still shows, as in React.
     Some(
         match next_checkout(&c.rows[..c.held], &c.current.path, |s| state::offered(app, s)) {
-            Some(_) => tip(app, e, "Next server", Shortcut::ServerNext),
+            Some(_) => tip(app, key, e, "Next server", Shortcut::ServerNext),
             None => e,
         },
     )
 }
 
 /// A machine picked at a size, short: its vCPUs and GB beside their icons.
-fn sized(app: &App, label: &str, size: Option<&BoatSize>) -> El {
+fn sized(app: &App, key: &str, label: &str, size: Option<&BoatSize>) -> El {
     let part = |glyph, n: u32| {
         let quiet = icon(glyph, 14.0).color(app.look().c.muted_foreground);
-        let count = ink(app, MACHINE, text(n.to_string()).font(LABEL));
+        let count = ink(app, key, text(n.to_string()).font(LABEL));
         [quiet.ml(4.0), count]
     };
     let parts = size.map(|z| [part(&lucide::CPU, z.vcpu), part(&lucide::MEMORY_STICK, z.memory_gb)]);
@@ -225,13 +255,19 @@ fn sized(app: &App, label: &str, size: Option<&BoatSize>) -> El {
         .shrink()
         .items_center()
         .gap(4.0)
-        .child(words(app, MACHINE, label))
+        .child(words(app, key, label))
         .children(parts.into_iter().flatten().flatten())
 }
 
 pub fn menu(app: &App) {
-    let Some(open) = app.menu(MACHINE) else { return };
-    let Some(c) = choices(app) else { return };
+    if let Some(of) = Of::next_task(app) {
+        float(app, &of);
+    }
+}
+
+fn float(app: &App, of: &Of) {
+    let Some(open) = app.menu(of.key) else { return };
+    let Some(c) = choices(app, of) else { return };
     let look = app.look();
     let quiet = look.c.muted_foreground;
     let line = || row().gap(8.0);
@@ -261,18 +297,18 @@ pub fn menu(app: &App) {
         if !missing && !is_no_project(&checkout.path) {
             item = item.title(display(&checkout.path));
         }
-        let path = checkout.path.clone();
+        let (of, path) = (of.clone(), checkout.path.clone());
         entries.push(
-            item.on_select(move |app: &mut App, _: &mut Tx| choose(app, None, Some(path.clone())))
+            item.on_select(move |app: &mut App, tx: &mut Tx| choose(app, &of, None, Some(path.clone()), tx))
                 .into(),
         );
     }
     for account in &c.accounts {
         let label = app.cloud.sandbox_label(&account.id);
         let picked = c.on.as_ref().is_some_and(|on| on.id == account.id);
-        let mark = sandbox_mark(app, account, |e| lit(look, e.color(quiet)));
-        let whole = account.id.clone();
-        let choose = move |app: &mut App, _: &mut Tx| choose(app, Some(whole.clone()), None);
+        let mark = sandbox_mark(app, account, Ink::lit(quiet, look.var("--accent-foreground")));
+        let (of, whole) = (of.clone(), account.id.clone());
+        let choose = move |app: &mut App, tx: &mut Tx| choose(app, &of, Some(whole.clone()), None, tx);
         let sizes = app.cloud.boat_sizes(&account.id).filter(|s| !s.sizes.is_empty());
         let content = line().child(mark).child(said(look, label.clone()).truncate());
         let Some(sizes) = sizes else {
@@ -314,7 +350,7 @@ pub fn menu(app: &App) {
                 .into(),
         );
     }
-    let menu = Menu::new("new-task/machine-menu", open.at.clone(), entries)
+    let menu = Menu::new(format!("{}-menu", of.key), open.at.clone(), entries)
         .auto_width()
         .min_width(240.0)
         .max_width(384.0)
@@ -329,15 +365,102 @@ pub fn menu(app: &App) {
 
 /// A checkout, or a sandbox account. Each is one answer to where the task runs,
 /// so picking one drops the other.
-fn choose(app: &mut App, account: Option<String>, path: Option<String>) {
-    let Some(c) = choices(app) else { return };
+fn choose(app: &mut App, of: &Of, account: Option<String>, path: Option<String>, tx: &mut Tx) {
+    let Some(c) = choices(app, of) else { return };
     app.cloud.set_sandbox_pick(key(&c.current), account.as_deref());
     // A sandbox clones a real checkout's remote, which a pick still on a
     // machine without one would never reach.
     let stuck = path.is_none() && attach_remote(&c.current.path).is_some();
     let real = || state::last_used(app, &c.rows[..c.held]).filter(|_| stuck);
-    if let Some(path) = path.or_else(real) {
-        state::select(app, Some(path));
+    let path = path.or_else(real);
+    of.pick(app, path, tx);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::NewTask;
+    use ui_base::cloud::{Server, ServerStatus};
+    use ui_base::{Part, fixture};
+
+    const REMOTE: &str = "github.com/ada/dray";
+    const THERE: &str = "dray://box/srv/dray";
+
+    /// Stands for the page whose start box it is.
+    struct Page;
+
+    #[derive(Default)]
+    struct Picked(Vec<String>);
+
+    impl Part for Page {
+        fn id(&self) -> &'static str {
+            "page"
+        }
+
+        fn act(&self, action: &Action, app: &mut App, _: &mut Tx) -> bool {
+            let Action::PickStartMachine(path) = action else {
+                return false;
+            };
+            app.part_mut::<Picked>().0.push(path.clone());
+            true
+        }
     }
-    state::settle(app);
+
+    fn app() -> App {
+        let mut app = App::with_parts(&[&NewTask, &Page]);
+        fixture::world(&mut app);
+        let up = |id: &str, status| Server {
+            id: id.into(),
+            name: id.into(),
+            on: true,
+            status,
+            ..Server::default()
+        };
+        app.cloud.set_servers(vec![
+            up("box", ServerStatus::Connected),
+            up("off", ServerStatus::Disconnected),
+        ]);
+        app
+    }
+
+    fn over(path: &str, checkouts: &[&str]) -> Of {
+        let one = |path: &&str| {
+            let mut p = ui_base::store::fixture::project(path);
+            p.remote = Some(REMOTE.into());
+            p
+        };
+        Of {
+            key: START,
+            path: path.into(),
+            projects: checkouts.iter().map(one).collect(),
+        }
+    }
+
+    #[test]
+    fn a_start_box_lists_its_own_checkouts_and_names_one_that_is_down() {
+        let app = app();
+        let c = choices(&app, &over(THERE, &[fixture::DRAY, THERE])).unwrap();
+        let rows: Vec<_> = c.rows.iter().map(|p| p.path.as_str()).collect();
+        assert_eq!(rows, [fixture::DRAY, THERE, "dray://off/:attach/github.com/ada/dray"]);
+        assert_eq!((c.held, c.current.path.as_str()), (2, THERE));
+    }
+
+    #[test]
+    fn a_start_boxs_pick_goes_to_its_page_and_leaves_the_next_task_alone() {
+        let mut app = app();
+        app.store.project = Some(fixture::SITE.into());
+        let of = over(fixture::DRAY, &[fixture::DRAY, THERE]);
+        choose(&mut app, &of, None, Some(THERE.into()), &mut Tx::default());
+        assert_eq!(app.part_mut::<Picked>().0, [THERE]);
+        assert_eq!(app.store.project.as_deref(), Some(fixture::SITE));
+    }
+
+    #[test]
+    fn a_start_box_with_nowhere_else_to_run_draws_no_picker() {
+        let app = app();
+        app.cloud.set_servers(Vec::new());
+        assert!(start(&app, &over("", &[fixture::DRAY]).projects, fixture::DRAY).is_none());
+        // A Linear issue's project is not known yet.
+        assert!(start(&app, &[], "").is_none());
+    }
 }

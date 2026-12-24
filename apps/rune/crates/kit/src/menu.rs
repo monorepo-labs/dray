@@ -46,6 +46,8 @@ enum Tick {
 
 pub struct Item<S: 'static> {
     label: String,
+    id: Option<String>,
+    aside: Option<String>,
     drawn: Option<Box<El>>,
     corner: f32,
     lit: bool,
@@ -80,6 +82,8 @@ impl<S: 'static> Item<S> {
     pub fn new(label: impl Into<String>) -> Item<S> {
         Item {
             label: label.into(),
+            id: None,
+            aside: None,
             drawn: None,
             corner: radius::MD,
             lit: false,
@@ -108,6 +112,22 @@ impl<S: 'static> Item<S> {
             keep_open: false,
             title: None,
         }
+    }
+
+    /// What its submenu is known by, where another row may have the same label.
+    pub fn id(mut self, id: impl Into<String>) -> Self {
+        self.id = Some(id.into());
+        self
+    }
+
+    fn name(&self) -> &str {
+        self.id.as_deref().unwrap_or(&self.label)
+    }
+
+    /// Fainter words right after the label, which keep their width as it is cut.
+    pub fn aside(mut self, words: impl Into<String>) -> Self {
+        self.aside = Some(words.into());
+        self
     }
 
     /// The whole row as the caller draws it, padding included. The label goes on naming it.
@@ -318,6 +338,8 @@ pub struct Menu<S: 'static> {
     min_width: f32,
     max_width: Option<f32>,
     max_height: Option<f32>,
+    head: bool,
+    across: bool,
     font: TextStyle,
     entries: Vec<Entry<S>>,
     sub: Option<String>,
@@ -327,11 +349,9 @@ pub struct Menu<S: 'static> {
     returns_to: Option<String>,
     first: Option<String>,
     rested: bool,
+    over_field: bool,
     on_hover: Option<Hover<S>>,
 }
-
-/// Seconds before a row's `title` shows, about a browser's own.
-const TITLE_DELAY: f64 = 0.7;
 
 pub(crate) const TEXT: TextStyle = TextStyle {
     line_height: 20.0,
@@ -355,6 +375,8 @@ impl<S: 'static> Menu<S> {
             min_width: MIN_WIDTH,
             max_width: None,
             max_height: None,
+            head: false,
+            across: false,
             font: TEXT,
             entries,
             sub: None,
@@ -364,6 +386,7 @@ impl<S: 'static> Menu<S> {
             returns_to: None,
             first: None,
             rested: false,
+            over_field: false,
             on_hover: None,
         }
     }
@@ -377,6 +400,12 @@ impl<S: 'static> Menu<S> {
     pub fn auto_width(mut self) -> Self {
         self.width = Width::Rows;
         self
+    }
+
+    /// As wide as its first entry, which can't be cut: the others are fitted to it.
+    pub fn head_width(mut self) -> Self {
+        self.head = true;
+        self.auto_width()
     }
 
     pub fn min_width(mut self, width: f32) -> Self {
@@ -419,6 +448,12 @@ impl<S: 'static> Menu<S> {
         self
     }
 
+    /// Its entries side by side, 2 apart. Up and Down still go from one to the next.
+    pub fn across(mut self) -> Self {
+        self.across = true;
+        self
+    }
+
     /// `false` lets a press outside it both close it and land on what it hit.
     pub fn modal(mut self, modal: bool) -> Self {
         self.modal = modal;
@@ -450,6 +485,13 @@ impl<S: 'static> Menu<S> {
         self
     }
 
+    /// Over a text field, which keeps the focus and its selection while a row is
+    /// pressed. The caller shuts it, and lights the row the keys are on.
+    pub fn over_field(mut self) -> Self {
+        self.over_field = true;
+        self.rested(true)
+    }
+
     /// Hears the pointer come onto the menu and leave it.
     pub fn on_hover(mut self, on_hover: impl Fn(&mut S, bool, &mut Tx) + 'static) -> Self {
         self.on_hover = Some(Rc::new(on_hover));
@@ -476,6 +518,7 @@ impl<S: 'static> Menu<S> {
             close: close.clone(),
             on_sub: self.on_sub,
             rested: self.rested,
+            over_field: self.over_field,
             search: self.first.clone(),
         };
         let trigger = match &self.at {
@@ -491,6 +534,8 @@ impl<S: 'static> Menu<S> {
             min: Some(self.min_width),
             max: self.max_width,
             max_height: self.max_height,
+            head: self.head,
+            across: self.across,
         };
         let level = Level {
             key: self.key.clone(),
@@ -662,6 +707,9 @@ struct Size {
     min: Option<f32>,
     max: Option<f32>,
     max_height: Option<f32>,
+    /// The first entry alone settles the width.
+    head: bool,
+    across: bool,
 }
 
 /// One menu of the stack: the first, or one hanging off a row of the last.
@@ -724,6 +772,7 @@ struct Rows<'a, S: 'static> {
     close: Act<S>,
     on_sub: Option<OnSub<S>>,
     rested: bool,
+    over_field: bool,
     /// Its search holds the focus, which Rune lets no hovered row take.
     search: Option<String>,
 }
@@ -735,13 +784,14 @@ impl<S: 'static> Rows<'_, S> {
         let key = &level.key;
         let open_row = level.open_row(open);
         let open_sub = entries.iter().enumerate().find_map(|(i, entry)| match entry {
-            Entry::Item(item) if !item.sub.is_empty() && open_row == Some(item.label.as_str()) => {
+            Entry::Item(item) if !item.sub.is_empty() && open_row == Some(item.name()) => {
                 Some(format!("{key}/{i}/sub"))
             }
             _ => None,
         });
 
-        let mut list = col()
+        let rows = if size.across { row().gap(2.0) } else { col() };
+        let mut list = rows
             .w_full()
             .padding(4.0)
             .scroll(ScrollSpec::default())
@@ -757,7 +807,7 @@ impl<S: 'static> Rows<'_, S> {
         let mut sub = None;
         // Hovering a trigger leaves focus on it, and its list's digits work from there.
         let open_list = entries.iter().find_map(|entry| match entry {
-            Entry::Item(item) if open_row == Some(item.label.as_str()) => Some(&item.sub),
+            Entry::Item(item) if open_row == Some(item.name()) => Some(&item.sub),
             _ => None,
         });
         let digits: Vec<_> = entries
@@ -766,7 +816,7 @@ impl<S: 'static> Rows<'_, S> {
             .filter_map(by_digit)
             .collect();
         for (i, entry) in entries.into_iter().enumerate() {
-            list = list.child(match entry {
+            let e = match entry {
                 Entry::Separator => el().h(1.0).mx(-4.0).my(4.0).fill(c.border).role("separator"),
                 Entry::Label(label) => row()
                     .px(6.0)
@@ -779,7 +829,7 @@ impl<S: 'static> Rows<'_, S> {
                     let entries = std::mem::take(&mut item.sub);
                     let has_sub = !entries.is_empty();
                     item.wrap = size.width.is_some();
-                    let is_open = has_sub && open_row == Some(item.label.as_str());
+                    let is_open = has_sub && open_row == Some(item.name());
                     let first = first_item(&entries);
                     if is_open {
                         sub = Some(self.submenu(level, &row_key, &item, entries, open));
@@ -798,6 +848,11 @@ impl<S: 'static> Rows<'_, S> {
                         None => e,
                     }
                 }
+            };
+            list = list.child(match size.head && i > 0 {
+                // A basis of nothing asks for no width of its own.
+                true => row().w_full().child(e.w(0.0).grow(1.0).min_w(0.0)),
+                false => e,
             });
         }
 
@@ -827,7 +882,11 @@ impl<S: 'static> Rows<'_, S> {
             std::iter::once(ring(self.look)).chain(shadow.iter().copied()),
         );
         let frame = self.pick_by_digit(frame, digits);
-        self.watch(frame, level, open_sub).child(list).children(sub)
+        let list = self.look.scroll_box(format!("{key}/list"), list);
+        self.watch(frame, level, open_sub)
+            .preserve_focus_on_press(self.over_field)
+            .child(list)
+            .children(sub)
     }
 
     fn pick_by_digit(&self, frame: El, digits: Vec<(String, Act<S>)>) -> El {
@@ -868,8 +927,17 @@ impl<S: 'static> Rows<'_, S> {
             let key = format!("{key}/{n}");
             let e = headless::MenuItem::new(&key, item.label.clone())
                 .visual(e)
-                .build_menu_item(key, false)
+                .build_menu_item(key.clone(), false)
                 .focus_highlight(lit);
+            // The row that asked is gone, and with it the keyboard's place.
+            let e = match n {
+                0 => e.on_mount(move |_: &mut S, tx: &mut Tx| {
+                    if tx.focus_visible() {
+                        tx.focus(key.clone(), true);
+                    }
+                }),
+                _ => e,
+            };
             self.picks(e, item.act, item.keep_open).flex_basis(0.0).grow(1.0)
         });
         let question = text(question).font(self.font).color(c.muted_foreground);
@@ -906,7 +974,7 @@ impl<S: 'static> Rows<'_, S> {
     fn submenu(&self, level: &Level, row_key: &str, item: &Item<S>, entries: Vec<Entry<S>>, open: Option<&str>) -> El {
         let inner = Level {
             key: format!("{row_key}/sub"),
-            path: Some(level.to(&item.label)),
+            path: Some(level.to(item.name())),
             parent: Some(level.key.clone()),
         };
         let size = Size {
@@ -968,6 +1036,7 @@ impl<S: 'static> Rows<'_, S> {
         open: bool,
     ) -> El {
         let c = &self.look.c;
+        let own = (has_sub && !item.disabled).then(|| level.to(item.name()));
         let (ink, lit) = self.inks(item.danger);
         let lit = item.tint.unwrap_or(lit);
         let lit_ink = self.look.var("--accent-foreground");
@@ -998,6 +1067,19 @@ impl<S: 'static> Rows<'_, S> {
         };
         let label = match item.max_label {
             Some(width) => label.max_w(width),
+            None => label,
+        };
+        let faint = fade(c.muted_foreground, 0.6);
+        let label = match item.aside {
+            Some(aside) => {
+                let aside = text(aside).font(self.font).color(faint).group_color(lit_ink);
+                row()
+                    .gap(4.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .child(label.min_w(0.0))
+                    .child(aside.shrink_by(0.0))
+            }
             None => label,
         };
         let front = row()
@@ -1077,17 +1159,19 @@ impl<S: 'static> Rows<'_, S> {
             e = e.cursor(Cursor::Pointer);
         }
         if let Some(title) = item.title {
-            e = e.help(title).help_delay(TITLE_DELAY);
+            e = crate::title(e, title);
         }
         if self.rested {
             // Rune lights no row while a text field holds the caret, as it may here.
             e = e.hover_fill(lit);
         }
+        if self.over_field {
+            e = e.focusable(false);
+        }
         if let Some(search) = self.search.clone().filter(|_| !item.disabled) {
             e = pointed(e, level.key.clone(), key.clone(), search);
         }
         if let Some(on_sub) = &self.on_sub {
-            let own = (has_sub && !item.disabled).then(|| level.to(&item.label));
             e = hovered(e, level, &key, own.clone().filter(|_| !open), open_sub, on_sub.clone());
             if let Some(path) = own {
                 let pick = item.act.map(|act| -> Act<S> {

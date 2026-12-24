@@ -2,21 +2,22 @@
 //! (`NewBotDialog.tsx`, and what `App.tsx` does around it).
 
 mod form;
+mod launch;
 mod pick;
 mod server;
-mod stance;
 #[cfg(test)]
 mod tests;
+mod unsent;
 mod view;
 
 use rune::{El, Tx, el};
 use serde_json::{Value, json};
-use ui_base::cloud::server_of_path;
+use ui_base::cloud::{Unsent, server_of_path};
 use ui_base::dray_core::bots::Bot;
 use ui_base::store::Read;
 use ui_base::{Action, App, Page, Part, Place, error_text};
 
-pub use form::{Form, SignIn};
+pub use form::{Form, sign_in};
 pub use server::{CLOUD, said};
 
 pub struct Bots;
@@ -25,15 +26,17 @@ pub struct Bots;
 #[derive(Default)]
 pub struct State {
     pub form: Option<Form>,
+    /// New bot has just opened. The page under it takes the focus as it arrives,
+    /// so the name asks for it after.
+    named: bool,
     /// The bot whose delete is being asked about.
     pub deleting: Option<Bot>,
     /// One just deleted, until the list without it lands.
     deleted: Option<String>,
     /// One that moved server, opened once its chat there is listed.
     moved: Option<Bot>,
-    /// Whether Cloud is offered. Nothing in the app turns it on until `machines`
-    /// is in: its checkout takes real money, and no bot could be made there yet.
-    pub cloud: bool,
+    launch: launch::Launch,
+    unsent: unsent::Texts,
 }
 
 impl Part for Bots {
@@ -65,6 +68,7 @@ impl Part for Bots {
     }
 
     fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
+        unsent::heard(app, action);
         let bot = |id: &str| app.store.bots.iter().find(|b| b.id == id).cloned();
         match action {
             Action::Go(Page::NewBot) => form::open_new(app, tx),
@@ -81,20 +85,36 @@ impl Part for Bots {
         }
         true
     }
+
+    fn take_unsent(&self, session: &str, app: &mut App, tx: &mut Tx) -> Option<Unsent> {
+        Some(unsent::take(app, session, tx))
+    }
+
+    fn put_unsent(&self, session: &str, unsent: &Unsent, app: &mut App, tx: &mut Tx) -> bool {
+        unsent::put(app, session, unsent, tx);
+        true
+    }
+
+    fn frame(&self, _: f64, app: &mut App, tx: &mut Tx) -> bool {
+        if std::mem::take(&mut app.part_mut::<State>().named) {
+            tx.focus_when_shown(view::NAME_TEXT, true);
+        }
+        launch::open_first(app, tx)
+    }
 }
 
 /// Deletes the bot being asked about. The server settles its open chat itself.
-fn delete(app: &mut App, tx: &mut Tx) {
+fn delete(app: &mut App) {
     let Some(bot) = app.part_mut::<State>().deleting.take() else {
         return;
     };
     let at = server_of_path(&bot.path).to_string();
     let args = json!({ "id": bot.id });
-    server::call(app, &at.clone(), "delete_bot", args, tx, move |app, reply, tx| {
+    server::call(app, &at.clone(), "delete_bot", args, move |app, reply, tx| {
         if let Err(e) = reply {
             app.act(Action::Notice(error_text(&e)), tx);
         }
-        server::refresh_bots(app, &at, tx, |app, tx| {
+        server::refresh_bots(app, &at, |app, tx| {
             app.part_mut::<State>().deleted = Some(bot.id);
             after_delete(app, tx);
         });

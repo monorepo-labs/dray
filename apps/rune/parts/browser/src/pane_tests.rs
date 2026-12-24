@@ -5,8 +5,8 @@ use serde_json::json;
 use ui_base::store::place::attach_pick;
 use ui_base::store::{GiveBack, Prompt};
 use ui_base::{
-    Action, App, Engine, NEW_TASK_ROW, NewTaskBrowser, Page, Part, Place, Start, TabAct, TerminalPlace, Turn, View,
-    fixture, offscreen,
+    Action, App, Engine, NEW_TASK_ROW, NewTaskBrowser, Page, Part, Place, TabAct, TerminalPlace, Turn, View, fixture,
+    offscreen,
 };
 
 use crate::Browser;
@@ -319,6 +319,25 @@ fn the_new_task_rows_tabs_are_its_own_browsers() {
     });
 }
 
+/// The window draws the page's browser by its row, and a page opened there has to
+/// be the coming task's.
+#[test]
+fn the_new_task_row_draws_the_coming_tasks_browser() {
+    let mut window = window(|app| {
+        let page = app.draw(Place::View(View::Browser, NEW_TASK_ROW)).expect("it draws");
+        col().w_full().h_full().child(page)
+    });
+    window.update(|app, _| app.nav.page = Page::NewTask);
+    let own = Pane {
+        session: window.state.part::<NewTaskBrowser>().expect("made").id().into(),
+        tab: None,
+    };
+    window.click(&crate::chrome::address_key(&own));
+    settle(&mut window);
+    press(&mut window, Key::Text("z".into()));
+    assert_eq!(web(&mut window.state).draft(&own), Some("z"));
+}
+
 /// `NewTaskTabs`: only the new tab being shown is there, so with none and no
 /// page the row is empty, which is what sends the page back to the composer.
 #[test]
@@ -366,21 +385,23 @@ fn the_new_task_pages_browser_is_filed_under_the_picked_projects_space() {
     };
     let path = window.state.store.projects[0].path.clone();
     window.update(|app, _| {
-        app.store.projects[0].space = Some("Client".into());
-        app.store.projects[0].remote = Some("github.com/acme/web".into());
-        app.part_mut::<Start>().project = Some(path);
+        let mut projects = app.store.projects.clone();
+        projects[0].space = Some("Client".into());
+        projects[0].remote = Some("github.com/acme/web".into());
+        app.store.land_projects(json!(projects));
+        app.store.project = Some(path);
     });
     settle(&mut window);
     assert_eq!(own(&window.state).as_deref(), Some("Client"));
     let pick = attach_pick("github.com/acme/web", "devbox");
-    window.update(|app, _| app.part_mut::<Start>().project = Some(pick));
+    window.update(|app, _| app.store.project = Some(pick));
     settle(&mut window);
     assert_eq!(
         own(&window.state).as_deref(),
         Some("Client"),
         "a machine without it yet"
     );
-    window.update(|app, _| app.part_mut::<Start>().project = None);
+    window.update(|app, _| app.store.project = None);
     settle(&mut window);
     assert_eq!(own(&window.state), None);
 }
@@ -416,6 +437,7 @@ fn back(id: &str) -> GiveBack {
         prompt: prompt(id),
         to: None,
         append: false,
+        taken: false,
     }
 }
 
@@ -671,4 +693,58 @@ fn a_bots_tasks_are_worked_out_once_a_list() {
     task(&mut app, None);
     app.store.list_version += 1;
     assert!(!calls::tasks_of(&app, "bot-chat").iter().any(|t| t == "working"));
+}
+
+/// Takes every shortcut it is offered, and counts them.
+struct Taker;
+
+#[derive(Default)]
+struct Taken(usize);
+
+impl Part for Taker {
+    fn id(&self) -> &'static str {
+        "taker"
+    }
+
+    fn key(&self, _: &KeyEvent, app: &mut App, _: &mut Tx) -> bool {
+        app.part_mut::<Taken>().0 += 1;
+        true
+    }
+}
+
+#[test]
+fn a_page_with_the_keyboard_keeps_its_own_chords() {
+    let mut app = App::with_parts(&[&Browser, &Taker]);
+    app.stage((200.0, 100.0), |_| {
+        let field = |key: &'static str| rune::el().key(key).size(80.0, 30.0).focusable(true);
+        col().child(field("web-page-7-page")).child(field("elsewhere"))
+    });
+    let mut rt = ui_base::snapshot::runtime(app, (200.0, 100.0));
+    rt.frame(0.0);
+    let mut offered = |on: &'static str, key: Key, shift: bool| {
+        rt.update(move |_, tx| tx.focus(on, true));
+        rt.frame(0.1);
+        let before = rt.state.part_mut::<Taken>().0;
+        let accel = key != Key::Tab;
+        let mods = Mods {
+            shift,
+            cmd: accel,
+            ctrl: accel && !cfg!(target_os = "macos"),
+            ..Mods::default()
+        };
+        rt.key(KeyEvent { key, mods });
+        rt.frame(0.1);
+        rt.state.part_mut::<Taken>().0 > before
+    };
+    // Zoom, reload and stepping back through the page.
+    for (key, shift) in [
+        (Key::Command('='), false),
+        (Key::Command('0'), false),
+        (Key::Command('r'), false),
+        (Key::Tab, true),
+    ] {
+        assert!(!offered("web-page-7-page", key.clone(), shift), "{key:?}");
+        assert!(offered("elsewhere", key.clone(), shift), "{key:?}");
+    }
+    assert!(offered("web-page-7-page", Key::Command('k'), false), "the app's still");
 }

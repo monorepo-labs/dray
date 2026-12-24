@@ -2,15 +2,16 @@
 
 use rune::{El, Icon, Key, KeyEvent, Side, Tx, col, icon, row};
 use ui_base::icons::{dray, lucide};
-use ui_base::kit::{At, Button, Entry, Item, Look, Menu, Size, Variant, input, spinner, switch};
+use ui_base::kit::{At, Button, Entry, Item, Look, Menu, Size, Variant, input, menu_trigger, spinner, switch};
+use ui_base::servers::kept::unfinished_warning;
+use ui_base::servers::orgs::{OrgFilter, connects_via, group_by_org};
 use ui_base::{Action, App, Place, ServerAsk, Tailscale, fade, type_};
 use ui_settings_rows::{CardRow, IconTile, Section, card, command_chip, header_action, note, notes, org_badge};
 
-use crate::model::{BoatPhase, Fix, Kind, LOCAL, LinkState, LinkedOrg, MACHINE, ServerInfo, Status};
-use crate::orgs::{Filter, connects_via, group_by_org, shows};
+use crate::model::{BoatPhase, Fix, Kind, LOCAL, LinkState, LinkedOrg, Listed, MACHINE, ServerInfo, Status, dot};
 use crate::remote;
 use crate::rows::{self, glyph_button, line, word_button, wrong};
-use crate::said::{state_of, unfinished_warning};
+use crate::said::state_of;
 use crate::state::{self, Confirm, PageState, Update, page, page_mut, servers};
 
 /// `on_press` with the server's id.
@@ -27,7 +28,7 @@ pub fn body(app: &App) -> El {
     let page = page(app).unwrap_or(&blank);
     let orgs = state::orgs(app);
     let groups = group_by_org(state::ids(app), |id| state::org_of(app, id), &orgs);
-    let cards = groups.into_iter().filter(|g| shows(&page.filter, g)).map(|group| {
+    let cards = groups.into_iter().filter(|g| page.filter.shows(g)).map(|group| {
         let title = group.org.as_ref().map_or("No organization", |o| o.name.as_str());
         let rows = group.items.iter().filter_map(|id| match id.as_str() {
             LOCAL => Some(this_machine(app, page, &orgs)),
@@ -48,6 +49,8 @@ pub fn body(app: &App) -> El {
         .w_full()
         .min_w(0.0)
         .gap(16.0)
+        // React swaps a row's controls and lines with nothing between.
+        .instant_changes()
         .children(cards)
         .child(foot(app))
         // After the notes: "End-to-end encrypted" is true of servers, not of these.
@@ -83,9 +86,9 @@ fn header(app: &App) -> El {
     let orgs = state::orgs(app);
     let filter = page(app).map(|p| p.filter.clone()).unwrap_or_default();
     let label = match &filter {
-        Filter::All => "All organizations",
-        Filter::Unlinked => "No organization",
-        Filter::Org(id) => orgs.iter().find(|o| o.id == *id).map_or("", |o| o.name.as_str()),
+        OrgFilter::All => "All organizations",
+        OrgFilter::Unlinked => "No organization",
+        OrgFilter::Org(id) => orgs.iter().find(|o| o.id == *id).map_or("", |o| o.name.as_str()),
     };
     let open = app.menu(FILTER);
     let trigger = Button::new(FILTER)
@@ -95,8 +98,10 @@ fn header(app: &App) -> El {
         .size(Size::Sm)
         .menu_open(open.is_some())
         .build(look)
-        .pr(9.0)
-        .on_press(|app: &mut App, _: &mut Tx| app.open_menu(FILTER, At::Key(FILTER.into(), Side::Bottom)));
+        .pr(9.0);
+    let trigger = menu_trigger(trigger, |app: &mut App, _| {
+        app.open_menu(FILTER, At::Key(FILTER.into(), Side::Bottom))
+    });
     if let Some(open) = open {
         filter_menu(app, &open.at, &orgs, &filter);
     }
@@ -116,9 +121,9 @@ fn check(look: &Look) -> El {
     icon(&lucide::CHECK, 14.0).color(look.var("--popover-foreground"))
 }
 
-fn filter_menu(app: &App, at: &At, orgs: &[LinkedOrg], filter: &Filter) {
+fn filter_menu(app: &App, at: &At, orgs: &[LinkedOrg], filter: &OrgFilter) {
     let look = app.look();
-    let item = |to: Filter, mark: Option<El>, words: &str| {
+    let item = |to: OrgFilter, mark: Option<El>, words: &str| {
         let mut item = Item::new(words);
         if let Some(mark) = mark {
             item = item.lead(mark);
@@ -128,12 +133,16 @@ fn filter_menu(app: &App, at: &At, orgs: &[LinkedOrg], filter: &Filter) {
         }
         Entry::from(item.on_select(move |app: &mut App, _: &mut Tx| page_mut(app).filter = to.clone()))
     };
-    let mut entries = vec![item(Filter::All, None, "All organizations")];
+    let mut entries = vec![item(OrgFilter::All, None, "All organizations")];
     entries.extend(
         orgs.iter()
-            .map(|o| item(Filter::Org(o.id.clone()), Some(org_badge(look, Some(o))), &o.name)),
+            .map(|o| item(OrgFilter::Org(o.id.clone()), Some(org_badge(look, Some(o))), &o.name)),
     );
-    entries.push(item(Filter::Unlinked, Some(org_badge(look, None)), "No organization"));
+    entries.push(item(
+        OrgFilter::Unlinked,
+        Some(org_badge(look, None)),
+        "No organization",
+    ));
     entries.push(Entry::Separator);
     let plus = icon(&lucide::PLUS, 14.0).color(look.var("--popover-foreground"));
     entries.push(
@@ -144,6 +153,7 @@ fn filter_menu(app: &App, at: &At, orgs: &[LinkedOrg], filter: &Filter) {
     );
     let menu = Menu::new(format!("{FILTER}/menu"), at.clone(), entries)
         .align_end()
+        .auto_width()
         .min_width(192.0);
     app.float(|layer| menu.build(look, layer, |app: &mut App, _| app.menu = None));
 }
@@ -158,6 +168,7 @@ fn row_menu(app: &App, id: &str, name: &str, entries: impl FnOnce() -> Vec<Entry
     if let Some(open) = app.menu(&key) {
         let menu = Menu::new(format!("{key}/list"), open.at.clone(), entries())
             .align_end()
+            .auto_width()
             .min_width(176.0)
             .no_focus_return()
             .submenus(open.sub.clone(), |app: &mut App, sub| {
@@ -167,17 +178,17 @@ fn row_menu(app: &App, id: &str, name: &str, entries: impl FnOnce() -> Vec<Entry
             });
         app.float(|layer| menu.build(look, layer, |app: &mut App, _| app.menu = None));
     }
-    Button::new(key.clone())
+    let more = Button::new(key.clone())
         .name(format!("{name} options"))
         .icon(&lucide::MORE_HORIZONTAL)
         .icon_size(14.0)
         .variant(Variant::Ghost)
         .size(Size::IconSm)
         .menu_open(app.menu(&key).is_some())
-        .build(look)
-        .on_press(move |app: &mut App, _: &mut Tx| {
-            app.open_menu(key.clone(), At::Key(key.clone(), Side::Bottom));
-        })
+        .build(look);
+    menu_trigger(more, move |app: &mut App, _| {
+        app.open_menu(key.clone(), At::Key(key.clone(), Side::Bottom));
+    })
 }
 
 fn item(id: &str, words: impl Into<String>, f: impl Fn(&mut App, &str, &mut Tx) + 'static) -> Item<App> {
@@ -312,7 +323,7 @@ fn this_machine(app: &App, page: &PageState, orgs: &[LinkedOrg]) -> El {
         out
     };
     let need = need(app, page, LOCAL).filter(|_| connected);
-    let tile = IconTile::new(&dray::LAPTOP).status(ui_settings_rows::Status::from(status));
+    let tile = IconTile::new(&dray::LAPTOP).status(dot(status));
     let mut row = CardRow::new(name).icon(tile.build(look)).children(controls);
     row = detail.into_iter().fold(row, CardRow::detail);
     let below = need.into_iter().chain(vault_fields(app, page, LOCAL));
@@ -371,7 +382,7 @@ fn remote_row(app: &App, page: &PageState, server: &ServerInfo, orgs: &[LinkedOr
         Some(verb) => vec![asking(look, id, verb, verb == "Remove" && unfinished.is_none())],
         None => controls(app, page, server, update, orgs),
     };
-    let status = server.on.then(|| server.status.into());
+    let status = server.on.then(|| dot(server.status));
     let tile = IconTile::new(kind_icon(server.kind)).status(status).dim(!server.on);
     let mut row = CardRow::new(&*server.name)
         .icon(tile.build(look))
@@ -421,7 +432,7 @@ fn fix(app: &App, page: &PageState, server: &ServerInfo) -> Option<El> {
             Some(word_button(look, button).on_press(on(id, state::check_host_key)))
         }
         Fix::NewAddress => Some(address_field(look, page, id)),
-        Fix::Install | Fix::Unknown => None,
+        Fix::Install => None,
     }
 }
 
@@ -475,7 +486,7 @@ fn rename_field(look: &Look, server: &ServerInfo, name: &rune::TextEdit) -> El {
                 page_mut(app).renaming.as_mut().map(|(_, name)| name)
             }))
             .on_submit(|app: &mut App, _: &mut Tx| state::commit_rename(app))
-            .on_key(|app: &mut App, key: &KeyEvent, _: &mut Tx| {
+            .on_input_key(|app: &mut App, key: &KeyEvent, _: &mut Tx| {
                 let out = key.key == Key::Escape;
                 if out {
                     page_mut(app).renaming = None;

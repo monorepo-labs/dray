@@ -51,6 +51,10 @@ fn main() {
             app.prefs.set("ade.updateChannel", "beta");
             changelog::add_picture(app, "https://example.com/picture.png", PICTURE.to_vec());
         }),
+        ("changelog-lost", |app| {
+            changelog(app);
+            changelog::add_picture(app, "https://example.com/picture.png", b"no picture".to_vec());
+        }),
         ("changelog-loading", |app| {
             start(app, &[]);
             app.stage((640.0, 160.0), |app| page(app, "changelog", "Changelog"));
@@ -170,6 +174,8 @@ impl Host for Others {
 }
 
 fn importing(app: &mut App, more: &[(&str, Value)]) {
+    app.store
+        .land_agents(serde_json::from_str(include_str!("../fixtures/agents.json")).expect("agents.json"));
     let here: Value = serde_json::from_str(IMPORT).expect("the import fixture");
     let mut answers = vec![("import_scan", here), ("import_known", json!({}))];
     answers.extend(more.iter().cloned());

@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use rune::{FileDialogOptions, TextEdit, Tx};
-use ui_base::dray_core::projects::{GithubRepo, Project};
+use ui_base::dray_core::projects::GithubRepo;
 use ui_base::{Action, App, Reply, Value, error_text, json};
 
 use crate::gh;
@@ -62,7 +62,7 @@ pub fn edit(app: &mut App) -> &mut Attach {
 /// not on close, so a clone the reader closed the dialog on still lands, and
 /// reopens on the server it is running on.
 pub fn open(app: &mut App, initial: Server) {
-    let server = initial.filter(|id| servers::remotes(app).iter().any(|r| r.id == *id));
+    let server = initial.filter(|id| servers::remotes(app).any(|r| r.id == *id));
     let a = edit(app);
     if a.cloning.is_none() {
         a.server = server;
@@ -164,8 +164,9 @@ fn refusal(e: &Value) -> Refused {
 }
 
 pub fn progress(app: &mut App, payload: &Value) {
+    let from = app.machines.from().to_string();
     let a = edit(app);
-    if a.cloning.is_some() && payload["slug"].as_str() == a.cloning.as_deref() {
+    if from == servers::id(&a.server) && a.cloning.is_some() && payload["slug"].as_str() == a.cloning.as_deref() {
         // git pads its columns with spaces, which a page draws as one.
         let words = payload["line"].as_str().unwrap_or_default().split_whitespace();
         a.progress = words.collect::<Vec<_>>().join(" ");
@@ -238,17 +239,23 @@ pub fn submit(app: &mut App) {
     a.progress.clear();
     a.failure = None;
     let server = a.server.clone();
-    servers::ask(app, &server, "clone_github_repo", json!({ "slug": repo.slug }), cloned);
+    servers::ask(app, &server, "clone_github_repo", json!({ "slug": repo.slug }), {
+        let server = server.clone();
+        move |app, reply, tx| cloned(app, &server, reply, tx)
+    });
 }
 
-fn cloned(app: &mut App, reply: Reply, tx: &mut Tx) {
+fn cloned(app: &mut App, server: &Server, reply: Reply, tx: &mut Tx) {
     edit(app).cloning = None;
-    land(app, reply, tx);
+    land(app, server, reply, tx);
 }
 
 fn add(app: &mut App, server: Server, path: String) {
     edit(app).failure = None;
-    servers::ask(app, &server, "add_project", json!({ "path": path }), land);
+    servers::ask(app, &server, "add_project", json!({ "path": path }), {
+        let server = server.clone();
+        move |app, reply, tx| land(app, &server, reply, tx)
+    });
 }
 
 /// The OS's own folder dialog, which sees this machine alone.
@@ -263,11 +270,12 @@ pub fn choose_folder(tx: &mut Tx) {
 
 /// Every way in ends in the server's whole list, the project just attached
 /// stamped newest. Attaching a known one selects it.
-fn land(app: &mut App, reply: Reply, tx: &mut Tx) {
+fn land(app: &mut App, server: &Server, reply: Reply, tx: &mut Tx) {
     match reply {
         Ok(list) => {
-            app.store.land_projects(list);
-            if let Some(path) = newest(&app.store.projects) {
+            let server = servers::id(server);
+            app.chats(|store| store.attached(server, list));
+            if let Some(path) = app.store.project.clone() {
                 app.act(Action::PickProject(Some(path)), tx);
             }
             close(app);
@@ -276,27 +284,21 @@ fn land(app: &mut App, reply: Reply, tx: &mut Tx) {
     }
 }
 
-/// `lastSelected`.
-fn newest(projects: &[Project]) -> Option<String> {
-    let last = projects
-        .iter()
-        .reduce(|a, b| if b.last_selected > a.last_selected { b } else { a })?;
-    Some(last.path.clone())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::servers::{Remote, Remotes};
     use crate::testing::{Heard, app as bare};
     use ui_base::fixture;
+    use ui_base::servers::fixture::server;
 
     const DRAY: &str = fixture::DRAY;
 
     fn app(answers: &[(&str, Value)]) -> App {
         let mut app = bare();
         fixture::world(&mut app);
-        app.answers(answers);
+        let mut answers = answers.to_vec();
+        answers.push(("list_branches", json!({})));
+        app.answers(&answers);
         app
     }
 
@@ -356,7 +358,7 @@ mod tests {
         let mut app = opened(&[("github_repos", repos())]);
         edit(&mut app).cloning = Some("ada/engine".into());
         close(&mut app);
-        cloned(&mut app, Ok(projects()), &mut Tx::default());
+        cloned(&mut app, &None, Ok(projects()), &mut Tx::default());
         assert!(edit(&mut app).cloning.is_none() && state(&app).is_none());
         assert_eq!(app.part_mut::<Heard>().0, [Action::PickProject(Some("/new".into()))]);
     }
@@ -434,10 +436,7 @@ mod tests {
     #[test]
     fn opening_again_resets_everything_but_a_clone_still_running() {
         let mut app = opened(&[("github_repos", repos())]);
-        app.part_mut::<Remotes>().0 = vec![Remote {
-            id: "vps".into(),
-            ..Remote::default()
-        }];
+        app.machines.servers.list = vec![server("vps", json!({}))];
         set_server(&mut app, Some("vps".into()));
         let a = edit(&mut app);
         a.cloning = Some("ada/engine".into());
@@ -445,8 +444,13 @@ mod tests {
         a.typing = true;
         a.failure = Some("no".into());
         close(&mut app);
-        progress(&mut app, &json!({ "slug": "ada/engine", "line": "Receiving" }));
-        progress(&mut app, &json!({ "slug": "ada/other", "line": "Nope" }));
+        let mut said = |server: &str, slug: &str, line: &str| {
+            let payload = json!({ "slug": slug, "line": line });
+            app.heard_from(server, "clone_progress", payload, &mut Tx::default());
+        };
+        said("vps", "ada/engine", "Receiving");
+        said("vps", "ada/other", "Nope");
+        said("local", "ada/engine", "Not here");
         open(&mut app, None);
         let a = state(&app).unwrap();
         assert_eq!(a.server.as_deref(), Some("vps"));
@@ -469,7 +473,7 @@ mod tests {
     fn each_server_keeps_its_own_list_and_a_switch_drops_the_pick() {
         let mut app = opened(&[("github_repos", repos())]);
         pick(&mut app, "ada/engine");
-        app.answers(&[("github_repos", json!([{ "slug": "vps/only" }]))]);
+        app.answer_elsewhere(|_, _, _| Ok(json!([{ "slug": "vps/only" }])));
         set_server(&mut app, Some("vps".into()));
         assert_eq!(slugs(&app), ["vps/only"]);
         assert_eq!(state(&app).unwrap().picked, None);
@@ -496,9 +500,17 @@ mod tests {
     }
 
     #[test]
-    fn the_newest_stamp_is_the_project_an_attach_ends_on() {
-        let list: Vec<Project> = serde_json::from_value(projects()).unwrap();
-        assert_eq!(newest(&list).as_deref(), Some("/new"));
-        assert_eq!(newest(&[]), None);
+    fn an_attach_on_another_server_replaces_that_servers_projects_alone() {
+        let mut app = opened(&[("github_repos", repos())]);
+        app.machines.servers.list = vec![server("vps", json!({}))];
+        let here = app.store.projects.len();
+        app.answer_elsewhere(|_, cmd, _| match cmd {
+            "add_project" => Ok(json!([{ "path": "/srv/app", "name": "app", "lastSelected": "2020-01-01T00:00:00Z" }])),
+            _ => Ok(repos()),
+        });
+        add(&mut app, Some("vps".into()), "/srv/app".into());
+        assert_eq!(app.store.projects.len(), here + 1);
+        assert_eq!(app.store.project.as_deref(), Some("dray://vps/srv/app"));
+        assert!(!edit(&mut app).open, "an attach that landed closes the dialog");
     }
 }

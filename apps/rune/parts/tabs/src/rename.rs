@@ -1,9 +1,8 @@
 //! The chat tab's title, edited in place of its label (`TitleInput`).
 
 use rune::{El, Key, KeyEvent, TextEdit, Tx, text_input};
-use ui_base::{App, SHORTCUTS, error_text, json, pressed, type_};
+use ui_base::{App, Shortcut, error_text, json, pressed, type_};
 
-use crate::keys;
 use crate::row::{Rename, Rows, item_of, items, row, rows};
 
 const FIELD: &str = "tabs/rename";
@@ -30,12 +29,12 @@ pub fn renaming(app: &App, row: &str) -> Option<El> {
                 leave(app);
             }
         })
-        .on_input_key(|app: &mut App, key: &KeyEvent, tx: &mut Tx| {
-            if key.key == Key::Escape {
+        .on_input_key(|app: &mut App, key: &KeyEvent, _: &mut Tx| {
+            let escape = key.key == Key::Escape;
+            if escape {
                 finish(app, false);
-                return true;
             }
-            kept_from_app(app, key, tx)
+            escape
         });
     Some(field)
 }
@@ -45,15 +44,24 @@ pub fn open(app: &App) -> bool {
     rows(app).rename.is_some()
 }
 
+fn held(key: &KeyEvent) -> bool {
+    key.mods.cmd || key.mods.ctrl || key.mods.alt || key.mods.logo
+}
+
+/// A bare key is the field's to act on: ⇧Tab leaves it, and is no Next model.
+pub fn typed_in(key: &KeyEvent, tx: &Tx) -> bool {
+    tx.focused() == Some(FIELD) && !held(key)
+}
+
 /// The field keeps the app's chords to itself, as React's does by stopping any
-/// key without ⌘: off a Mac that is every one of them. The caret's own pass.
-fn kept_from_app(app: &App, key: &KeyEvent, tx: &Tx) -> bool {
+/// key without ⌘: off a Mac that is every one of them, bar the digit rows, which
+/// are read first. The caret's own pass.
+pub fn kept_from_app(app: &App, key: &KeyEvent, tx: &Tx) -> bool {
     let mac = cfg!(target_os = "macos");
     let command = if mac { key.mods.cmd } else { key.mods.logo };
     let editing = matches!(&key.key, Key::Command('a' | 'c' | 'v' | 'x' | 'y' | 'z'));
-    let held = key.mods.cmd || key.mods.ctrl || key.mods.alt;
-    let chord = || SHORTCUTS.iter().any(|(s, ..)| pressed(app, *s, key, tx)) || keys::picks(app, key);
-    held && !command && !editing && chord()
+    let chord = || Shortcut::ALL.iter().any(|s| pressed(app, *s, key, tx));
+    open(app) && held(key) && !command && !editing && chord()
 }
 
 /// Losing the keys saves, unless its tab went first: picking another drops
@@ -66,6 +74,11 @@ pub fn leave(app: &mut App) -> bool {
     finish(app, lit)
 }
 
+/// A browser's one-line field drops the breaks of what it is given.
+fn unbroken(title: &str) -> String {
+    title.replace(['\r', '\n'], "")
+}
+
 /// Opens the field on `row`'s title, the caret at its end: a rename is usually
 /// an edit, and one stray key would otherwise erase the lot.
 pub fn start(app: &mut App, row: &str, tx: &mut Tx) -> bool {
@@ -75,8 +88,9 @@ pub fn start(app: &mut App, row: &str, tx: &mut Tx) -> bool {
     let Some(item) = item_of(app, row).filter(|i| app.store.bot_at(&i.cwd).is_none()) else {
         return false;
     };
-    let mut edit = TextEdit::new(item.title.clone());
-    edit.set_caret(item.title.len());
+    let title = unbroken(&item.title);
+    let mut edit = TextEdit::new(title.clone());
+    edit.set_caret(title.len());
     app.part_mut::<Rows>().rename = Some(Rename { row: row.into(), edit });
     tx.focus(FIELD, false);
     true
@@ -88,7 +102,7 @@ pub fn finish(app: &mut App, save: bool) -> bool {
         return false;
     };
     let title = rename.edit.text.trim().to_string();
-    let same = item_of(app, &rename.row).is_none_or(|i| i.title == title);
+    let same = item_of(app, &rename.row).is_none_or(|i| unbroken(&i.title) == title);
     if !save || title.is_empty() || same {
         return false;
     }

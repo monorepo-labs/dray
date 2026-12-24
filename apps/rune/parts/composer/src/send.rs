@@ -9,8 +9,8 @@ use ui_base::store::place::LOCAL;
 use ui_base::store::{GiveBack, Prompt};
 use ui_base::{Action, App, NewTaskBrowser, Start, draft_key, reply, set_reply, take_reply};
 
-use crate::MAX_UPLOAD_BYTES;
 use crate::state::{self, Key};
+use crate::{MAX_UPLOAD_BYTES, errands};
 
 /// Whether Enter would send what `key`'s composer holds.
 pub fn can_send(app: &App, key: &Key) -> bool {
@@ -65,7 +65,7 @@ pub fn submit(app: &mut App, tx: &mut Tx) -> bool {
 /// Fills in what a new task starts on. False where there is nowhere to start it.
 fn starts(app: &mut App, prompt: &mut Prompt, tx: &mut Tx) -> bool {
     let start = app.part::<Start>().cloned().unwrap_or_default();
-    let Some(cwd) = start.project else {
+    let Some(cwd) = app.store.project.clone() else {
         app.store.error = Some("Attach a project first.".into());
         return false;
     };
@@ -95,23 +95,29 @@ pub fn prompt(app: &mut App, text: String, tx: &mut Tx) {
         let prompt = Prompt {
             session,
             text,
+            pressed: true,
             ..Prompt::default()
         };
         go(app, prompt, tx);
     }
 }
 
-fn go(app: &mut App, prompt: Prompt, tx: &mut Tx) {
+fn go(app: &mut App, mut prompt: Prompt, tx: &mut Tx) {
     app.cloud.set_cloud_failure(None);
+    errands::hold(app, &mut prompt);
     app.chats(|store| store.send(prompt));
     // The page may have moved to the task, whose box takes the next key.
     state::sync(app, tx);
 }
 
 /// Hands a prompt's words, files and reply back to the composer they came from.
-/// The page a new task was written on puts its words back itself.
+/// The page a new task was written on puts its words back itself, and a
+/// button's never were in one.
 pub fn back(app: &mut App, back: &GiveBack, tx: &mut Tx) {
     let prompt = &back.prompt;
+    if prompt.pressed {
+        return;
+    }
     let page_has_it = prompt.id.is_some();
     let key = match &back.to {
         Some(id) => Some(id.clone()),
@@ -119,15 +125,22 @@ pub fn back(app: &mut App, back: &GiveBack, tx: &mut Tx) {
     };
     let there = state::text(app, &key).to_string();
     let words = match () {
-        _ if page_has_it => None,
+        _ if page_has_it || prompt.text.is_empty() => None,
         _ if there.is_empty() => Some(prompt.text.clone()),
-        // One taken off the queue goes under what was typed since.
+        // One of a chat's own goes under what was typed there since.
         _ if back.append && back.to.is_some() => Some(format!("{there}\n{}", prompt.text)),
         _ if back.append => Some(join_draft(&there, &prompt.text)),
         _ => None,
     };
     if let Some(words) = words {
-        state::write(app, &key, words, tx);
+        // A reader still typing goes on where they were, above what came back.
+        let kept = !back.taken && !there.is_empty();
+        let caret = state::editor(app, &key).filter(|_| kept).map(|e| e.caret());
+        state::write(app, &key, words.clone(), tx);
+        if let Some((editor, caret)) = state::editor(app, &key).zip(caret) {
+            editor.set(words, caret);
+            state::tell(app, tx);
+        }
     }
     if !prompt.attachments.is_empty() {
         let paths: Vec<_> = prompt.attachments.iter().map(|f| f.path.clone()).collect();
@@ -139,7 +152,7 @@ pub fn back(app: &mut App, back: &GiveBack, tx: &mut Tx) {
     {
         set_reply(app, id, of.clone());
     }
-    if back.append && back.to.is_some() && state::current(app) == Some(key) {
+    if back.taken && state::current(app) == Some(key) {
         state::focus(app, tx);
     }
 }

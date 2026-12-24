@@ -7,6 +7,7 @@
 pub mod media;
 pub mod queue;
 pub mod relay;
+pub mod streaming;
 #[cfg(test)]
 mod tests;
 pub mod thin;

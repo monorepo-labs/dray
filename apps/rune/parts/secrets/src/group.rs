@@ -9,7 +9,8 @@ use ui_base::icons::{dray, hero};
 use ui_base::kit::{Button, Size, Variant};
 use ui_base::{App, Value, json, type_};
 use ui_vault::{
-    holders, locked, machine_label, note_wait, read_missing, seal_from, server_of_session, too_many_tries, vault_wait,
+    holders, keep_caret, locked, machine_label, note_wait, read_missing, seal_from, secret_form, server_of_session,
+    too_many_tries, vault_wait,
 };
 
 use crate::ask::Ask;
@@ -48,7 +49,7 @@ impl Row {
         let offered = if ask.closest.is_some() {
             None
         } else {
-            let mut open = holders(app, server_of_session(app, &ask.session), &ask.name);
+            let mut open = holders(app, &server_of_session(app, &ask.session), &ask.name);
             open.retain(|h| !locked(app, h));
             let picked = open.iter().find(|h| Some(*h) == f.source.as_ref());
             picked.or(open.first()).cloned()
@@ -95,9 +96,22 @@ struct Read {
 }
 
 impl Read {
+    /// The keys of the secret fields the card shows, in order.
+    fn fields(&self) -> Vec<String> {
+        let pasting = self.rows.iter().filter(|r| !r.declined && r.pasting());
+        let mut keys: Vec<String> = pasting.map(|r| input_key(&r.ask)).collect();
+        let own = |at: &str| format!("secret/{}/{at}/text", self.rows[0].ask.id);
+        if self.opening.is_some() {
+            keys.push(own("unlock"));
+        } else if self.needs_passphrase {
+            keys.extend([own("new"), own("repeat")]);
+        }
+        keys
+    }
+
     fn of(app: &App, asks: &[Arc<Ask>], g: &Group) -> Read {
         let first = &asks[0];
-        let server = server_of_session(app, &first.session);
+        let server = &server_of_session(app, &first.session);
         let rows: Vec<Row> = asks.iter().map(|a| Row::of(app, a, g.fields.get(&a.id))).collect();
         let open: Vec<&Row> = rows.iter().filter(|r| !r.declined).collect();
         let pasted: Vec<&&Row> = open.iter().filter(|r| r.pasting()).collect();
@@ -213,6 +227,7 @@ fn share(app: &mut App, asks: &Asks, declines: bool, tx: &mut Tx) {
             })
         })
         .collect();
+    let fields = read.fields();
     let sending = Sending {
         asks: asks.clone(),
         answers,
@@ -225,6 +240,7 @@ fn share(app: &mut App, asks: &Asks, declines: bool, tx: &mut Tx) {
     if declines {
         return deliver(app, sending);
     }
+    keep_caret(app, &fields, tx);
     let session = asks[0].session.clone();
     machines::awake(app, &session, move |app, up| match up {
         Ok(()) => seal_all(app, sending, seals),
@@ -285,8 +301,10 @@ fn deliver(app: &mut App, sending: Sending) {
         passphrase,
         opening,
     } = sending;
-    let session = asks[0].session.clone();
-    machines::answer(app, &session, answers, passphrase, move |app, done, _| match done {
+    let of = asks.clone();
+    // Every row declined, one by one or together.
+    let declined = answers.iter().all(|a| a.as_object().is_some_and(|a| a.len() == 1));
+    machines::answer(app, &of, declined, answers, passphrase, move |app, done| match done {
         Ok(()) => {
             if let Some(g) = app.part_mut::<State>().groups.get_mut(&asks[0].id) {
                 g.fields.values_mut().for_each(|f| f.value.clear());
@@ -418,8 +436,9 @@ pub fn draw(app: &App, asks: Asks) -> El {
         picker::draw(app, &first.id, picking, g, &machine_of(app, &first.session));
     }
     let (mounts, leaves) = (asks.clone(), asks.clone());
+    let card = bits::shell(look, 16.0, 12.0, 12.0, 16.0).child(head).child(body);
     bits::frame(
-        bits::shell(look, 16.0, 12.0, 12.0, 16.0).child(head).child(body),
+        secret_form(app, card, &read.fields()),
         Some(bits::foot(look, read.life.line())),
     )
     .key(frame_key(&first.id, true))
@@ -645,7 +664,7 @@ fn control(app: &App, asks: &Asks, r: &Row, g: &Group, key: &str, busy: bool) ->
         let input = Input {
             placeholder: "Paste the value",
             masked: true,
-            disabled: busy,
+            busy,
             ..Input::new(input_key(ask), &ask.name, edit)
         }
         .build(
@@ -695,7 +714,7 @@ fn control(app: &App, asks: &Asks, r: &Row, g: &Group, key: &str, busy: bool) ->
 
 /// "Use from X", a menu of the machines holding it where there are several.
 fn use_from(app: &App, asks: &Asks, r: &Row, from: &str, key: &str, busy: bool) -> El {
-    let holders = holders(app, server_of_session(app, &r.ask.session), &r.ask.name);
+    let holders = holders(app, &server_of_session(app, &r.ask.session), &r.ask.name);
     let many = holders.len() > 1;
     let key = format!("{key}/from");
     let name = format!("Use from {}", machine_label(app, from));

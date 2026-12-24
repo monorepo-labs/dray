@@ -1,58 +1,77 @@
 //! Tool calls in the transcript: one row each, grouped runs, subagents, what
 //! each opens to, and the call still being written.
 //!
-//! `call` says what a row says, `rows` draws it, `bodies` what is under it, and
-//! `streaming` reads a call before it is whole.
+//! `call` says what a row says, `rows` draws it and `bodies` what is under it.
 
 mod bodies;
 mod call;
 mod rows;
-mod streaming;
 #[cfg(test)]
 mod tests;
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
-use std::time::Duration;
+use std::collections::HashMap;
 
-use rune::El;
-use ui_base::dray_core::events::{AgentEvent, AgentEventPayload as P};
+use rune::{El, Tx};
+use ui_base::dray_core::events::AgentEventPayload as P;
 use ui_base::turns::Item;
-use ui_base::{App, Part, Place, json};
+use ui_base::{App, Part, Place};
 use ui_code::{Counts, EditsOpen, Opened, Press, Sides, count_changes};
 
 use rows::How;
 
 /// Between a row and what is under it (`gap-1.5`).
 const GAP: f32 = 6.0;
-/// How long asks for whole calls gather before one goes out.
-const BATCH: Duration = Duration::from_millis(16);
 
 pub struct Tools;
 
 /// What the reader opened.
 #[derive(Default)]
 struct State {
+    /// The visit all this is of. Left and come back to, a chat starts folded.
+    visit: u64,
     /// Rows by what the reader last did to them. Not one they never touched.
     open: HashMap<String, bool>,
     /// The folds and long lines opened in each row's code.
     inside: HashMap<String, Opened>,
     /// Which of a patch's files are open, by row.
     edits: HashMap<String, EditsOpen>,
+    /// How wide the boxes are that have a word longer than their lines.
+    short: HashMap<String, f32>,
     /// What a row nobody touched has open.
     none: (Opened, EditsOpen),
     /// Moves with any of the above: part of an open row's `memo` version.
     touched: u64,
     /// What each edit changed, by event: a diff each, and a row is drawn often.
     counts: RefCell<HashMap<String, Counts>>,
-    /// Calls asked for whole and not here yet, and those the next ask takes.
-    asked: HashSet<(String, String)>,
-    batch: Vec<(String, String)>,
 }
 
 impl State {
     fn is_open(&self, key: &str, unless: bool) -> bool {
         self.open.get(key).copied().unwrap_or(unless)
+    }
+
+    /// Shuts every row again.
+    fn fold_all(&mut self) {
+        self.touched += 1;
+        self.open.clear();
+        self.inside.clear();
+        self.edits.clear();
+        self.short.clear();
+    }
+
+    /// Box `key` has a word too long for it, at this width, or none. True where
+    /// that is news.
+    fn fit(&mut self, key: &str, short: Option<f32>) -> bool {
+        if self.short.get(key).copied() == short {
+            return false;
+        }
+        match short {
+            Some(wide) => drop(self.short.insert(key.into(), wide)),
+            None => drop(self.short.remove(key)),
+        }
+        self.touched += 1;
+        true
     }
 
     /// A row that shuts forgets what was opened in it.
@@ -93,42 +112,9 @@ impl State {
     }
 }
 
-/// Reads calls whole that a first read cut short (`completeCall`). Everything
-/// asked for within a frame goes in one.
+/// Reads calls whole that a first read cut short (`completeCall`).
 fn ask(app: &mut App, session: &str, calls: impl IntoIterator<Item = String>) {
-    let state = app.part_mut::<State>();
-    let idle = state.batch.is_empty();
-    for call in calls {
-        let call = (session.to_string(), call);
-        if state.asked.insert(call.clone()) {
-            state.batch.push(call);
-        }
-    }
-    if idle && !state.batch.is_empty() {
-        app.after(BATCH, |app, _| send(app));
-    }
-}
-
-fn send(app: &mut App) {
-    let mut sessions: HashMap<String, Vec<String>> = HashMap::new();
-    for (session, call) in std::mem::take(&mut app.part_mut::<State>().batch) {
-        sessions.entry(session).or_default().push(call);
-    }
-    for (session, calls) in sessions {
-        let args = json!({ "sessionId": session, "callIds": calls });
-        app.call("get_session_calls", args, move |app, reply, _| {
-            let asked = &mut app.part_mut::<State>().asked;
-            for call in calls {
-                asked.remove(&(session.clone(), call));
-            }
-            // One that failed is asked for again by opening its row.
-            let Ok(events) = reply else { return };
-            let events: Vec<AgentEvent> = serde_json::from_value(events).unwrap_or_default();
-            if let Some(chat) = app.store.chats.get_mut(&session) {
-                chat.complete(events);
-            }
-        });
-    }
+    app.chats(|store| calls.into_iter().for_each(|call| store.complete_call(session, &call)));
 }
 
 impl Part for Tools {
@@ -138,6 +124,14 @@ impl Part for Tools {
 
     fn init(&self, app: &mut App) {
         app.part_mut::<State>();
+    }
+
+    fn moved(&self, app: &mut App, _: &mut Tx) {
+        let visit = app.nav.visit;
+        let state = app.part_mut::<State>();
+        if std::mem::replace(&mut state.visit, visit) != visit {
+            state.fold_all();
+        }
     }
 
     fn draw(&self, place: Place, app: &App) -> Option<El> {

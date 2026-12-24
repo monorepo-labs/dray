@@ -1,7 +1,7 @@
 use dray_core::byo_boat::market::PluginListing;
 use rune::image::SurfaceFit;
 use rune::{El, Icon, Tx, el, icon, row, text};
-use ui_base::icons::{dray, lucide};
+use ui_base::icons::{art, dray, lucide};
 use ui_base::kit::{Button, Look, Size, Variant, spinner};
 use ui_base::{Action, App, type_};
 use ui_plugins::count_label;
@@ -13,13 +13,7 @@ use crate::state;
 pub fn listing_icon(app: &App, listing: &PluginListing) -> El {
     let look = app.look();
     let mark = match listing.icon.as_deref().filter(|url| !url.is_empty()) {
-        Some(url) => {
-            let mark = el().size(20.0, 20.0);
-            match ui_plugins::market(app).and_then(|m| m.pictures.icon(url)) {
-                Some(pixels) => mark.pixels_fit(pixels, SurfaceFit::Fit),
-                None => mark,
-            }
-        }
+        Some(url) => art(url).map_or_else(|| el().size(20.0, 20.0), |a| a.el(20.0)),
         None => icon(&dray::PLUGIN, 16.0).color(look.c.foreground),
     };
     icon_tile(look, mark)
@@ -64,8 +58,7 @@ pub fn draw(app: &App, listing: &PluginListing, server: &str) -> El {
     let look = app.look();
     let name = &listing.name;
     let state = state::row(app, name);
-    let market = ui_plugins::market(app);
-    let copy = market.and_then(|m| m.installed.on(server, name));
+    let copy = ui_plugins::copy_on(app, server, name);
     let key = |what: &str| format!("plugin-market/row/{name}/{what}");
 
     let controls = if state.busy {
@@ -74,7 +67,7 @@ pub fn draw(app: &App, listing: &PluginListing, server: &str) -> El {
         if state.removing {
             vec![confirm(app, listing)]
         } else {
-            let keyed = market.is_some_and(|m| m.installed.connected(server, name));
+            let keyed = ui_plugins::connected_on(app, server, name);
             // One from a folder or git says no commit, so it is offered no update.
             let behind = listed.is_some_and(|at| at != listing.commit);
             installed(app, listing, server, keyed, behind)

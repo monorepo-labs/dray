@@ -1,13 +1,25 @@
 //! Linear's own status and priority marks (`components/IssueStateIcon.tsx`),
 //! redrawn rather than approximated: a reader from the tracker knows them by shape.
 //!
-//! Here and not in `ui-icons`: the colours go through [`crate::readable`].
+//! Here and not in `ui-icons`: the colours go through [`crate::readable`]. And
+//! a tracker's mark with what the server says of its plugin.
 
-use dray_core::issues::{IssuePriority, IssueStateKind};
+use dray_core::issues::{IssuePriority, IssueStateKind, IssueTracker};
 use rune::{Color, El, Icon, icon};
+use ui_base::App;
+use ui_base::icons::{self, Ink};
 use ui_base::theme::{Theme, fade};
 
 use crate::color::ink;
+
+/// A tracker's mark (`TrackerIcon.tsx`): a plugin's own picture, or its first
+/// letter where it ships none or is gone. `listed` is the marketplace's copy,
+/// for one not installed yet.
+pub fn tracker_icon(app: &App, tracker: IssueTracker, listed: Option<&str>, size: f32, ink: impl Into<Ink>) -> El {
+    let plugins = crate::data(app).plugins();
+    let picture = plugins.get(tracker).and_then(|p| p.icon.as_deref()).or(listed);
+    icons::tracker_icon(tracker, Some(plugins.name(tracker)), picture, size, ink)
+}
 
 /// Linear's defaults, for where only the kind is known: a group's heading
 /// names several states, each perhaps with a colour of its own.

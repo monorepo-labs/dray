@@ -13,7 +13,6 @@ mod launch;
 mod list;
 mod machines;
 mod marks;
-mod picks;
 pub mod state;
 #[cfg(test)]
 mod tests;
@@ -24,7 +23,6 @@ use ui_base::kit::{At, Button, Item, Menu, Size, Variant, menu_trigger, spinner}
 use ui_base::{App, Part, Place, Value, type_};
 use ui_settings_rows::{header_action, header_lead};
 
-pub use machines::Machine;
 use state::{State, Tab};
 
 /// The tab's id.
@@ -54,8 +52,13 @@ impl Part for Accounts {
     }
 
     fn event(&self, name: &str, _: &Value, app: &mut App, _: &mut Tx) {
-        if name == "acp_agents_changed" {
-            state::reread_availability(app, machines::LOCAL);
+        let server = app.machines.from().to_string();
+        let known = |app: &mut App| state::state(app).availability.contains_key(&server);
+        match name {
+            "acp_agents_changed" => state::reread_availability(app, &server),
+            // This machine's own is `connected`.
+            "live_state" if server != machines::LOCAL && known(app) => state::reread_availability(app, &server),
+            _ => {}
         }
     }
 
@@ -105,7 +108,7 @@ fn back(app: &App) -> El {
 /// What acts on the whole tab. Gone while the form is up, when there is nothing to read again.
 fn actions(app: &App, tab: &Tab) -> El {
     let look = app.look();
-    let remote = app.part::<State>().is_some_and(|s| !s.machines.is_empty());
+    let remote = !app.machines.servers.list.is_empty();
     let servers = (remote && !tab.only()).then(|| server_picker(app, tab));
     let busy = tab.busy(app);
     let refresh = Button::new("accounts/refresh")
@@ -146,8 +149,8 @@ fn server_picker(app: &App, tab: &Tab) -> El {
         // `pr-2`, and the border Rune draws over the padding.
         .pr(9.0);
     if open {
-        let ids = app.part::<State>().into_iter().flat_map(|s| &s.machines);
-        let ids = std::iter::once(machines::LOCAL.to_string()).chain(ids.map(|m| m.id.clone()));
+        let others = app.machines.servers.list.iter().map(|s| s.id.clone());
+        let ids = std::iter::once(machines::LOCAL.to_string()).chain(others);
         let entries = ids.map(|id| {
             let mut item = Item::new(machines::name(app, &id));
             if id == tab.server {

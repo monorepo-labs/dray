@@ -10,14 +10,12 @@ mod row;
 mod status;
 mod tasks;
 
-use std::collections::{HashMap, HashSet};
-
 use rune::{El, Tx};
 use serde_json::Value;
 use ui_base::dray_core::github::PrMark;
 use ui_base::dray_core::store::SessionIndexItem;
-use ui_base::store::Read;
-use ui_base::store::crew::{self, CrewRow, Heard};
+use ui_base::store::crew::{self, CrewRow};
+use ui_base::store::{LOCAL, Read};
 use ui_base::{Action, App, Page, PanelTab, Part, Place, error_text};
 
 pub use groups::Counts;
@@ -36,8 +34,6 @@ struct State {
     focused: Option<String>,
     /// Delete was pressed once, on this task's menu.
     armed: Option<String>,
-    /// The ports a task left only serving is on, as the server judged it.
-    serving: HashMap<String, Vec<u16>>,
     /// The task whose card is up, held by id: a newer one moves the count and
     /// never the card.
     picked: Option<String>,
@@ -45,24 +41,17 @@ struct State {
     asked: (String, Vec<String>),
     /// The card last scrolled to.
     shown: Option<String>,
-    /// Worktrees asked to go, held for good once they do.
-    removing: HashSet<String>,
     /// The session and list the cards were last worked out for.
     seen: (Option<String>, u64),
 }
 
-/// The other machines tasks run on, by session id. For `machines` to fill once
-/// it is in; a task it does not name runs here.
-#[derive(Default)]
-pub struct Elsewhere(pub HashMap<String, Machine>);
-
-#[derive(Clone, Debug, Default)]
-pub struct Machine {
-    pub id: String,
+/// A machine other than this one that a task runs on.
+struct Machine {
+    id: String,
     /// What the reader calls it.
-    pub name: String,
+    name: String,
     /// Nothing reaches it now.
-    pub down: bool,
+    down: bool,
 }
 
 impl Part for BotTasks {
@@ -72,20 +61,18 @@ impl Part for BotTasks {
 
     fn init(&self, app: &mut App) {
         app.part_mut::<State>();
-        app.part_mut::<Elsewhere>();
     }
 
     fn draw(&self, place: Place, app: &App) -> Option<El> {
         match place {
             Place::Panel(PanelTab::Tasks, id) => Some(tasks::panel(app, id)),
-            Place::AboveComposer(Some(id)) => asks::card(app, id),
+            Place::AboveComposer(Some(id)) if app.nav.group.is_none() => asks::card(app, id),
             Place::TaskStatus(id) => status::draw(app, id),
             _ => None,
         }
     }
 
-    fn event(&self, name: &str, payload: &Value, app: &mut App, tx: &mut Tx) {
-        note_serving(&mut app.part_mut::<State>().serving, name, payload);
+    fn event(&self, _: &str, _: &Value, app: &mut App, tx: &mut Tx) {
         let at = (app.nav.session.clone(), app.store.list_version);
         if app.part::<State>().is_some_and(|s| s.seen != at) {
             keep_up(app, tx);
@@ -125,21 +112,13 @@ fn keep_up(app: &mut App, tx: &mut Tx) {
 }
 
 /// Sends a write about a task. What went wrong is said only while the reader
-/// has gone nowhere since (`failUnlessLeft`).
+/// has gone nowhere since.
 fn ask(app: &mut App, cmd: &str, args: Value, done: impl FnOnce(&mut App, Value, &mut Tx) + Send + 'static) {
-    let at = (app.nav.page, app.nav.session.clone());
+    let here = app.store.here();
     app.call(cmd, args, move |app, reply, tx| match reply {
         Ok(reply) => done(app, reply, tx),
-        Err(e) => fail_unless_left(app, &at, &e, tx),
+        Err(e) => app.store.fail(here, error_text(&e)),
     });
-}
-
-/// Says what went wrong with a write, where the reader is still `at` the page
-/// and session they made it from.
-fn fail_unless_left(app: &mut App, at: &(Page, Option<String>), e: &Value, tx: &mut Tx) {
-    if (app.nav.page, app.nav.session.as_ref()) == (at.0, at.1.as_ref()) {
-        app.act(Action::Notice(error_text(e)), tx);
-    }
 }
 
 fn state(app: &App) -> &State {
@@ -147,36 +126,14 @@ fn state(app: &App) -> &State {
 }
 
 /// The machine a task runs on, where it is not this one.
-fn machine<'a>(app: &'a App, id: &str) -> Option<&'a Machine> {
-    app.part::<Elsewhere>()?.0.get(id)
-}
-
-/// Everything `id` started. A bot's chat spans a session for each agent it has
-/// been on, so the earlier ones' tasks are its own.
-fn crew<'a>(app: &'a App, id: &'a str) -> Vec<CrewRow<'a>> {
-    let store = &app.store;
-    let bot = store.session(id).and_then(|i| store.bot_at(&i.cwd));
-    let mut chat: Vec<_> = store
-        .sessions
-        .iter()
-        .filter(|i| bot.is_some() && !i.archived && i.routine_run.is_none())
-        .filter(|i| store.bot_at(&i.cwd).map(|b| &b.id) == bot.map(|b| &b.id))
-        .collect();
-    chat.sort_by_key(|i| ui_base::store::time::millis(&i.created));
-    let earlier: Vec<&str> = chat
-        .iter()
-        .map(|i| i.session_id.as_str())
-        .take_while(|i| *i != id)
-        .collect();
-    let serving = &state(app).serving;
-    let heard = Heard {
-        status: &|i| store.status(i),
-        asking: &|id| store.asking(id),
-        tasked: &|id| store.tasks.get(id).is_some_and(|t| !t.is_empty()),
-        serving: &|id| serving.get(id).cloned().unwrap_or_default(),
-    };
-    let items: Vec<_> = store.sessions.iter().collect();
-    crew::rows(&items, id, &earlier, heard)
+fn machine(app: &App, id: &str) -> Option<Machine> {
+    let id = app.wire().server_of_session(id);
+    let servers = &app.machines.servers;
+    (id != LOCAL).then(|| Machine {
+        name: servers.name(&id),
+        down: servers.shown_offline(&id),
+        id,
+    })
 }
 
 fn pr_of<'a>(app: &'a App, row: &CrewRow) -> Option<&'a PrMark> {
@@ -204,36 +161,7 @@ fn merge_via(app: &App, id: &str, pr: &PrMark) -> Option<MergeVia> {
 /// How many of a chat's tasks are working, ready to merge, waiting on checks
 /// and the rest: the bot composer's status line.
 pub fn counts(app: &App, id: &str) -> Counts {
-    groups::counts(&crew(app, id), |row| pr_of(app, row))
-}
-
-/// The server's verdict on who is left only serving. A task set that moves
-/// voids it, here as there.
-fn note_serving(held: &mut HashMap<String, Vec<u16>>, name: &str, payload: &Value) {
-    let mut note = |p: &Value| {
-        let Some(id) = p["sessionId"].as_str() else { return };
-        let ports = p["ports"].as_array().into_iter().flatten();
-        let ports: Vec<u16> = ports.filter_map(|p| p.as_u64()?.try_into().ok()).collect();
-        if ports.is_empty() {
-            held.remove(id);
-        } else {
-            held.insert(id.into(), ports);
-        }
-    };
-    match name {
-        "session_serving" => note(payload),
-        "agent_event" if payload["payload"]["type"] == "background_tasks_changed" => {
-            note(&serde_json::json!({ "sessionId": payload["sessionId"] }));
-        }
-        "session_deleted" => note(payload),
-        "live_state" => {
-            held.clear();
-            for serving in payload["serving"].as_array().into_iter().flatten() {
-                note_serving(held, "session_serving", serving);
-            }
-        }
-        _ => {}
-    }
+    groups::counts(&app.store.crew_of(id), |row| pr_of(app, row))
 }
 
 #[cfg(test)]

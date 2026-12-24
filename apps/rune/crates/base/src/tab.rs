@@ -105,6 +105,13 @@ impl App {
         self.parts().iter().find_map(|p| p.turns(self)).unwrap_or_default()
     }
 
+    /// The session the sidebar lights: the one selected, or the bot's chat where
+    /// one of its tasks is open as a tab in its row.
+    pub fn row_owner(&self) -> Option<String> {
+        let own = self.parts().iter().find_map(|p| p.row_owner(self));
+        own.or_else(|| self.nav.session.clone())
+    }
+
     /// The view `row` is on, whether or not it is the one on screen.
     pub fn view_of(&self, row: &str) -> View {
         if self.nav.page != Page::NewTask && self.nav.session.as_deref() == Some(row) {
@@ -119,6 +126,12 @@ impl App {
             self.nav.view = view;
         }
         self.views.insert(row.into(), view);
+    }
+
+    /// The files the main sheet is on, by their files key, and the folder they
+    /// are of: a task's Files view, or a Files tab lit in a bot's row.
+    pub fn files_shown(&self) -> Option<(String, String)> {
+        self.parts().iter().find_map(|p| p.files_shown(self))
     }
 
     /// The radius of the main sheet's top-left corner: nothing where the row's
