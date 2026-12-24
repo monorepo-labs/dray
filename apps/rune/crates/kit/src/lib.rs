@@ -17,7 +17,7 @@ mod copied;
 mod dialog;
 mod escape;
 mod field;
-mod frame;
+pub mod frame;
 mod keys;
 mod list;
 mod menu;

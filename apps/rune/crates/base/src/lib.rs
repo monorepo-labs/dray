@@ -24,6 +24,7 @@ mod part;
 mod prefs;
 mod presence;
 mod reach;
+pub mod resize;
 mod runs;
 pub mod sign_in;
 pub mod snapshot;
@@ -34,7 +35,7 @@ mod updater;
 mod window;
 mod window_controls;
 
-pub use app::{App, Nav, OpenMenu, WindowFacts};
+pub use app::{App, CardIssue, Nav, OpenMenu, SIDEBAR_WIDTH, WindowFacts};
 pub use backdrop::over_backdrop;
 pub use chromium::{Chromium, Engine};
 pub use host::HostCall;
@@ -48,6 +49,7 @@ pub use part::{
     Shown, TabFacts, Tailscale, TermAct, Tray, Typing, View, Work,
 };
 pub use prefs::Prefs;
+pub use resize::{CHAT_MIN, Panes};
 pub use runs::{OpenRuns, RunTab};
 pub use start::{DraftRow, Picks, Start, draft_key};
 pub use tab::{NEW_TASK_ROW, Tab, TabAct, TerminalPlace, Turn};

@@ -4,14 +4,13 @@
 use rune::{ColorSpan, Cursor, El, Side, col, el, icon, row, text};
 use ui_base::dray_core::store::SessionIndexItem;
 use ui_base::icons::lucide;
-use ui_base::kit::{At, Entry, Item, Menu, grow};
+use ui_base::kit::{At, Entry, Item, Menu};
 use ui_base::theme::Theme;
 use ui_base::{Action, App, Place, PullBody, faces, fade, radius, stand_in, type_};
 
 use crate::inbox::{Checkout, InboxRow, unresolved_keys};
 use crate::lists::{FIGURES, task_name};
-use crate::page::refresh_button;
-use crate::reads::{self, picked_pull, pull_read};
+use crate::reads::picked_pull;
 use crate::{data, start, state};
 
 const EARLIER: &str = "pulls/earlier";
@@ -19,21 +18,6 @@ const EARLIER: &str = "pulls/earlier";
 /// The pane, while something is picked.
 pub fn pane(app: &App) -> Option<El> {
     let row_ = data::listing(app).picked?;
-    let look = app.look();
-    let loading = pull_read(app, &row_).is_some_and(|r| r.loading);
-    let heading = text("Details").font(type_::medium(type_::UI)).color(look.c.foreground);
-    let strip = row()
-        .w_full()
-        .h(34.0)
-        .px(8.0)
-        .pt(6.0)
-        .items_center()
-        .child(row().px(8.0).py(4.0).child(heading))
-        .child(grow())
-        .child(
-            refresh_button(app, "pulls/pane-refresh", 12.0, loading).on_press(|app: &mut App| reads::pull(app, true)),
-        );
-
     let pr = picked_pull(app, &row_);
     let unresolved = pr.map(|pr| unresolved_keys(&pr.comments)).unwrap_or_default();
     let body = PullBody {
@@ -44,14 +28,13 @@ pub fn pane(app: &App) -> Option<El> {
         unresolved: &unresolved,
     };
     let body = app.draw(Place::PullBody(&body));
-    let body = body.unwrap_or_else(|| stand_in(look, "The pull request"));
+    let body = body.unwrap_or_else(|| stand_in(app.look(), "The pull request"));
     Some(
         col()
             .key(format!("pulls/pane/{}", row_.mark.url))
             .w_full()
             .h_full()
             .min_h(0.0)
-            .child(strip)
             .children(tasks(app, &row_))
             .child(col().w_full().grow(1.0).min_h(0.0).child(body))
             .children(pr.map(|_| foot(app, &row_))),

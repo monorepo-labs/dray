@@ -276,6 +276,7 @@ mod tests {
     #[test]
     fn an_added_agents_terminal_opens_on_its_task() {
         let mut app = app(&[("acp_agent_sign_in", json!({ "command": "agent login" }))]);
+        app.nav.page = ui_base::Page::Task;
         app.nav.session = Some("idle".into());
         app.store.picked.insert("idle".into(), Harness::Acp("cursor"));
         let Some(Notice::AcpSignIn { agent, turn, key }) = current(&app, Some("idle")) else {

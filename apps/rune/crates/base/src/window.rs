@@ -14,6 +14,9 @@ pub(crate) const FONTS: &[&[u8]] = &[
     include_bytes!("../assets/GeistMono-Variable.ttf"),
 ];
 
+/// The size the window opens at.
+pub(crate) const OPENING: (f32, f32) = (1200.0, 800.0);
+
 pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
     AppSpec {
         min_size: Some((720.0, 480.0)),
@@ -21,15 +24,18 @@ pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
         families: ("Geist", "Geist Mono"),
         on_key: Some(|app, key, tx| app.key(key, tx)),
         poll: Some(poll),
-        ..AppSpec::new("Dray", (1200.0, 800.0), init, view)
+        ..AppSpec::new("Dray", OPENING, init, view)
     }
 }
 
 /// An app whose text is drawn as the page's is: `-webkit-font-smoothing: antialiased`,
 /// which means something on a Mac alone. Elsewhere Rune already draws as Chromium does.
+/// It hears keys ahead of whatever has focus.
 pub(crate) fn host(spec: AppSpec<App>) -> Host<App> {
-    // Recording a digit row listens for modifiers held on their own.
-    let host = hearing(Host::new(spec)).modifier_keys();
+    let host = hearing(Host::new(spec))
+        // Recording a digit row listens for modifiers held on their own.
+        .modifier_keys()
+        .on_key_capture(|app, key, tx| app.key_first(key, tx));
     if cfg!(target_os = "macos") {
         host.font_smoothing(FontSmoothing::Off)
     } else {
@@ -47,7 +53,7 @@ fn poll(app: &mut App, clock: f64, tx: &mut Tx) -> bool {
 /// The whole window with nothing on screen, for tests: `click`, `key`, `frame` and
 /// `window_focus` reach the app as they would in a real one.
 pub fn offscreen(app: App) -> rune::Runtime<App> {
-    let mut window = rune::Runtime::new(app, view, (1200.0, 800.0), rune::Env::default());
+    let mut window = rune::Runtime::new(app, view, OPENING, rune::Env::default());
     window.on_key = Some(|app, key, tx| app.key(key, tx));
     window.poll = Some(poll);
     window
@@ -408,6 +414,41 @@ mod tests {
         fn cover(&self, app: &App) -> Option<Cover> {
             (app.nav.page == Page::Settings).then_some(Cover::Over)
         }
+    }
+
+    static HEARD: std::sync::Mutex<Vec<&str>> = std::sync::Mutex::new(Vec::new());
+
+    struct Hears(&'static str, bool);
+    impl Part for Hears {
+        fn id(&self) -> &'static str {
+            self.0
+        }
+        fn cover(&self, app: &App) -> Option<Cover> {
+            (self.1 && app.nav.page == Page::Settings).then_some(Cover::Over)
+        }
+        fn key_first(&self, _: &rune::KeyEvent, _: &mut App, _: &mut rune::Tx) -> bool {
+            HEARD.lock().unwrap().push(self.0);
+            false
+        }
+    }
+
+    #[test]
+    fn only_a_cover_hears_keys_first() {
+        static PARTS: &[&dyn Part] = &[&Hears("app", false), &Hears("page", true)];
+        let mut rt = offscreen(App::with_parts(PARTS));
+        for page in [Page::NewTask, Page::Settings] {
+            rt.update(move |app, tx| {
+                app.nav.page = page;
+                app.key_first(
+                    &rune::KeyEvent {
+                        key: rune::Key::Escape,
+                        mods: Default::default(),
+                    },
+                    tx,
+                );
+            });
+        }
+        assert_eq!(*HEARD.lock().unwrap(), ["app", "page", "page"]);
     }
 
     #[test]
