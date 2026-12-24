@@ -4,9 +4,10 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use rune::{MediaSource, Player, PlayerState};
+use rune::{MediaSource, PlayerState};
 use ui_base::{App, json};
 
+use crate::film::Player;
 use crate::{Spot, State, state};
 
 /// How often the bar's time moves, as WebKit's `timeupdate` does.

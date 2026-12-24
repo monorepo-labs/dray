@@ -6,6 +6,7 @@
 //! [`Action::ViewMedia`] and [`Action::OpenPictures`].
 
 mod clips;
+mod film;
 mod pictures;
 mod player;
 #[cfg(test)]
