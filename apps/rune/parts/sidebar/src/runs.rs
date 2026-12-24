@@ -106,7 +106,7 @@ pub fn drafts_shown(app: &App) -> bool {
 
 /// The settled list is up: asked for, and landed.
 pub fn settled_shown(app: &App) -> bool {
-    !drafts_shown(app) && state(app).settled && app.store.settled.is_some()
+    !drafts_shown(app) && app.nav.settled && app.store.settled.is_some()
 }
 
 /// What is typed in the search field, trimmed.
@@ -447,7 +447,7 @@ mod tests {
     #[test]
     fn a_match_whose_parent_or_pin_was_left_out_stands_on_its_own() {
         let mut app = App::bare();
-        app.part_mut::<crate::State>().settled = true;
+        app.nav.settled = true;
         app.part_mut::<crate::State>().search = Some(ui_base::rune::TextEdit::new("parser"));
         let titled = |id: &str, title: &str, parent: Option<&str>, path: &str| {
             let mut item = item(id, "2026-01-01T00:00:00Z", parent, path);
@@ -468,7 +468,8 @@ mod tests {
     #[test]
     fn a_settled_hidden_child_stays_out_of_the_history_and_a_bots_old_chat_is_in_it() {
         let mut app = App::bare();
-        app.part_mut::<crate::State>().settled = true;
+        app.part_mut::<crate::State>();
+        app.nav.settled = true;
         let hidden = |id: &str, parent: &str| {
             let mut item = item(id, "2026-01-01T00:00:00Z", Some(parent), "/repo");
             item.hidden = true;

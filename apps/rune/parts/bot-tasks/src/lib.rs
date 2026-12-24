@@ -70,7 +70,7 @@ impl Part for BotTasks {
     fn draw(&self, place: Place, app: &App) -> Option<El> {
         match place {
             Place::Panel(PanelTab::Tasks, id) => Some(tasks::panel(app, id)),
-            Place::AboveComposer(Some(id)) => asks::card(app, id),
+            Place::AboveComposer(Some(id)) if app.nav.group.is_none() => asks::card(app, id),
             Place::TaskStatus(id) => status::draw(app, id),
             _ => None,
         }

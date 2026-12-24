@@ -172,7 +172,8 @@ fn frame(app: &App) -> El {
     }
     if let Some(id) = session {
         shell.share = app.panes.share;
-        shell.beside = [true, false].map(|left| app.draw_all(Place::SplitCards(id, left)));
+        let cards = |left| (0..).map_while(move |n| app.draw(Place::SplitCards(id, left, n)));
+        shell.beside = [true, false].map(|left| cards(left).collect());
     }
     let content = match session {
         Some(id) => app.draw(Place::RightPanel(id)),

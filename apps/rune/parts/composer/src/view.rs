@@ -207,9 +207,11 @@ fn field(app: &App, key: &Key, new: bool) -> El {
         .on_change(state::typed)
         .on_caret(state::tell)
         .on_key(keys::typed);
+    // A grid's target line wins: it says where a send lands.
+    let target = ui_splits::groups::composer_target(app).filter(|_| !new);
     field = match keys::ghost(app, key) {
         Some(ghost) => field.placeholder(ghost).placeholder_key(Some(kbd(look, "Tab"))),
-        None => field.placeholder(placeholder(app, key, new)),
+        None => field.placeholder(target.unwrap_or_else(|| placeholder(app, key, new))),
     };
     let (files, asks) = (key.clone(), key.clone());
     field

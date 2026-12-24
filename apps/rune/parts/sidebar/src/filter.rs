@@ -137,7 +137,7 @@ fn land(app: &mut App, turn: u64, tx: &mut Tx) {
     let scope = Scope::of(app);
     let key = scope.filter.clone().unwrap_or_default();
     let pick = app.part::<Filter>().and_then(|f| f.picks.get(&key).cloned().flatten());
-    let settled = state(app).settled;
+    let settled = app.nav.settled;
     let action = match pick {
         // The settled list has no bots, and opening one would leave it.
         Some(Pick::Bot(id)) if !settled && app.store.bots.iter().any(|b| b.id == id) => Action::OpenBot(id),
@@ -151,7 +151,7 @@ fn land(app: &mut App, turn: u64, tx: &mut Tx) {
 /// can have been settled, deleted or moved out of the space since.
 fn listed(app: &App, scope: &Scope, id: &str) -> bool {
     let store = &app.store;
-    let item = match state(app).settled {
+    let item = match app.nav.settled {
         true => store.settled.iter().flatten().find(|i| i.session_id == id),
         false => store.sessions.iter().find(|i| i.session_id == id),
     };
@@ -250,7 +250,7 @@ pub fn keep_in_space(app: &mut App, tx: &mut Tx) {
 /// The filter is on screen. With no project in the space it has nothing to
 /// narrow, unless something it controls is still in force.
 pub fn shown(app: &App, scope: &Scope) -> bool {
-    scope.first().is_some() || scope.filter.is_some() || state(app).settled || state(app).drafts_shown
+    scope.first().is_some() || scope.filter.is_some() || app.nav.settled || state(app).drafts_shown
 }
 
 fn flashing(app: &App, menu: &str) -> bool {
@@ -643,10 +643,10 @@ pub(crate) mod tests {
         app.prefs.set("ade.spaces", vec!["Empty".to_string()]);
         app.prefs.set("ade.space", "Empty");
         assert!(!shown(&app, &Scope::of(&app)));
-        app.part_mut::<crate::State>().settled = true;
+        app.nav.settled = true;
         assert!(shown(&app, &Scope::of(&app)), "its toggle is the way back");
-        let state = app.part_mut::<crate::State>();
-        (state.settled, state.drafts_shown) = (false, true);
+        app.nav.settled = false;
+        app.part_mut::<crate::State>().drafts_shown = true;
         assert!(shown(&app, &Scope::of(&app)), "and so is the drafts' own");
     }
 
@@ -807,10 +807,10 @@ pub(crate) mod tests {
             { "id": "new", "name": "New", "path": "/bots/new", "created": "2026-01-01T00:00:00Z" },
         ]));
         app.open("idle");
-        app.part_mut::<crate::State>().settled = true;
+        app.nav.settled = true;
         app.act(Action::OpenBot("new".into()), &mut tx);
         assert_eq!(at(&app), (Page::NewTask, None, Some("new".into())));
-        assert!(!state(&app).settled, "the settled list has no bots' chats");
+        assert!(!app.nav.settled, "the settled list has no bots' chats");
         app.act(Action::Go(Page::Issues), &mut tx);
         assert_eq!(
             current_pick(&app),
