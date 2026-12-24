@@ -48,6 +48,11 @@ pub struct Scroll {
 }
 
 impl Scroll {
+    #[cfg(test)]
+    pub fn spot(&self, id: &str) -> Option<&Spot> {
+        self.spots.get(id)
+    }
+
     /// What the bar takes from the pane.
     pub fn gutter(&self) -> f32 {
         if self.fits { 0.0 } else { SCROLL_BAR }

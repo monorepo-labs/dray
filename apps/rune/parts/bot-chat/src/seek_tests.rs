@@ -1,7 +1,9 @@
+use rune::{Env, Runtime};
 use ui_base::store::fixture::{event_json, session_json};
-use ui_base::{Value, json};
+use ui_base::{Page, Part, Value, View, json};
 
 use super::*;
+use crate::BotChat;
 
 const AT: &str = "2026-01-01T00:00:00Z";
 
@@ -84,4 +86,42 @@ fn a_hunt_ends_with_its_chat() {
     start(&mut app, "s", For::Message("gone".into()), &mut Tx::default());
     assert!(!go_on(&mut app, "task", &mut Tx::default()));
     assert!(!hunting(&app));
+}
+
+#[test]
+fn a_hunt_ends_as_its_chat_leaves_the_screen() {
+    let leave: [fn(&mut App); 3] = [
+        |app| app.nav.page = Page::Settings,
+        |app| app.nav.view = View::Run,
+        |app| app.nav.session = None,
+    ];
+    for leave in leave {
+        let mut app = world(&[user("Go.")], Some(40));
+        (app.nav.page, app.nav.view) = (Page::Task, View::Chat);
+        app.replies(&[("get_session_page", ui_base::snapshot::WAITING)]);
+        start(&mut app, "s", For::Task("task".into()), &mut Tx::default());
+        BotChat.frame(0.0, &mut app, &mut Tx::default());
+        assert!(hunting(&app));
+        leave(&mut app);
+        BotChat.frame(0.0, &mut app, &mut Tx::default());
+        assert!(!hunting(&app));
+    }
+}
+
+/// A label may be gone on the way back, and the place with it.
+#[test]
+fn the_place_kept_is_a_message_never_the_label_over_it() {
+    let says: Vec<Value> = (0..30).map(|i| user(&format!("Message {i}"))).collect();
+    let mut app = world(&says, None);
+    app.part_mut::<State>().unread = crate::chat::Unread::opened(Some("s".into()));
+    let view = |app: &App, _: &mut rune::Cx<App>| crate::view::view(app, "s");
+    let mut rt = Runtime::new(app, view, (600.0, 300.0), Env::new(true, 1.0));
+    let draw = |rt: &mut Runtime<App>| (0..4).for_each(|_| drop(rt.frame(1.0 / 60.0)));
+    draw(&mut rt);
+    rt.wheel(300.0, 150.0, 9000.0);
+    draw(&mut rt);
+    let kept = rt.state.part::<State>().unwrap().scroll.spot("s").cloned();
+    let (row, at) = kept.expect("the reader is up");
+    assert_eq!(row, "e0", "the time over it is at the top");
+    assert!(at > 24.0, "{at}");
 }

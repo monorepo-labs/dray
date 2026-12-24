@@ -13,6 +13,10 @@ const ID: &str = "01a1c02b-16de-76cb-a29f-11a928a113f8";
 /// When `event_json` says everything happened.
 const TS: &str = "2026-01-01T00:00:00Z";
 
+fn items(events: &[Event]) -> Vec<Item> {
+    super::items(events, &mut Commands::default())
+}
+
 fn ev_by(payload: Value, subagent: Option<&str>) -> Event {
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);
@@ -757,57 +761,6 @@ fn draws_nothing_for_no_sessions() {
     assert!(drawn_ids(&[]).is_empty());
 }
 
-/// Three turns, the middle one with a subagent's own prompt inside it.
-fn three_turns() -> Vec<Event> {
-    vec![
-        said("hi"),
-        user("one"),
-        said("a"),
-        user("two"),
-        ev_by(json!({ "type": "user_message", "text": "sub" }), Some("s1")),
-        call("c1", "dray session new x"),
-        result("c1", ID),
-        user("three"),
-        said("c"),
-    ]
-}
-
-#[test]
-fn cuts_at_the_main_threads_message_opening_the_oldest_turn_kept() {
-    let events = three_turns();
-    assert_eq!(last_turns(&events, 1), 7);
-    assert_eq!(last_turns(&events, 2), 3);
-}
-
-#[test]
-fn keeps_everything_with_fewer_turns_held() {
-    let events = three_turns();
-    assert_eq!(last_turns(&events, 3), 1);
-    assert_eq!(last_turns(&events, 4), 0);
-    assert_eq!(last_turns(&events, 9), 0);
-}
-
-#[test]
-fn never_cuts_at_a_queued_message_which_lands_between_a_call_and_its_result() {
-    let queued = ev(json!({ "type": "user_message", "text": "report", "queued": true }));
-    let run = [
-        user("go"),
-        call("c2", "dray session new y"),
-        queued,
-        result("c2", ID),
-        said("started"),
-    ];
-    assert_eq!(last_turns(&run, 1), 0);
-}
-
-#[test]
-fn grows_a_window_by_whole_turns_above_it() {
-    let events = three_turns();
-    assert_eq!(earlier_turns(&events, 7, 1), 3);
-    assert_eq!(earlier_turns(&events, 3, 1), 1);
-    assert_eq!(earlier_turns(&events, 1, 1), 0);
-}
-
 #[test]
 fn unread_starts_at_the_first_reply_after_the_readers_last_message_among_what_was_there_on_opening() {
     let first = said("one");
@@ -850,4 +803,25 @@ fn draws_neither_the_readers_reaction_nor_the_note_it_sent_the_bot() {
     let items = items(&log);
     assert_eq!(kinds(&items), ["user", "assistant", "assistant"]);
     assert_eq!(reaction_of(&items[0]), None);
+}
+
+#[test]
+fn a_command_is_read_once_while_it_is_held() {
+    let events = [call("c1", "dray session new x"), result("c1", ID)];
+    let mut commands = Commands::default();
+    assert_eq!(super::items(&events, &mut commands).len(), 1);
+    let read = |commands: &Commands| Rc::as_ptr(&commands.0[&events[0].id].1);
+    let first = read(&commands);
+    super::items(&events, &mut commands);
+    assert_eq!(read(&commands), first);
+    commands.keep(&events[1..]);
+    assert!(commands.0.is_empty());
+}
+
+#[test]
+fn a_heredoc_ends_at_its_word_alone_on_a_line() {
+    let after = |body: &str| sent_messages(&format!("cat <<'E F'\n{body}\ndray session send {ID} hi")).len();
+    assert_eq!(after("E Fx\n x E F\n \tE F \t"), 1);
+    assert_eq!(after("E F\r"), 1);
+    assert_eq!(after("E  F"), 0, "never closed");
 }

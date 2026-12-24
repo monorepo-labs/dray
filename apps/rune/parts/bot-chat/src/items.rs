@@ -3,6 +3,8 @@
 //! tasks it started, never the tool calls between.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use std::sync::Arc;
 
 use chrono::{DateTime, Datelike, Local};
 use ui_base::Value;
@@ -231,17 +233,49 @@ struct Ask {
     chat: String,
 }
 
+/// What a shell command did in a bot's chat.
+struct Command {
+    starts: bool,
+    sent: Vec<Sent>,
+}
+
+/// The shell commands already read, by event. A chat is worked out again on
+/// each thing its log gains, and a long one holds hundreds of them.
+#[derive(Default)]
+pub struct Commands(HashMap<String, (Event, Rc<Command>)>);
+
+impl Commands {
+    fn read(&mut self, event: &Event, cmd: &str) -> Rc<Command> {
+        if let Some((of, read)) = self.0.get(&event.id)
+            && Arc::ptr_eq(of, event)
+        {
+            return read.clone();
+        }
+        let read = Rc::new(Command {
+            starts: starts_task(cmd),
+            sent: sent_messages(cmd),
+        });
+        self.0.insert(event.id.clone(), (event.clone(), read.clone()));
+        read
+    }
+
+    /// Lets go of all but those among `events`.
+    pub fn keep(&mut self, events: &[Event]) {
+        let held: HashSet<&str> = events.iter().map(|e| e.id.as_str()).collect();
+        self.0.retain(|id, _| held.contains(id.as_str()));
+    }
+}
+
 /// The rows of a bot's chat, in log order.
 ///
 /// A task is the `task_started` the server logs as it creates one. A log from
 /// before that event has only the bot's `dray session new` call and the id it
 /// prints alone on its first stdout line, read as a fallback for an id no
 /// event names, so no task draws twice.
-pub fn items(events: &[Event]) -> Vec<Item> {
+pub fn items(events: &[Event], commands: &mut Commands) -> Vec<Item> {
     let facts = Facts::read(events);
     let mut items: Vec<Item> = Vec::new();
-    let mut starts: HashSet<&str> = HashSet::new();
-    let mut sends: HashMap<&str, Vec<Sent>> = HashMap::new();
+    let mut ran: HashMap<&str, Rc<Command>> = HashMap::new();
     // Inside a turn Dray's review opened, whose words are for nobody: told to
     // write no reply, the bot sometimes explains itself anyway. It ends with
     // that turn, since a hand-back's turn logs no prompt to end it (#2239).
@@ -338,18 +372,16 @@ pub fn items(events: &[Event]) -> Vec<Item> {
                 asks.clear();
             }
             P::ToolCallStarted { call_id, input, .. } => {
-                let Some(cmd) = command(input) else { continue };
-                if starts_task(&cmd) {
-                    starts.insert(call_id);
-                }
-                let sent = sent_messages(&cmd);
-                if !sent.is_empty() {
-                    sends.insert(call_id, sent);
+                if let Some(cmd) = command(input) {
+                    ran.insert(call_id, commands.read(event, &cmd));
                 }
             }
             // One command can both start a task and send, so each is read on its own.
             P::ToolCallCompleted { call_id, result } if !result.is_error => {
-                if starts.contains(call_id.as_str())
+                let Some(cmd) = ran.get(call_id.as_str()) else {
+                    continue;
+                };
+                if cmd.starts
                     && let Some(id) = started_id(&result.text)
                     && !facts.announced.contains(id)
                 {
@@ -360,12 +392,9 @@ pub fn items(events: &[Event]) -> Vec<Item> {
                         title: facts.card_titles.get(id).map(|t| t.to_string()),
                     });
                 }
-                let Some(sent) = sends.get(call_id.as_str()) else {
-                    continue;
-                };
                 // The id the CLI printed still names the bot after a rename.
                 let mut reached = bots_reached(&result.text).into_iter();
-                for (i, Sent { target, text, bot }) in sent.iter().enumerate() {
+                for (i, Sent { target, text, bot }) in cmd.sent.iter().enumerate() {
                     let key = format!("{call_id}:{i}");
                     let to = target.to_lowercase();
                     if *bot {
@@ -599,25 +628,6 @@ pub fn in_review_turn(events: &[Event]) -> bool {
 pub fn drawn_segments<T>(segments: &[T], older_before: impl Fn(&T) -> bool) -> &[T] {
     let from = segments.iter().rposition(older_before).unwrap_or(0);
     &segments[from..]
-}
-
-/// Where a bot chat draws from when it shows its last `turns` turns: the index of
-/// the main-thread message opening the oldest of them, or 0 with fewer held. A
-/// turn is cut only there, so a task's `dray session new` and the id it printed
-/// never land on opposite sides of the cut. A queued message is no cut: it
-/// lands inside a running turn, between a call and its result.
-#[cfg(test)]
-pub fn last_turns(events: &[Event], turns: usize) -> usize {
-    let opens = |e: &Event| e.subagent.is_none() && matches!(e.payload, P::UserMessage { queued: false, .. });
-    let mut cuts = (1..events.len()).rev().filter(|&i| opens(&events[i]));
-    turns.checked_sub(1).and_then(|n| cuts.nth(n)).unwrap_or(0)
-}
-
-/// Where a bot chat drawing from `from` draws from once it grows by `turns`
-/// turns above it, or 0 at the start of what is held.
-#[cfg(test)]
-pub fn earlier_turns(events: &[Event], from: usize, turns: usize) -> usize {
-    last_turns(&events[..from.min(events.len())], turns)
 }
 
 #[cfg(test)]

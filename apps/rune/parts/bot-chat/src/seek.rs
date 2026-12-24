@@ -57,6 +57,12 @@ pub fn start(app: &mut App, session: &str, what: For, tx: &mut Tx) {
     go_on(app, session, tx);
 }
 
+/// Gives the hunt up, as its chat leaves the screen: what it found would move
+/// the reader, or open a task, somewhere they are no longer looking.
+pub fn stop(app: &mut App) {
+    app.part_mut::<State>().seek.hunt = None;
+}
+
 /// The lines a task's reply stands in, the labels over it included.
 pub fn context(chat: &Chat, task: &str) -> Option<Range<usize>> {
     let keys: HashSet<String> = task_context(&chat.items, task);

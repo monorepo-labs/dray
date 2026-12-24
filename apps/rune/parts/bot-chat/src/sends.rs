@@ -41,6 +41,8 @@ static HEREDOC: LazyLock<Regex> =
 static OPENER: LazyLock<Regex> = LazyLock::new(|| re(r#"^<<-?[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|([^\s'"<>;&|()]+))"#));
 
 const BLANKS: [char; 2] = [' ', '\t'];
+/// What ends a line in JavaScript.
+const ENDS: [char; 4] = ['\n', '\r', '\u{2028}', '\u{2029}'];
 
 fn re(pattern: &str) -> Regex {
     Regex::new(pattern).expect("a pattern")
@@ -65,7 +67,7 @@ pub fn bots_reached(printed: &str) -> Vec<String> {
 
 /// Lines as JavaScript's `^` and `$` cut them.
 fn lines(text: &str) -> impl Iterator<Item = &str> {
-    text.split(['\n', '\r', '\u{2028}', '\u{2029}'])
+    text.split(ENDS)
 }
 
 /// Every `dray session send` and `dray bot send` in one command the bot ran,
@@ -243,9 +245,17 @@ fn first_len(text: &str) -> usize {
 /// How far a heredoc's body runs, its closing line included. Unclosed, bash
 /// reads the body to the end of input and runs none of it.
 fn body_len(text: &str, word: &str) -> usize {
-    let close = Regex::new(&format!(r"(?mR)^[ \t]*{}[ \t]*$\n?", regex::escape(word)));
-    let close = close.ok().and_then(|close| close.find(text));
-    close.map_or(text.len(), |m| m.end())
+    let mut at = 0;
+    for line in text.split_inclusive(ENDS) {
+        let said = line.trim_end_matches(ENDS);
+        // A quoted word can hold blanks of its own.
+        if said.trim_matches(BLANKS) == word.trim_matches(BLANKS) && said.contains(word) {
+            let end = at + said.len();
+            return end + usize::from(text[end..].starts_with('\n'));
+        }
+        at += line.len();
+    }
+    text.len()
 }
 
 /// The bytes a double-quoted string takes, both quotes included. A heredoc in

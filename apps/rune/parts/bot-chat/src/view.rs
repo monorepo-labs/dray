@@ -97,7 +97,12 @@ pub fn view(app: &App, id: &str) -> El {
                 };
                 lit(app, top, i == lines.start, i + 1 == lines.end, *going)
             });
-            column(gap, draw(app, &of, &chat, line, &near), band)
+            let drawn = column(gap, draw(app, &of, &chat, line, &near), band);
+            match line {
+                Line::Row { .. } => drawn,
+                // Either may be gone on the way back, and with it the place kept.
+                Line::Time { .. } | Line::New => drawn.no_scroll_anchor(),
+            }
         },
     );
     let (mounted, moved) = (id.to_string(), id.to_string());
