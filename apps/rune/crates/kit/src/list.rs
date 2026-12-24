@@ -25,6 +25,18 @@ pub fn list_row(look: &Look, key: impl rune::IntoMemoKey, active: bool) -> El {
 
 /// `ListGroup.tsx`'s heading: a chevron that turns, a name and a count.
 pub fn group_header(look: &Look, key: &str, name: &str, count: Option<usize>, open: bool) -> El {
+    group_header_marked(look, key, None, name, count, open)
+}
+
+/// [`group_header`] with the group's own mark before its name.
+pub fn group_header_marked(
+    look: &Look,
+    key: &str,
+    mark: Option<El>,
+    name: &str,
+    count: Option<usize>,
+    open: bool,
+) -> El {
     let c = &look.c;
     row()
         .key(key)
@@ -37,11 +49,14 @@ pub fn group_header(look: &Look, key: &str, name: &str, count: Option<usize>, op
         .gap(6.0)
         .items_center()
         .cursor(Cursor::Pointer)
+        .hover_group()
         .child(
             icon(&lucide::CHEVRON_RIGHT, 14.0)
                 .color(c.muted_foreground)
+                .group_color(c.foreground)
                 .rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }),
         )
+        .children(mark)
         .child(text(name).font(type_::medium(type_::UI)).color(c.foreground))
         .children(count.map(|n| {
             text(n.to_string())
@@ -50,6 +65,7 @@ pub fn group_header(look: &Look, key: &str, name: &str, count: Option<usize>, op
                     ..type_::UI
                 })
                 .color(c.muted_foreground)
+                .group_color(c.foreground)
         }))
 }
 

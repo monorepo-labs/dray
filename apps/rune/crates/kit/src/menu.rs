@@ -134,6 +134,7 @@ pub struct Menu<S: 'static> {
     at: At,
     align: rune::Align,
     width: Option<f32>,
+    max_height: Option<f32>,
     font: TextStyle,
     entries: Vec<Entry<S>>,
     sub: Option<String>,
@@ -152,6 +153,7 @@ impl<S: 'static> Menu<S> {
             at,
             align: rune::Align::Start,
             width: None,
+            max_height: None,
             font: TEXT,
             entries,
             sub: None,
@@ -161,6 +163,12 @@ impl<S: 'static> Menu<S> {
 
     pub fn width(mut self, width: f32) -> Self {
         self.width = Some(width);
+        self
+    }
+
+    /// Scrolls past this height.
+    pub fn max_height(mut self, height: f32) -> Self {
+        self.max_height = Some(height);
         self
     }
 
@@ -199,6 +207,10 @@ impl<S: 'static> Menu<S> {
                 .h_full()
                 .a11y_hidden(),
         );
+        let surface = match self.max_height {
+            Some(height) => surface.max_h(height),
+            None => surface,
+        };
         // One modal around the menu and its submenu, or a press in the submenu
         // counts as outside and closes both.
         let dismiss = close.clone();
@@ -224,9 +236,7 @@ impl<S: 'static> Rows<'_, S> {
     /// The menu, and the submenu open off one of its rows.
     fn surface(&self, key: &str, entries: Vec<Entry<S>>, width: Option<f32>, open: Option<&str>) -> (El, Option<El>) {
         let c = &self.look.c;
-        let mut list = col()
-            .min_w(width.unwrap_or(128.0))
-            .padding(4.0);
+        let mut list = col().min_w(width.unwrap_or(128.0)).padding(4.0);
         if let Some(width) = width {
             list = list.w(width);
         }
