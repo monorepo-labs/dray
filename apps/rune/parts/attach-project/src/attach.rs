@@ -268,7 +268,7 @@ fn land(app: &mut App, reply: Reply, tx: &mut Tx) {
         Ok(list) => {
             app.store.land_projects(list);
             if let Some(path) = newest(&app.store.projects) {
-                app.act(Action::PickProject(path), tx);
+                app.act(Action::PickProject(Some(path)), tx);
             }
             close(app);
         }
@@ -358,7 +358,7 @@ mod tests {
         close(&mut app);
         cloned(&mut app, Ok(projects()), &mut Tx::default());
         assert!(edit(&mut app).cloning.is_none() && state(&app).is_none());
-        assert_eq!(app.part_mut::<Heard>().0, [Action::PickProject("/new".into())]);
+        assert_eq!(app.part_mut::<Heard>().0, [Action::PickProject(Some("/new".into()))]);
     }
 
     #[test]
@@ -395,7 +395,7 @@ mod tests {
         submit(&mut app);
         assert!(state(&app).is_none());
         assert_eq!(app.store.projects.len(), 2);
-        assert_eq!(app.part_mut::<Heard>().0, [Action::PickProject("/new".into())]);
+        assert_eq!(app.part_mut::<Heard>().0, [Action::PickProject(Some("/new".into()))]);
     }
 
     #[test]
@@ -405,7 +405,7 @@ mod tests {
         submit(&mut app);
         assert!(state(&app).is_none());
         assert_eq!(edit(&mut app).cloning, None);
-        assert_eq!(app.part_mut::<Heard>().0, [Action::PickProject("/new".into())]);
+        assert_eq!(app.part_mut::<Heard>().0, [Action::PickProject(Some("/new".into()))]);
     }
 
     #[test]

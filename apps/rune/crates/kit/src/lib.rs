@@ -25,6 +25,7 @@ mod search;
 mod shimmer;
 mod tabs;
 mod typing;
+mod work;
 
 pub use brand::{brand_cards, brand_heading, brand_indent, brand_tiles};
 pub use bullets::continue_list;
@@ -34,7 +35,9 @@ pub use confetti::{Paper, burst_confetti, confetti_layer};
 pub use dialog::Dialog;
 pub use field::{FieldState, input, input_box, kbd, spinner, switch};
 pub use frame::{CONTROLS_TRAIL, tall_sheet};
-pub use list::{Folds, ListGroup, divider, empty, fold_heading, group_header, list_row, section_heading};
+pub use list::{
+    Folds, ListGroup, divider, empty, fold_heading, group_header, group_header_marked, list_row, section_heading,
+};
 pub use menu::{At, Entry, Item, Menu, menu_trigger, menus_close_on_blur};
 pub use pick::{PickOption, Repo, RepoMenu, pick_target, pick_target_menu};
 pub use picker::{Picker, PickerGroup, PickerRow, dotted, step};
@@ -45,6 +48,7 @@ pub use search::{Debounced, SEARCH_DEBOUNCE, debounce, page_search, select_page_
 pub use shimmer::shimmer;
 pub use tabs::{pill_segmented, segmented, tab_button};
 pub use typing::{RENEW, Typing};
+pub use work::{fold_chevron, todo_list};
 
 use list::TABULAR;
 use rune::{Color, Curve, Easing, El, HelpLook, Side, el};
@@ -120,6 +124,7 @@ const fn drop(y: f32, blur: f32, spread: f32, alpha: f32) -> rune::Shadow {
 /// Tailwind's own, for the few places React names them rather than a token.
 pub const SHADOW_2XS: [rune::Shadow; 1] = [drop(1.0, 0.0, 0.0, 0.05)];
 pub const SHADOW_XS: [rune::Shadow; 1] = [drop(1.0, 2.0, 0.0, 0.05)];
+pub const SHADOW_SM: [rune::Shadow; 2] = [drop(1.0, 3.0, 0.0, 0.1), drop(1.0, 2.0, -1.0, 0.1)];
 pub const SHADOW_MD: [rune::Shadow; 2] = [drop(4.0, 6.0, -1.0, 0.1), drop(2.0, 4.0, -2.0, 0.1)];
 pub const SHADOW_LG: [rune::Shadow; 2] = [drop(10.0, 15.0, -3.0, 0.1), drop(4.0, 6.0, -4.0, 0.1)];
 
