@@ -214,7 +214,11 @@ export default function PullsView({
           cwd={missing.cwd}
           loading={loading}
           refresh={onRefresh}
-          lead="Pull requests come from the GitHub CLI."
+          lead={
+            missing.error.kind === "no_glab" || missing.error.kind === "glab_not_authenticated"
+              ? "Merge requests come from the GitLab CLI."
+              : "Pull requests come from the GitHub CLI."
+          }
         />
       </div>
     );

@@ -4683,7 +4683,7 @@ fn resolve_harness(
             .context("bad agent id")?);
     }
     if requested.starts_with(crate::harness::ACP_PREFIX) {
-        bail!("{bare} isn't added on this machine. Add it in Settings › Accounts");
+        bail!("{bare} isn't added on this machine. Add it in Settings › Agents");
     }
 
     // Named outright, so it has to resolve to something this build offers. The

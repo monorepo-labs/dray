@@ -47,7 +47,7 @@ pub enum ServerCommand {
         #[arg(long, value_enum)]
         via: Option<Via>,
     },
-    /// Show a QR code the Dray iPhone app scans to add this server.
+    /// Show a QR code the Dray phone app scans to add this server.
     Pair,
 }
 
@@ -132,7 +132,7 @@ fn pair() -> Result<(), String> {
     let code = qrcode::QrCode::new(link).map_err(|e| e.to_string())?;
     let art = code.render::<Dense1x2>().dark_color(Dense1x2::Light).light_color(Dense1x2::Dark).build();
     println!(
-        "{art}\n\nPoint the iPhone's Camera at this, or scan it from Dray's Add server.\n\n\
+        "{art}\n\nScan this from Add server in the Dray phone app, or with an iPhone's Camera.\n\n\
          {DIM}Anyone holding it can use this server.{RESET}"
     );
     Ok(())

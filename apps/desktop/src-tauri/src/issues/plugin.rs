@@ -1047,6 +1047,11 @@ pub async fn create(id: &str, mut new: NewIssue) -> Result<Issue, Fault> {
     if new.title.trim().is_empty() {
         return Err(Fault::new("invalid", "Give the issue a title."));
     }
+    let level = new.level().map_err(|e| Fault::new("invalid", e.to_string()))?;
+    if level.is_some() {
+        may(a, "priority", "set a priority")?;
+    }
+    new.priority = level.and_then(|l| serde_json::to_value(l).ok()?.as_str().map(str::to_string));
     new.project = new.project.or(new.team.take());
     // A person names a project by its name or key; the tracker wants its id.
     if let (Some(said), true) = (new.project.clone(), a.has("filters")) {
