@@ -12,6 +12,7 @@ pub mod fixture;
 pub mod holiday;
 mod keys;
 mod listener;
+pub mod new_task;
 mod notice;
 mod part;
 mod prefs;

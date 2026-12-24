@@ -2,14 +2,15 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use rune::{Live, TextEdit, Tx};
+use rune::{Live, TextEdit};
 use serde_json::{Value, json};
 use ui_base::cloud::{CloudApp, DetectedSetup, EnvEdit, github_slug};
 use ui_base::dray_core::byo_boat::{BaseSetup, BoatBase};
 use ui_base::dray_core::projects::Project;
+use ui_base::to_task::{BaseFix, base_fix_prompt};
 use ui_base::{Action, App};
 
-use crate::model::{self, BaseFix, has_base, same_repo};
+use crate::model::{self, has_base, same_repo};
 use crate::state::{Fail, Log, bases, call, parsed, watch};
 
 pub struct Page {
@@ -186,7 +187,7 @@ impl Page {
         let install = std::mem::take(&mut self.install);
         let apps = std::mem::take(&mut self.apps);
         let env = std::mem::take(&mut self.env);
-        let open = std::mem::take(&mut self.open);
+        let mut open = std::mem::take(&mut self.open);
         self.fill(saved, None);
         if !edited {
             return;
@@ -198,9 +199,19 @@ impl Page {
         if !install.text.is_empty() {
             self.install = install;
         }
-        self.apps
-            .retain(|a| apps.iter().all(|mine| mine.app.path != a.app.path));
-        self.apps.extend(apps);
+        for mut mine in apps {
+            // A blank page numbers its first app 1, which a saved one may be too.
+            // A path typed in full is that saved app, written over.
+            let numbered = mine.app.path.starts_with("app-");
+            self.apps.retain(|a| numbered || a.app.path != mine.app.path);
+            if self.apps.iter().any(|a| a.app.path == mine.app.path) {
+                let was = std::mem::replace(&mut mine.app.path, self.free_path());
+                if open.remove(&was) {
+                    open.insert(mine.app.path.clone());
+                }
+            }
+            self.apps.push(mine);
+        }
         self.env
             .retain(|v| env.iter().all(|mine| mine.name.text.trim() != v.name.text));
         self.env.extend(env);
@@ -268,9 +279,15 @@ impl Page {
         self.env.retain(|v| v.id != id);
     }
 
+    fn free_path(&self) -> String {
+        let taken = |path: &String| self.apps.iter().any(|a| a.app.path == *path);
+        let mut paths = (self.apps.len() + 1..).map(|n| format!("app-{n}"));
+        paths.find(|path| !taken(path)).expect("numbers go on")
+    }
+
     pub fn add_app(&mut self) -> u64 {
         self.touched = true;
-        let path = format!("app-{}", self.apps.len() + 1);
+        let path = self.free_path();
         self.open.insert(path.clone());
         self.push_app(CloudApp {
             path,
@@ -511,7 +528,7 @@ pub fn save(app: &mut App, build: bool) {
 
 /// Fix on a failed app: a task on This Mac in the repo's checkout, cloned into
 /// `~/dray` where there is none, told how to mend the base.
-pub fn fix(app: &mut App, id: u64, tx: &mut Tx) {
+pub fn fix(app: &mut App, id: u64) {
     let Some(page) = &mut bases(app).page else { return };
     let Some(row) = page.app(id).map(|r| r.app.clone()) else {
         return;
@@ -522,9 +539,11 @@ pub fn fix(app: &mut App, id: u64, tx: &mut Tx) {
     page.fixing = Some(row.path.clone());
     page.error = None;
     let (repo, opened) = (page.repo.clone(), page.opened);
-    let prompt = model::base_fix_prompt(&BaseFix {
+    let prompt = base_fix_prompt(&BaseFix {
         repo: &repo,
-        app: (&row.name, &row.path, &row.build),
+        name: &row.name,
+        path: &row.path,
+        build: &row.build,
         error: &failed.error,
         log: failed.log.as_deref().is_some_and(|l| !l.is_empty()),
         // The base is on the server this app is attached to, where the task runs too.
@@ -533,12 +552,11 @@ pub fn fix(app: &mut App, id: u64, tx: &mut Tx) {
     let remote = format!("github.com/{repo}").to_lowercase();
     let held = |p: &&Project| p.remote.as_deref().is_some_and(|r| r.to_lowercase() == remote);
     if let Some(cwd) = app.store.projects.iter().find(held).map(|p| p.path.clone()) {
-        page_mut(app, opened).into_iter().for_each(|p| p.fixing = None);
-        return app.act(Action::StartTask { cwd, prompt }, tx);
+        return start_fix(app, opened, cwd, prompt);
     }
     let had: HashSet<String> = app.store.projects.iter().map(|p| p.path.clone()).collect();
     let args = json!({ "slug": repo });
-    app.call("clone_github_repo", args, move |app, reply, tx| {
+    app.call("clone_github_repo", args, move |app, reply, _| {
         let made = match reply {
             Ok(list) => {
                 app.store.land_projects(list);
@@ -553,14 +571,29 @@ pub fn fix(app: &mut App, id: u64, tx: &mut Tx) {
                 ui_base::error_text(&e)
             )),
         };
-        if let Some(page) = page_mut(app, opened) {
-            page.fixing = None;
-            page.error = made.as_ref().err().map(|e| Fail::Said(format!("Error: {e}")));
-        }
-        if let Ok(cwd) = made {
-            app.act(Action::StartTask { cwd, prompt }, tx);
+        match made {
+            Ok(cwd) => start_fix(app, opened, cwd, prompt),
+            Err(e) => fix_failed(app, opened, e),
         }
     });
+}
+
+/// Fix stays off until the server answers, so a second click starts no second task.
+fn start_fix(app: &mut App, opened: u64, cwd: String, prompt: String) {
+    app.start_task(cwd, prompt, move |app, made, tx| match made {
+        Ok(session) => {
+            page_mut(app, opened).into_iter().for_each(|p| p.fixing = None);
+            app.act(Action::Open(session), tx);
+        }
+        Err(e) => fix_failed(app, opened, e),
+    });
+}
+
+fn fix_failed(app: &mut App, opened: u64, why: String) {
+    if let Some(page) = page_mut(app, opened) {
+        page.fixing = None;
+        page.error = Some(Fail::Said(format!("Error: {why}")));
+    }
 }
 
 #[cfg(test)]

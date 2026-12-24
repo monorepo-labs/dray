@@ -210,3 +210,56 @@ fn a_late_reveal_shows_nothing_on_another_accounts_page() {
 fn a_late_save_never_closes_another_accounts_page() {
     overtaken(&[&Late("boat_base_save_setup")], |app| page::save(app, false));
 }
+
+/// Fix pressed on acme/web's one failed app, where `send_msg` answers `sent`.
+fn fixed(sent: ui_base::Reply) -> (App, Vec<Value>) {
+    let app = json!({ "name": "web", "path": "apps/web", "enabled": true, "build": "make", "test": "" });
+    let failed = json!([{ "path": "apps/web", "error": "no cc" }]);
+    let mut setup = setup("make", "KEY");
+    setup["apps"] = json!([app]);
+    let list = json!([base("acme/web", json!({ "setup": setup, "failedApps": failed }))]);
+    let mut app = App::bare();
+    fixture::world(&mut app);
+    app.store.projects[0].remote = Some("github.com/acme/web".into());
+    let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let heard = calls.clone();
+    app.answer_with(&["boat_bases", "list_models", "send_msg"], move |cmd, args| match cmd {
+        "boat_bases" => Ok(list.clone()),
+        "send_msg" => {
+            heard.lock().unwrap().push(args.clone());
+            sent.clone()
+        }
+        _ => Ok(json!([])),
+    });
+    page::open(&mut app, "boat", "acme/web");
+    let row = bases(&mut app).page.as_ref().unwrap().apps[0].id;
+    page::fix(&mut app, row);
+    let calls = calls.lock().unwrap().clone();
+    (app, calls)
+}
+
+#[test]
+fn fix_starts_a_task_in_the_checkout_and_opens_it() {
+    let (mut app, calls) = fixed(Ok(Value::Null));
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0]["cwd"], json!(app.store.projects[0].path));
+    assert_eq!(calls[0]["isNewSession"], true);
+    assert!(calls[0]["prompt"].as_str().unwrap().contains("no cc"));
+    assert_eq!(app.nav.session.as_deref(), calls[0]["sessionId"].as_str());
+    assert!(bases(&mut app).page.as_ref().unwrap().fixing.is_none());
+}
+
+#[test]
+fn fix_stays_off_until_the_server_answers() {
+    let (mut app, _) = fixed(ui_base::snapshot::WAITING);
+    let page = bases(&mut app).page.as_ref().unwrap();
+    assert_eq!(page.fixing.as_deref(), Some("apps/web"));
+}
+
+#[test]
+fn a_fix_that_would_not_start_says_why_on_the_page() {
+    let (mut app, _) = fixed(Err("Attach a project first.".into()));
+    let page = bases(&mut app).page.as_ref().unwrap();
+    assert!(page.fixing.is_none());
+    assert_eq!(page.error, Some(Fail::Said("Error: Attach a project first.".into())));
+}

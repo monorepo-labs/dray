@@ -94,52 +94,6 @@ fn detection_adds_the_env_examples_names_empty() {
     assert_eq!(setup.env, env(&[("API_KEY", None), ("DATABASE_URL", Some(""))]));
 }
 
-// baseFix.test.ts
-fn fix() -> BaseFix<'static> {
-    BaseFix {
-        repo: "acme/app",
-        app: (
-            "core",
-            "crates/core",
-            "cargo build --manifest-path crates/core/Cargo.toml",
-        ),
-        error: "  error: linking with `cc` failed\n",
-        log: false,
-        machine: None,
-    }
-}
-
-#[test]
-fn a_fix_carries_the_app_its_build_the_error_and_the_commands() {
-    let prompt = base_fix_prompt(&fix());
-    for want in [
-        "core (crates/core) failed to build in the Boat sandbox base for acme/app.",
-        "`cargo build --manifest-path crates/core/Cargo.toml`",
-        "```\nerror: linking with `cc` failed\n```",
-        "`dray sandbox base set acme/app …`",
-        "`dray sandbox base build acme/app --no-wait`",
-    ] {
-        assert!(prompt.contains(want), "{want}");
-    }
-    assert!(!prompt.contains("base log"));
-}
-
-#[test]
-fn a_fix_names_the_full_log_where_one_was_kept() {
-    let prompt = base_fix_prompt(&BaseFix { log: true, ..fix() });
-    assert!(prompt.contains("`dray sandbox base log acme/app --app crates/core`"));
-}
-
-#[test]
-fn a_fix_points_every_command_at_the_machine_holding_the_base() {
-    let prompt = base_fix_prompt(&BaseFix {
-        machine: Some("build box"),
-        ..fix()
-    });
-    assert!(prompt.contains("`dray sandbox --machine \"build box\" base set acme/app …`"));
-    assert!(!prompt.contains("`dray sandbox base"));
-}
-
 #[test]
 fn a_base_waits_on_github_and_one_agent() {
     let signed = |v| serde_json::from_value::<SignIns>(v).unwrap();

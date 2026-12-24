@@ -434,10 +434,7 @@ fn app_row(look: &Look, page: &Page, at: &AppRow) -> El {
         } else {
             fix
         };
-        line = line.child(
-            fix.build(look)
-                .on_press(move |app: &mut App, tx: &mut Tx| page::fix(app, id, tx)),
-        );
+        line = line.child(fix.build(look).on_press(move |app: &mut App| page::fix(app, id)));
     } else if !open && app.enabled {
         let has = [(&app.build, "build"), (&app.test, "test")];
         let does: Vec<&str> = has

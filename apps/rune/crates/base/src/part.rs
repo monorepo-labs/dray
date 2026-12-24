@@ -292,11 +292,6 @@ pub enum Action {
     /// A sandbox account's sign-ins, key or upkeep moved: whoever shows it
     /// reads it again. Offered to every part, so none may take it.
     SandboxChanged(String),
-    /// Start a task in the project at `cwd` on the picks the last one had, and open it.
-    StartTask {
-        cwd: String,
-        prompt: String,
-    },
     /// Looks for a newer Dray. One the reader asked for says what it found.
     CheckUpdates {
         by_hand: bool,

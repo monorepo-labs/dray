@@ -148,3 +148,16 @@ fn a_shown_value_and_its_row_outlive_detection() {
     assert_eq!(page.env[0].value.text, "pg");
     assert_eq!((page.env[0].id, page.apps[1].id), ids);
 }
+
+#[test]
+fn an_app_added_before_the_first_read_leaves_a_saved_one_of_its_number() {
+    let mut had = saved();
+    had.apps[0].path = "app-1".into();
+    let mut page = Page::new(1, "boat", "acme/web", None);
+    page.add_app();
+    page.fill_first(Some(&had));
+    let paths: Vec<_> = page.apps.iter().map(|a| a.app.path.as_str()).collect();
+    assert_eq!(paths, ["app-1", "apps/web", "app-3"]);
+    assert_eq!(page.apps[0].app.name, "docs");
+    assert!(page.open.contains("app-3"));
+}

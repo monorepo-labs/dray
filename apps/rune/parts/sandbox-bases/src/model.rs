@@ -96,42 +96,5 @@ fn app_of(app: BaseApp) -> CloudApp {
     }
 }
 
-/// Fix on a base's failed app (`lib/baseFix.ts`): what the task it starts is told.
-pub struct BaseFix<'a> {
-    pub repo: &'a str,
-    pub app: (&'a str, &'a str, &'a str),
-    pub error: &'a str,
-    /// The server kept the build's whole output, which `dray sandbox base log` prints.
-    pub log: bool,
-    /// The machine holding the base, `None` for the one the task runs on.
-    pub machine: Option<&'a str>,
-}
-
-/// The task's brief: the app, its build and the error, and how to mend the base
-/// with `dray sandbox` rather than leave a note for the reader.
-pub fn base_fix_prompt(fix: &BaseFix) -> String {
-    let sandbox = match fix.machine {
-        Some(machine) => format!("dray sandbox --machine {}", serde_json::Value::from(machine)),
-        None => "dray sandbox".into(),
-    };
-    let (name, path, build) = fix.app;
-    let repo = fix.repo;
-    let place = if path == "." { "the repo's root" } else { path };
-    let error = fix.error.trim();
-    let log = if fix.log {
-        format!(
-            "Those are the lines naming the error. The build's whole output: `{sandbox} base log {repo} --app {path}`\n\n"
-        )
-    } else {
-        String::new()
-    };
-    format!(
-        "{name} ({place}) failed to build in the Boat sandbox base for {repo}.\n\n\
-         Its build command: `{build}`\n\n\
-         The error from the base build:\n```\n{error}\n```\n\n{log}\
-         Work out what the base is missing, a system package, a setup step or a wrong command, and fix the base's setup with `{sandbox} base set {repo} …`; `{sandbox} base show {repo}` shows it. A system package goes in --install, before the project's own install. Then rebuild with `{sandbox} base build {repo} --no-wait` and follow it with `{sandbox} base wait {repo} --max-minutes 1` until it ends, again until {name} builds. Change the project's own code only where the build itself is broken, and say so."
-    )
-}
-
 #[cfg(test)]
 mod tests;
