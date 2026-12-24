@@ -3984,7 +3984,12 @@ perModel: Array<ModelUsage>, };
  */
 export type VaultState = "open" | "locked" | "no_passphrase";
 
-export type VaultStatus = { keeper: Keeper, state: VaultState, };
+export type VaultStatus = { keeper: Keeper, state: VaultState, 
+/**
+ * Milliseconds until a passphrase is checked again, after too many wrong
+ * ones. Set on an open vault too, whose Change passphrase waits with the rest.
+ */
+retryAfterMs?: number, };
 
 /**
  * What the composer's action row needs to decide which buttons it has, in one
