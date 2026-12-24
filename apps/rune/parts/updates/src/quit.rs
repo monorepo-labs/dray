@@ -9,8 +9,8 @@ use ui_base::{App, Cover, json, type_};
 #[derive(Default)]
 struct Asking(bool);
 
-/// Puts the question up. False where a page covers the app, over the sign-in gate
-/// and onboarding: nothing would draw it, and no session can be running yet.
+/// Puts the question up. False where the sign-in gate or onboarding covers the
+/// app: React's opens behind the gate, where nobody can answer it.
 pub fn ask(app: &mut App) -> bool {
     let ask = app.cover() <= Some(Cover::Veil);
     app.part_mut::<Asking>().0 = ask;

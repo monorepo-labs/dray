@@ -4,7 +4,7 @@
 use rune::{El, Key, KeyEvent, Side, TextEdit, Tx, col, el, icon, row, text};
 use ui_base::dray_core::projects::Project;
 use ui_base::icons::{dray, lucide};
-use ui_base::kit::{At, Button, Entry, Item, Menu, Size, Variant, input};
+use ui_base::kit::{At, Button, Entry, Item, Menu, Size, Variant, input, menu_trigger};
 use ui_base::{App, Report, faces, type_};
 use ui_settings_rows::{ConfirmOrKeep, IconTile, Moved, RowReorder, Section, card, note, notes};
 
@@ -251,8 +251,10 @@ fn space_pick(app: &App, project: &Project, spaces: &[String]) -> El {
         float(app, &id, |menu| menu.ui_text(), entries);
     }
     let at = id.clone();
-    rows::pick_trigger(look, id.clone(), None, None, label, open)
-        .on_press(move |app: &mut App| app.open_menu(at.clone(), At::Key(at.clone(), Side::Bottom)))
+    menu_trigger(
+        rows::pick_trigger(look, id.clone(), None, None, label, open),
+        move |app: &mut App, _| app.open_menu(at.clone(), At::Key(at.clone(), Side::Bottom)),
+    )
 }
 
 /// Which browser profile a space's tasks open pages in. `None` in a build with no browser.
@@ -310,10 +312,10 @@ fn profile_pick(app: &App, space: &str) -> Option<El> {
     };
     let at = id.clone();
     let name = format!("Browser profile for {space}");
-    Some(
-        rows::pick_trigger(look, id, Some(name), Some(lead), &label(picked), open)
-            .on_press(move |app: &mut App| app.open_menu(at.clone(), At::Key(at.clone(), Side::Bottom))),
-    )
+    Some(menu_trigger(
+        rows::pick_trigger(look, id, Some(name), Some(lead), &label(picked), open),
+        move |app: &mut App, _| app.open_menu(at.clone(), At::Key(at.clone(), Side::Bottom)),
+    ))
 }
 
 /// Floats the open menu under its trigger, right edges together.

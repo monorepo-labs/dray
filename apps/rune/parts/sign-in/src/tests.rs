@@ -341,7 +341,7 @@ fn sign_in_falls_due_on_coming_back_after_ten_minutes() {
     );
     away(&mut window, 20);
     assert_eq!(window.state.cover(), None);
-    act(&mut window, Action::PrMerged);
+    nudge::note_pr_merged(&mut window.state.prefs);
     away(&mut window, 9);
     assert_eq!(window.state.cover(), None);
     away(&mut window, 10);
@@ -402,4 +402,25 @@ fn a_poll_that_fails_keeps_the_reader_where_they_are() {
         window.state.part::<Gate>().unwrap().view(),
         Some(View::Choose(_))
     ));
+}
+
+#[test]
+fn a_task_whose_pull_request_reads_merged_is_noted() {
+    let mut app = App::with_parts(PARTS);
+    ui_base::fixture::world(&mut app);
+    let item = app.store.sessions.iter_mut().find(|i| i.session_id == "idle");
+    item.unwrap().branch = Some("fix".into());
+    let mut read = |state: &str| {
+        let mark = json!({
+            "number": 7, "url": "https://github.com/acme/dray/pull/7", "headRefName": "fix", "isDraft": false,
+            "state": state, "checksState": "CLEAR", "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
+            "reviewDecision": null,
+        });
+        app.answers(&[("pr_marks", json!([mark]))]);
+        ui_prs::refresh_repos(&mut app, vec![ui_base::fixture::DRAY.into()]);
+        SignIn.pulls_read(&mut app, &mut rune::Tx::default());
+        nudge::pr_merged(&app.prefs)
+    };
+    assert!(!read("OPEN"));
+    assert!(read("MERGED"));
 }

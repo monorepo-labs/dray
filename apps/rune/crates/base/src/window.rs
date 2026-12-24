@@ -274,7 +274,12 @@ pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
         .w_full()
         .h_full()
         .fill(look.window())
-        .color(look.c.foreground);
+        .color(look.c.foreground)
+        // Before Rune would have it only take the focus out of a field. On a page a
+        // field keeps its focus, and the window hears the key.
+        .on_escape(|app: &mut App, tx: &mut Tx| {
+            app.key(&rune::Key::Escape.into(), tx);
+        });
     let confetti = ui_kit::confetti_layer(cx.is_reduced_motion());
     let page = if cover.is_none() || app.stage.is_some() {
         page.children(body).children(over).children(layer).child(confetti)

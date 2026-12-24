@@ -3,7 +3,7 @@
 use rune::{El, Side, TextEdit, Tx, col, icon, row, text};
 use ui_base::dray_core::org_link::LinkedOrg;
 use ui_base::icons::lucide;
-use ui_base::kit::{At, Button, Dialog, Item, Layer, Menu, Size, Variant, input, pill_segmented};
+use ui_base::kit::{At, Button, Dialog, Item, Layer, Menu, Size, Variant, input, menu_trigger, pill_segmented};
 use ui_base::{Action, App, Reply, ServerAsk, Value, json, new_id, type_};
 use ui_settings_rows::{command_chip, org_badge};
 use ui_vault::{secret_field, secret_form};
@@ -512,7 +512,7 @@ fn orgs(app: &App, add: &Add, picked: &LinkedOrg) -> El {
         .grow(1.0)
         .min_w(0.0);
     let chevron = icon(&lucide::CHEVRON_DOWN, 16.0).color(look.c.muted_foreground);
-    Button::new(ORG_MENU)
+    let trigger = Button::new(ORG_MENU)
         .name(picked.name.clone())
         .variant(Variant::Outline)
         .menu_open(app.menu(ORG_MENU).is_some())
@@ -520,8 +520,10 @@ fn orgs(app: &App, add: &Add, picked: &LinkedOrg) -> El {
         .justify_start()
         .child(org_badge(app.look(), Some(picked)))
         .child(name)
-        .child(chevron)
-        .on_press(|app: &mut App| app.open_menu(ORG_MENU, At::Key(ORG_MENU.into(), Side::Bottom)))
+        .child(chevron);
+    menu_trigger(trigger, |app: &mut App, _| {
+        app.open_menu(ORG_MENU, At::Key(ORG_MENU.into(), Side::Bottom))
+    })
 }
 
 fn org_menu(app: &App, add: &Add, layer: &mut Layer) {
