@@ -3,10 +3,11 @@ import { useEffect, useRef, useState, type ComponentProps, type FormEvent } from
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { passphraseProblem, unlockVault, useVault } from "@/lib/serverVault";
+import { noteWait, passphraseProblem, unlockVault, useVault, useVaultWait } from "@/lib/serverVault";
 import { serverName } from "@/lib/servers";
 import { LOCAL, serverOfSession, type ServerId } from "@/lib/transport";
 import { cn, MASKED_INPUT_TYPE } from "@/lib/utils";
+import { waitWords } from "@/lib/vaultWait";
 
 /// A passphrase field: masked text rather than a password field where the
 /// engine allows, so no password manager offers to save it.
@@ -60,6 +61,17 @@ export function NewPassphrase({
   );
 }
 
+/// The line under a passphrase: the wait after too many wrong ones, counting
+/// down, else what went wrong. A timer is not read out on every tick.
+export function VaultError({ error, wait }: { error: string | null; wait: number }) {
+  if (wait === 0 && !error) return null;
+  return (
+    <p role={wait > 0 ? "timer" : "alert"} className="text-ui text-destructive wrap-anywhere">
+      {wait > 0 ? waitWords(wait) : error}
+    </p>
+  );
+}
+
 /// The fields and button that unlock `server`'s vault, or set its first
 /// passphrase where it has none. The card and a server's row both draw it.
 /// A vault kept by the OS keystore takes no passphrase: its button asks the
@@ -79,6 +91,7 @@ export function UnlockVaultForm({
   const [fields, setFields] = useState({ passphrase: "", repeat: "" });
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const wait = useVaultWait(server);
   const first = useRef<HTMLInputElement>(null);
   const inFlight = useRef(false);
 
@@ -86,7 +99,7 @@ export function UnlockVaultForm({
     if (autoFocus && !setting) first.current?.focus({ preventScroll: true });
   }, [autoFocus, setting]);
 
-  const ready = keystore ? true : setting ? passphraseProblem(fields.passphrase, fields.repeat) === null : fields.passphrase !== "";
+  const ready = keystore ? true : setting ? passphraseProblem(fields.passphrase, fields.repeat) === null : fields.passphrase !== "" && wait === 0;
   const onSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!ready || inFlight.current) return;
@@ -97,7 +110,7 @@ export function UnlockVaultForm({
       await unlockVault(server, keystore ? "" : fields.passphrase);
       setFields({ passphrase: "", repeat: "" });
     } catch (e) {
-      setError(String(e));
+      if (!noteWait(server, e)) setError(String(e));
     } finally {
       setSending(false);
       inFlight.current = false;
@@ -138,11 +151,7 @@ export function UnlockVaultForm({
           {button}
         </div>
       )}
-      {error && (
-        <p role="alert" className="text-ui text-destructive wrap-anywhere">
-          {error}
-        </p>
-      )}
+      <VaultError error={error} wait={keystore || setting ? 0 : wait} />
     </form>
   );
 }

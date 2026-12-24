@@ -20,6 +20,8 @@ use ts_rs::TS;
 
 use crate::store;
 
+mod tries;
+
 /// Where the vault's key lives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "events.ts")]
@@ -50,6 +52,10 @@ pub enum VaultState {
 pub struct VaultStatus {
     pub keeper: Keeper,
     pub state: VaultState,
+    /// Seconds until the passphrase may be tried again, after too many wrong ones.
+    #[serde(default, rename = "retryIn", skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub retry_in: Option<u32>,
 }
 
 /// Emitted with a [`VaultStatus`] whenever it moves, so clients redraw the lock.
@@ -166,6 +172,7 @@ pub async fn start() -> VaultStatus {
             Err(e) => eprintln!("[vault] {keeper:?} did not answer: {e:#}"),
         }
     }
+    tries::load().await;
     *KEEPER.lock().unwrap() = Some(keeper);
     *PASSPHRASE_SET.lock().unwrap() = file.passphrase.is_some();
     if recorded != Some(keeper) && (keeper != Keeper::Passphrase || file.passphrase.is_some()) {
@@ -249,7 +256,8 @@ pub fn status() -> VaultStatus {
     } else {
         VaultState::Locked
     };
-    VaultStatus { keeper, state }
+    let retry_in = tries::left().filter(|_| keeper == Keeper::Passphrase).map(tries::seconds);
+    VaultStatus { keeper, state, retry_in }
 }
 
 /// `vault_status` on the serve wire: the lock a server's row draws.
@@ -264,8 +272,7 @@ pub fn is_open() -> bool {
 }
 
 /// Sets the passphrase on a vault that has none, or unlocks one that does.
-/// A wrong one costs the Argon2 pass plus a second, so guessing is slow. A
-/// keystore's vault takes no passphrase: unlocking asks the keystore again.
+/// A keystore's vault takes no passphrase: unlocking asks the keystore again.
 pub async fn unlock(passphrase: &str) -> Result<()> {
     // Two first saves at once would each mint a key, and the later one would
     // orphan whatever the earlier sealed; in turn, the second finds the first's.
@@ -285,10 +292,11 @@ pub async fn unlock(passphrase: &str) -> Result<()> {
             file.passphrase = Some(wrap_key(&passphrase, &key).await?);
             write_vault_file(&file).await?;
             *PASSPHRASE_SET.lock().unwrap() = true;
+            tries::clear().await;
             set_key(Some(key));
         }
         Some(wrapped) => {
-            let key = unwrap_key(&passphrase, &wrapped).await?;
+            let key = try_passphrase(&passphrase, &wrapped).await?;
             set_key(Some(key));
         }
     }
@@ -320,7 +328,7 @@ pub async fn change_passphrase(old: &str, new: &str) -> Result<()> {
     }
     let mut file = read_vault_file().await;
     let Some(wrapped) = file.passphrase.clone() else { bail!("set a passphrase first") };
-    let key = unwrap_key(old, &wrapped).await?;
+    let key = try_passphrase(old, &wrapped).await?;
     file.passphrase = Some(wrap_key(new, &key).await?);
     write_vault_file(&file).await?;
     set_key(Some(key));
@@ -339,6 +347,7 @@ pub async fn reset() -> Result<()> {
         file.passphrase = None;
         write_vault_file(&file).await?;
         *PASSPHRASE_SET.lock().unwrap() = false;
+        tries::clear().await;
         set_key(None);
     } else {
         let key = fresh_key();
@@ -362,9 +371,37 @@ async fn wrap_key(passphrase: &str, key: &Key) -> Result<Wrapped> {
     })
 }
 
-/// The key `wrapped` seals, where `passphrase` opens it. A wrong one costs a
-/// second on top of the Argon2 pass, so guessing is slow.
-async fn unwrap_key(passphrase: &str, wrapped: &Wrapped) -> Result<Key> {
+/// The one way a passphrase is tried: refused unchecked while a wait runs,
+/// counted where it is wrong. The caller holds [`SETUP`], so two tries at
+/// once are judged in turn, the second against the first's count.
+async fn try_passphrase(passphrase: &str, wrapped: &Wrapped) -> Result<Key> {
+    tries::load().await;
+    if let Some(left) = tries::left() {
+        bail!(tries::words(left));
+    }
+    let before = tries::charge().await;
+    match unwrap_key(passphrase, wrapped).await {
+        Ok(Some(key)) => {
+            tries::clear().await;
+            Ok(key)
+        }
+        Ok(None) => {
+            tries::wrong(before).await;
+            match tries::left() {
+                Some(left) => bail!(tries::words(left)),
+                None => bail!("wrong passphrase"),
+            }
+        }
+        Err(e) => {
+            tries::refund(before).await;
+            Err(e)
+        }
+    }
+}
+
+/// The key `wrapped` seals, none where `passphrase` does not open it. A wrong
+/// one costs a second on top of the Argon2 pass, so guessing is slow.
+async fn unwrap_key(passphrase: &str, wrapped: &Wrapped) -> Result<Option<Key>> {
     let passphrase = passphrase.to_string();
     let salt = base64::Engine::decode(&b64(), &wrapped.salt).context("vault.json is damaged")?;
     let sealed = base64::Engine::decode(&b64(), &wrapped.key).context("vault.json is damaged")?;
@@ -372,9 +409,9 @@ async fn unwrap_key(passphrase: &str, wrapped: &Wrapped) -> Result<Key> {
     let kek = tokio::task::spawn_blocking(move || stretch(&passphrase, &salt, memory, passes)).await??;
     let Ok(key) = open_with(&kek, b"dray-vault-key", &sealed) else {
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-        bail!("wrong passphrase");
+        return Ok(None);
     };
-    key.try_into().map_err(|_| anyhow::anyhow!("vault.json is damaged"))
+    key.try_into().map(Some).map_err(|_| anyhow::anyhow!("vault.json is damaged"))
 }
 
 fn stretch(passphrase: &str, salt: &[u8], memory_kib: u32, passes: u32) -> Result<Key> {

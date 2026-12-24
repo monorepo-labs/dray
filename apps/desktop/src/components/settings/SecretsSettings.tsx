@@ -2,7 +2,7 @@ import { KeyIcon } from "@heroicons/react/16/solid";
 import { MoreHorizontal, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 
-import { PassphraseInput } from "@/components/chat/VaultUnlock";
+import { PassphraseInput, VaultError } from "@/components/chat/VaultUnlock";
 import { NewBotIcon } from "@/components/icons/SidebarIcons";
 import MachineIcon from "@/components/MachineIcon";
 import {
@@ -23,7 +23,16 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { changeVaultPassphrase, lockVault, passphraseProblem, resetVault, unlockVault, useVault } from "@/lib/serverVault";
+import {
+  changeVaultPassphrase,
+  lockVault,
+  noteWait,
+  passphraseProblem,
+  resetVault,
+  unlockVault,
+  useVault,
+  useVaultWait,
+} from "@/lib/serverVault";
 import { serverName, useServers } from "@/lib/servers";
 import { invoke, LOCAL, type ServerId } from "@/lib/transport";
 import { cn } from "@/lib/utils";
@@ -99,6 +108,9 @@ function MachineCard({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const state = vault?.state;
+  // Too many wrong passphrases: only the forms that check one wait for it.
+  const waiting = useVaultWait(server);
+  const wait = mode === "unlock" || mode === "change" ? waiting : 0;
   const passphrase = vault?.keeper === "passphrase";
   const count = secrets?.length ?? 0;
 
@@ -109,7 +121,7 @@ function MachineCard({
       await act();
       setMode("idle");
     } catch (e) {
-      setError(String(e));
+      if (!noteWait(server, e)) setError(String(e));
     } finally {
       setBusy(false);
     }
@@ -196,7 +208,7 @@ function MachineCard({
         verb="Unlock"
         icon={<LockGlyph open />}
         busy={busy}
-        ready={([p]) => p !== ""}
+        ready={([p]) => p !== "" && wait === 0}
         onSubmit={([p]) => run(() => unlockVault(server, p))}
       />
     ) : mode === "set" ? (
@@ -212,7 +224,7 @@ function MachineCard({
         fields={["Current", "New", "Repeat"]}
         verb="Save"
         busy={busy}
-        ready={([c, n, r]) => c !== "" && passphraseProblem(n, r) === null}
+        ready={([c, n, r]) => c !== "" && passphraseProblem(n, r) === null && wait === 0}
         onSubmit={([c, n]) => run(() => changeVaultPassphrase(server, c, n))}
       />
     ) : null;
@@ -228,11 +240,7 @@ function MachineCard({
           (form || error) && (
             <>
               {form}
-              {error && (
-                <p role="alert" className="text-ui text-destructive wrap-anywhere">
-                  {error}
-                </p>
-              )}
+              <VaultError error={error} wait={wait} />
             </>
           )
         }

@@ -355,6 +355,16 @@ fn is_locked(e: &anyhow::Error) -> bool {
     e.downcast_ref::<Locked>().is_some()
 }
 
+/// A failed try, once every client is told of the wait it met or started, so
+/// each one's button goes off and not only the one that tried.
+fn tell_wait(tried: Result<()>, sink: &Sink) -> Result<()> {
+    let status = vault::status();
+    if tried.is_err() && status.retry_in.is_some() {
+        sink.emit(vault::VAULT_CHANGED, status).ok();
+    }
+    tried
+}
+
 /// Readies the vault for a save: opens it with `passphrase` where it has
 /// none yet, and refuses as [`Locked`] where it is locked.
 async fn writable(passphrase: Option<&str>, sink: &Sink) -> Result<()> {
@@ -371,7 +381,7 @@ async fn writable(passphrase: Option<&str>, sink: &Sink) -> Result<()> {
         (vault::VaultState::NoPassphrase, None) => bail!("set a passphrase for this machine's vault first"),
         // A locked card's Unlock: the passphrase opens the vault for this answer and after.
         (vault::VaultState::Locked, Some(passphrase)) if vault::keeper() == vault::Keeper::Passphrase => {
-            vault::unlock(passphrase).await?;
+            tell_wait(vault::unlock(passphrase).await, sink)?;
             opened().await;
             sink.emit(vault::VAULT_CHANGED, vault::status()).ok();
             // Held behind LOCK by the caller, so the asks an old unlock card held go after.
@@ -908,7 +918,7 @@ pub async fn unlock_vault(passphrase: String, sink: Sink) -> Result<vault::Vault
     if passphrase.is_empty() && vault::keeper() == vault::Keeper::Passphrase {
         return Err(anyhow::anyhow!("type the passphrase first").into());
     }
-    vault::unlock(&passphrase).await?;
+    tell_wait(vault::unlock(&passphrase).await, &sink)?;
     opened().await;
     let status = vault::status();
     sink.emit(vault::VAULT_CHANGED, status).ok();
@@ -927,7 +937,7 @@ pub async fn lock_vault(sink: Sink) -> Result<vault::VaultStatus, Fail> {
 
 /// `change_vault_passphrase`: the key rewrapped under `new`, once `old` opens it.
 pub async fn change_vault_passphrase(old: String, new: String, sink: Sink) -> Result<vault::VaultStatus, Fail> {
-    vault::change_passphrase(&old, &new).await?;
+    tell_wait(vault::change_passphrase(&old, &new).await, &sink)?;
     let status = vault::status();
     sink.emit(vault::VAULT_CHANGED, status).ok();
     resume(&sink).await;

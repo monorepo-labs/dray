@@ -1,6 +1,7 @@
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useReducer, useSyncExternalStore } from "react";
 
 import { invoke, listen, type ServerId } from "@/lib/transport";
+import { waitIn } from "@/lib/vaultWait";
 import type { VaultStatus } from "@/types/events";
 
 /// Each server's vault as it last said (#1876): whether its saved secrets
@@ -12,7 +13,15 @@ const listeners = new Set<() => void>();
 const asking = new Set<ServerId>();
 let listening = false;
 
+/// When each vault takes a passphrase again, on `performance.now()`'s clock.
+/// Keyed by server, or by `taskVault` for a machine only its task's card reaches.
+const waits = new Map<string, number>();
+
+const until = (seconds: number) => performance.now() + seconds * 1000;
+
 function set(server: ServerId, status: VaultStatus | null) {
+  if (status?.retryIn) waits.set(server, until(status.retryIn));
+  else waits.delete(server);
   vaults.set(server, status);
   snapshot = new Map(vaults);
   listeners.forEach((l) => l());
@@ -67,6 +76,47 @@ export function useLockedVaults(servers: ServerId[]): (server: ServerId) => bool
     () => snapshot,
   );
   return (server) => known.get(server)?.state === "locked";
+}
+
+/// The key a relayed card's task machine waits under: its own server says
+/// nothing of its vault here, so its refusal is all there is to go on.
+export function taskVault(machineId: string): string {
+  return `task:${machineId}`;
+}
+
+const secondsLeft = (vault: string) => Math.max(0, Math.ceil(((waits.get(vault) ?? 0) - performance.now()) / 1000));
+
+/// Whether `error` is a vault refusing tries for now, starting its countdown.
+/// A server's own status knows the wait to the second, so it is left alone.
+export function noteWait(vault: string, error: unknown): boolean {
+  const seconds = waitIn(error);
+  if (seconds === null) return false;
+  if (secondsLeft(vault) === 0) {
+    waits.set(vault, until(seconds));
+    listeners.forEach((l) => l());
+  }
+  return true;
+}
+
+/// Seconds until `vault` takes a passphrase again, counting down; 0 where it does now.
+export function useVaultWait(vault: string): number {
+  listenOnce();
+  useSyncExternalStore(
+    (l) => {
+      listeners.add(l);
+      return () => listeners.delete(l);
+    },
+    () => waits.get(vault),
+  );
+  const [, tick] = useReducer((n: number) => n + 1, 0);
+  const left = secondsLeft(vault);
+  // Every render sets the next tick, so one fired early is only asked again.
+  useEffect(() => {
+    if (left === 0) return;
+    const timer = setTimeout(tick, (waits.get(vault) ?? 0) - performance.now() - (left - 1) * 1000);
+    return () => clearTimeout(timer);
+  });
+  return left;
 }
 
 /// Unlocks `server`'s vault, or sets its passphrase where it has none. Every
