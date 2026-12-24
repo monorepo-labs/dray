@@ -22,6 +22,7 @@ mod runs;
 pub mod sign_in;
 pub mod snapshot;
 mod tabs;
+pub mod to_task;
 mod updater;
 mod window;
 mod window_controls;
