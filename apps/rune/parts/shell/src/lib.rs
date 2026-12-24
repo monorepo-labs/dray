@@ -10,7 +10,7 @@ mod titlebar;
 
 use std::time::Duration;
 
-use rune::{El, KeyEvent, Tx, col, el};
+use rune::{Anim, El, KeyEvent, Tx, col, el};
 use ui_base::kit::frame::{AppShell, CONTROLS_TRAIL, Panel};
 use ui_base::resize::{Edge, handle};
 use ui_base::store::terminals::NEW_TASK_ROW;
@@ -246,7 +246,9 @@ fn main_column(app: &App, centered: bool, welcome: Option<El>) -> El {
             .children(app.draw(Place::Composer(task(app))))
     });
     let over = centered.then(|| app.draw(Place::Over(page))).flatten();
+    // Rune fades what leaves; a page gives way at once.
     col()
+        .child_exit_motion(Anim::INSTANT)
         .w_full()
         .h_full()
         .min_h(0.0)
@@ -258,6 +260,7 @@ fn main_column(app: &App, centered: bool, welcome: Option<El>) -> El {
                 .grow(1.0)
                 .min_h(0.0)
                 .clip_soft(0.0)
+                .child_exit_motion(Anim::INSTANT)
                 .children(layers),
         )
         .children(foot)
