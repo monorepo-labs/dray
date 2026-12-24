@@ -3,14 +3,14 @@
 
 use std::sync::Arc;
 
-use rune::{El, Key, KeyEvent, Side, Tx, el, icon, row, text, text_input};
+use rune::{Cursor, El, Key, KeyEvent, Side, Tx, el, icon, row, text, text_input};
 use ui_base::icons::{hero, lucide};
 use ui_base::kit::{At, Button, Entry, Item, Menu, Size, Variant, menu_trigger};
 use ui_base::{App, radius, type_};
 use ui_vault::machine_label;
 
 use crate::ask::Ask;
-use crate::bits::{SM, state};
+use crate::bits::{PipeIf, SM, saved_pick, state};
 use crate::machines;
 use crate::names::{matches, split_likely};
 use crate::single::{Read, choose, trigger_glyphs};
@@ -47,7 +47,7 @@ pub fn split_trigger(app: &App, ask: &Arc<Ask>, read: &Read, disabled: bool, key
     let id = menu_id(ask);
     let ink = look.c.button_primary_foreground;
     if app.menu(&id).is_some() {
-        draw(app, ask, read, key.clone(), key.clone(), 4.0);
+        draw(app, ask, read, key.clone(), key.clone(), 4.0, true);
     }
     let b = Button::new(&key)
         .name("Pick another saved secret")
@@ -63,6 +63,23 @@ pub fn split_trigger(app: &App, ask: &Arc<Ask>, read: &Read, disabled: bool, key
     drops(b, id, key, disabled)
 }
 
+/// The saved one a locked card names, over its passphrase: a menu where there
+/// is another to pick.
+pub fn pick_trigger(app: &App, ask: &Arc<Ask>, read: &Read, disabled: bool, key: &str) -> El {
+    let (key, id) = (format!("{key}/pick"), menu_id(ask));
+    let many = read.rows.len() > 1;
+    let shape = saved_pick(app.look(), key.clone(), &read.pick, many);
+    if !many {
+        return shape.disabled(true);
+    }
+    let open = app.menu(&id).is_some();
+    if open {
+        draw(app, ask, read, key.clone(), key.clone(), 4.0, false);
+    }
+    let shape = shape.expanded(open).pipe_if(!disabled, |e| e.cursor(Cursor::Pointer));
+    drops(shape.disabled(disabled), id, key, disabled)
+}
+
 /// The key and ⌄ inside the paste field. The menu drops from the field itself:
 /// its right edge, just under it.
 pub fn field_trigger(app: &App, ask: &Arc<Ask>, read: &Read, disabled: bool, key: &str) -> El {
@@ -71,7 +88,7 @@ pub fn field_trigger(app: &App, ask: &Arc<Ask>, read: &Read, disabled: bool, key
     let id = menu_id(ask);
     let open = app.menu(&id).is_some();
     if open {
-        draw(app, ask, read, format!("{key}/field"), trigger.clone(), 5.0);
+        draw(app, ask, read, format!("{key}/field"), trigger.clone(), 5.0, true);
     }
     let b = Button::new(&trigger)
         .name("Use a saved secret")
@@ -85,7 +102,7 @@ pub fn field_trigger(app: &App, ask: &Arc<Ask>, read: &Read, disabled: bool, key
     drops(b, id, trigger, disabled).pin(None, Some(4.0), Some(4.0), None)
 }
 
-fn draw(app: &App, ask: &Arc<Ask>, read: &Read, anchor: String, trigger: String, gap: f32) {
+fn draw(app: &App, ask: &Arc<Ask>, read: &Read, anchor: String, trigger: String, gap: f32, end: bool) {
     let look = app.look();
     let quiet = look.c.muted_foreground;
     let st = state(app);
@@ -149,10 +166,10 @@ fn draw(app: &App, ask: &Arc<Ask>, read: &Read, anchor: String, trigger: String,
     let menu = Menu::new(&id, At::Key(anchor, Side::Bottom), rows)
         .width(320.0)
         .max_height(416.0)
-        .align_end()
         .gap(gap)
         .first(format!("{id}/search"))
         .returns_to(trigger);
+    let menu = if end { menu.align_end() } else { menu };
     app.float(|layer| menu.build(look, layer, |app: &mut App, _: &mut Tx| close(app)));
 }
 

@@ -20,9 +20,8 @@ pub struct State {
     pub in_search: bool,
     /// The cards on screen, by their frames' keys.
     mounted: HashSet<String>,
-    /// The chat last read, and how often the reader has left one. A paste
-    /// field takes the caret again on each return, but not on a scroll back.
-    read: Option<String>,
+    /// How often the reader has left a chat. A paste field takes the caret
+    /// again on each return, but not on a scroll back.
     pub visit: u32,
 }
 
@@ -78,7 +77,7 @@ impl State {
         }
     }
 
-    /// Another chat came up: whatever was typed in the last one's cards goes,
+    /// The reader went on from a chat: whatever was typed in its cards goes,
     /// those scrolled out of sight with the rest.
     fn forget_unseen(&mut self) {
         let up = &self.mounted;
@@ -336,22 +335,18 @@ pub fn unmounted(app: &mut App, session: &str, id: &str, frame: &str) {
     }
 }
 
-/// Drawn while a chat is what the reader looks at, to hear it come and go.
-/// A card scrolled away hears neither for itself.
+/// Drawn while a chat is open, to hear the reader leave it, and in it while it
+/// is what they look at, to hear it come and go. A card scrolled away hears
+/// neither for itself.
 pub fn watch(app: &App) -> Option<El> {
     let session = app.nav.session.clone()?;
     let up = app.nav.page == Page::Task && app.nav.view == View::Chat;
-    up.then(|| {
-        el().key(format!("secrets/{session}"))
-            .absolute(0.0, 0.0)
-            .size(0.0, 0.0)
-            .on_mount(move |app: &mut App, tx: &mut Tx| {
-                let st = app.part_mut::<State>();
-                if st.read.replace(session.clone()).is_some_and(|was| was != session) {
-                    st.forget_unseen();
-                }
-                crate::read_again(app, &session, tx);
-            })
+    let unseen = |key: String| el().key(key).absolute(0.0, 0.0).size(0.0, 0.0);
+    let open = unseen(format!("secrets/{session}"))
+        .on_unmount(|app: &mut App, _: &mut Tx| app.part_mut::<State>().forget_unseen());
+    Some(open.children(up.then(|| {
+        unseen("read".into())
+            .on_mount(move |app: &mut App, tx: &mut Tx| crate::read_again(app, &session, tx))
             .on_unmount(|app: &mut App, _: &mut Tx| app.part_mut::<State>().visit += 1)
-    })
+    })))
 }

@@ -1,11 +1,13 @@
 //! A machine as a card draws it, and the way an answer gets to one. What each
 //! holds and how its vault stands is `ui_vault`'s.
 
-use rune::{Icon, Tx};
+use rune::{Icon, SecretString, Tx};
 use ui_base::dray_core::vault::{Keeper, VaultState};
 use ui_base::icons::dray;
 use ui_base::{App, Reply, Value, error_text, json};
 use ui_vault::{LOCAL, Sealed, server_of_session, vault};
+
+use crate::ask::Ask;
 
 /// Its saved secrets sit behind a passphrase nobody has typed yet.
 pub fn passphrase_locked(app: &App, server: &str) -> bool {
@@ -15,6 +17,16 @@ pub fn passphrase_locked(app: &App, server: &str) -> bool {
 /// Its vault waits on a first passphrase.
 pub fn unset(app: &App, server: &str) -> bool {
     vault(app, server).is_some_and(|v| v.state == VaultState::NoPassphrase)
+}
+
+/// The vault an answer's passphrase opens, as its wait is kept: a bot's task's
+/// machine is one this app may not reach itself.
+pub fn opening(app: &App, ask: &Ask, on_task: bool) -> String {
+    let server = server_of_session(app, &ask.session);
+    match ask.task.as_ref().filter(|_| on_task) {
+        Some(task) => format!("{server}/{}", task.machine_id),
+        None => server.into(),
+    }
 }
 
 /// The laptop for this one, the boat for a sandbox, the rack for any other.
@@ -60,11 +72,12 @@ pub fn answer(
     app: &mut App,
     session: &str,
     answers: Vec<Value>,
-    passphrase: Option<String>,
+    passphrase: Option<SecretString>,
     land: impl FnOnce(&mut App, Result<(), String>, &mut Tx) + Send + 'static,
 ) {
     const CMD: &str = "answer_secret_requests";
     let server = server_of_session(app, session).to_string();
+    let passphrase = passphrase.map(|p| p.expose_secret(str::to_string));
     let args = json!({ "sessionId": session, "answers": answers, "passphrase": passphrase });
     let land = move |app: &mut App, reply: Reply, tx: &mut Tx| {
         land(app, reply.map(drop).map_err(|e| error_text(&e)), tx);

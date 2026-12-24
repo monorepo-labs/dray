@@ -17,6 +17,7 @@ use ui_vault::{LOCAL, Machines};
 /// A chat whose machine is this one, and a bot's whose tasks run elsewhere.
 const TASK: &str = "idle";
 const BOT: &str = "bot-chat";
+const LONG: &str = "AN_ENTERPRISE_IDENTITY_PROVIDER_SERVICE_ACCOUNT_CREDENTIAL_FOR_THE_STAGING_CLUSTER";
 const SAVED: [&str; 3] = ["GITHUB_TOKEN", "NPM_TOKEN", "OPENAI_API_KEY"];
 
 fn state(app: &mut App) -> &mut State {
@@ -197,8 +198,18 @@ fn typed(app: &mut App, id: &str, text: &str) {
     state(app).single(id).value.replace_text(text);
 }
 
-fn locked_saved(app: &mut App) {
-    chat(app, TASK, 230.0, vec![saved()]);
+/// Asked for under a name nothing is saved as.
+fn gh_token(names: &[&str], closest: &str) -> Value {
+    ask("GH_TOKEN", json!({ "savedNames": names, "closest": closest }))
+}
+
+/// Too many wrong passphrases on this machine.
+fn waits(app: &mut App) {
+    ui_vault::note_wait(app, LOCAL, "Too many tries. Try again in 2 min.");
+}
+
+fn locked_saved(app: &mut App, height: f32) {
+    chat(app, TASK, height, vec![saved()]);
     alone(app);
     vault(app, LOCAL, VaultState::Locked);
 }
@@ -300,15 +311,57 @@ fn main() {
                 locked: false,
             }));
         }),
-        ("secret-locked", locked_saved),
+        ("secret-locked", |app| locked_saved(app, 230.0)),
         ("secret-locked-wrong", |app| {
-            locked_saved(app);
+            locked_saved(app, 230.0);
             let c = state(app).single("q");
             c.unlock.replace_str("not it");
             c.wrong = true;
         }),
+        ("secret-locked-named", |app| {
+            chat(app, TASK, 280.0, vec![gh_token(&SAVED[..1], SAVED[0])]);
+            alone(app);
+            vault(app, LOCAL, VaultState::Locked);
+        }),
+        ("secret-locked-pick", |app| {
+            chat(app, TASK, 280.0, vec![gh_token(&SAVED, SAVED[0])]);
+            vault(app, LOCAL, VaultState::Locked);
+        }),
+        ("secret-locked-menu", |app| {
+            chat(app, TASK, 480.0, vec![gh_token(&SAVED, SAVED[0])]);
+            vault(app, LOCAL, VaultState::Locked);
+            open(app, "secret/q/vault", "secret/q/pick");
+        }),
+        ("secret-locked-long", |app| {
+            chat(app, TASK, 340.0, vec![gh_token(&[LONG, "NPM_TOKEN"], LONG)]);
+            alone(app);
+            vault(app, LOCAL, VaultState::Locked);
+        }),
+        ("secret-locked-wait", |app| {
+            locked_saved(app, 260.0);
+            waits(app);
+            state(app).single("q").unlock.replace_str("not it");
+        }),
+        ("secret-save-wait", |app| {
+            chat(app, TASK, 340.0, vec![ask("GITHUB_TOKEN", json!({}))]);
+            alone(app);
+            vault(app, LOCAL, VaultState::Locked);
+            waits(app);
+            typed(app, "q", "ghp_example_value");
+            state(app).single("q").unlock.replace_str("not it");
+        }),
+        ("secret-group-wait", |app| {
+            chat(app, TASK, 560.0, group(&R2, json!({})));
+            vault(app, LOCAL, VaultState::Locked);
+            waits(app);
+        }),
+        ("secret-group-long", |app| {
+            let long = "STRIPE_RESTRICTED_LIVE_KEY_FOR_BILLING_PROD";
+            let more = json!({ "savedNames": [long, "NPM_TOKEN"], "closest": long });
+            chat(app, TASK, 390.0, group(&["STRIPE_KEY", "GH_TOKEN"], more));
+        }),
         ("secret-reset", |app| {
-            locked_saved(app);
+            locked_saved(app, 230.0);
             state(app).single("q").resetting = true;
         }),
         ("secret-new-passphrase", |app| {
@@ -356,7 +409,7 @@ fn main() {
             alone(app);
         }),
         ("secret-long", |app| {
-            let name = "AN_ENTERPRISE_IDENTITY_PROVIDER_SERVICE_ACCOUNT_CREDENTIAL_FOR_THE_STAGING_CLUSTER";
+            let name = LONG;
             let long = json!({
                 "savedNames": [name, "NPM_TOKEN"], "closest": name,
                 "reason": "Sign the release build in to the identity provider so that the notarisation step can fetch its certificate",

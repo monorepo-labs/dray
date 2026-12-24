@@ -2,12 +2,13 @@
 
 use std::sync::Arc;
 
-use rune::{El, SecretInput, Tx, col, icon, row, secret_edit_access, text};
+use rune::{El, SecretInput, SecretString, Tx, col, icon, row, secret_edit_access, text};
 use ui_base::icons::{hero, lucide};
 use ui_base::kit::{Button, FieldState, Size, Variant};
 use ui_base::{App, fade, json, radius, type_};
 use ui_vault::{
-    LOCAL, machine_label, passphrase_input, read_missing, reset_vault, saved_elsewhere, seal_from, server_of_session,
+    LOCAL, machine_label, note_wait, passphrase_input, read_missing, reset_vault, saved_elsewhere, seal_from,
+    server_of_session, too_many_tries, vault_wait,
 };
 
 use crate::ask::Ask;
@@ -21,8 +22,15 @@ use crate::{machine_picker, vault_menu};
 pub struct Read {
     pub rows: Vec<VaultRow>,
     pub choice: Choice,
-    pick: String,
+    pub pick: String,
+    /// The title names what was asked for, so another name is said before it
+    /// is shared.
+    says_pick: bool,
     mode: Mode,
+    /// The vault the answer's passphrase opens, where it opens one, and how
+    /// long until it takes another try.
+    opening: Option<String>,
+    wait: u64,
     resettable: bool,
     keeps_from_elsewhere: bool,
     keeps: bool,
@@ -152,11 +160,22 @@ impl Read {
         } else {
             !ask.saved_there() && here_unset
         };
-        let pass_ready = if save_locked {
-            !card.unlock.is_empty()
+        let opens_there = if locked {
+            ask.saved_there()
+        } else if elsewhere {
+            task.is_some()
         } else {
-            !needs_passphrase || card.new_pass.ready()
+            vault.current.place == VaultPlace::Task
         };
+        let opens = (locked || save_locked) && !card.resetting;
+        let opening = opens.then(|| machines::opening(app, ask, opens_there));
+        let wait = opening.as_ref().map_or(0, |v| vault_wait(app, v));
+        let pass_ready = wait == 0
+            && if save_locked {
+                !card.unlock.is_empty()
+            } else {
+                !needs_passphrase || card.new_pass.ready()
+            };
         let mode = match () {
             () if card.resetting => Mode::Reset,
             () if locked => Mode::Locked,
@@ -177,8 +196,11 @@ impl Read {
             here: machine_label(app, server),
             rows,
             choice,
+            says_pick: mode == Mode::Locked && (pick != ask.name || ask.closest.as_ref() != Some(&ask.name)),
             pick,
             mode,
+            opening,
+            wait,
             // Forgot passphrase resets the vault the card can reach: this machine's.
             resettable: !ask.saved_there(),
             keeps_from_elsewhere,
@@ -199,17 +221,12 @@ impl Read {
         }
     }
 
-    /// The answer's passphrase opens a vault rather than setting one.
-    fn opens(&self) -> bool {
-        self.save_locked || matches!(self.mode, Mode::Locked)
-    }
-
     /// Whether the card's own submit button, and so Return, answers now.
     fn ready(&self, card: &Single) -> bool {
         !card.busy()
             && match self.mode {
                 Mode::Reset => false,
-                Mode::Locked => !card.unlock.is_empty(),
+                Mode::Locked => self.pass_ready && !card.unlock.is_empty(),
                 Mode::Paste => self.pass_ready && !card.value.text.trim().is_empty(),
                 Mode::Saved | Mode::Elsewhere => self.pass_ready,
             }
@@ -246,8 +263,11 @@ pub fn choose(app: &mut App, ask: &Ask, picked: VaultRow, tx: &mut Tx) {
     c.back = None;
     c.wrong = false;
     c.error = None;
-    // From the menu's search, a field, so the ring shows as it does on a page.
-    tx.focus_when_shown(format!("secret/{}/main", ask.id), true);
+    let mode = Read::of(app, ask, &state(app).singles[&ask.id]).mode;
+    if let Some(key) = caret_key(&ask.id, mode) {
+        // From the menu's search, a field, so the ring shows as it does on a page.
+        tx.focus_when_shown(key, true);
+    }
 }
 
 fn to_paste(app: &mut App, ask: &Ask, from: Choice) {
@@ -295,11 +315,12 @@ fn send(app: &mut App, ask: &Arc<Ask>, answer: Answer, _: &mut Tx) {
     if c.busy() || (answer != Answer::Decline && !read.ready(c)) {
         return;
     }
-    let (opens, auto) = (read.opens(), c.auto);
+    let (opening, auto) = (read.opening.clone().filter(|_| answer != Answer::Decline), c.auto);
+    let held = |p: &SecretInput| p.expose_secret(|p| SecretString::new(p));
     let passphrase = match answer {
         Answer::Decline => None,
-        _ if opens => Some(c.unlock.expose_secret(str::to_string)),
-        _ if read.needs_passphrase => Some(c.new_pass.passphrase.expose_secret(str::to_string)),
+        _ if opening.is_some() => Some(held(&c.unlock)),
+        _ if read.needs_passphrase => Some(held(&c.new_pass.passphrase)),
         _ => None,
     };
     let from = read
@@ -324,21 +345,21 @@ fn send(app: &mut App, ask: &Arc<Ask>, answer: Answer, _: &mut Tx) {
     let of = ask.clone();
     let go = move |app: &mut App, up: Result<(), String>| {
         if let Err(e) = up {
-            return failed(app, &of, answer, opens, None, e);
+            return failed(app, &of, opening, None, e);
         }
         let (Answer::Elsewhere, Some((name, server))) = (answer, from) else {
-            return deliver(app, &of, answer, opens, None, reply, passphrase);
+            return deliver(app, &of, opening, None, reply, passphrase);
         };
         let renamed = (name != of.name).then(|| server.clone());
         let ask = of.clone();
         let land = move |app: &mut App, sealed, _: &mut Tx| {
             let mut reply = match sealed {
                 Ok(sealed) => machines::sealed_reply(sealed),
-                Err(e) => return failed(app, &ask, answer, opens, renamed, e),
+                Err(e) => return failed(app, &ask, opening, renamed, e),
             };
             reply["keep"] = json!(copies);
             reply["always"] = json!(copies);
-            deliver(app, &ask, answer, opens, renamed, reply, passphrase);
+            deliver(app, &ask, opening, renamed, reply, passphrase);
         };
         seal_from(app, &of.session, &of.id, &of.name, &server, &name, land);
     };
@@ -352,11 +373,10 @@ fn send(app: &mut App, ask: &Arc<Ask>, answer: Answer, _: &mut Tx) {
 fn deliver(
     app: &mut App,
     ask: &Arc<Ask>,
-    answer: Answer,
-    opens: bool,
+    opening: Option<String>,
     renamed: Option<String>,
     reply: ui_base::Value,
-    passphrase: Option<String>,
+    passphrase: Option<SecretString>,
 ) {
     let of = ask.clone();
     machines::answer(
@@ -371,13 +391,16 @@ fn deliver(
                     c.value.clear();
                 }
             }
-            Err(e) => failed(app, &of, answer, opens, renamed, e),
+            Err(e) => failed(app, &of, opening, renamed, e),
         },
     );
 }
 
-/// `renamed` is the machine a secret came from under a name of its own.
-fn failed(app: &mut App, ask: &Ask, answer: Answer, opens: bool, renamed: Option<String>, e: String) {
+/// `opening` is the vault the answer's passphrase was for, and `renamed` the
+/// machine a secret came from under a name of its own.
+fn failed(app: &mut App, ask: &Ask, opening: Option<String>, renamed: Option<String>, e: String) {
+    let wrong = opening.is_some() && e.contains("wrong passphrase");
+    let waits = !wrong && opening.is_some_and(|v| note_wait(app, &v, &e));
     let old = renamed.filter(|_| e.contains("did not open"));
     let needs_update = old.map(|m| {
         format!(
@@ -388,9 +411,10 @@ fn failed(app: &mut App, ask: &Ask, answer: Answer, opens: bool, renamed: Option
     let Some(c) = app.part_mut::<State>().singles.get_mut(&ask.id) else {
         return;
     };
-    // A wrong passphrase reddens its field; the words would only repeat it.
-    if answer != Answer::Decline && opens && e.contains("wrong passphrase") {
-        c.wrong = true;
+    // A wrong passphrase reddens its field; the words would only repeat it. A
+    // wait's words count down.
+    if wrong || waits {
+        c.wrong = wrong;
     } else {
         c.error = Some(needs_update.unwrap_or(e));
     }
@@ -445,14 +469,14 @@ fn answers(ask: &Arc<Ask>, field: El) -> El {
 }
 
 /// The passphrase that opens a vault, typed again after a wrong one.
-fn unlock_field(app: &App, ask: &Arc<Ask>, c: &Single, placeholder: &str) -> El {
+fn unlock_field(app: &App, ask: &Arc<Ask>, read: &Read, c: &Single, placeholder: &str) -> El {
     let of = ask.clone();
     bits::passphrase(
         app.look(),
         &format!("secret/{}/unlock", ask.id),
         ["Vault passphrase", placeholder],
         &c.unlock,
-        c.wrong,
+        c.wrong || read.wait > 0,
         c.busy(),
         |e| {
             bind(ask, e, |c| &mut c.unlock)
@@ -525,16 +549,24 @@ pub fn draw(app: &App, ask: Arc<Ask>) -> El {
         row()
             .items_center()
             .gap(8.0)
-            .child(unlock_field(app, &ask, c, "Vault passphrase"))
+            .child(unlock_field(app, &ask, &read, c, "Vault passphrase"))
             .children(share(true))
     });
+    let pick = read
+        .says_pick
+        .then(|| vault_menu::pick_trigger(app, &ask, &read, busy, &key));
+    let error = match read.wait {
+        0 => c.error.clone(),
+        wait => Some(too_many_tries(wait)),
+    };
     let body = col()
         .gap(12.0)
+        .children(pick)
         .child(controls)
         .child(second)
         .children(new_pass.filter(|_| read.mode != Mode::Reset))
         .children(unlock.filter(|_| read.mode != Mode::Reset))
-        .children(c.error.as_ref().map(|e| bits::error(look, e)));
+        .children(error.map(|e| bits::error(look, &e)));
 
     let (mounts, leaves) = (ask.clone(), ask.clone());
     bits::frame(
@@ -563,7 +595,10 @@ fn share_button(app: &App, ask: &Arc<Ask>, read: &Read, c: &Single, key: &str) -
     let off = !read.ready(c);
     let of = ask.clone();
     pressed(
-        bits::main_button(app.look(), format!("{key}/share"), &hero::SHIELD_CHECK, said, off),
+        bits::waiting(
+            bits::main_button(app.look(), format!("{key}/share"), &hero::SHIELD_CHECK, said, off),
+            read.wait,
+        ),
         off,
         move |app, tx| send(app, &of, Answer::Paste, tx),
     )
@@ -709,16 +744,20 @@ fn locked_rows(app: &App, ask: &Arc<Ask>, read: &Read, c: &Single, key: &str) ->
     let off = !read.ready(c);
     let of = ask.clone();
     let unlock = pressed(
-        bits::main_button(look, format!("{key}/open"), &hero::LOCK_OPEN, said, off),
+        bits::waiting(
+            bits::main_button(look, format!("{key}/open"), &hero::LOCK_OPEN, said, off),
+            read.wait,
+        ),
         off,
         move |app, tx| send(app, &of, Answer::Saved, tx),
     );
     let field = row()
         .items_center()
         .gap(8.0)
-        .child(unlock_field(app, ask, c, "Passphrase"))
+        .child(unlock_field(app, ask, read, c, "Passphrase"))
         .child(unlock);
-    let forgot = c.wrong && read.resettable;
+    // An empty field keeps Paste in reach, the one way on during a wait.
+    let forgot = (c.wrong || (read.wait > 0 && !c.unlock.is_empty())) && read.resettable;
     let (said, name) = if forgot {
         ("Forgot passphrase", "forgot")
     } else {

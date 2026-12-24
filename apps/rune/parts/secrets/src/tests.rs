@@ -467,6 +467,94 @@ fn a_wrong_passphrase_reddens_and_offers_a_reset() {
     assert!(s.there("secret/q/new/text") && !s.there("secret/q/saved") && !s.there("secret/q/back"));
 }
 
+/// Asked for under a name nothing is saved as.
+fn gh_token(names: &[&str]) -> Value {
+    ask(json!({ "name": "GH_TOKEN", "savedNames": names, "closest": "GITHUB_TOKEN" }))
+}
+
+fn locks(app: &mut App) {
+    vault(app, LOCAL, VaultState::Locked);
+}
+
+#[test]
+fn a_locked_card_names_another_saved_secret_before_it_goes() {
+    let mut s = stage(vec![saved()], locks, yes);
+    assert!(!s.there("secret/q/pick"), "the title says it already");
+    s = stage(vec![gh_token(&["GITHUB_TOKEN"])], locks, yes);
+    assert!(s.there("secret/q/pick"));
+    s.press("secret/q/pick");
+    assert!(s.rt.state.menu.is_none(), "there is no other to pick");
+}
+
+#[test]
+fn a_pick_on_a_locked_card_puts_the_caret_in_the_passphrase() {
+    let mut s = stage(vec![gh_token(&["GITHUB_TOKEN", "NPM_TOKEN"])], locks, yes);
+    s.press("secret/q/pick");
+    s.key(Key::Text("npm".into()));
+    s.key(Key::Enter);
+    assert_eq!(s.focused(), "secret/q/unlock/text");
+    s.key(Key::Text("correct horse".into()));
+    s.key(Key::Enter);
+    let sent = s.answer();
+    assert_eq!(sent["passphrase"], "correct horse");
+    assert_eq!(sent["answers"][0]["from"], "NPM_TOKEN");
+}
+
+const WAIT: &str = "Too many tries. Try again in 5 min.";
+
+#[test]
+fn too_many_wrong_passphrases_hold_the_card_until_the_wait_is_over() {
+    let mut s = stage(vec![saved()], locks, no(WAIT));
+    s.key(Key::Text("nope".into()));
+    s.key(Key::Enter);
+    assert_eq!(s.sent("answer_secret_requests").len(), 1);
+    assert!(ui_vault::vault_wait(&s.rt.state, LOCAL) > 290_000);
+    let c = s.state().single("q");
+    assert!(!c.wrong && c.error.is_none() && !c.busy(), "the countdown says it");
+    assert!(s.there("secret/q/forgot"));
+    s.type_in("secret/q/unlock/text", "x");
+    s.key(Key::Enter);
+    s.press("secret/q/open");
+    assert_eq!(s.sent("answer_secret_requests").len(), 1, "no try goes meanwhile");
+    s.state().single("q").unlock.clear();
+    s.rt.invalidate();
+    s.settle();
+    s.press("secret/q/paste");
+    assert!(s.there("secret/q/value"), "an empty field keeps Paste in reach");
+}
+
+#[test]
+fn a_group_waits_too_and_can_still_be_declined() {
+    let mut s = stage(group(), locks, no(WAIT));
+    s.type_in("secret/one/field", "1");
+    s.type_in("secret/two/field", "2");
+    s.type_in("secret/one/unlock/text", "nope");
+    s.key(Key::Enter);
+    assert!(!s.state().group("one").wrong && s.state().group("one").error.is_none());
+    s.key(Key::Enter);
+    s.press("secret/one/share");
+    assert_eq!(s.sent("answer_secret_requests").len(), 1);
+    s.press("secret/one/decline");
+    let sent = s.sent("answer_secret_requests");
+    assert_eq!((sent.len(), &sent[1]["passphrase"]), (2, &Value::Null));
+}
+
+#[test]
+fn a_tasks_machine_waits_apart_from_this_one() {
+    let task = json!({
+        "sessionId": "far", "title": "Deploy", "machine": "vps", "machineId": "vps",
+        "requestId": "r1", "keeps": true, "savedThere": true, "locked": true,
+    });
+    let there = json!({ "savedNames": ["GITHUB_TOKEN"], "closest": "GITHUB_TOKEN", "task": task });
+    let mut s = stage(vec![ask(there)], |_| {}, no(WAIT));
+    s.key(Key::Text("nope".into()));
+    s.key(Key::Enter);
+    let app = &s.rt.state;
+    assert_eq!(ui_vault::vault_wait(app, LOCAL), 0);
+    assert!(ui_vault::vault_wait(app, "local/vps") > 0);
+    assert!(!s.there("secret/q/forgot"), "that vault is not this card's to reset");
+}
+
 #[test]
 fn a_first_passphrase_goes_with_the_value_it_guards() {
     let mut s = stage(
@@ -724,6 +812,12 @@ fn a_value_scrolled_away_goes_with_its_chat() {
     assert!(!s.state().singles.is_empty());
     s.go(|app| (app.nav.page, app.nav.session) = (Page::Task, Some("site".into())));
     assert!(s.state().singles.is_empty());
+
+    let mut s = stage(vec![ask(json!({}))], |_| {}, yes);
+    s.type_in("secret/q/value", "half a tok");
+    s.go(|app| app.nav.panel = Some(PanelTab::Docs));
+    s.go(|app| (app.nav.page, app.nav.session) = (Page::NewTask, None));
+    assert!(s.state().singles.is_empty(), "New task leaves the chat");
 }
 
 #[test]

@@ -4,11 +4,13 @@
 
 use std::sync::{Arc, Mutex};
 
-use rune::{Color, Cursor, El, Icon, SecretInput, Tx, col, el, icon, row, secret_edit_access, text};
-use ui_base::icons::{dray, hero, lucide};
+use rune::{Cursor, El, Icon, SecretInput, SecretString, Tx, col, el, row, secret_edit_access, text};
+use ui_base::icons::{dray, hero};
 use ui_base::kit::{Button, Size, Variant};
-use ui_base::{App, Value, fade, json, radius, type_};
-use ui_vault::{holders, locked, machine_label, read_missing, seal_from, server_of_session};
+use ui_base::{App, Value, json, type_};
+use ui_vault::{
+    holders, locked, machine_label, note_wait, read_missing, seal_from, server_of_session, too_many_tries, vault_wait,
+};
 
 use crate::ask::Ask;
 use crate::bits::{self, Input, Party, PipeIf, SM, pressed, reachable, state};
@@ -81,7 +83,10 @@ impl Row {
 struct Read {
     rows: Vec<Row>,
     kept: usize,
-    opens: bool,
+    /// The vault Share's passphrase opens, where it opens one, and how long
+    /// until it takes another try.
+    opening: Option<String>,
+    wait: u64,
     needs_passphrase: bool,
     pass_ready: bool,
     ready: bool,
@@ -105,14 +110,18 @@ impl Read {
         let reads_locked = readers
             .clone()
             .any(|a| if a.saved_there() { task_locked(a) } else { here_locked });
+        let readers_there = readers.clone().any(|a| a.saved_there() && task_locked(a));
         // A locked vault the answer reads from or saves into: its passphrase
         // goes with Share and opens it.
         let opens = reads_locked || (kept > 0 && vault.locked);
         let needs_passphrase = !opens
             && ((kept > 0 && vault.no_passphrase)
                 || (machines::unset(app, server) && readers.any(|a| !a.saved_there())));
+        let opens_there = readers_there || (kept > 0 && vault.current.place == VaultPlace::Task && vault.locked);
+        let opening = opens.then(|| machines::opening(app, first, opens_there));
+        let wait = opening.as_ref().map_or(0, |v| vault_wait(app, v));
         let pass_ready = if opens {
-            !g.unlock.is_empty()
+            wait == 0 && !g.unlock.is_empty()
         } else {
             !needs_passphrase || g.new_pass.ready()
         };
@@ -126,7 +135,8 @@ impl Read {
         };
         Read {
             kept,
-            opens,
+            opening,
+            wait,
             needs_passphrase,
             pass_ready,
             ready,
@@ -156,10 +166,11 @@ fn share(app: &mut App, asks: &Asks, declines: bool, tx: &mut Tx) {
     if g.sending.is_some() || (!declines && !read.pass_ready) {
         return;
     }
+    let held = |p: &SecretInput| p.expose_secret(|p| SecretString::new(p));
     let passphrase = match () {
         () if declines => None,
-        () if read.opens => Some(g.unlock.expose_secret(str::to_string)),
-        () if read.needs_passphrase => Some(g.new_pass.passphrase.expose_secret(str::to_string)),
+        () if read.opening.is_some() => Some(held(&g.unlock)),
+        () if read.needs_passphrase => Some(held(&g.new_pass.passphrase)),
         () => None,
     };
     let on_task = read.vault.current.place == VaultPlace::Task;
@@ -206,7 +217,7 @@ fn share(app: &mut App, asks: &Asks, declines: bool, tx: &mut Tx) {
         asks: asks.clone(),
         answers,
         passphrase,
-        opens: read.opens && !declines,
+        opening: read.opening.filter(|_| !declines),
     };
     let g = group(app, asks);
     g.sending = Some(if declines { Sharing::Decline } else { Sharing::Share });
@@ -217,7 +228,7 @@ fn share(app: &mut App, asks: &Asks, declines: bool, tx: &mut Tx) {
     let session = asks[0].session.clone();
     machines::awake(app, &session, move |app, up| match up {
         Ok(()) => seal_all(app, sending, seals),
-        Err(e) => failed(app, &sending.asks, sending.opens, e),
+        Err(e) => failed(app, &sending.asks, sending.opening, e),
     });
 }
 
@@ -225,8 +236,8 @@ fn share(app: &mut App, asks: &Asks, declines: bool, tx: &mut Tx) {
 struct Sending {
     asks: Asks,
     answers: Vec<Value>,
-    passphrase: Option<String>,
-    opens: bool,
+    passphrase: Option<SecretString>,
+    opening: Option<String>,
 }
 
 /// A row whose value `from` keeps under the name asked for.
@@ -251,7 +262,7 @@ fn seal_all(app: &mut App, sending: Sending, seals: Vec<Seal>) {
             };
             let reply = match sealed {
                 Ok(sealed) => machines::sealed_reply(sealed),
-                Err(e) => return failed(app, &sending.asks, sending.opens, e),
+                Err(e) => return failed(app, &sending.asks, sending.opening, e),
             };
             let of = |a: &&mut Value| a["requestId"] == reply["requestId"];
             if let Some(slot) = sending.answers.iter_mut().find(of) {
@@ -272,7 +283,7 @@ fn deliver(app: &mut App, sending: Sending) {
         asks,
         answers,
         passphrase,
-        opens,
+        opening,
     } = sending;
     let session = asks[0].session.clone();
     machines::answer(app, &session, answers, passphrase, move |app, done, _| match done {
@@ -281,16 +292,19 @@ fn deliver(app: &mut App, sending: Sending) {
                 g.fields.values_mut().for_each(|f| f.value.clear());
             }
         }
-        Err(e) => failed(app, &asks, opens, e),
+        Err(e) => failed(app, &asks, opening, e),
     });
 }
 
-fn failed(app: &mut App, asks: &Asks, opens: bool, e: String) {
+/// `opening` is the vault the passphrase sent was for.
+fn failed(app: &mut App, asks: &Asks, opening: Option<String>, e: String) {
+    let wrong = opening.is_some() && e.contains("wrong passphrase");
+    let waits = !wrong && opening.is_some_and(|v| note_wait(app, &v, &e));
     let Some(g) = app.part_mut::<State>().groups.get_mut(&asks[0].id) else {
         return;
     };
-    if opens && e.contains("wrong passphrase") {
-        g.wrong = true;
+    if wrong || waits {
+        g.wrong = wrong;
     } else {
         g.error = Some(e);
     }
@@ -376,12 +390,12 @@ pub fn draw(app: &App, asks: Asks) -> El {
             move |app, place| group(app, &of).place = place,
         ))
     };
-    let asks_passphrase = read.opens || read.needs_passphrase;
+    let asks_passphrase = read.opening.is_some() || read.needs_passphrase;
     let above = (read.kept > 0 && asks_passphrase && read.vault.choices.len() > 1).then(&picker);
     let share_button = share_button(app, &asks, &read, g, &key);
     let foot = row().items_center().gap(8.0);
-    let foot = if read.opens {
-        foot.child(unlock_field(app, &asks, g, busy)).child(share_button)
+    let foot = if read.opening.is_some() {
+        foot.child(unlock_field(app, &asks, &read, g, busy)).child(share_button)
     } else if read.needs_passphrase {
         foot.children(new_passphrase(app, &asks, &g.new_pass, &key, busy))
             .child(share_button)
@@ -389,12 +403,16 @@ pub fn draw(app: &App, asks: Asks) -> El {
         foot.child(share_button)
             .children((read.kept > 0).then(|| picker().shrink().self_start()))
     };
+    let error = match read.wait {
+        0 => g.error.clone(),
+        wait => Some(too_many_tries(wait)),
+    };
     let body = col()
         .gap(12.0)
         .child(bits::tile(look, rows))
         .children(above)
         .child(foot)
-        .children(g.error.as_ref().map(|e| bits::error(look, e)));
+        .children(error.map(|e| bits::error(look, &e)));
 
     if let Some(picking) = asks.iter().find(|a| g.picking.as_ref() == Some(&a.id)) {
         picker::draw(app, &first.id, picking, g, &machine_of(app, &first.session));
@@ -427,20 +445,23 @@ fn share_button(app: &App, asks: &Asks, read: &Read, g: &Group, key: &str) -> El
     };
     let of = asks.clone();
     pressed(
-        bits::main_button(app.look(), format!("{key}/share"), &hero::SHIELD_CHECK, said, off),
+        bits::waiting(
+            bits::main_button(app.look(), format!("{key}/share"), &hero::SHIELD_CHECK, said, off),
+            read.wait,
+        ),
         off,
         move |app, tx| share(app, &of, false, tx),
     )
 }
 
-fn unlock_field(app: &App, asks: &Asks, g: &Group, busy: bool) -> El {
+fn unlock_field(app: &App, asks: &Asks, read: &Read, g: &Group, busy: bool) -> El {
     let of = asks.clone();
     bits::passphrase(
         app.look(),
         &format!("secret/{}/unlock", asks[0].id),
         ["Vault passphrase"; 2],
         &g.unlock,
-        g.wrong,
+        g.wrong || read.wait > 0,
         busy,
         |e| {
             bind(asks, e, |g| &mut g.unlock)
@@ -642,15 +663,8 @@ fn control(app: &App, asks: &Asks, r: &Row, g: &Group, key: &str, busy: bool) ->
         return line.children(back).child(input);
     }
     let many = ask.saved_names.len() > 1;
-    let name = format!("Use saved {}", r.pick);
-    let label = if many {
-        format!("{name}, or pick another")
-    } else {
-        name.clone()
-    };
     let (lead, a) = (asks[0].id.clone(), ask.clone());
-    let saved = field_shaped(app, format!("{key}/saved"), &hero::KEY, &name, many)
-        .label(label)
+    let saved = bits::saved_pick(look, format!("{key}/saved"), &r.pick, many)
         .grow(1.0)
         .flex_basis(0.0);
     let saved = if many && !busy {
@@ -685,7 +699,7 @@ fn use_from(app: &App, asks: &Asks, r: &Row, from: &str, key: &str, busy: bool) 
     let many = holders.len() > 1;
     let key = format!("{key}/from");
     let name = format!("Use from {}", machine_label(app, from));
-    let shape = field_shaped(app, key.clone(), machines::mark(app, from), &name, many).w(272.0);
+    let shape = bits::field_shaped(app.look(), key.clone(), machines::mark(app, from), &name, many, false).w(272.0);
     if !many {
         return shape;
     }
@@ -705,35 +719,4 @@ fn use_from(app: &App, asks: &Asks, r: &Row, from: &str, key: &str, busy: bool) 
         .cursor(Cursor::Pointer)
         .pipe_if(busy, |e| e.disabled(true).dim(0.5));
     drops(shape, key.clone(), key, busy)
-}
-
-/// Shaped like the field it stands in for: what this row sends.
-fn field_shaped(app: &App, key: String, mark: &'static Icon, said: &str, many: bool) -> El {
-    let look = app.look();
-    let c = &look.c;
-    let e = row()
-        .key(key)
-        .shrink()
-        .h(32.0)
-        .px(10.0)
-        .items_center()
-        .gap(6.0)
-        .radius(radius::LG)
-        .border(1.0, c.input)
-        .fill(if look.dark {
-            fade(c.input, 0.3)
-        } else {
-            Color::TRANSPARENT
-        })
-        .child(icon(mark, 16.0).color(c.foreground))
-        .child(
-            text(said.to_string())
-                .font(SM)
-                .color(c.foreground)
-                .truncate()
-                .grow(1.0)
-                .shrink(),
-        )
-        .children(many.then(|| icon(&lucide::CHEVRON_DOWN, 16.0).color(c.muted_foreground)));
-    ui_base::kit::focus_ring(look, e.focus_border(c.ring))
 }

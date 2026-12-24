@@ -190,6 +190,12 @@ pub fn main_button(look: &Look, key: String, mark: &'static Icon, said: &str, di
         .disabled(disabled)
 }
 
+/// Dims a card's button during a wait: its field may be filled, so only that
+/// says it is off.
+pub fn waiting(b: El, wait: u64) -> El {
+    if wait > 0 { b.opacity(0.5) } else { b }
+}
+
 /// [`main_button`] where a disabled one goes pale.
 pub fn use_button(look: &Look, key: String, mark: &'static Icon, said: &str, disabled: bool) -> El {
     let b = main_button(look, key, mark, said, disabled).shrink();
@@ -416,6 +422,54 @@ pub fn error(look: &Look, said: &str) -> El {
         .color(look.c.destructive)
         .wrap_anywhere()
         .role("alert")
+}
+
+/// `SavedPick`'s shape: a field's, holding what is sent in place of one typed.
+/// `wraps` for a secret's name: cut short, it could hide the `_PROD` that tells
+/// it from another.
+pub fn field_shaped(look: &Look, key: String, mark: &'static Icon, said: &str, many: bool, wraps: bool) -> El {
+    let c = &look.c;
+    let words = text(said.to_string()).font(SM).color(c.foreground).grow(1.0).shrink();
+    let words = if wraps {
+        words.wrap_anywhere().flex_basis(0.0)
+    } else {
+        words.truncate()
+    };
+    let e = row()
+        .key(key)
+        .shrink()
+        .min_h(32.0)
+        // The border's 1 with each.
+        .px(11.0)
+        .py(5.0)
+        .items_center()
+        .gap(6.0)
+        .radius(radius::LG)
+        .border(1.0, c.input)
+        .fill(if look.dark {
+            fade(c.input, 0.3)
+        } else {
+            Color::TRANSPARENT
+        })
+        .child(icon(mark, 16.0).color(c.foreground).shrink_by(0.0))
+        .child(words)
+        .children(many.then(|| {
+            icon(&lucide::CHEVRON_DOWN, 16.0)
+                .color(c.muted_foreground)
+                .shrink_by(0.0)
+        }));
+    kit::focus_ring(look, e.focus_border(c.ring))
+}
+
+/// The saved one a card sends, with a ⌄ where there is another to pick.
+pub fn saved_pick(look: &Look, key: String, pick: &str, many: bool) -> El {
+    let said = format!("Use saved {pick}");
+    let name = if many {
+        format!("{said}, or pick another")
+    } else {
+        said.clone()
+    };
+    field_shaped(look, key, &hero::KEY, &said, many, true).label(name)
 }
 
 /// Who a card or line names: a task by its session id, or a bot with its own
