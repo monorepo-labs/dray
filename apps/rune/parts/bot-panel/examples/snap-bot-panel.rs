@@ -238,7 +238,7 @@ fn main() {
         ("routine-blank", |app| edit(app, |d| d.name.edit = TextEdit::new(" "))),
         ("routine-long", |app| {
             edit(app, |d| {
-                d.prompt.edit = TextEdit::new(&"One more thing to check.\n".repeat(60))
+                d.prompt.edit = TextEdit::new("One more thing to check.\n".repeat(60))
             });
             app.part_mut::<State>().routines_error = Some("Couldn't save it: the server went away".into());
         }),
