@@ -97,6 +97,16 @@ pub fn float(app: &App) {
                 entries.push(mark.into());
             }
         }
+        // A dot has no room for the button a full row draws. Never mid-turn.
+        if app.rail() && (session.archived || status != SessionStatus::InProgress) {
+            let (name, icon) = if session.archived {
+                ("Unsettle", &lucide::UNDO2)
+            } else {
+                ("Settle", &lucide::CHECK)
+            };
+            let settle = Item::new(name).icon(icon);
+            entries.push(settle.on_select(flag(&id, "archived", !session.archived)).into());
+        }
         if session
             .parent_session_id
             .as_deref()
