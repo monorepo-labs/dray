@@ -282,11 +282,6 @@ impl App {
         parts.iter().fold(host, |host, p| p.window(host, self))
     }
 
-    pub(crate) fn tick(&mut self, tx: &mut Tx) -> bool {
-        let parts = self.parts;
-        parts.iter().fold(false, |drew, p| p.tick(self, tx) | drew)
-    }
-
     /// Tells every part something this machine noticed, as an event of the server's.
     pub fn emit(&mut self, name: &str, payload: Value, tx: &mut Tx) {
         let parts = self.parts;

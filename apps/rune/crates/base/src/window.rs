@@ -18,7 +18,6 @@ pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
         families: ("Geist", "Geist Mono"),
         poll: Some(|app, clock, tx| app.frame(clock, tx)),
         on_key: Some(|app, key, tx| app.key(key, tx)),
-        poll: Some(|app, _, tx| app.tick(tx)),
         ..AppSpec::new("Dray", (1200.0, 800.0), init, view)
     }
 }
