@@ -73,6 +73,8 @@ pub enum Place<'a> {
     Ask(&'a AgentEvent),
     /// One of Settings' tabs, by its id.
     SettingsTab(&'a str),
+    /// The marketplace's section, at the foot of Settings' Sandboxes tab.
+    PluginMarket,
 
     /// Every part that answers these is drawn, in registry order.
     AboveComposer(Option<&'a str>),
@@ -102,6 +104,8 @@ pub enum Action {
     Insert(String),
     OpenSettings(&'static str),
     Notice(String),
+    /// Ask for a key to this sandbox provider, a built-in's id or a plugin's.
+    ConnectSandbox(String),
 }
 
 /// One screen or behaviour, in a crate of its own under `parts/`.
