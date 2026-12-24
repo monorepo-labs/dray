@@ -152,7 +152,7 @@ fn header(app: &App, row_id: &str, key: &str) -> El {
     let file = key.strip_prefix("file:");
     let controls = file.map(|path| {
         let controls = ui_docs::controls(app, &files_key(row_id), path);
-        trailing(row().items_center().gap(4.0).children(controls))
+        trailing(row().items_center().gap(4.0).children(controls)).key("controls")
     });
     let (of, closes) = (row_id.to_string(), key.to_string());
     let close = Button::new(format!("split/{key}/close"))
@@ -177,13 +177,14 @@ fn header(app: &App, row_id: &str, key: &str) -> El {
         .pb(1.0)
         .color(muted)
         .children(head.map(|h| h.icon.clone()))
-        .child(text(label).font(type_::UI).color(muted).truncate())
+        .child(text(label).key("name").font(type_::UI).color(muted).truncate())
         // Two of them share it, so a file's controls float between its name and
         // the close, as React has them.
         .children(controls)
-        .child(trailing(close))
+        .child(trailing(close).key("end"))
         .child(
             el().pin(Some(0.0), None, Some(0.0), Some(0.0))
+                .key("hairline")
                 .h(1.0)
                 .fill(look.c.hairline),
         )

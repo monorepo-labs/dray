@@ -150,6 +150,7 @@ impl Pane<'_> {
             .child(title);
         let branch = ui_prs::session_branch(item, None).map(|branch| {
             row()
+                .key("branch")
                 .min_w(0.0)
                 .shrink()
                 .items_center()
@@ -176,9 +177,10 @@ impl Pane<'_> {
             .child_exit_motion(Anim::INSTANT)
             .child(named)
             .children(branch)
-            .children(end.map(|e| trailing(still(e))))
+            .children(end.map(|e| trailing(still(e)).key("end")))
             .child(
                 el().pin(Some(0.0), None, Some(0.0), Some(0.0))
+                    .key("hairline")
                     .h(1.0)
                     .fill(look.c.hairline),
             );
@@ -187,7 +189,7 @@ impl Pane<'_> {
             // it is darker than the lit sidebar row it is borrowed from.
             let soft = look.palette == Palette::Default && !look.dark;
             let accent = look.var("--sidebar-accent");
-            let mark = el().pin(Some(0.0), Some(0.0), None, Some(1.0)).w(2.0);
+            let mark = el().pin(Some(0.0), Some(0.0), None, Some(1.0)).key("mark").w(2.0);
             header = header
                 .fill(if soft { fade(accent, 0.6) } else { accent })
                 .child(still(mark).fill(look.c.primary));
