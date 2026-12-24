@@ -356,3 +356,32 @@ mod moved_defaults {
         assert_eq!(saved.get("mode.toggle"), Some(&Value::Null));
     }
 }
+
+#[test]
+fn a_mac_accent_records_as_its_letter() {
+    use rune::{PhysicalInput, PhysicalKeyCode as Code};
+    let down = |key, mods: rune::Mods, text: Option<&str>| PhysicalInput::Key {
+        key,
+        mods,
+        pressed: true,
+        repeat: false,
+        text: text.map(String::from),
+        consumed_mods: rune::Mods::default(),
+    };
+    let alt = rune::Mods {
+        alt: true,
+        ..rune::Mods::default()
+    };
+    let n = started_accent(&down(Code::KeyN, alt, None)).unwrap();
+    let chord = Chord::from_press(&n).unwrap();
+    assert_eq!(
+        (&*chord.key, chord.alt, chord.code.as_deref()),
+        ("n", true, Some("KeyN"))
+    );
+    // One that types something comes as an ordinary key, and ⌘⌥N is a command.
+    assert_eq!(started_accent(&down(Code::KeyO, alt, Some("ø"))), None);
+    let cmd = rune::Mods { cmd: true, ..alt };
+    assert_eq!(started_accent(&down(Code::KeyN, cmd, None)), None);
+    assert_eq!(started_accent(&down(Code::ArrowUp, alt, None)), None);
+    assert_eq!(Press::accent(&down(Code::KeyN, alt, None)).is_some(), MAC);
+}

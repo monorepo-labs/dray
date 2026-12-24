@@ -1,14 +1,16 @@
 //! What the window draws once drawing has failed (`CrashScreen.tsx`).
 
-use rune::{El, PanicPhase, PanicReport, Tx, col, text};
+use rune::{Cx, El, PanicPhase, PanicReport, Tx, col, text};
 use ui_kit::Button;
 
 use crate::{App, type_};
 
 /// A blank window says nothing, and the sessions run on in the server, so the
 /// reader is told both and given a way back.
-pub fn screen(app: &App) -> El {
+pub(crate) fn screen(app: &App, cx: &mut Cx<App>) -> El {
+    crate::window::size(app, cx);
     let look = app.look();
+    cx.help_look(ui_kit::help_look(look));
     let reload = Button::new("crash/reload")
         .label("Reload")
         .build(look)
@@ -34,8 +36,13 @@ pub fn screen(app: &App) -> El {
 /// does. Only a view that cannot be drawn leaves nothing to carry on with.
 pub(crate) fn caught(app: &mut App, report: &PanicReport, tx: &mut Tx) {
     log::error!("caught a panic: {}", report.details());
-    let parts = app.parts();
+    let parts = app.parts;
     parts.iter().for_each(|p| p.crashed(report, app));
+    // With the crash screen up there is no window to carry on with until the
+    // reader presses Reload. Recovering would bring back a view whose keys are off.
+    if app.crashed {
+        return;
+    }
     // Rune asks for the changed state at every frame, so failing there twice is
     // failing for good, like a view.
     let stuck = report.phase() == PanicPhase::Poll && report.is_repeat();
@@ -45,6 +52,10 @@ pub(crate) fn caught(app: &mut App, report: &PanicReport, tx: &mut Tx) {
         tx.recover_panic();
     } else if let Some(handle) = app.handle() {
         // Rune will not recover twice in five seconds from here, but will from outside.
-        handle.update(|_, tx| tx.recover_panic());
+        handle.update(|app, tx| {
+            if !app.crashed {
+                tx.recover_panic();
+            }
+        });
     }
 }

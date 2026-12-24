@@ -1,7 +1,7 @@
 //! `./snap base`: what the base draws itself, over a list standing in for the sidebar's.
 
 use ui_base::rune::{self, El, Tx, col, el, row, text};
-use ui_base::{Action, App, Hold, Part, Place, fade, fixture, snapshot, stand_in, type_};
+use ui_base::{Action, App, Cover, Part, Place, fade, fixture, snapshot, stand_in, type_};
 
 struct List;
 
@@ -71,11 +71,11 @@ impl Part for Gate {
     }
 
     fn draw(&self, place: Place, app: &App) -> Option<El> {
-        matches!(place, Place::Gate).then(|| stand_in(app.look(), "The gate"))
+        matches!(place, Place::Cover).then(|| stand_in(app.look(), "The gate"))
     }
 
-    fn hold(&self, _: &App) -> Option<Hold> {
-        Some(Hold::All)
+    fn cover(&self, _: &App) -> Option<Cover> {
+        Some(Cover::Instead)
     }
 }
 

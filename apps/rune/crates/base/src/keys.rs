@@ -7,11 +7,10 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use rune::{KeyEvent, Tx, dom_code, dom_key};
+use rune::{KeyEvent, PhysicalInput, Tx, dom_code, dom_key};
 use serde_json::{Value, json};
 
 use crate::App;
-use crate::part::Hold;
 use crate::platform::MAC;
 
 /// One combination, stored as the React app stores it.
@@ -214,6 +213,35 @@ impl Press {
             shift: held.shift,
         }
     }
+
+    /// ⌥N, ⌥E and the other accents a Mac starts with ⌥. Rune sends no key for
+    /// one until the letter under the accent is typed, so whoever records a chord
+    /// reads these from its own `on_physical_input`. `None` for any other key.
+    pub fn accent(input: &PhysicalInput) -> Option<Press> {
+        if MAC { started_accent(input) } else { None }
+    }
+}
+
+fn started_accent(input: &PhysicalInput) -> Option<Press> {
+    let PhysicalInput::Key {
+        key,
+        mods,
+        pressed: true,
+        text: None,
+        ..
+    } = input
+    else {
+        return None;
+    };
+    let code = dom_code(*key)?;
+    let letter = code.strip_prefix("Key").or((code == "Backquote").then_some("`"))?;
+    (mods.alt && !(mods.cmd || mods.ctrl || mods.logo)).then(|| Press {
+        key: letter.to_lowercase(),
+        code: Some(code),
+        alt: true,
+        shift: mods.shift,
+        ..Press::default()
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -535,14 +563,10 @@ pub fn chord(app: &App, shortcut: Shortcut) -> Option<Chord> {
     app.bound.chord(shortcut)
 }
 
-/// Whether `key` is that shortcut. False while something covers the app that
-/// leaves it no key, so a part needs no check of its own.
+/// Whether `key` is that shortcut. False while Settings or a full-window page
+/// leaves it nothing to act on, so a part needs no check of its own.
 pub fn pressed(app: &App, shortcut: Shortcut, key: &KeyEvent, tx: &Tx) -> bool {
-    let free = match app.hold() {
-        None => true,
-        Some(Hold::Shell) => shortcut.app_wide(),
-        Some(Hold::All) => false,
-    };
+    let free = !app.covered() || shortcut.app_wide();
     free && !(shortcut.skips_text() && tx.text_focused())
         && chord(app, shortcut).is_some_and(|c| c.matches(&Press::of(key, tx), shortcut.platform_only()))
 }

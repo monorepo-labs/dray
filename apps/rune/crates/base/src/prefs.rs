@@ -6,7 +6,7 @@ use serde_json::{Map, Value};
 /// What the app remembers between launches, under the keys the React app keeps
 /// in `localStorage` (`ade.theme`, `ade.sidebarWidth`, …). A file that will not
 /// read or write costs the memory of a choice, never a launch.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Prefs {
     path: Option<PathBuf>,
     held: Map<String, Value>,
@@ -19,6 +19,11 @@ impl Prefs {
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
         Prefs { path: Some(path), held }
+    }
+
+    /// Everything held, by key.
+    pub fn all(&self) -> &Map<String, Value> {
+        &self.held
     }
 
     pub fn get(&self, key: &str) -> Option<&Value> {

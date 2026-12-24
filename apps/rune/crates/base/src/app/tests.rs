@@ -6,7 +6,7 @@ use rune::{AppSpec, Env, Key, PhysicalInput, PhysicalKeyCode as Code, Runtime, T
 use ui_wire::Answer;
 
 use super::*;
-use crate::{DigitRow, Mods, fixture};
+use crate::{DigitRow, Mods, Shortcut, fixture, pressed};
 
 /// What the parts were told, in order.
 #[derive(Default)]
@@ -17,13 +17,21 @@ struct Log(Vec<String>);
 struct Set {
     claims: bool,
     first: bool,
-    hold: Option<Hold>,
+    cover: Option<Cover>,
+    /// The cover has a dialog of its own up.
+    asks: bool,
+    /// A server event breaks it.
+    fails: bool,
     rows: Option<Vec<String>>,
     broken: bool,
     /// A dialog that is up.
     dialog: bool,
     field: Option<TextEdit>,
 }
+
+/// What the window gave it, which a reload carries over.
+#[derive(Default)]
+struct Kept(u32);
 
 struct Probe;
 
@@ -37,13 +45,20 @@ impl Part for Probe {
     }
 
     fn init(&self, app: &mut App) {
+        assert!(app.prefs.bool("test.dead") != Some(true), "a part that cannot start");
         log(app, "init");
     }
 
     fn draw(&self, place: Place, app: &App) -> Option<El> {
         let set = app.part::<Set>()?;
         assert!(!set.broken, "a broken view");
-        let Place::Frame = place else { return None };
+        let Place::Frame = place else {
+            let Place::Cover = place else { return None };
+            if set.asks {
+                app.float(|layer| ui_kit::Dialog::new("asked", "Sure?").build(app.look(), layer, |_: &mut App, _| {}));
+            }
+            return Some(el().key("covering").w_full().h_full());
+        };
         if app.menu("menu").is_some() {
             let entries = vec![ui_kit::Item::new("One").into()];
             app.float(|layer| {
@@ -98,8 +113,8 @@ impl Part for Probe {
         true
     }
 
-    fn hold(&self, app: &App) -> Option<Hold> {
-        app.part::<Set>()?.hold
+    fn cover(&self, app: &App) -> Option<Cover> {
+        app.part::<Set>()?.cover
     }
 
     fn jump_rows(&self, app: &App) -> Option<Vec<String>> {
@@ -115,8 +130,22 @@ impl Part for Probe {
         log(app, format!("moved {to}"));
     }
 
-    fn followed(&self, project: &str, app: &mut App, _: &mut Tx) {
-        log(app, format!("followed {project}"));
+    fn act(&self, action: &Action, app: &mut App, _: &mut Tx) -> bool {
+        match action {
+            Action::Follow(project) => log(app, format!("follow {project}")),
+            Action::Notice(said) => log(app, said.clone()),
+            _ => return false,
+        }
+        true
+    }
+
+    fn event(&self, name: &str, _: &Value, app: &mut App, _: &mut Tx) {
+        let set = app.part_mut::<Set>();
+        assert!(!(set.fails && name == "broken"), "a broken event");
+    }
+
+    fn reloaded(&self, before: &mut App, app: &mut App) {
+        app.part_mut::<Kept>().0 = std::mem::take(&mut before.part_mut::<Kept>().0);
     }
 
     fn crashed(&self, _: &rune::PanicReport, app: &mut App) {
@@ -275,7 +304,7 @@ mod keys {
     #[test]
     fn settings_leave_only_the_apps_own_shortcuts() {
         let mut rt = start(Set::default());
-        rt.state.nav.page = Page::Settings;
+        rt.state.nav.settings = Some("about");
         rt.frame(0.0);
         let before = rt.state.look().palette;
         press(&mut rt, "c", "b", Code::KeyB);
@@ -287,14 +316,15 @@ mod keys {
     #[test]
     fn a_gate_over_the_app_leaves_it_no_key() {
         let mut rt = start(Set {
-            hold: Some(Hold::All),
+            cover: Some(Cover::Instead),
             claims: true,
             ..Set::default()
         });
         press(&mut rt, "c", "b", Code::KeyB);
         press(&mut rt, "a", "1", Code::Digit1);
         press(&mut rt, "", "Escape", Code::Escape);
-        assert!(said(&mut rt).is_empty());
+        // The page on top hears them, and nothing names a shortcut to it.
+        assert_eq!(said(&mut rt), ["key b", "key 1", "key Escape"]);
         assert_eq!(rt.state.selected(), None);
     }
 
@@ -304,6 +334,46 @@ mod keys {
         press(&mut rt, "", "Escape", Code::Escape);
         press(&mut rt, "s", "Escape", Code::Escape);
         assert_eq!(said(&mut rt), ["key Escape", "escape", "key Escape"]);
+    }
+}
+
+mod cover {
+    use super::*;
+
+    #[test]
+    fn a_veil_leaves_the_app_only_its_own_shortcuts() {
+        let mut rt = start(Set {
+            cover: Some(Cover::Veil),
+            rows: Some(vec!["idle".into()]),
+            ..Set::default()
+        });
+        let before = rt.state.look().palette;
+        press(&mut rt, "c", "b", Code::KeyB);
+        press(&mut rt, "a", "1", Code::Digit1);
+        press(&mut rt, "ca", "t", Code::KeyT);
+        assert!(!said(&mut rt).iter().any(|s| s.contains("sidebar.toggle")));
+        assert_eq!(rt.state.selected(), None);
+        assert!(rt.state.look().palette != before);
+    }
+
+    #[test]
+    fn a_dialog_over_a_full_window_page_is_drawn_with_it_and_over_it() {
+        for cover in [Cover::Over, Cover::Instead] {
+            let mut rt = start(Set {
+                cover: Some(cover),
+                asks: true,
+                // Its frame has one up too, which nobody can reach.
+                dialog: true,
+                ..Set::default()
+            });
+            // The frame that mounts it, not the next.
+            assert!(rt.find("asked-dialog").is_some());
+            assert_eq!(rt.find("dialog-dialog"), None);
+            rt.frame(0.5);
+            let drawn: Vec<_> = rt.elements().into_iter().filter_map(|e| e.key).collect();
+            let at = |key: &str| drawn.iter().position(|k| k == key);
+            assert!(at("asked-dialog") > at("covering"), "{drawn:?}");
+        }
     }
 }
 
@@ -369,8 +439,8 @@ mod digits {
         hold_down(&mut rt, "a", 0.2);
         assert_eq!(rt.state.jump_digit("done"), None);
         rt.frame(0.15);
-        assert_eq!(rt.state.jump_digit("done"), Some('1'));
-        assert_eq!(rt.state.jump_digit("site"), Some('3'));
+        assert_eq!(rt.state.jump_digit("done").as_deref(), Some("1"));
+        assert_eq!(rt.state.jump_digit("site").as_deref(), Some("3"));
         assert_eq!(rt.state.jump_digit("asking"), None);
         hold_down(&mut rt, "", 0.0);
         assert_eq!(rt.state.jump_digit("done"), None);
@@ -421,7 +491,7 @@ mod digits {
     #[test]
     fn settings_leave_the_digits_alone() {
         let mut rt = with_rows();
-        rt.state.nav.page = Page::Settings;
+        rt.state.nav.settings = Some("about");
         rt.frame(0.0);
         hold_down(&mut rt, "a", 0.4);
         assert_eq!(rt.state.jump_digit("done"), None);
@@ -445,6 +515,53 @@ mod digits {
 
 mod crash {
     use super::*;
+
+    fn stopped(set: Set) -> Runtime<App> {
+        let mut rt = start(Set { broken: true, ..set });
+        rt.frame(0.01);
+        assert!(rt.find("crash/reload").is_some());
+        said(&mut rt);
+        rt
+    }
+
+    /// Its keys are off until a reload, so nothing else may bring the window back.
+    #[test]
+    fn a_part_that_fails_under_the_crash_screen_leaves_it_up() {
+        let mut rt = stopped(Set {
+            fails: true,
+            ..Set::default()
+        });
+        rt.state.part_mut::<Set>().broken = false;
+        for _ in 0..3 {
+            rt.update(|app, tx| app.server_event("broken", json!({}), tx));
+            rt.frame(0.01);
+            assert!(rt.find("crash/reload").is_some());
+        }
+        assert!(rt.state.crashed);
+        assert_eq!(said(&mut rt), ["crashed"; 3]);
+    }
+
+    #[test]
+    fn a_reload_that_fails_keeps_the_preferences() {
+        let mut rt = stopped(Set::default());
+        rt.state.prefs.set("ade.theme", "gruvbox");
+        rt.state.prefs.set("test.dead", true);
+        click(&mut rt, "crash/reload");
+        assert_eq!(rt.state.prefs.str("ade.theme"), Some("gruvbox"));
+        rt.state.prefs.set("test.dead", false);
+        click(&mut rt, "crash/reload");
+        rt.frame(0.01);
+        assert_eq!(rt.find("crash/reload"), None);
+        assert_eq!(rt.state.prefs.str("ade.theme"), Some("gruvbox"));
+    }
+
+    #[test]
+    fn a_reload_hands_over_what_the_window_set_up() {
+        let mut rt = stopped(Set::default());
+        rt.state.part_mut::<Kept>().0 = 7;
+        click(&mut rt, "crash/reload");
+        assert_eq!(rt.state.part_mut::<Kept>().0, 7);
+    }
 
     #[test]
     fn a_view_that_cannot_be_drawn_leaves_a_way_back() {
@@ -532,11 +649,13 @@ mod going {
     fn a_notice_opens_its_session_over_whatever_covers_it() {
         let mut rt = start(Set::default());
         rt.state.open("idle");
-        act(&mut rt, Action::OpenSettings(""));
+        act(&mut rt, Action::Go(Page::Pulls));
+        act(&mut rt, Action::OpenSettings("about"));
         act(&mut rt, Action::OpenNotice("site".into()));
         assert_eq!((rt.state.nav.page, rt.state.selected()), (Page::Task, Some("site")));
+        assert_eq!(rt.state.nav.settings, None);
         let heard = said(&mut rt);
-        assert!(heard.contains(&format!("followed {}", fixture::SITE)), "{heard:?}");
+        assert!(heard.contains(&format!("follow {}", fixture::SITE)), "{heard:?}");
     }
 
     #[test]
@@ -587,7 +706,7 @@ mod going {
     fn a_notice_gives_way_to_any_later_move() {
         let mut rt = start(Set::default());
         rt.state.open("idle");
-        let land = |app: &mut App, since| app.land_notice(since, "site".into(), false, &mut Tx::default());
+        let land = |app: &mut App, since| app.land_notice(since, "site", Err(Value::Null), &mut Tx::default());
 
         // Away and back again is still a move.
         let since = rt.state.place();
@@ -601,12 +720,36 @@ mod going {
         land(&mut rt.state, since);
         assert_eq!(rt.state.selected(), Some("idle"));
 
-        // Opening a panel or a page is not one.
+        // Nor is New Task lost for having nothing selected to clear.
         let since = rt.state.place();
-        rt.state.nav.panel = Some(PanelTab::Changes);
-        rt.state.nav.page = Page::Pulls;
+        act(&mut rt, Action::Go(Page::NewTask));
+        act(&mut rt, Action::Go(Page::NewTask));
+        rt.state.nav.session = None;
         land(&mut rt.state, since);
-        assert_eq!(rt.state.selected(), Some("site"));
+        assert_eq!(rt.state.selected(), None);
+        let since = rt.state.place();
+        act(&mut rt, Action::Go(Page::NewTask));
+        land(&mut rt.state, since);
+        assert_eq!(rt.state.selected(), None, "a second New Task is a move too");
+    }
+
+    /// Only the click leaves a page. The answer selects under what was opened since.
+    #[test]
+    fn a_notice_lands_under_a_page_opened_since() {
+        let mut rt = start(Set::default());
+        rt.state.open("idle");
+        let land = |app: &mut App, since| app.land_notice(since, "site", Err(Value::Null), &mut Tx::default());
+        for page in [Page::Pulls, Page::Issues] {
+            rt.state.open("idle");
+            let since = rt.state.place();
+            rt.state.nav.panel = Some(PanelTab::Changes);
+            act(&mut rt, Action::Go(page));
+            act(&mut rt, Action::OpenSettings("about"));
+            land(&mut rt.state, since);
+            let nav = &rt.state.nav;
+            assert_eq!((nav.page, nav.settings), (page, Some("about")));
+            assert_eq!(nav.session.as_deref(), Some("site"));
+        }
     }
 
     #[test]
@@ -615,17 +758,7 @@ mod going {
         hide(&mut rt, "review", json!({ "parentSessionId": "working" }));
         rt.state.open_following("review", &mut Tx::default());
         assert_eq!(rt.state.selected(), Some("review"));
-        assert!(said(&mut rt).contains(&format!("followed {}", fixture::DRAY)));
-    }
-
-    #[test]
-    fn settings_close_back_to_what_they_covered() {
-        let mut rt = start(Set::default());
-        rt.state.open("idle");
-        act(&mut rt, Action::Go(Page::Pulls));
-        act(&mut rt, Action::OpenSettings(""));
-        rt.state.close_settings();
-        assert_eq!(rt.state.nav.page, Page::Pulls);
+        assert!(said(&mut rt).contains(&format!("follow {}", fixture::DRAY)));
     }
 
     #[test]
@@ -647,7 +780,7 @@ mod going {
         rt.frame(0.0);
         rt.window_focus(true);
         rt.frame(0.0);
-        assert!(rt.state.focused);
+        assert!(rt.state.window.get().focused);
         assert_eq!(said(&mut rt), ["focus false", "focus true"]);
     }
 }
@@ -724,5 +857,73 @@ mod transcripts {
         app.store.chats.clear();
         open(&mut app, json!([secret("b", 1)]));
         assert_eq!(asks(&app), ["b"]);
+    }
+
+    #[test]
+    fn a_bot_with_no_chat_leaves_no_task_open_under_it() {
+        let mut app = App::bare();
+        let mut tx = Tx::default();
+        open(&mut app, json!([]));
+        app.open("s");
+        let bot = json!({ "id": "b", "name": "Bot", "path": "/bots/b", "created": AT });
+        app.store.land_bots(json!([bot]));
+        app.act(Action::OpenBot("b".into()), &mut tx);
+        assert_eq!((app.nav.page, app.nav.session.as_deref()), (Page::NewTask, None));
+        app.act(Action::Go(Page::Issues), &mut tx);
+        assert_eq!(app.nav.new_bot.as_deref(), Some("b"), "Issues is a page over it");
+        app.act(Action::Go(Page::NewTask), &mut tx);
+        assert_eq!(app.nav.new_bot, None);
+    }
+
+    #[test]
+    fn a_chat_that_failed_to_load_is_read_again() {
+        let mut app = App::bare();
+        app.store.land_transcript("s", Err("the link dropped".into()));
+        let mut snapshot = session_json("s", "One", AT, json!({}));
+        snapshot["events"] = json!([]);
+        app.answers(&[("get_session_by_id", snapshot)]);
+        app.prefetch("s");
+        assert_eq!(app.store.chats["s"].load, Load::Ready);
+    }
+
+    /// The world with its first session finished and selected.
+    fn finished(focused: bool, page: Page) -> (App, String) {
+        let mut app = App::bare();
+        crate::fixture::world(&mut app);
+        app.answers(&[("mark_session_read", json!(null))]);
+        let id = app.store.sessions[0].session_id.clone();
+        (app.nav.session, app.nav.page) = (Some(id.clone()), page);
+        app.window.set(WindowFacts {
+            focused,
+            ..WindowFacts::default()
+        });
+        app.store
+            .event("session_status", &json!({ "sessionId": id, "status": "completed" }));
+        (app, id)
+    }
+
+    fn read(focused: bool, page: Page) -> bool {
+        let (mut app, id) = finished(focused, page);
+        app.see_open();
+        app.store.status_of(&id) == SessionStatus::Idle
+    }
+
+    #[test]
+    fn a_finish_is_read_only_by_someone_looking() {
+        assert!(read(true, Page::Task));
+        assert!(read(true, Page::Settings), "it is still the selected chat");
+        assert!(!read(false, Page::Task), "they are in another app");
+        assert!(!read(true, Page::NewTask));
+    }
+
+    #[test]
+    fn a_hidden_finish_never_waits_on_the_reader() {
+        let (mut app, id) = finished(false, Page::Task);
+        let status = json!({ "sessionId": id, "status": "completed" });
+        app.see_hidden("session_status", &status);
+        assert_eq!(app.store.status_of(&id), SessionStatus::Completed);
+        app.store.sessions[0].hidden = true;
+        app.see_hidden("session_status", &status);
+        assert_eq!(app.store.status_of(&id), SessionStatus::Idle);
     }
 }

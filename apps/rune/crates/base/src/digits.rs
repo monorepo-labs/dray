@@ -162,8 +162,6 @@ const WAKE: WakeKey = WakeKey::new(0x6a75_6d70);
 /// The numbers on the sidebar's rows.
 #[derive(Default)]
 pub(crate) struct Jump {
-    /// The rows wearing one, in slot order. `None` while hidden.
-    shown: Option<Vec<String>>,
     /// When they go up, on the window's clock.
     due: Option<f64>,
     held: Mods,
@@ -227,21 +225,21 @@ impl App {
 
     /// The digit `session` wears while the jump modifier is held. Its row draws
     /// this in place of what it has there.
-    pub fn jump_digit(&self, session: &str) -> Option<char> {
-        let at = self.jump.shown.as_ref()?.iter().position(|id| id == session)?;
-        Some(digit_of(at))
+    pub fn jump_digit(&self, session: &str) -> Option<String> {
+        let at = self.jumps.iter().position(|id| id == session)?;
+        Some(digit_of(at).to_string())
     }
 
     /// [`App::jump_digit`] as the cap a row shows.
     pub fn jump_badge(&self, session: &str) -> Option<El> {
         let digit = self.jump_digit(session)?;
-        Some(ui_kit::kbd(self.look(), &digit.to_string()))
+        Some(ui_kit::kbd(self.look(), &digit))
     }
 
     /// The first ten rows of the list, as the sidebar draws them.
     fn jump_rows(&self) -> Vec<String> {
         let mut rows = self
-            .parts()
+            .parts
             .iter()
             .find_map(|p| p.jump_rows(self))
             .unwrap_or_else(|| self.listed());
@@ -265,7 +263,7 @@ impl App {
 
     fn hide_jump(&mut self, tx: &mut Tx) {
         self.jump.due = None;
-        self.jump.shown = None;
+        self.jumps.clear();
         tx.cancel_wake(WAKE);
     }
 
@@ -273,13 +271,13 @@ impl App {
     pub(crate) fn modifiers(&mut self, held: Mods, tx: &mut Tx) {
         let before = std::mem::replace(&mut self.jump.held, held);
         // Letting go of one that leaves exactly the jump's set is no new hold.
-        if self.hold().is_some() || held != self.digit_mods(DigitRow::SessionJump) || !held.covers(before) {
+        if self.covered() || held != self.digit_mods(DigitRow::SessionJump) || !held.covers(before) {
             self.hide_jump(tx);
-        } else if self.jump.due.is_none() && self.jump.shown.is_none() {
+        } else if self.jump.due.is_none() && self.jumps.is_empty() {
             self.jump.due = Some(tx.clock() + HOLD.as_secs_f64());
             tx.wake_after_key(WAKE, HOLD);
         }
-        let parts = self.parts();
+        let parts = self.parts;
         parts.iter().for_each(|p| p.modifiers(held, self, tx));
     }
 
@@ -294,7 +292,7 @@ impl App {
 
     pub(crate) fn number_rows(&mut self) {
         self.jump.due = None;
-        self.jump.shown = Some(self.jump_rows());
+        self.jumps = self.jump_rows();
     }
 
     /// The digit rows' half of a key going down, ahead of every shortcut. True
@@ -307,14 +305,15 @@ impl App {
             shift: e.shift,
         };
         let slot = e.code.and_then(digit_slot);
-        if self.hold().is_none()
+        if !self.covered()
             && held == self.digit_mods(DigitRow::SessionJump)
             && let Some(slot) = slot
             && self.digit_holder(held, slot).is_none()
         {
             // The numbers on screen, not today's order: a row that moved while
             // the modifier was held opens the task wearing the digit.
-            let rows = self.jump.shown.take().unwrap_or_else(|| self.jump_rows());
+            let shown = std::mem::take(&mut self.jumps);
+            let rows = if shown.is_empty() { self.jump_rows() } else { shown };
             self.hide_jump(tx);
             if let Some(id) = rows.get(slot) {
                 self.act(crate::Action::Open(id.clone()), tx);
@@ -322,11 +321,11 @@ impl App {
             return true;
         }
         self.hide_jump(tx);
-        let (Some(slot), None) = (slot, self.hold()) else {
+        let Some(slot) = slot.filter(|_| !self.covered()) else {
             return false;
         };
         let rows = [DigitRow::PaneFocus, DigitRow::TabPick];
-        let parts = self.parts();
+        let parts = self.parts;
         rows.into_iter().any(|row| {
             slot < row.slots()
                 && held == self.digit_mods(row)
