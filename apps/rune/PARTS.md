@@ -386,7 +386,13 @@ Files: `lib/swipe.ts`
 
 `parts/transcript` (`lib`) · needs `turns` `markdown` · [cases](port/transcript.md) · 1,256 lines
 
-The scroller: following the end, jump to it, spots kept per chat, older pages, the skeleton. **Live, paged and virtual today.**
+The scroller: following the end, jump to it, spots kept per chat, older pages, the skeleton. **Done**, but for what waits on other jobs:
+
+- `composer`: a send goes back to the end, wherever the reader was.
+- `store-chats`: letting older pages go once back at the end; events held for a chat still under its skeleton; the skeleton of a sleeping machine.
+- `bot-chat`: jumping to a message and lighting it, "Waiting on you" at the foot.
+- `markdown`: a double click on inline code takes the whole of it.
+- `pictures`: keeping the place as a picture above it loads.
 
 Files: `components/Chat.tsx` `components/chat/TranscriptSkeleton.tsx`
 
@@ -394,7 +400,7 @@ Files: `components/Chat.tsx` `components/chat/TranscriptSkeleton.tsx`
 
 `parts/transcript` (`rows` `live` `note` `said`) · needs `turns` `markdown` `code` · [cases](port/transcript.md) · 2,050 lines
 
-One turn: prompt, reply, thinking, the live window with its 300ms slide, footers, queued prompts, the indicators. **Done**, but for what waits on other jobs. Three draw their own: secret lines (`secrets`), the orb's shapes (`faces`), the row of a call still being written (`tools`). The rest is still this job's to wire, once the crate it needs has landed:
+One turn: prompt, reply, thinking, the live window with its 300ms slide, footers, queued prompts, the indicators. **Done**, but for what waits on other jobs. Two draw their own: secret lines (`secrets`), the row of a call still being written (`tools`). The rest is still this job's to wire, once the crate it needs has landed:
 
 - `text`: marks, tags, paths and links in a bubble, sent and queued.
 - `pictures`: the pictures on a prompt, sent and queued, and the media row under a closed fold.

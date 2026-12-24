@@ -78,6 +78,7 @@ pub fn live(app: &App, items: &[Item], key: &str, draw: impl Fn(&Item) -> El) ->
             .key(row.clone())
             .w_full()
             .transition(Transition::none())
+            .instant_changes()
             .on_layout_tx(move |app: &mut App, [_, _, _, h], tx| {
                 app.part_mut::<State>().measured(&stretch, &row, h, arrived, tx);
             })
@@ -96,6 +97,7 @@ pub fn live(app: &App, items: &[Item], key: &str, draw: impl Fn(&Item) -> El) ->
     col()
         .key(key)
         .w_full()
+        .animated_changes()
         .animated_height(height, anim)
         .clip_fade_linear(0.0, FADE, 0.0, 0.0)
         .child(inner)
