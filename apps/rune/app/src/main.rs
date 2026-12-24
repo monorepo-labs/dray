@@ -2,6 +2,8 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod emulator;
+
 use ui_base::Part;
 
 /// Every part, one line each. Where two answer the same place the first wins,
@@ -19,6 +21,7 @@ static PARTS: &[&dyn Part] = &[
     &part_sidebar::Sidebar,
     &part_terminal::Terminal,
     &part_browser::Browser,
+    &emulator::Emulator,
     &part_new_task::NewTask,
     &part_attach_project::AttachProject,
     &part_bot_chat::BotChat,
