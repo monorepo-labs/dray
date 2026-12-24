@@ -919,9 +919,9 @@ Files: `components/settings/AccountsSettings.tsx` `components/settings/AcpAgents
 
 `parts/assistants` · needs `settings-rows` · [cases](port/accounts.md) · 528 lines
 
-The Dray account card and the assistants connected to it.
+The Dray account card and the assistants connected to it. **Done.** `settings` draws the card over its tabs; the assistants wait on `servers` to draw `Place::Assistants` under its notes.
 
-From `settings`: answer `Place::SettingsAccount`, above the list of tabs.
+A stand-in to swap out as `machines` lands: the link read in `account.rs`. Left: use `kit::Copied` with `App::copy`, `App::after`, and `Button::cancel` and `action` in place of its own; its Google mark is also in `sign-in`, and `initials` in `settings`.
 
 Files: `components/settings/AccountCard.tsx` `components/settings/AssistantsSettings.tsx` `hooks/useAssistants.ts` `lib/assistants.ts`
 
@@ -929,9 +929,9 @@ Files: `components/settings/AccountCard.tsx` `components/settings/AssistantsSett
 
 `parts/vault-settings` · needs `settings-rows` `vault` · [cases](port/secrets.md) · 774 lines
 
-Settings' Vault tab.
+Settings' Vault tab. **Done.** It answers `SettingsTab("secrets")` and puts Add secret beside the title with `header_action`. The vault itself is `crates/vault`'s.
 
-From main (#2504): after too many wrong passphrases a vault waits. Draw `ui_vault::too_many_tries(vault_wait(app, server))` as the error of Unlock and Change passphrase, keep their button off meanwhile, and pass each refusal through `note_wait` first.
+Left: `machines` must fill `ui_vault::Machines`, `Machine::boat` included, and pass each server's events to `part_vault_settings::hear` as well as `ui_vault::hear`.
 
 Files: `components/settings/SecretDialog.tsx` `components/settings/SecretsSettings.tsx`
 

@@ -58,6 +58,7 @@ pub struct Item<S: 'static> {
     tick: Tick,
     tint: Option<Color>,
     danger: bool,
+    muted: bool,
     danger_ink: bool,
     quiet_icon: bool,
     disabled: bool,
@@ -89,6 +90,7 @@ impl<S: 'static> Item<S> {
             tick: Tick::None,
             tint: None,
             danger: false,
+            muted: false,
             danger_ink: false,
             quiet_icon: false,
             disabled: false,
@@ -184,6 +186,12 @@ impl<S: 'static> Item<S> {
 
     pub fn danger(mut self) -> Self {
         self.danger = true;
+        self
+    }
+
+    /// `text-muted-foreground`, taking the full ink while lit.
+    pub fn muted(mut self) -> Self {
+        self.muted = true;
         self
     }
 
@@ -931,7 +939,11 @@ impl<S: 'static> Rows<'_, S> {
             true => e.color(rest),
             false => e.color(if open { lit_ink } else { rest }).group_color(lit_ink),
         };
-        let words = if item.danger_ink { c.destructive } else { ink };
+        let words = match (item.danger_ink, item.muted) {
+            (true, _) => c.destructive,
+            (_, true) => c.muted_foreground,
+            _ => ink,
+        };
         let glyph = if item.quiet_icon { c.muted_foreground } else { words };
         // `focus:**:text-accent-foreground`, which a destructive row leaves out.
         let quiet = |e: El| match item.danger {

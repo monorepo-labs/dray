@@ -3024,9 +3024,12 @@ dependencies = [
 name = "part-assistants"
 version = "0.1.0"
 dependencies = [
+ "log",
  "rune",
+ "serde",
  "serde_json",
  "ui-base",
+ "ui-settings-rows",
 ]
 
 [[package]]
@@ -3689,9 +3692,13 @@ dependencies = [
 name = "part-vault-settings"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "rune",
+ "serde",
  "serde_json",
  "ui-base",
+ "ui-settings-rows",
+ "ui-vault",
 ]
 
 [[package]]
