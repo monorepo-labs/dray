@@ -227,10 +227,7 @@ fn voices_menu(app: &App, my: &Labs) {
             .on_select(move |app: &mut App, _: &mut Tx| pick(app, v))
             .into()
     });
-    let entries = [Entry::El(filters), Entry::Separator]
-        .into_iter()
-        .chain(rows)
-        .collect();
+    let entries = [Entry::El(filters), Entry::Separator].into_iter().chain(rows).collect();
     app.float(|layer| {
         Menu::new("labs/voices/menu", menu.at.clone(), entries)
             .width(256.0)
