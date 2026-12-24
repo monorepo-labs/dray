@@ -3205,12 +3205,8 @@ dependencies = [
 name = "part-composer"
 version = "0.1.0"
 dependencies = [
- "chrono",
- "log",
  "rune",
- "serde",
  "serde_json",
- "tokio",
  "ui-attachments",
  "ui-base",
  "ui-editor",
@@ -3218,7 +3214,6 @@ dependencies = [
  "ui-prs",
  "ui-signin",
  "ui-text",
- "ui-wire",
 ]
 
 [[package]]
@@ -3380,7 +3375,6 @@ name = "part-mentions"
 version = "0.1.0"
 dependencies = [
  "dray",
- "dray-proto",
  "log",
  "rune",
  "serde",

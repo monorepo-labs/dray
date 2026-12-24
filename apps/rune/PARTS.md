@@ -473,9 +473,8 @@ Its neighbours draw into it: `Place::ComposerModel`, `ComposerTools`, `ComposerS
 
 Left:
 
-- `pickers`: whether the picked model takes pictures (`Tray::takes_images` is always true).
 - `splits`: a pane's title in the placeholder.
-- `machines`: until the store dials others, making, waking and cloning are only unit-tested; an ACP agent isn't carried onto a machine just made (`carryAgent`).
+- `machines`: until the store dials others, making, waking and cloning are only unit-tested.
 
 Files: `components/ChatInput.tsx` `components/composer/SendButton.tsx` `components/composer/ComposerToolbar.tsx` `components/composer/AttachLine.tsx` `components/composer/ContextMeter.tsx` `components/composer/TaskStatus.tsx` `hooks/useDraft.ts` `hooks/useComposerPrefs.ts` `lib/sendLine.ts` `lib/promptSuggestions.ts`
 
@@ -491,13 +490,15 @@ Files: `components/composer/AttachmentTray.tsx` `hooks/useAttachments.ts` `hooks
 
 `parts/pickers` · needs `kit-lists` · [cases](port/pickers.md) · 2,422 lines
 
-Model, effort, fast, agent and stance.
+Model, effort, fast, agent and stance, and the agents' own updates. **Done**: `./snap pickers`, 16 scenes.
 
-The pull requests page's start box wants its picker through `Place::StartModel`, sending `Action::PickStartModel`.
+It answers `Place::ComposerModel`, `ComposerStance` and `AgentUpdate` for the composer, `ModelPicker` for New bot (the same pick, drawn again), and `StartModel` for a box that starts tasks on a pick of its own, which hears `Action::PickStartModel`. A change to the composer's own acts `Picked`. A send waits through `holds_send` while the picked agent's files are written over.
 
-From `bots` and `pulls`: each repairs a saved pick its agent no longer lists, in `parts/bots/src/pick.rs` and in `repaired` of `parts/pulls/src/start.rs`. Fold them into one here; the one in `bots` does what React does. New bot wants its picker through `Place::ModelPicker`.
+What other parts share: `ui_base::agents` (which agents are on, their names, marks and effort words, the auto-update switch), `ui_base::shortlist` (the starred models), the store's `stances`, `stance_for`, `pick_on` and `takes_images`, and `app.cloud.carry_agent`, which takes an added agent to a task's own machine.
 
-The picks and their rules are the store's: `store.controls`, `set_model`, `set_harness`, `set_permission_mode`, `set_fast`, `locked`, `models` (`crates/store/src/picks.rs`). This job draws them and acts `Picked` on a change. The composer draws `Place::ComposerModel`, `ComposerStance` and `AgentUpdate`, and shows what `holds_send` says.
+⇧Tab is heard ahead of what has focus, or Rune would step back a control. An open menu over the composer gets it first, and a terminal keeps its own.
+
+Left: `sandboxes` still has its own `carry`, which `carry_agent` can replace.
 
 Files: `components/composer/ModelSelector.tsx` `components/composer/ModelLibraryDialog.tsx` `components/composer/PermissionSelector.tsx` `components/composer/AgentUpdateLine.tsx` `hooks/useAgentAvailability.ts` `hooks/useAgentUpdates.ts` `hooks/useEnabledAgents.ts` `lib/acpAgents.ts` `lib/agentUpdates.ts` `lib/fastMode.ts` `lib/liveControls.ts` `lib/model.ts` `lib/permission.ts` `lib/starredModels.ts`
 
