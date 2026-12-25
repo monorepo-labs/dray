@@ -15,10 +15,11 @@ fn the_last_engine_is_told_to_end() {
     let socket = installer::try_socket_path().unwrap();
     let engine = UnixListener::bind(&socket).unwrap();
     drop(Pages::new(&root));
+    // First, as `accept` would wait for good on a run that told nobody.
+    assert!(!socket.exists());
 
     let mut said = String::new();
     engine.accept().unwrap().0.read_to_string(&mut said).unwrap();
     assert_eq!(said, "{\"type\":\"shutdown\"}\n");
-    assert!(!socket.exists());
     let _ = std::fs::remove_dir_all(root);
 }
