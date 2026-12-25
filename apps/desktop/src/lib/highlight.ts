@@ -355,21 +355,30 @@ function markPairs(text: string): Map<number, Pair> {
   };
   let nextTick = -1;
   let stop = -1;
+  // Whether nothing but quotes and symbols stand between here and the space or
+  // bracket before the word, so a run here is at its start and not its end.
+  let fresh = true;
 
   for (let j = 0; j < text.length; j += 1) {
     const char = text[j];
     if (char === "\n") {
       open = [];
       waiting = {};
+      fresh = true;
       continue;
     }
-    if (!MARK_OPENERS.has(char)) continue;
+    if (!MARK_OPENERS.has(char)) {
+      if (SPACE.test(char) || char === "(") fresh = true;
+      else if (char !== '"' && char !== "'") fresh = false;
+      continue;
+    }
 
     const previous = j > 0 ? text[j - 1] : " ";
     const startsWord = SPACE.test(previous) || OPENERS.includes(previous) || "*_~".includes(previous);
 
     // Nothing inside a code span or a link closes a mark around it.
     if (char === "`") {
+      fresh = false;
       if (!startsWord) continue;
       if (nextTick <= j) nextTick = text.indexOf("`", j + 1);
       if (nextTick === -1) nextTick = text.length;
@@ -380,6 +389,7 @@ function markPairs(text: string): Map<number, Pair> {
     if (char === "[") {
       const link = startsWord ? linkAt(text, j, links) : null;
       if (link) j += link.text.length - 1;
+      fresh = !link;
       continue;
     }
 
@@ -390,13 +400,10 @@ function markPairs(text: string): Map<number, Pair> {
 
     const next = text[j + 1] ?? " ";
     const opens = startsWord && !SPACE.test(next);
-    // After a quote or another symbol a run can do either, and closes where it
-    // can. After a bracket it opens a word, even one behind a symbol: `(**!a**)`.
-    const startsText = WORD.test(next) || ("([".includes(previous) && WORD.test(text[j + 2] ?? ""));
-    const closes =
-      !SPACE.test(previous) &&
-      !(opens && startsText) &&
-      !(char === "_" && WORD.test(next));
+    // At a word's start a run only opens, unless no word follows: `**use [**.`
+    // Bounded, so text without a space is not read again at every run.
+    const word = fresh && opens && /^\S*?[\p{L}\p{N}*_~]/u.test(text.slice(j + 1, j + 40));
+    const closes = !SPACE.test(previous) && !word && !(char === "_" && WORD.test(next));
 
     let matched = false;
     while (closes && count > 0) {
