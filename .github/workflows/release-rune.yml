@@ -38,6 +38,10 @@ on:
         description: The id of an earlier run whose browser engines to use
         type: string
         default: ""
+      mac_on:
+        description: The Macs to use. GitHub runs out of one kind at a time.
+        type: string
+        default: macos-latest
       version:
         description: Build the app as this version instead of apps/rune/VERSION
         type: string
@@ -64,6 +68,7 @@ jobs:
       build_engine: ${{ steps.plan.outputs.build_engine }}
       engine_run: ${{ steps.plan.outputs.engine_run }}
       mac: ${{ steps.plan.outputs.mac }}
+      mac_on: ${{ steps.plan.outputs.mac_on }}
       linux: ${{ steps.plan.outputs.linux }}
       windows: ${{ steps.plan.outputs.windows }}
     steps:
@@ -73,6 +78,7 @@ jobs:
           SYSTEMS: ${{ inputs.systems || 'all' }}
           ENGINE_RUN: ${{ inputs.engine_run }}
           AS: ${{ inputs.version }}
+          MAC_ON: ${{ inputs.mac_on }}
           DOWNLOADS_URL: ${{ vars.DOWNLOADS_URL }}
         run: |
           set -euo pipefail
@@ -80,7 +86,7 @@ jobs:
           # TEMPORARY, with the trigger above.
           if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF_TYPE" = branch ]; then
             asked() { sed -n "s/^$1=//p" .github/rune-try; }
-            SYSTEMS="$(asked systems)" ENGINE_RUN="$(asked engine_run)" AS="$(asked version)"
+            SYSTEMS="$(asked systems)" ENGINE_RUN="$(asked engine_run)" AS="$(asked version)" MAC_ON="$(asked mac_on)"
           fi
           echo "systems: $SYSTEMS, engine of run: ${ENGINE_RUN:-none}, version: ${AS:-as in VERSION}"
           version="${AS:-$(cat apps/rune/VERSION)}"
@@ -116,12 +122,12 @@ jobs:
             case " $SYSTEMS " in *" all "* | *" $os "*) on=true ;; *) on=false ;; esac
             echo "$os=$on" >> "$GITHUB_OUTPUT"
           done
-          { echo "version=$version"; echo "engine=$engine"; echo "build_engine=$build"; echo "engine_run=$ENGINE_RUN"; } >> "$GITHUB_OUTPUT"
+          { echo "version=$version"; echo "engine=$engine"; echo "build_engine=$build"; echo "engine_run=$ENGINE_RUN"; echo "mac_on=${MAC_ON:-macos-latest}"; } >> "$GITHUB_OUTPUT"
 
   engine-mac:
     needs: plan
     if: needs.plan.outputs.mac == 'true' && needs.plan.outputs.build_engine == 'true'
-    runs-on: macos-latest
+    runs-on: ${{ needs.plan.outputs.mac_on }}
     timeout-minutes: 120
     steps:
       # A developer agreement Apple wants signed again fails here in seconds,
@@ -208,7 +214,7 @@ jobs:
   # The Mac's names our team and could start at once, but would be a second Mac.
   engine:
     needs: [plan, engine-mac, engine-linux, engine-windows]
-    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && needs.plan.result == 'success' }}
+    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.plan.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -266,7 +272,7 @@ jobs:
   mac-compile:
     needs: [plan, engine]
     if: ${{ !cancelled() && needs.engine.result == 'success' && needs.plan.outputs.mac == 'true' }}
-    runs-on: macos-latest
+    runs-on: ${{ needs.plan.outputs.mac_on }}
     timeout-minutes: 180
     env:
       OPENCODE_BROWSER_ENGINE_SOURCE: ${{ needs.engine.outputs.source }}
@@ -301,7 +307,7 @@ jobs:
   mac:
     needs: [plan, mac-compile]
     if: ${{ !cancelled() && needs.mac-compile.result == 'success' }}
-    runs-on: macos-latest
+    runs-on: ${{ needs.plan.outputs.mac_on }}
     timeout-minutes: 90
     env:
       BUNDLE: apps/rune/packaging/bundle/target/universal-apple-darwin/release/bundle
@@ -554,7 +560,7 @@ jobs:
   # against its file as an installed Dray checks it.
   feed:
     needs: [plan, mac, linux, windows]
-    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && needs.plan.result == 'success' }}
+    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.plan.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

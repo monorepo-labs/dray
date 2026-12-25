@@ -1,6 +1,7 @@
 # TEMPORARY: what a push that changes this file has release-rune.yml build, and
 # publish nothing of. Gone, with its trigger, before this reaches main.
 # systems: mac, linux, windows, several with a space between, or all.
-systems=linux windows
+systems=mac
 engine_run=
 version=
+mac_on=macos-26-intel
