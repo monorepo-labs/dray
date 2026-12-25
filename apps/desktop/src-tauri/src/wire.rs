@@ -175,6 +175,17 @@ impl AsyncWrite for Wire {
     }
 }
 
+/// A local address that refuses connections while the socket is held. Bound and
+/// never listening, since a listener bound and dropped still takes connections
+/// while a child another test is spawning holds its copy.
+#[cfg(test)]
+pub(crate) fn unheard() -> (tokio::net::TcpSocket, std::net::SocketAddr) {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let addr = socket.local_addr().unwrap();
+    (socket, addr)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

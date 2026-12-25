@@ -1430,9 +1430,8 @@ mod tests {
         assert_eq!(miss, Some(Miss::Silent));
         assert!(started.elapsed() > ADMIT, "gave up before the relay could say why");
 
-        let gone = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("ws://{}", gone.local_addr().unwrap());
-        drop(gone);
+        let (_unheard, gone) = crate::wire::unheard();
+        let url = format!("ws://{gone}");
         let miss = try_admit(&url, json!({ "via": "box" })).await.err();
         assert!(matches!(miss, Some(Miss::Unopened(_))), "{miss:?}");
     }
@@ -1483,9 +1482,8 @@ mod tests {
     /// so reading to a bare id's sweep as a machine holding nothing.
     #[tokio::test]
     async fn a_kept_login_gone_stale_logs_in_again_within_the_call() {
-        let dead = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let dead_port = dead.local_addr().unwrap().port();
-        drop(dead);
+        let (_unheard, dead) = crate::wire::unheard();
+        let dead_port = dead.port();
         let live = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", live.local_addr().unwrap());
         tokio::spawn(async move {

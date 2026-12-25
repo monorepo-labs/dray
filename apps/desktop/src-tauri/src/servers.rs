@@ -4168,9 +4168,7 @@ mod tests {
 
     #[tokio::test]
     async fn waits_for_a_tunnel_address_to_come_back() {
-        let free = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = free.local_addr().unwrap();
-        drop(free);
+        let (free, addr) = crate::wire::unheard();
         let mut backoff = Duration::from_millis(5);
         let waiting = tokio::spawn(async move {
             let mut back = crate::network::back();
@@ -4180,7 +4178,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(60)).await;
         assert!(!waiting.is_finished(), "nothing is listening yet");
 
-        let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
+        let listener = free.listen(8).unwrap();
         tokio::spawn(async move {
             let (tcp, _) = listener.accept().await.unwrap();
             let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
@@ -4278,9 +4276,8 @@ mod tests {
         let wrong = refused(forward_over_dray(url.clone(), "nope".into(), "box", remote).await);
         assert!(wrong.contains("wrong token"), "{wrong}");
 
-        let unused = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let dead = unused.local_addr().unwrap().port();
-        drop(unused);
+        let (_unheard, dead) = crate::wire::unheard();
+        let dead = dead.port();
         let stopped = refused(forward_over_dray(url, "t".into(), "box", dead).await);
         assert!(stopped.contains(&format!("nothing is listening on port {dead}")), "{stopped}");
 
