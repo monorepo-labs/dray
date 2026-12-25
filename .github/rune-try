@@ -3,6 +3,6 @@
 # systems: mac, linux, windows, several with a space between, all or none.
 systems=linux
 engine_run=51771970392
-version=
+version=1.0.0-beta.2
 mac_on=
 mac_try=
