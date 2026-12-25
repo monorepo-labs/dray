@@ -2,7 +2,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use rune::{Color, El, TextEdit};
 use ui_base::cloud::{LOCAL, server_of_path};
@@ -16,9 +16,6 @@ use crate::files::FILE;
 use crate::marks::Mark;
 use crate::order::{Closed, ClosedTabs, Key, reconcile};
 use crate::tasks::{Pick, PickKind, Picks, Strip, TaskTabs, strip_of};
-
-/// `duration-150`, and a frame to land in.
-const EASE: Duration = Duration::from_millis(170);
 
 /// Where a fresh session's row starts.
 const DEFAULT_ORDER: [&str; 3] = ["chat", "changes", "files"];
@@ -38,20 +35,6 @@ pub struct Memory {
     pub files: bool,
     /// The row as last drawn with a tab lit, and which: where an unlit browser hands over.
     pub lit: (Vec<Key>, usize),
-    /// The lit tab as last drawn, and when it took over from another: a tab
-    /// gaining or giving up its full width eases, and nothing else does.
-    pub was: Option<Key>,
-    pub moved: Option<Instant>,
-}
-
-impl Memory {
-    /// Notes which tab is lit as the row is drawn.
-    pub fn saw(&mut self, lit: &Option<Key>) {
-        if self.was != *lit {
-            self.moved = self.was.is_some().then(Instant::now);
-            self.was = lit.clone();
-        }
-    }
 }
 
 /// What the part remembers.
@@ -133,11 +116,6 @@ impl Rows {
             order: DEFAULT_ORDER.map(String::from).to_vec(),
             ..Memory::default()
         }))
-    }
-
-    /// Whether `row`'s lit tab has only just moved, and so is still easing.
-    pub fn easing(&self, row: &str) -> bool {
-        self.remember(row, |m| m.moved.is_some_and(|at| at.elapsed() < EASE))
     }
 
     pub fn forget(&mut self, session: &str) {
@@ -595,7 +573,6 @@ pub fn all_items(app: &App, row: &Row) -> Vec<Item> {
     let lit = present.iter().find(|i| i.active).map(|i| i.key.clone());
     let order = rows.remember(&row.id, |m| {
         m.order = reconcile(&m.order, &keys);
-        m.saw(&lit);
         if let Some(at) = m.order.iter().position(|k| Some(k) == lit.as_ref()) {
             m.lit = (m.order.clone(), at);
         }

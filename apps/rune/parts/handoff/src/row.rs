@@ -94,12 +94,11 @@ pub fn draw(app: &App, session: &str) -> Option<El> {
         .gap(4.0)
         .scroll_x()
         .children(buttons);
-    let slid = row()
+    let slid = ui_base::kit::moves(row().child(strip))
         .key("slide")
         .max_w_full()
         .offset(0.0, if open { 0.0 } else { OPEN - RESERVE })
-        .offset_motion(SLIDE)
-        .child(strip);
+        .offset_motion(SLIDE);
     let (over, within, gone) = (session.to_string(), session.to_string(), session.to_string());
     // What the pointer opens it on stays put and only the buttons move, or the
     // row would shut under the pointer that opened it, and open again, for good.

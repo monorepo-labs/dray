@@ -30,7 +30,17 @@ impl Theme {
     #[track_caller]
     pub fn scroll_box(&self, key: impl Into<String>, viewport: El) -> El {
         let key = key.into();
-        let taken = ROOMS.with_borrow(|held| held.get(&key).is_some_and(|r| r.taken));
+        let mut viewport = viewport;
+        let laid = fill(&key, &mut viewport);
+        let held = || ROOMS.with_borrow(|held| held.get(&key).is_some_and(|r| r.taken));
+        let taken = match laid {
+            Some((Fill::Over, size)) => {
+                overflows(&key, true, size);
+                true
+            }
+            Some((Fill::Short, _)) => false,
+            Some((Fill::Near, _)) | None => held(),
+        };
         let room = if taken { SCROLL_BAR } else { 0.0 };
         let named = key.clone();
         let viewport = viewport.key(key).on_scroll_offset_handler(move |_, at, tx| {
@@ -47,6 +57,51 @@ impl Theme {
     pub fn scroll_bar_overlay(&self) -> ScrollBarStyle {
         let thumb = mix(self.c.muted_foreground, 0.35, Color::TRANSPARENT);
         ScrollBarStyle::native(thumb, thumb).inside()
+    }
+}
+
+/// Whether the element `content` is taller than the scrolling one `viewport` it is in, with
+/// `below` left under it. Read as it is laid out, so the bar's room is there in the first
+/// frame. `None` before that, while hidden, and outside a draw.
+pub fn too_tall(viewport: &str, content: &str, below: f32) -> Option<bool> {
+    let floor = rune::memo::layout_with(viewport, |r| (r[3] > 0.0).then_some(r[1] + r[3]))??;
+    rune::memo::layout_in_with(viewport, content, move |r| r[1] + r[3] + below > floor + 0.5)
+}
+
+/// How far down its box what scrolls comes.
+#[derive(Clone, Copy, PartialEq)]
+enum Fill {
+    Short,
+    /// So near the edge that the padding under it, which is not known here, decides.
+    Near,
+    Over,
+}
+
+/// The most padding a box has under what is in it.
+const PADDING: f32 = 48.0;
+
+/// How far the last thing in `viewport`, whose key is `key`, comes down it, and the box's size.
+fn fill(key: &str, viewport: &mut El) -> Option<(Fill, [f32; 2])> {
+    let last = viewport.children.pop()?;
+    let name = last.key.as_deref().map_or_else(|| format!("{key}/end"), str::to_owned);
+    viewport.children.push(last.key(name.clone()));
+    let [floor, w, h] = rune::memo::layout_with(key, |r| [r[1] + r[3], r[2], r[3]]).filter(|r| r[2] > 0.0)?;
+    // In this very box: another's may go by the same name.
+    let fill = rune::memo::layout_in_with(key, &name, move |r| match r[1] + r[3] - floor {
+        past if past > 0.5 => Fill::Over,
+        past if past > -PADDING => Fill::Near,
+        _ => Fill::Short,
+    })?;
+    Some((fill, [w, h]))
+}
+
+/// Whether more is in `viewport` than fits, as it is laid out now. `held` is what its scroll
+/// last said, which counts where the layout can't tell. `key` is the viewport's.
+pub fn overfull(key: &str, viewport: &mut El, held: bool) -> bool {
+    match fill(key, viewport) {
+        Some((Fill::Over, _)) => true,
+        Some((Fill::Short, _)) => false,
+        Some((Fill::Near, _)) | None => held,
     }
 }
 
@@ -119,6 +174,48 @@ mod tests {
     }
 
     #[test]
+    fn the_first_frame_has_the_bars_room() {
+        fn view(page: &u32, _: &mut Cx<u32>) -> El {
+            let look = Theme::new(crate::Palette::Default, true, false);
+            let tall = if page.is_multiple_of(2) { 20.0 } else { 300.0 };
+            let content = el().key(format!("page-{page}")).w_full().h(tall);
+            let list = col().w_full().h_full().scroll(ScrollSpec::default()).child(content);
+            col().size(200.0, 100.0).child(look.scroll_box("pages", list))
+        }
+        let mut window = Runtime::new(0, view, (200.0, 100.0), Env::new(true, 1.0));
+        window.frame(1.0 / 60.0);
+        for page in 1..6_u32 {
+            window.update(|at, tx| {
+                *at = page;
+                tx.instant();
+            });
+            window.frame(1.0 / 60.0);
+            let end = format!("page-{page}");
+            let content = window.elements().into_iter().find(|e| e.path.ends_with(&end));
+            let room = if page.is_multiple_of(2) { 0.0 } else { SCROLL_BAR };
+            assert_eq!(content.expect("drawn").rect[2], 200.0 - room, "{page}");
+        }
+    }
+
+    #[test]
+    fn another_box_with_the_same_name_in_it_counts_for_nothing() {
+        fn view(_: &(), _: &mut Cx<()>) -> El {
+            let look = Theme::new(crate::Palette::Default, true, false);
+            let rows = |tall: f32| el().key("rows").w_full().h(tall);
+            let list = |tall| col().w_full().h_full().scroll(ScrollSpec::default()).child(rows(tall));
+            let hidden = col().key("chat").size(200.0, 100.0).hidden(true).child(list(10.0));
+            let tree = col().size(200.0, 100.0).child(look.scroll_box("tree", list(300.0)));
+            col().child(hidden).child(tree)
+        }
+        let mut window = Runtime::new((), view, (200.0, 200.0), Env::new(true, 1.0));
+        for _ in 0..3 {
+            window.frame(1.0 / 60.0);
+        }
+        let rows = window.elements().into_iter().rfind(|e| e.path.ends_with("tree/rows"));
+        assert_eq!(rows.expect("drawn").rect[2], 200.0 - SCROLL_BAR);
+    }
+
+    #[test]
     fn a_picture_the_bar_makes_short_enough_keeps_its_bar() {
         fn view(size: &[f32; 2], _: &mut Cx<[f32; 2]>) -> El {
             let look = Theme::new(crate::Palette::Default, true, false);
@@ -140,7 +237,10 @@ mod tests {
             window.frame(1.0 / 60.0);
             assert_eq!(width(&window), 200.0 - SCROLL_BAR);
         }
-        window.update(|size, _| *size = [200.0, 300.0]);
+        window.update(|size, tx| {
+            *size = [200.0, 300.0];
+            tx.instant();
+        });
         for _ in 0..8 {
             window.frame(1.0 / 60.0);
         }

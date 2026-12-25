@@ -316,7 +316,8 @@ fn continue_button(app: &App, e: El, words: El, arrow_first: bool) -> El {
     let arrow = icon(&ON, 20.0)
         .color(Color::WHITE)
         .offset(if over { 6.0 } else { 0.0 }, 0.0)
-        .offset_motion(Curve::tween(0.2, Easing::cubic(0.0, 0.0, 0.2, 1.0)));
+        .offset_motion(Curve::tween(0.2, Easing::cubic(0.0, 0.0, 0.2, 1.0)))
+        .animated_changes();
     let e = e
         .key("whats-new-page/continue")
         .role("button")

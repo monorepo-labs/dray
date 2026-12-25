@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use rune::{El, ScrollPos, ScrollSpec, Tx};
 
 use crate::App;
-use crate::theme::{SCROLL_BAR, ScrollBar};
+use crate::theme::{SCROLL_BAR, ScrollBar, overfull};
 
 /// The boxes with more in them than fits, by key.
 #[derive(Default)]
@@ -16,7 +16,9 @@ impl App {
     /// only while there is one. It goes on last, since it wraps `e` in a box.
     pub fn scrolls(&self, key: impl Into<String>, right: f32, e: El) -> El {
         let key = key.into();
-        let over = self.part::<Over>().is_some_and(|o| o.0.contains(&key));
+        let held = self.part::<Over>().is_some_and(|o| o.0.contains(&key));
+        let mut e = e;
+        let over = overfull(&key, &mut e, held);
         e.key(key.clone())
             .scroll(ScrollSpec::default())
             .pr(right + if over { SCROLL_BAR } else { 0.0 })

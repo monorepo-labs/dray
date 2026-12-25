@@ -262,6 +262,7 @@ impl Panel<'_> {
                     .color(c.muted_foreground)
                     .rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 })
                     .rotate_motion(TRANSITION)
+                    .animated_changes()
             }))
             .children(priority)
             .child(

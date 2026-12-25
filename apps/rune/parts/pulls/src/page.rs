@@ -246,7 +246,7 @@ fn pull_row(app: &App, row_: &InboxRow, tasks: &[&SessionIndexItem], show_repo: 
     let look = app.look();
     let c = &look.c;
     let accent = look.var("--sidebar-accent");
-    let width = state(app).width.unwrap_or(f32::MAX);
+    let width = ui_base::laid_width(LIST).or(state(app).width).unwrap_or(f32::MAX);
     let InboxRow { mark, listing, .. } = row_;
     let quiet = |words: String| text(words).font(FIGURES).color(c.muted_foreground);
 

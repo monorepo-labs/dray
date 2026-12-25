@@ -27,7 +27,7 @@ use std::sync::Weak;
 use std::time::Duration;
 
 use rune::growth::edge::NO_MASK;
-use rune::{El, GrowthSpec, Key, KeyEvent, ScrollSpec, Spring, Transition, Tx, col, row, text};
+use rune::{El, GrowthSpec, Key, KeyEvent, ScrollSpec, Spring, Transition, Tx, WheelEvent, col, row, text};
 use serde_json::Value;
 use ui_base::dray_core::events::{AgentEvent, AgentEventPayload as P, BlockType, ReplyRef};
 use ui_base::dray_core::harness::Harness;
@@ -64,6 +64,9 @@ struct State {
     /// By chat, the message landing in a running turn's window.
     landed: HashMap<String, live::Landed>,
     slides: HashMap<String, live::Slide>,
+    /// By chat, what goes on being drawn while a reader's scroll in a turn's work comes to rest:
+    /// that turn's work has folded since.
+    still: HashMap<String, Rc<Turns>>,
     waits: HashMap<String, Wait>,
     lines: RefCell<Option<Lines>>,
     /// What each fold on screen hides, for the transcript it was read in.
@@ -195,7 +198,7 @@ impl Part for Transcript {
     }
 
     fn frame(&self, _: f64, app: &mut App, tx: &mut Tx) -> bool {
-        let landing = app.part_mut::<State>().land_on(tx);
+        let landing = app.part_mut::<State>().land_on(tx) | come_to_rest(app, tx);
         let Some(id) = app.nav.session.clone() else {
             return landing;
         };
@@ -222,8 +225,13 @@ fn land(app: &mut App, event: &Value, tx: &Tx) {
     let chat = event["sessionId"].as_str().and_then(|id| app.store.chats.get(id));
     let streaming = chat.and_then(|c| c.streaming.clone());
     let state = app.part_mut::<State>();
-    let State { landing, scroll, .. } = state;
-    let heard = landing.heard(event, streaming.as_ref(), now, |id, row| scroll.shows(id, row), tx);
+    let State {
+        landing, scroll, still, ..
+    } = state;
+    let reading = |id: &str, row: &str| scroll.shows(id, row);
+    // One going back to its window would move it, which is not put right till the scroll rests.
+    let moving = |id: &str| still.contains_key(id) || scroll.moving(id, tx.clock()).is_some();
+    let heard = landing.heard(event, streaming.as_ref(), now, reading, moving, tx);
     state.folded += u64::from(heard.moved);
     if let Some((name, id)) = heard.landed {
         let session = event["sessionId"].as_str().unwrap_or_default();
@@ -244,26 +252,73 @@ fn land(app: &mut App, event: &Value, tx: &Tx) {
 /// Keeps a reader up in the work of a turn, where the window over it just went, on what they had
 /// before them, or puts what follows there where none of it is drawn. What else goes from over
 /// them, the list makes up for itself.
-fn stay(app: &App, event: &Value, tx: &mut Tx) {
-    let Some(state) = app.part::<State>() else { return };
+///
+/// Rune ends a scroll under way to put a row that is drawn elsewhere now, so till the reader's
+/// comes to rest the turn is drawn as it was.
+fn stay(app: &mut App, event: &Value, tx: &mut Tx) {
     let id = event["sessionId"].as_str().unwrap_or_default();
     if event["payload"]["type"] == "delta" || !app.store.on_screen(id) {
         return;
     }
+    let state = app.part::<State>().expect("made in init");
+    let now = tx.clock();
+    let window = state.scroll.window(id, now);
+    let Some(window) = window.filter(|_| !state.still.contains_key(id)) else {
+        return;
+    };
+    let Some(turns) = app.transcript(id) else { return };
+    let goes_on = drawn(state, &turns, &lines(app, &turns), window);
+    let moving = state.scroll.moving(id, now);
+    let state = app.part_mut::<State>();
+    if goes_on {
+        state.scroll.went_on(id, &turns);
+    } else if let Some(turns) = moving {
+        state.still.insert(id.into(), turns);
+        tx.wake_after(REST);
+    } else {
+        place(app, id, tx);
+    }
+}
+
+/// Whether the window `window` is one of `lines`.
+fn drawn(state: &State, turns: &Turns, lines: &[Line], window: &str) -> bool {
+    let mut live = lines.iter().filter(|l| matches!(l.row, Row::Live { .. }));
+    live.any(|l| key(state, turns, &l.row).strip_suffix("/live") == Some(window))
+}
+
+/// How often a chat that waits for the reader's scroll to come to rest looks whether it has.
+const REST: Duration = Duration::from_millis(16);
+
+/// Before each frame: draws the chats whose reader's scroll came to rest as they are now. True
+/// where one did.
+fn come_to_rest(app: &mut App, tx: &mut Tx) -> bool {
+    let state = app.part_mut::<State>();
+    let now = tx.clock();
+    let moves = |id: &str| state.scroll.window(id, now).is_some() && state.scroll.moving(id, now).is_some();
+    let rested: Vec<String> = state.still.keys().filter(|id| !moves(id)).cloned().collect();
+    if rested.len() < state.still.len() {
+        tx.wake_after(REST);
+    }
+    for id in &rested {
+        app.part_mut::<State>().still.remove(id);
+        place(app, id, tx);
+    }
+    app.part_mut::<State>().scroll.forget_rested(now);
+    !rested.is_empty()
+}
+
+/// Puts what the reader had before them in work that folded back there.
+fn place(app: &App, id: &str, tx: &mut Tx) {
+    let state = app.part::<State>().expect("made in init");
     let Some(window) = state.scroll.window(id, tx.clock()) else {
         return;
     };
     let Some(turns) = app.transcript(id) else { return };
     let lines = lines(app, &turns);
-    let name = |row: &Row| key(state, &turns, row);
-    let live = |l: &&Line| matches!(l.row, Row::Live { .. });
-    if lines
-        .iter()
-        .filter(live)
-        .any(|l| name(&l.row).strip_suffix("/live") == Some(window))
-    {
+    if drawn(state, &turns, &lines, window) {
         return;
     }
+    let name = |row: &Row| key(state, &turns, row);
     // One that went on under a message is of the same stretch.
     let stretch = window.split("/from/").next().unwrap_or(window);
     let within = |t: &Turn| stretch.strip_prefix(&*t.key).is_some_and(|rest| rest.starts_with('/'));
@@ -571,7 +626,8 @@ fn chat(app: &App, id: &str) -> El {
         Load::Loading => return blank(),
         Load::Failed(why) => return blank().child(kit::empty(look, why.clone())),
     }
-    let Some(turns) = app.transcript(id) else {
+    let still = app.part::<State>().and_then(|s| s.still.get(id).cloned());
+    let Some(turns) = still.or_else(|| app.transcript(id)) else {
         return blank();
     };
     let lines = lines(app, &turns);
@@ -641,7 +697,7 @@ fn chat(app: &App, id: &str) -> El {
         let (turns, lines, width) = &guessed;
         guess::height(turns, lines.get(i)?, *width)
     });
-    let (mounted, moved) = (id.to_string(), id.to_string());
+    let (mounted, moved, wheeled) = (id.to_string(), id.to_string(), id.to_string());
     let gutter = app.part::<State>().map_or(0.0, |s| s.scroll.gutter(id));
     let scroller = watch_scroller(col(), &root(id))
         .key(scroll::key(id))
@@ -649,7 +705,7 @@ fn chat(app: &App, id: &str) -> El {
         .w_full()
         .h_full()
         .min_h(0.0)
-        .py(24.0)
+        .py(scroll::PAD)
         .pr(gutter)
         .child(list)
         .on_mount(move |app: &mut App, tx: &mut Tx| {
@@ -667,6 +723,10 @@ fn chat(app: &App, id: &str) -> El {
         .w_full()
         .h_full()
         .min_h(0.0)
+        .on_wheel(move |app: &mut App, _: WheelEvent, tx: &mut Tx| {
+            scroll::wheeled(app, &wheeled, tx);
+            false
+        })
         .child(look.scroll_bar().fill_viewport(scroller))
         .children(scroll::button(app, id))
 }
@@ -697,7 +757,9 @@ fn root(session: &str) -> Root {
 
 /// The reading column's width in the chat's pane as it is now.
 fn column_width(app: &App, session: &str) -> f32 {
-    app.part::<State>().map_or(COLUMN - 48.0, |s| s.scroll.column(session))
+    let laid = ui_base::laid_width(&format!("pane-{session}"));
+    app.part::<State>()
+        .map_or(COLUMN - 48.0, |s| s.scroll.column(session, laid))
 }
 
 /// One row, centred in the reading column under its gap.

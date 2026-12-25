@@ -188,6 +188,8 @@ impl Markdown {
     fn draw(&self, look: &Theme, app: Option<&App>) -> El {
         let reading = app.and_then(|app| app.part::<Reading>());
         let build = || {
+            let cuts = !self.hugs && pieces::may_cut(&self.source);
+            let counts = cuts || reading.is_some_and(|r| r.given(&self.key).is_some());
             let mended = self.streaming.then(|| remend::remend(&self.source));
             let nodes = tree::parse(mended.as_deref().unwrap_or(&self.source), self.paths, self.streaming);
             let mut draw = render::Draw {
@@ -204,7 +206,7 @@ impl Markdown {
                 swaps: self.swaps,
                 whose: self.whose.clone(),
                 place: Cell::new(render::Place {
-                    room: self.room(reading),
+                    room: self.room_now(reading, counts),
                     item: false,
                     column: self.hugs,
                     cell: false,
@@ -217,7 +219,8 @@ impl Markdown {
                 nth: Cell::new(0),
                 open_code: None,
                 widest: Cell::new(0.0),
-                fits: Cell::new(!self.hugs && pieces::may_cut(&self.source)),
+                fits: Cell::new(cuts),
+                given: self.width,
                 names: pieces::Names::new(&self.key),
                 base: self.base(look),
             };
@@ -248,6 +251,17 @@ impl Markdown {
             // What it takes is no measure of the room it has.
             None => self.width,
         }
+    }
+
+    /// [`Self::room`], measured as this very drawing is laid out where that counts and the
+    /// width it was last given does not tell.
+    fn room_now(&self, reading: Option<&Reading>, counts: bool) -> f32 {
+        let told = |r: &Reading| r.given(&self.key) == Some(self.width);
+        if !counts || reading.is_none_or(told) {
+            return self.room(reading);
+        }
+        let laid = ui_base::laid_width(&self.key).map(f32::floor);
+        laid.map_or_else(|| self.room(reading), |w| self.width.min(w))
     }
 
     /// Everything a drawing reads, so one that would come out the same is kept.
