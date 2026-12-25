@@ -1,6 +1,7 @@
 //! An agent written by hand, for tests of a whole read loop: what the test says
 //! arrives on a real child's stdout, and every event the loop sends is kept.
 
+use crate::session::StatusTracker;
 use crate::sink::Sink;
 use serde_json::Value;
 use std::process::Stdio;
@@ -59,6 +60,18 @@ impl Agent {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         panic!("wanted {count} {kind}, got {:?}", self.events.lock().unwrap());
+    }
+
+    /// Waits for `status` to have no turn running. Its `turn_completed` is sent
+    /// first, and closing it comes after some work on the disk.
+    pub async fn turn_closes(&self, status: &tokio::sync::Mutex<StatusTracker>) {
+        for _ in 0..500 {
+            if !status.lock().await.turn_in_flight() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the turn never closed, after {:?}", self.events.lock().unwrap());
     }
 }
 

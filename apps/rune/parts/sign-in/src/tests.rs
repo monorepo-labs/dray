@@ -62,11 +62,18 @@ const COMMANDS: &[&str] = &[
 
 /// The server's side: what `account_state` says now, and every other call it got.
 #[derive(Clone, Default)]
-struct Server(Arc<Mutex<(Value, Vec<String>)>>);
+struct Server(Arc<Mutex<Heard>>);
+
+type Heard = (Value, Vec<String>, Vec<bool>);
 
 impl Server {
     fn says(&self, state: Value) {
         self.0.lock().unwrap().0 = state;
+    }
+
+    /// Whether each read since this was last asked was for a gate on screen.
+    fn reads(&self) -> Vec<bool> {
+        std::mem::take(&mut self.0.lock().unwrap().2)
     }
 
     /// The calls since this was last asked, `account_state` aside.
@@ -83,6 +90,9 @@ fn launch(prefs: &[(&str, &str)], state: Value) -> (Runtime<App>, Server) {
     let half = server.clone();
     app.answer_with(COMMANDS, move |cmd, args| {
         let mut held = half.0.lock().unwrap();
+        if cmd == "account_state" {
+            held.2.push(args["gate"] == true);
+        }
         match cmd {
             "account_state" if held.0.is_string() => Err(held.0.clone()),
             "account_state" => Ok(held.0.clone()),
@@ -164,6 +174,18 @@ const DUE: &[(&str, &str)] = &[
     ("dray.taskPrMerged", "1"),
 ];
 const SKIPPED: &[(&str, &str)] = &[("dray.signInSkipped", "1")];
+
+#[test]
+fn the_ways_in_are_asked_for_as_the_gate_comes_up_and_not_behind_a_skip() {
+    let nobody = json!({ "user": null });
+    let (mut window, server) = launch(&[], nobody.clone());
+    assert_eq!(server.reads(), [false, true]);
+    window.update(|app, _| gate::skip(app));
+    change(&mut window, &server, nobody);
+    assert_eq!(server.reads(), [false]);
+    act(&mut window, Action::SignIn);
+    assert_eq!(server.reads(), [true]);
+}
 
 #[test]
 fn a_dev_build_has_no_gate_but_counts_the_day() {

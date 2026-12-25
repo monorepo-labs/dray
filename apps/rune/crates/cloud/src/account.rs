@@ -433,7 +433,9 @@ fn project_path(org: &str, slug: &str) -> String {
 }
 
 impl Cloud {
-    /// One call to the site, as the reader's own sign-in.
+    /// One call to the site, as the reader's own sign-in. Signed out it fails with
+    /// `signed_out` and asks nothing: a reader who skipped sign-in has no Cloud to
+    /// ask about.
     pub(crate) fn site<T: serde::de::DeserializeOwned + Send + 'static>(
         &self,
         method: &str,
@@ -441,7 +443,16 @@ impl Cloud {
         body: Value,
     ) -> Answer<T> {
         let args = json!({ "method": method, "path": path, "body": body });
-        self.invoke(LOCAL, "cloud_api", args).boxed()
+        // Asked each time, not remembered: a sign-in must count from the next call.
+        let account = self.invoke::<Value>(LOCAL, "account_state", json!({}));
+        let cloud = self.clone();
+        async move {
+            if account.await.is_ok_and(|a| a.is_object() && a["user"].is_null()) {
+                return Err(crate::Error::new("signed_out"));
+            }
+            cloud.invoke(LOCAL, "cloud_api", args).await
+        }
+        .boxed()
     }
 
     pub fn cloud_project(&self, org: &str, slug: &str) -> Answer<CloudProjectConfig> {
@@ -494,6 +505,10 @@ impl Cloud {
         let wanted = self.state().account.wanted;
         if wanted {
             self.run(self.refresh_cloud_account());
+        }
+        let bots = self.state().bot_reads > 0;
+        if bots {
+            self.want_bots();
         }
     }
 

@@ -460,7 +460,11 @@ impl Engine {
     fn poll(&mut self) {
         for event in self.pages.poll() {
             match event {
-                Event::Opened { tab, opener, .. } => self.popped_up(tab, opener),
+                Event::Opened {
+                    tab,
+                    opener,
+                    background,
+                } => self.popped_up(tab, opener, background),
                 Event::Closed { tab } => {
                     if let Some(id) = self.tabs.of_page(tab) {
                         self.forget(id);
@@ -492,13 +496,17 @@ impl Engine {
         }
     }
 
-    fn popped_up(&mut self, page: u64, opener: u64) {
+    fn popped_up(&mut self, page: u64, opener: u64, behind: bool) {
         let from = self.tabs.of_page(opener).and_then(|id| self.tabs.get(id));
         let Some((session, opener)) = from.map(|t| (t.session.clone(), t.id)) else {
             return self.pages.close(page);
         };
         let url = self.pages.tab(page).map(|t| t.url.clone()).unwrap_or_default();
-        self.add(session, page, url, Some(opener));
+        let on = if behind { self.tabs.active(&session) } else { None };
+        self.add(session, page, url, (!behind).then_some(opener));
+        if let Some(on) = on {
+            self.tabs.activate(on);
+        }
     }
 
     /// A tab for a page just made, which its session shows at once.

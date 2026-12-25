@@ -273,6 +273,191 @@ fn a_reader_scrolled_up_stays_put_as_a_reply_lands() {
     }
 }
 
+fn long(n: usize) -> String {
+    let lines: String = (0..14).map(|i| format!("Line {i} of {n}.\n\n")).collect();
+    format!("Thought {n}.\n\n{lines}")
+}
+
+impl Talking {
+    fn scroll(&self) -> &crate::scroll::Scroll {
+        let state = self.w.state.part::<crate::State>().expect("made");
+        state.scroll.of("idle").expect("shown")
+    }
+
+    /// Hears `payload` without a frame after it.
+    fn tell(&mut self, payload: Value) {
+        self.seq += 1;
+        let event = event_json("idle", &format!("e{}", self.seq), self.seq, payload);
+        self.w
+            .update(move |app, tx| app.heard_from("local", "agent_event", event, tx));
+    }
+
+    /// Where the text starting with `words` stands, if it is drawn.
+    fn at(&self, words: &str) -> Option<f32> {
+        let all = self.w.elements().into_iter();
+        let mut texts = all.filter(|e| !e.exiting && e.path.contains("/rows/"));
+        texts.find_map(|e| e.text.is_some_and(|t| t.starts_with(words)).then_some(e.rect[1]))
+    }
+
+    /// Every place `words` stood in over the next half second.
+    fn passes(&mut self, words: &str) -> Vec<Option<f32>> {
+        let mut seen: Vec<_> = (0..30)
+            .map(|_| {
+                self.w.frame(1.0 / 60.0);
+                self.at(words)
+            })
+            .collect();
+        seen.dedup();
+        seen
+    }
+
+    fn lands(&mut self, message: &str, text: &str) {
+        let block = json!({ "messageId": message, "index": 0 });
+        self.tell(json!({ "type": "assistant_text", "text": text, "block": block }));
+    }
+
+    fn ends(&mut self, text: &str) {
+        self.tell(
+            json!({ "type": "turn_completed", "status": "success", "stopReason": "end_turn",
+            "finalText": text, "usage": null, "durationMs": 1 }),
+        );
+    }
+
+    /// A turn at work under another, with messages between its calls that fill the view.
+    fn at_work() -> Talking {
+        let mut t = Talking::new();
+        let old = long(90).repeat(4);
+        t.write("old", &old);
+        t.land("old", &old);
+        t.done(&old);
+        t.hear(json!({ "type": "user_message", "text": "Again" }));
+        for n in 0..6 {
+            t.write(&format!("w{n}"), &long(n));
+            t.land(&format!("w{n}"), &long(n));
+            t.call(n);
+        }
+        t
+    }
+}
+
+#[test]
+fn a_reply_written_at_the_end_lands_where_it_was() {
+    for said in ["Short words.\n\nand more.".to_string(), mixed()] {
+        let mut t = Talking::at_work();
+        t.write("m1", &said);
+        let last = if said.starts_with("Short") {
+            "and more"
+        } else {
+            "Last words of 11"
+        };
+        let was = t.at(last);
+        assert!(was.is_some_and(|y| y > 0.0 && y < 700.0));
+        t.lands("m1", &said);
+        assert_eq!(t.passes(last), [was]);
+        t.ends(&said);
+        assert_eq!(t.passes(last), [was]);
+    }
+}
+
+#[test]
+fn a_reader_in_the_work_stays_put_as_it_goes_on() {
+    let mut t = Talking::at_work();
+    t.write("m1", &mixed());
+    // The page has room above for what the window loses.
+    t.page(6000.0);
+    let was = t.at("Line 1 of 4");
+    assert!(was.is_some_and(|y| y > 0.0 && y < 100.0), "{was:?}");
+    t.lands("m1", &mixed());
+    assert_eq!(t.passes("Line 1 of 4"), [was], "a reply");
+    t.tell(json!({ "type": "tool_call_started", "callId": "c9", "name": "Tool9",
+        "toolType": "other", "input": {}, "rawInput": null, "title": null }));
+    assert_eq!(t.passes("Line 1 of 4"), [was], "a call");
+}
+
+#[test]
+fn work_folding_puts_what_follows_before_a_reader_in_it() {
+    for (up, stays) in [(5100.0, true), (6000.0, false)] {
+        let mut t = Talking::at_work();
+        t.write("m1", &mixed());
+        t.page(up);
+        assert!(t.at("Line 13 of 5").is_some_and(|y| y > 0.0) || !stays);
+        let was = t.at("Part 0").unwrap();
+        assert_eq!(was < 700.0, stays, "{was}");
+        t.lands("m1", &mixed());
+        t.passes("Part 0");
+        t.ends(&mixed());
+        let to = if stays { was } else { 700.0 / 3.0 };
+        let passed = t.passes("Part 0");
+        assert!(
+            passed.len() == 1 && (passed[0].unwrap() - to).abs() < 1.0,
+            "{passed:?}, not {to}"
+        );
+    }
+}
+
+#[test]
+fn a_reader_in_a_reply_landed_since_stays_put_as_the_turn_ends() {
+    let mut t = Talking::at_work();
+    t.write("m1", &mixed());
+    t.land("m1", &mixed());
+    t.page(1500.0);
+    let was = t.seen();
+    t.ends(&mixed());
+    t.passes("Part 0");
+    assert_eq!(t.seen(), was);
+}
+
+#[test]
+fn a_jump_to_a_message_goes_on_as_the_turn_does() {
+    for up in [0.0, 6000.0] {
+        let mut t = Talking::at_work();
+        t.write("m1", &mixed());
+        if up > 0.0 {
+            t.page(up);
+        }
+        t.w.update(|app, tx| crate::jump::start(app, "idle", "e0", tx));
+        t.w.frame(1.0 / 60.0);
+        t.lands("m1", &mixed());
+        t.w.frame(1.0 / 60.0);
+        t.ends(&mixed());
+        t.w.frame(1.0 / 60.0);
+        for _ in 0..180 {
+            t.w.frame(1.0 / 60.0);
+        }
+        assert!(t.at("Go").is_some_and(|y| y > 0.0 && y < 700.0), "{:?}", t.seen());
+    }
+}
+
+#[test]
+fn a_reader_under_a_reply_that_goes_back_to_its_window_stays_put() {
+    for ends in [false, true] {
+        let mut t = Talking::at_work();
+        t.write("m1", &long(6));
+        t.page(300.0);
+        t.land("m1", &long(6));
+        assert!(t.w.find(NAME).is_some());
+        for n in 7..10 {
+            t.write(&format!("w{n}"), &long(n));
+            t.land(&format!("w{n}"), &long(n));
+        }
+        t.write("m2", &mixed());
+        // Down past that reply, which lets go of it with what is heard next.
+        t.page(-1500.0);
+        assert!(t.seen().iter().all(|(text, _)| !text.ends_with("of 6.")));
+        // The turn's last words alone are drawn once it is over.
+        let words = if ends { "Thought 9." } else { "Line 6 of 8" };
+        let was = t.at(words);
+        assert!(was.is_some_and(|y| y > 0.0 && y < 700.0), "{was:?}");
+        if ends {
+            t.ends(&long(9));
+        } else {
+            t.tell(json!({ "type": "tool_call_started", "callId": "c9", "name": "Tool9",
+                "toolType": "other", "input": {}, "rawInput": null, "title": null }));
+        }
+        assert_eq!(t.passes(words), [was], "ended: {ends}");
+    }
+}
+
 #[test]
 fn a_reply_goes_back_to_its_window_once_the_reader_is_at_the_end() {
     let mut t = Talking::new();
@@ -388,4 +573,210 @@ fn a_wide_table_scrolled_in_a_reply_keeps_its_place() {
     assert_eq!(first(&t)[0], left, "as it lands");
     t.done(&said);
     assert_eq!(first(&t)[0], left, "as the turn ends");
+}
+
+#[test]
+fn a_reader_with_the_folds_line_at_the_top_keeps_what_outlasts_the_work() {
+    let mut t = Talking::new();
+    let old = long(90).repeat(4);
+    t.write("old", &old);
+    t.land("old", &old);
+    t.done(&old);
+    t.hear(json!({ "type": "user_message", "text": "Again" }));
+    (0..7).for_each(|n| t.call(n));
+    t.write("m1", &mixed());
+    let fold = |t: &Talking| {
+        let all = t.w.elements().into_iter();
+        let mut folds = all.filter(|e| !e.exiting && e.role == "button" && e.path.contains("fold"));
+        folds.next_back().map(|e| e.rect[1])
+    };
+    // Up to where that line is the first thing in view.
+    while fold(&t).is_none_or(|y| y < -10.0) {
+        t.page(20.0);
+    }
+    assert!(fold(&t).is_some_and(|y| y < 20.0), "{:?}", fold(&t));
+    let was = t.at("Part 0");
+    assert!(was.is_some_and(|y| y > 100.0 && y < 400.0), "{was:?}");
+    t.lands("m1", &mixed());
+    assert_eq!(t.passes("Part 0"), [was], "a reply");
+    t.ends(&mixed());
+    assert_eq!(t.passes("Part 0"), [was], "the turn over");
+}
+
+#[test]
+fn a_reply_whose_last_words_take_a_line_more_lands_whole() {
+    let said = mixed();
+    let whole = format!("{said}\n\nThe very last.");
+    for frames in 0..3 {
+        let mut t = Talking::at_work();
+        t.write("m1", &said);
+        t.tell(
+            json!({ "type": "delta", "delta": "text_delta", "block": { "messageId": "m1", "index": 0 },
+            "text": "\n\nThe very last." }),
+        );
+        for _ in 0..frames {
+            t.w.frame(1.0 / 60.0);
+        }
+        t.lands("m1", &whole);
+        let passed = t.passes("Last words of 11");
+        let end = t.at("The very last.");
+        assert!(end.is_some_and(|y| y < 700.0), "{end:?}");
+        assert_eq!(passed.len(), 1, "{passed:?} after {frames} frames");
+    }
+}
+
+/// Where a notch takes `words` in each frame, for a reader `up` in the work, with `then` heard
+/// while it eases.
+fn notched(up: f32, words: &str, then: impl FnOnce(&mut Talking)) -> Vec<f32> {
+    let mut t = Talking::at_work();
+    t.write("m1", &mixed());
+    t.page(up);
+    // Rune counts a notch that comes sooner as one of the swipe's.
+    for _ in 0..30 {
+        t.w.frame(0.1);
+    }
+    t.w.wheel_event(rune::WheelEvent::new(0.0, -120.0).at(20.0, 300.0).notch(true));
+    for _ in 0..4 {
+        t.w.frame(1.0 / 60.0);
+    }
+    then(&mut t);
+    (0..40)
+        .map(|_| {
+            t.w.frame(1.0 / 60.0);
+            t.at(words).expect("drawn")
+        })
+        .collect()
+}
+
+#[test]
+fn a_wheel_still_easing_goes_on_as_the_work_does() {
+    let lands = |t: &mut Talking| t.lands("m1", &mixed());
+    let folds = |t: &mut Talking| {
+        t.lands("m1", &mixed());
+        t.ends(&mixed());
+    };
+    let alone = notched(6000.0, "Line 1 of 4", |_| {});
+    assert!(alone[0] - alone.last().unwrap() > 50.0, "{alone:?}");
+    let seen = notched(6000.0, "Line 1 of 4", lands);
+    // The frame the rows move in is held where the last one was.
+    let step = alone.windows(2).map(|w| w[0] - w[1]).fold(0.0, f32::max);
+    assert!(seen.is_sorted_by(|a, b| a >= b), "landed: {seen:?}");
+    let short = seen.last().unwrap() - alone.last().unwrap();
+    assert!(short <= step + 0.1, "landed: {seen:?}, not {alone:?}");
+    let alone = notched(5100.0, "Part 0", |_| {});
+    let seen = notched(5100.0, "Part 0", folds);
+    let same = seen.iter().zip(&alone).all(|(a, b)| (a - b).abs() < 1.0);
+    assert!(same, "folded: {seen:?}, not {alone:?}");
+}
+
+#[test]
+fn a_reply_scrolled_out_of_view_leaves_the_work_where_it_was_as_the_turn_ends() {
+    let seen = |ends: bool| {
+        let mut t = Talking::at_work();
+        t.write("m1", &mixed());
+        t.page(5400.0);
+        let at = t.at("Part 0").expect("drawn");
+        t.page(690.0 - at);
+        t.land("m1", &mixed());
+        for _ in 0..30 {
+            t.w.frame(0.1);
+        }
+        t.w.wheel_event(rune::WheelEvent::new(0.0, 240.0).at(20.0, 300.0).notch(true));
+        for _ in 0..5 {
+            t.w.frame(1.0 / 60.0);
+        }
+        assert!(t.at("Part 0").is_none_or(|y| y > 700.0), "{:?}", t.seen());
+        if ends {
+            t.ends(&mixed());
+        }
+        (0..40)
+            .map(|_| {
+                t.w.frame(1.0 / 60.0);
+                t.seen()
+            })
+            .collect::<Vec<_>>()
+    };
+    let (alone, seen) = (seen(false), seen(true));
+    // Till the scroll rests, and the work with it.
+    let eases = alone.iter().take_while(|at| Some(*at) != alone.last()).count();
+    assert!(eases > 3, "{eases} frames");
+    assert_eq!(seen[..eases], alone[..eases]);
+}
+
+#[test]
+fn a_press_for_the_end_gets_there_while_the_work_waits_to_fold() {
+    let mut t = Talking::at_work();
+    t.write("m1", &long(9));
+    // So near the end that a glide to it starts in the work.
+    t.page(1000.0);
+    t.land("m1", &long(9));
+    for _ in 0..30 {
+        t.w.frame(0.1);
+    }
+    t.w.wheel_event(rune::WheelEvent::new(0.0, 120.0).at(20.0, 300.0).notch(true));
+    for _ in 0..3 {
+        t.w.frame(1.0 / 60.0);
+    }
+    t.ends(&long(9));
+    t.w.update(|app, _| {
+        let done = json!({ "sessionId": "idle", "status": "completed" });
+        app.store.event("session_status", &done);
+    });
+    t.w.frame(1.0 / 60.0);
+    let all = t.w.elements();
+    let button = all
+        .iter()
+        .find(|e| e.accessible_name.as_deref() == Some("Scroll to bottom"));
+    let [x, y, ..] = button.expect("the button").rect;
+    t.w.pointer_down(x + 8.0, y + 8.0);
+    t.w.pointer_up(x + 8.0, y + 8.0);
+    for _ in 0..120 {
+        t.w.frame(1.0 / 60.0);
+    }
+    assert!(!t.scroll().up, "{:?}", t.seen());
+}
+
+#[test]
+fn a_turn_scrolled_in_is_let_go_of_once_the_scroll_rests() {
+    let mut t = Talking::at_work();
+    t.page(300.0);
+    let up = rune::WheelEvent::new(0.0, 20.0).at(20.0, 300.0).precise(true);
+    t.w.wheel_event(up);
+    t.w.frame(1.0 / 60.0);
+    assert!(t.scroll().keeps_a_turn());
+    t.passes("Thought 5");
+    assert!(!t.scroll().keeps_a_turn());
+}
+
+#[test]
+fn a_notch_at_any_time_around_the_fold_counts() {
+    let rests = |apart: usize, ends: bool| {
+        let mut t = Talking::at_work();
+        t.write("m1", &mixed());
+        t.page(5100.0);
+        t.land("m1", &mixed());
+        for _ in 0..30 {
+            t.w.frame(0.1);
+        }
+        let notch = |t: &mut Talking| {
+            t.w.wheel_event(rune::WheelEvent::new(0.0, -60.0).at(20.0, 300.0).notch(true));
+        };
+        notch(&mut t);
+        for n in 0..apart {
+            if n == 16 && ends {
+                t.ends(&mixed());
+            }
+            t.w.frame(1.0 / 240.0);
+        }
+        notch(&mut t);
+        // One that comes before the wheel has moved a thing.
+        t.w.frame(0.0);
+        t.w.frame(1.0 / 240.0);
+        t.passes("Part 0");
+        t.at("Part 0").expect("drawn")
+    };
+    // The scroll comes to rest, and the work folds, 67 frames after the first.
+    let alone = rests(80, false);
+    let lost = (64..70).filter(|apart| (rests(*apart, true) - alone).abs() > 1.0);
+    assert_eq!(lost.collect::<Vec<_>>(), [0; 0], "frames apart");
 }

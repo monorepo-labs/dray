@@ -225,13 +225,23 @@ impl Cloud {
         self.changed();
     }
 
+    /// Reads the plan now, and again on every sign-in and sign-out from here on.
     pub fn refresh_cloud_bots(&self) -> BoxFuture<'static, Option<Arc<CloudBots>>> {
+        let mine = {
+            let mut state = self.state();
+            state.bot_reads += 1;
+            state.bot_reads
+        };
         let read = self.site::<CloudBots>("GET", "bots", Value::Null);
         let cloud = self.clone();
         async move {
             let read = read.await.map(Arc::new);
             {
-                let now = &mut cloud.state().bots;
+                let mut state = cloud.state();
+                if state.bot_reads != mine {
+                    return read.ok();
+                }
+                let now = &mut state.bots;
                 now.error = read.as_ref().err().map(|e| e.text.clone());
                 if let Ok(bots) = &read {
                     now.bots = Some(bots.clone());
@@ -469,6 +479,37 @@ mod tests {
         let from = Instant::now();
         assert_eq!(following.await.unwrap(), Ok(false));
         assert_eq!(from.elapsed(), CHECKOUT_POLL);
+    }
+
+    #[tokio::test]
+    async fn a_reader_with_no_account_asks_the_site_nothing() {
+        let (fake, cloud) = till(0);
+        fake.on("account_state", |_, _| Ok(json!({ "user": null })));
+        assert!(cloud.refresh_cloud_bots().await.is_none());
+        assert_eq!(cloud.manage_bots().await.unwrap_err().text, "signed_out");
+        assert!(fake.calls("cloud_api").is_empty());
+
+        fake.on("account_state", |_, _| Ok(json!({ "user": { "id": "u1" } })));
+        cloud.event("vps", "account_changed", &Value::Null);
+        settle().await;
+        assert!(fake.calls("cloud_api").is_empty());
+        cloud.event(LOCAL, "account_changed", &Value::Null);
+        settle().await;
+        assert_eq!(
+            fake.calls("cloud_api"),
+            [(LOCAL.into(), json!({ "method": "GET", "path": "bots", "body": null }))]
+        );
+        assert!(cloud.cloud_bots().bots.is_some());
+    }
+
+    #[tokio::test]
+    async fn the_newest_read_is_drawn_not_the_last_to_land() {
+        let (fake, cloud) = till(0);
+        let first = cloud.refresh_cloud_bots();
+        cloud.refresh_cloud_bots().await;
+        fake.on("cloud_api", |_, _| Ok(json!({ "plan": null })));
+        assert!(first.await.unwrap().plan.is_none());
+        assert!(cloud.cloud_bots().bots.unwrap().plan.is_some());
     }
 
     #[tokio::test]

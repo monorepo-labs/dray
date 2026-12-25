@@ -61,8 +61,11 @@ export default function AccountGate({ children }: { children: ReactNode }) {
   // The way in a browser sign-in took, recorded once it lands.
   const picked = useRef<SignInMethod | null>(null);
 
+  // Why the gate on screen is up, for its analytics, and whether it is.
+  const reason = useRef<GateReason | null>(null);
+
   const load = useCallback(() => {
-    invoke<DrayAccountState>("account_state", {}, LOCAL)
+    invoke<DrayAccountState>("account_state", { gate: reason.current !== null }, LOCAL)
       .then((now) => {
         setAccount(now);
         setFailed(null);
@@ -158,8 +161,6 @@ export default function AccountGate({ children }: { children: ReactNode }) {
   const [bypassed, setBypassed] = useState(false);
   // The gate drawn over the app, which stays mounted under it, and why.
   const [over, setOver] = useState<GateReason | null>(null);
-  // Why the gate on screen is up, for its analytics.
-  const reason = useRef<GateReason | null>(null);
   const skip = useCallback(() => {
     if (reason.current) trackSignInGate("skipped", reason.current);
     localStorage.setItem(SKIPPED, "1");
@@ -231,6 +232,10 @@ export default function AccountGate({ children }: { children: ReactNode }) {
   const front: GateReason = shut ? "required" : everSignedIn.current ? "signed_out" : "first_launch";
   const showing = !view ? null : !open ? front : over && !signedIn ? over : null;
   reason.current = showing;
+  // The gate draws which ways in are open, which is read afresh as it comes up.
+  useEffect(() => {
+    if (showing) load();
+  }, [showing, load]);
   // Counted once it can be seen: onboarding draws over the gate on a first
   // launch, and the gate's empty frame waiting on the server is not it yet.
   const onboarding = useOnboarding();

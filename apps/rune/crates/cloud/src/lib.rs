@@ -65,6 +65,9 @@ struct State {
     sandboxes: sandbox::Sandboxes,
     account: account::Account,
     bots: CloudBotsState,
+    /// Counts reads of `bots`, so one overtaken by a later read is not drawn over it:
+    /// a sign-in or sign-out starts one while another may still be out.
+    bot_reads: u64,
     warm: warm::Warm,
     moves: moves::Moves,
 }
@@ -82,6 +85,7 @@ impl Cloud {
                 sandboxes: Default::default(),
                 account: Default::default(),
                 bots: Default::default(),
+                bot_reads: 0,
                 warm: Default::default(),
                 moves: Default::default(),
             }),

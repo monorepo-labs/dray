@@ -2,7 +2,7 @@
 //! one sent and the one still waiting.
 
 use rune::SpanBox;
-use ui_text::highlight::{Kind, Segment};
+use ui_text::highlight::{Kind, Known, Segment, highlight_segments};
 use ui_theme::{Theme, fade, type_};
 
 use crate::render::url_id;
@@ -10,17 +10,27 @@ use crate::run::{Ink, Run, Underline};
 
 /// Adds `segment` to `run` as the mark it is, its delimiters dropped. False,
 /// and nothing added, where it is not one.
+///
+/// The marks inside it are drawn too. A tag, a path or a URL there stays the text
+/// it was typed as.
 pub fn inline_mark(run: &mut Run, segment: &Segment, ink: &Ink, look: &Theme) -> bool {
     let inner = segment.inner.as_deref().unwrap_or_default();
+    let within = |run: &mut Run, ink: Ink| {
+        for segment in highlight_segments(inner, &Known::default()) {
+            if !inline_mark(run, &segment, &ink, look) {
+                run.push(&segment.text, &ink);
+            }
+        }
+    };
     match segment.kind {
-        Kind::Strong => run.push(inner, &Ink { weight: 600.0, ..*ink }),
-        Kind::Em => run.push(inner, &Ink { slant: true, ..*ink }),
+        Kind::Strong => within(run, Ink { weight: 600.0, ..*ink }),
+        Kind::Em => within(run, Ink { slant: true, ..*ink }),
         // Fainter rather than muted: the same words withdrawn, not another kind.
         Kind::Strike => {
             let color = fade(ink.color, 0.6);
-            run.push(
-                inner,
-                &Ink {
+            within(
+                run,
+                Ink {
                     struck: true,
                     color,
                     ..*ink
@@ -39,7 +49,8 @@ pub fn inline_mark(run: &mut Run, segment: &Segment, ink: &Ink, look: &Theme) ->
                 },
             );
             let chip = SpanBox::new()
-                .bg(fade(look.c.muted, 0.6))
+                // What strikes it through fades its fill as well.
+                .bg(fade(look.c.muted, if ink.struck { 0.36 } else { 0.6 }))
                 .pad(4.0)
                 .pad_y(2.0, 2.0)
                 .radius(4.0);
@@ -47,7 +58,9 @@ pub fn inline_mark(run: &mut Run, segment: &Segment, ink: &Ink, look: &Theme) ->
         }
         Kind::Link => {
             let href = segment.href.as_deref().unwrap_or_default();
-            inline_link(run, href, inner, &Ink { weight: 500.0, ..*ink });
+            let start = run.at();
+            within(run, Ink { weight: 500.0, ..*ink });
+            link_from(run, start, href, ink);
         }
         _ => return false,
     }
@@ -58,6 +71,10 @@ pub fn inline_mark(run: &mut Run, segment: &Segment, ink: &Ink, look: &Theme) ->
 pub fn inline_link(run: &mut Run, href: &str, label: &str, ink: &Ink) {
     let start = run.at();
     run.push(label, ink);
+    link_from(run, start, href, ink);
+}
+
+fn link_from(run: &mut Run, start: usize, href: &str, ink: &Ink) {
     let line = Underline::Always(fade(ink.color, 0.6));
     run.link(start, url_id(href), Some(href.to_string()), line);
 }

@@ -463,6 +463,9 @@ pub(super) fn forget(tab: i32) {
             d.url = url.clone();
         }
     }
+    for d in DRIVEN.lock().unwrap().values_mut().filter(|d| d.tab == tab) {
+        d.closed |= d.closing;
+    }
     if let Some(m) = CONSOLE.lock().unwrap().as_mut() {
         m.remove(&tab);
     }
@@ -627,11 +630,36 @@ struct Driven {
     /// than bring the tab back. A flag rather than the tab leaving the list,
     /// since CEF's close lands later and the closing tab is still listed.
     closed: bool,
+    /// The agent's close is waiting on the page's "Leave site?": `forget` makes
+    /// it `closed` where the reader answers Leave, `kept` takes it back.
+    closing: bool,
 }
 
 fn drive(session: &str, tab: i32) {
     let url = tab_state(tab).map(|(url, _, _)| url).unwrap_or_default();
-    DRIVEN.lock().unwrap().insert(session.into(), Driven { tab, url, closed: false });
+    let mut driven = DRIVEN.lock().unwrap();
+    // Run again as each verb ends, the close included.
+    let closing = driven.get(session).is_some_and(|d| d.tab == tab && d.closing);
+    driven.insert(session.into(), Driven { tab, url, closed: false, closing });
+}
+
+/// Closes the agent's own tab or another it named, marked before the close so
+/// one the reader has still to agree to is known as the agent's when it lands.
+async fn close_by_agent(session: &str, tab: i32) -> Result<(), String> {
+    if let Some(d) = DRIVEN.lock().unwrap().get_mut(session).filter(|d| d.tab == tab) {
+        d.closing = true;
+    }
+    close_tab(session, tab).await?;
+    closed_by_agent(session, tab);
+    Ok(())
+}
+
+/// The reader kept a tab that was closing.
+#[allow(dead_code)] // The headless copy asks nobody.
+pub(super) fn kept(tab: i32) {
+    for d in DRIVEN.lock().unwrap().values_mut().filter(|d| d.tab == tab) {
+        d.closing = false;
+    }
 }
 
 fn closed_by_agent(session: &str, tab: i32) {
@@ -986,8 +1014,7 @@ async fn perform(session: &str, action: BrowserAction) -> Answer {
         }
         BrowserAction::Close => {
             let tab = driven_tab(session)?;
-            close_tab(session, tab).await?;
-            closed_by_agent(session, tab);
+            close_by_agent(session, tab).await?;
             ok(format!("closed tab {tab}"))
         }
         BrowserAction::Tabs => {
@@ -1035,8 +1062,7 @@ async fn perform(session: &str, action: BrowserAction) -> Answer {
                 Some(id) => owned(session, id)?,
                 None => driven_tab(session)?,
             };
-            close_tab(session, id).await?;
-            closed_by_agent(session, id);
+            close_by_agent(session, id).await?;
             ok(format!("closed tab {id}"))
         }
         BrowserAction::Snapshot { interactive, compact, selector } => {
@@ -1759,6 +1785,24 @@ mod tests {
         assert_eq!(js, r#"{"by":"role","role":"button","name":"Go","exact":false}"#);
         let js = serde_json::to_string(&Locator::TestId { id: "x".into() }).unwrap();
         assert!(js.contains(r#""by":"test_id""#), "the switch in HELPERS_JS spells it test_id");
+    }
+
+    /// The page asks the reader about the agent's close: Leave makes it the
+    /// agent's own close, Cancel leaves a tab it may lose like any other.
+    #[test]
+    fn the_agents_close_is_its_own_once_the_reader_agrees() {
+        let closed = |s: &str| DRIVEN.lock().unwrap()[s].closed;
+        for (session, tab, cancel) in [("leave", -71, false), ("cancel", -72, true)] {
+            drive(session, tab);
+            DRIVEN.lock().unwrap().get_mut(session).unwrap().closing = true;
+            drive(session, tab);
+            if cancel {
+                kept(tab);
+            }
+            assert!(!closed(session));
+            forget(tab);
+            assert_eq!(closed(session), !cancel);
+        }
     }
 
     #[test]

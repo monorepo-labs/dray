@@ -63,7 +63,7 @@ const NOT_OURS: &str = "the browser engine isn't Dray's build";
 /// What [`Pages::poll`] found.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
-    /// A page opened a tab, already open beside it. `background` for a middle click.
+    /// A page opened a tab, already open beside it. `background` for a link that opens behind.
     Opened { tab: u64, opener: u64, background: bool },
     /// A tab closed without [`Pages::close`]: its page did it, or its engine isn't ours.
     Closed { tab: u64 },
@@ -554,6 +554,10 @@ impl Pages {
                 continue;
             };
             let tab = self.open_in(profile, &popup.url, Some(opener));
+            // A link opened behind has nobody to talk to, as in any browser.
+            if popup.background {
+                self.open.get_mut(&tab).unwrap().opener = None;
+            }
             events.push(Event::Opened {
                 tab,
                 opener,

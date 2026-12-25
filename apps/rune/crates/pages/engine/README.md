@@ -14,6 +14,7 @@ Nothing is published yet. **A build with no `OPENCODE_BROWSER_ENGINE_SOURCE` has
 | One profile on disk; the rest live in memory | A profile is a folder of its own that lasts, as many as asked for |
 | A pop-up is refused and its address handed over, so `window.open` gives `null` | The pop-up is kept and becomes the tab, so `opener` and `postMessage` work |
 | A pop-up needs a click made by hand | A `dray browser click` counts too. One nobody clicked for is still refused |
+| A link opened in a new tab by a middle click, Ctrl, ⌘ or Shift loads as an address the reader typed: another site gets its `SameSite=Strict` cookies, no site a `Referer`, and the tab an opener | The page itself opens it, by a click on a copy of the link, with no opener. Ctrl, ⌘ and the middle button open it behind, Shift in front |
 | A page's own file (`blob:`) or an address over 16 KB is refused in a pop-up | Both open |
 | No DevTools | DevTools in a window of its own |
 | Zoom by Chrome's presets | A level at a time, from -5 to 7. `SetZoom` is ignored on a profile, and `Pages` turns the client's Ctrl+wheel presets into levels |
@@ -36,6 +37,7 @@ export OPENCODE_BROWSER_ENGINE_TRUST=local
 cargo run -p ui-pages --example page -- https://example.com
 cargo test -p ui-pages --test engine -- --ignored
 cargo test -p ui-pages --test quiet -- --ignored
+cargo test -p ui-pages --test links -- --ignored
 ```
 
 These are read at run time by a debug build alone.

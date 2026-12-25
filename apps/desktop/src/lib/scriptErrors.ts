@@ -87,6 +87,7 @@ export function scriptError(kind: ScriptError["kind"], value: unknown, at?: { fi
   let frames = ownFrames(stackOf(value));
   if (!frames.length && at?.filename) frames = ownFrames(`${at.filename}:${at.lineno ?? 0}:${at.colno ?? 0}`);
   if (kind === "uncaught" && value == null && !frames.length) return null;
+  if (isSignedOut(value)) return null;
   const command = typeof value === "string" ? (rejectedBy.get(value) ?? null) : null;
   return { kind, thrown: thrownKind(value), frames, command };
 }
@@ -140,21 +141,29 @@ const REPORTED = new Set([
   "paste_attachments",
 ]);
 
+/// What a Cloud call rejects with while nobody is signed in to Dray.
+export const SIGNED_OUT = "signed_out";
+/// The same from a Cloud machine command, in `servers.rs`'s words (`NO_SIGN_IN`).
+const NO_SIGN_IN = "Sign in to Dray to run tasks on Cloud.";
+
+/// Whether a call failed only for want of a Dray account, which a reader may
+/// choose not to have: never reported as an error.
+const isSignedOut = (error: unknown): boolean => error === SIGNED_OUT || error === NO_SIGN_IN;
+
 export type CallFailure =
   | "unreachable"
   | "timeout"
-  | "signed_out"
   | "unknown_command"
   | "http_4xx"
   | "http_5xx"
   | "ipc"
   | "refused";
 
-/// A rejection's closed class, or `null` for one the caller asked for.
+/// A rejection's closed class, or `null` for one the caller asked for or a
+/// reader not signed in to Dray.
 export function callFailure(error: unknown): CallFailure | null {
   if (typeof error !== "string") return "ipc";
-  if (error === "cancelled") return null;
-  if (error === "signed_out") return "signed_out";
+  if (error === "cancelled" || isSignedOut(error)) return null;
   if (error.startsWith("unknown command")) return "unknown_command";
   const status = /\banswered (\d)\d\d\b|\bstatus (client|server) error\b/.exec(error);
   if (status) return status[1] === "5" || status[2] === "server" ? "http_5xx" : "http_4xx";

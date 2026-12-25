@@ -90,8 +90,7 @@ impl Lab {
         let bin = self.fake.home(&id).join(".local/bin");
         std::fs::create_dir_all(&bin).unwrap();
         for name in ["omp", "bun"] {
-            std::fs::write(bin.join(name), "#!/bin/sh\necho 9.0.0\n").unwrap();
-            std::fs::set_permissions(bin.join(name), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            fakes::script(&bin.join(name), "#!/bin/sh\necho 9.0.0\n");
         }
         std::fs::create_dir_all(self.fake.home(&id).join(".codex")).unwrap();
         std::fs::write(self.fake.home(&id).join(".codex/auth.json"), "{}").unwrap();

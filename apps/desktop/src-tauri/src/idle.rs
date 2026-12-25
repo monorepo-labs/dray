@@ -659,7 +659,7 @@ mod tests {
             return;
         }
         // Another pty on the machine running `sleep` (a Dray terminal, a
-        // reader's shell) is not this test's, so its pty is judged by tty.
+        // reader's shell) is not this test's, so its own shell says which is.
         let sleeping = |busy: &[Busy]| -> Vec<String> {
             busy.iter()
                 .filter_map(|b| match b {
@@ -668,9 +668,10 @@ mod tests {
                 })
                 .collect()
         };
-        let before = sleeping(&terminal::scan_from(-1).0);
+        let says = std::env::temp_dir().join(format!("dray-idle-tty-{}", uuid::Uuid::new_v4()));
         let mut child = std::process::Command::new("script")
-            .args(["-qc", "bash --norc -i -c 'sleep 30; true'", "/dev/null"])
+            .args(["-qc", "bash --norc -i -c 'tty > \"$SAYS\"; sleep 30; true'", "/dev/null"])
+            .env("SAYS", &says)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -678,10 +679,12 @@ mod tests {
             .unwrap();
         let mut found = None;
         for _ in 0..50 {
+            let own = std::fs::read_to_string(&says).unwrap_or_default();
+            let own = own.trim().trim_start_matches("/dev/").to_string();
             // Nothing is ours, so the test's own pty counts.
             let (busy, at) = terminal::scan_from(-1);
-            if let Some(tty) = sleeping(&busy).into_iter().find(|t| !before.contains(t)) {
-                found = Some((tty, at));
+            if sleeping(&busy).contains(&own) {
+                found = Some((own, at));
                 break;
             }
             std::thread::sleep(Duration::from_millis(100));
@@ -690,6 +693,7 @@ mod tests {
         // Closing the pty hangs up the shell, which takes its job with it.
         child.kill().ok();
         child.wait().ok();
+        std::fs::remove_file(&says).ok();
         let (tty, at) = found.expect("the sleep was never seen in a pty's foreground");
         assert!(at.is_some(), "a pty in use has a time");
         assert!(!sleeping(&ours).contains(&tty), "under this process, so it is left out");

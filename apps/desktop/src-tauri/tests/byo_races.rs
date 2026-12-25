@@ -123,9 +123,7 @@ impl Lab {
         let bin = self.fake.home(&id).join(".local/bin");
         std::fs::create_dir_all(&bin).unwrap();
         for name in ["omp", "bun"] {
-            std::fs::write(bin.join(name), "#!/bin/sh\necho 9.0.0\n").unwrap();
-            #[cfg(unix)]
-            std::fs::set_permissions(bin.join(name), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            fakes::script(&bin.join(name), "#!/bin/sh\necho 9.0.0\n");
         }
         let codex = self.fake.home(&id).join(".codex");
         std::fs::create_dir_all(&codex).unwrap();

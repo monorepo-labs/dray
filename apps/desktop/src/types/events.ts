@@ -1202,6 +1202,11 @@ export type CloudInfo = {
  */
 on: boolean, 
 /**
+ * The account's machines have been listed since it signed in, so one
+ * without a row does not exist.
+ */
+listed: boolean, 
+/**
  * Why the last listing failed.
  */
 error: string | null, };

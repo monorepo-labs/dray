@@ -3,6 +3,7 @@
 //! is OpenCode's unmodified: a profile travels as a `Preview` context, a call inside
 //! `Page.getLayoutMetrics`' params, which Chromium itself takes none of.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -265,6 +266,42 @@ pub fn take(opener: u64, url: &str) -> Option<Popup> {
     Some(popups.remove(at))
 }
 
+/// The link each tab is opening in a new one, and whether that goes behind.
+static OPENING: Mutex<BTreeMap<u64, (String, bool)>> = Mutex::new(BTreeMap::new());
+
+/// Has a page open one of its links in a new tab, by clicking a copy of it.
+///
+/// The page and not the app, or the load counts as an address the reader typed: another site is
+/// then sent its `SameSite=Strict` cookies, which a link must never do, and no site is told where
+/// the click came from. The copy keeps the link's own say on that. CEF names the address and not
+/// the link, so where links to it disagree, or none is found, no site is told. The copy is never
+/// in the page, so none of the page's click handlers see it.
+pub fn open_link(tab: u64, frame: &mut Frame, url: String, behind: bool) {
+    let script = link_opener(&url);
+    OPENING.lock().unwrap().insert(tab, (url, behind));
+    frame.execute_java_script(Some(&CefString::from(script.as_str())), None, 0);
+}
+
+/// Whether the pop-up `tab` is making is the link it was told to open, and then whether it goes
+/// behind.
+pub fn opened_link(tab: u64, url: &str) -> Option<bool> {
+    let mut opening = OPENING.lock().unwrap();
+    opening.get(&tab).filter(|(link, _)| link == url)?;
+    opening.remove(&tab).map(|(_, behind)| behind)
+}
+
+fn link_opener(url: &str) -> String {
+    let url = serde_json::to_string(url).unwrap_or_default();
+    format!(
+        "(() => {{ const url = {url}; const links = [...document.links].filter((l) => l.href === url); \
+         const says = (l) => l.relList.contains('noreferrer') + l.referrerPolicy; \
+         const link = links.every((l) => says(l) === says(links[0])) && links[0]; \
+         const copy = document.createElement('a'); copy.href = url; copy.target = '_blank'; \
+         copy.rel = link ? link.rel + ' noopener' : 'noreferrer'; \
+         if (link) copy.referrerPolicy = link.referrerPolicy; copy.click(); }})()"
+    )
+}
+
 /// Drops the pop-ups nobody claimed, answering the browsers still to close.
 pub fn expired(now: Instant) -> Vec<Browser> {
     let mut popups = POPUPS.lock().unwrap();
@@ -511,5 +548,19 @@ wrap_resource_request_handler! {
                 *target = CefString::from("");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::link_opener;
+
+    #[test]
+    fn a_link_address_cannot_break_out_of_the_script_that_opens_it() {
+        let script = link_opener("https://x.test/?q=\"+alert(1)+\"\\");
+        assert!(
+            script.contains(r#"const url = "https://x.test/?q=\"+alert(1)+\"\\";"#),
+            "{script}"
+        );
     }
 }

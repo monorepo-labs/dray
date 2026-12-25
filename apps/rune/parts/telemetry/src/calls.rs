@@ -66,7 +66,12 @@ fn pattern(words: &str) -> Regex {
     Regex::new(words).expect("a pattern of our own")
 }
 
-/// An error's closed class, or `None` for a call the reader took back.
+/// What a Cloud call and a Cloud machine's command (`servers.rs`) fail with while
+/// nobody is signed in to Dray, which a reader may choose not to be.
+const SIGNED_OUT: [&str; 2] = ["signed_out", "Sign in to Dray to run tasks on Cloud."];
+
+/// An error's closed class, or `None` for a call the reader took back or one not
+/// signed in to Dray.
 fn class(error: &Value) -> Option<&'static str> {
     static STATUS: LazyLock<Regex> =
         LazyLock::new(|| pattern(r"\banswered ([0-9])[0-9][0-9]\b|\bstatus (client|server) error\b"));
@@ -79,11 +84,8 @@ fn class(error: &Value) -> Option<&'static str> {
     });
 
     let Some(text) = error.as_str() else { return Some("ipc") };
-    if text == "cancelled" {
+    if text == "cancelled" || SIGNED_OUT.contains(&text) {
         return None;
-    }
-    if text == "signed_out" {
-        return Some("signed_out");
     }
     if text.starts_with("unknown command") {
         return Some("unknown_command");
@@ -126,7 +128,8 @@ mod tests {
     fn classes_a_failure_without_keeping_it() {
         for (error, class) in [
             ("cancelled", None),
-            ("signed_out", Some("signed_out")),
+            ("signed_out", None),
+            ("Sign in to Dray to run tasks on Cloud.", None),
             ("unknown command send_msg", Some("unknown_command")),
             ("drayhq.com answered 503 Service Unavailable", Some("http_5xx")),
             ("the archive store answered 404 Not Found", Some("http_4xx")),

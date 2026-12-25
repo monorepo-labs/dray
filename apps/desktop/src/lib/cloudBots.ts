@@ -5,7 +5,8 @@ import { useEffect, useSyncExternalStore } from "react";
 import { readLocalStorage, writeLocalStorage } from "@/hooks/useLocalStorage";
 import { channel } from "@/lib/channel";
 import { invokeNewer } from "@/lib/serverUpdate";
-import { invoke, LOCAL, type ServerId } from "@/lib/transport";
+import { cloudCall } from "@/lib/cloudApi";
+import { invoke, listen, LOCAL, type ServerId } from "@/lib/transport";
 import { agentLabel } from "@/lib/model";
 import type { AgentAccounts, Harness, IntegrationsView } from "@/types/events";
 
@@ -28,21 +29,25 @@ export type CloudBots = {
   machine: { id: string } | null;
 };
 
-const call = <T>(method: string, path: string, body?: unknown) =>
-  invoke<T>("cloud_api", { method, path, body: body ?? null }, LOCAL);
-
 type State = { bots: CloudBots | null; error: string | null };
 let state: State = { bots: null, error: null };
 const changed = channel<void>();
 
+/// Counts reads, so one overtaken by a later read is not drawn over it: a
+/// sign-in or sign-out starts one while another may still be out.
+let reads = 0;
+
 export function refreshCloudBots(): Promise<CloudBots | null> {
-  return call<CloudBots>("GET", "bots").then(
+  const mine = ++reads;
+  return cloudCall<CloudBots>("GET", "bots").then(
     (bots) => {
+      if (mine !== reads) return bots;
       state = { bots, error: null };
       changed.emit();
       return bots;
     },
     (e) => {
+      if (mine !== reads) return null;
       state = { ...state, error: String(e) };
       changed.emit();
       return null;
@@ -58,18 +63,31 @@ export function retryCloudBots(): Promise<CloudBots | null> {
   return refreshCloudBots();
 }
 
-/// The reader's Cloud for bots, read when first wanted and again on `refresh`.
+/// Reads the reader's Cloud for bots now, and again on every sign-in or
+/// sign-out until the answer is called.
+export function watchCloudBots(): () => void {
+  void refreshCloudBots();
+  let live = true;
+  const off = listen("account_changed", ({ server }) => {
+    if (live && server === LOCAL) void refreshCloudBots();
+  });
+  return () => {
+    live = false;
+    void off.then((stop) => stop());
+  };
+}
+
+/// The reader's Cloud for bots, read when first wanted and kept up with the
+/// account while it is.
 export function useCloudBots(wanted = true): State {
-  useEffect(() => {
-    if (wanted) void refreshCloudBots();
-  }, [wanted]);
+  useEffect(() => (wanted ? watchCloudBots() : undefined), [wanted]);
   return useSyncExternalStore(changed.subscribe, () => state);
 }
 
 /// Opens Dodo's checkout for the plan in the browser, then reads the account
 /// until the plan shows, for up to 15 minutes. Answers whether it did.
 export async function subscribe(signal?: AbortSignal): Promise<boolean> {
-  const { url } = await call<{ url: string | null }>("POST", "bots/checkout");
+  const { url } = await cloudCall<{ url: string | null }>("POST", "bots/checkout");
   if (url) await openUrl(url);
   const deadline = Date.now() + 15 * 60_000;
   while (Date.now() < deadline && !signal?.aborted) {
@@ -82,13 +100,13 @@ export async function subscribe(signal?: AbortSignal): Promise<boolean> {
 
 /// More hours: a checkout for `dollars` of credit, spent once the plan's are used.
 export async function buyHours(dollars: number) {
-  const { url } = await call<{ url: string }>("POST", "bots/credits", { dollars });
+  const { url } = await cloudCall<{ url: string }>("POST", "bots/credits", { dollars });
   await openUrl(url);
 }
 
 /// Dodo's portal: cancel the plan, change the card.
 export async function manageBots() {
-  const { url } = await call<{ url: string | null }>("POST", "bots/manage");
+  const { url } = await cloudCall<{ url: string | null }>("POST", "bots/manage");
   if (url) await openUrl(url);
 }
 

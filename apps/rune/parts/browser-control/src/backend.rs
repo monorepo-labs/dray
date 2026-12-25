@@ -129,6 +129,11 @@ pub fn refresh(pages: &dyn Pages) -> bool {
     {
         automation::forget(gone.id);
     }
+    // Cancel: the page asked, and its tab is no longer on its way out.
+    let stays = |t: &&Tab| now.iter().any(|n| n.id == t.id && !n.closing);
+    for tab in before.iter().filter(|t| t.closing).filter(stays) {
+        automation::kept(tab.id);
+    }
     {
         let mut seen = held(&SEEN);
         seen.retain(|id, _| now.iter().any(|t| t.id == *id));

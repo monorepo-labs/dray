@@ -306,11 +306,9 @@ mod tests {
         }
 
         fn stub(&self, path: &str, body: &str) -> std::path::PathBuf {
-            use std::os::unix::fs::PermissionsExt;
             let at = self.0.join(path);
             std::fs::create_dir_all(at.parent().unwrap()).unwrap();
-            std::fs::write(&at, format!("#!/bin/bash\n{body}\n")).unwrap();
-            std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::test_script::script(&at, &format!("#!/bin/bash\n{body}\n"));
             at
         }
 

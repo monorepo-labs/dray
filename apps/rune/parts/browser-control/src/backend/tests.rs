@@ -459,6 +459,27 @@ fn a_close_the_page_asks_about_is_never_called_closed() {
     assert_eq!(close(id), Ok(format!("closed tab {id}")));
 }
 
+/// Leave makes it the agent's own close, and Cancel leaves a tab it may lose like any other.
+#[test]
+fn a_close_the_reader_agreed_to_is_the_agents_own() {
+    let lost_after = |cancel: bool| {
+        let s = session();
+        let id = WORLD.tab(&s, |_| {});
+        WORLD.with(move |fake| fake.guarded.insert(id, false));
+        step(&s, BrowserAction::TabClose { id: Some(id) }).unwrap_err();
+        if cancel {
+            WORLD.with(move |fake| {
+                let tab = fake.tabs.iter_mut().find(|t| t.id == id).unwrap();
+                (tab.closing, tab.asks) = (false, false);
+            });
+        }
+        WORLD.with(move |fake| fake.tabs.retain(|t| t.id != id));
+        step(&s, BrowserAction::Reload)
+    };
+    assert!(lost_after(false).unwrap_err().contains("you have no tab open"));
+    assert!(lost_after(true).is_ok(), "the next verb opens it again");
+}
+
 #[test]
 fn a_verb_wakes_a_discarded_tab_and_its_console_starts_empty() {
     let s = session();

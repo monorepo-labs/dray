@@ -2,15 +2,18 @@
 //! place of a reader who left it, and reads further back as they near the top.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
-use rune::{El, ScrollPos, ScrollSource, Transition, Tx, row};
+use rune::{El, ScrollAnchor, ScrollPos, ScrollSource, Transition, Tx, row};
 use ui_base::dray_core::events::{AgentEvent, AgentEventPayload as P};
 use ui_base::dray_core::store::SessionStatus;
 use ui_base::icons::lucide;
 use ui_base::kit::{Button, SHADOW_SM, Size, Tip, Variant};
 use ui_base::theme::SCROLL_BAR;
 use ui_base::{App, Shortcut, hint, shell::COLUMN};
+use ui_turns::Transcript as Turns;
 
 use crate::State;
 
@@ -36,8 +39,8 @@ pub struct Scrolls {
 pub struct Scroll {
     /// Where it was left, scrolled up. One followed at its end has none.
     spot: Option<Spot>,
-    /// The rows in view then.
-    seen: Vec<String>,
+    /// The rows in view then, and where each stood.
+    seen: Vec<Spot>,
     /// The chat is away from its end.
     pub up: bool,
     /// The chat is shorter than its pane. Rare, so the bar keeps its room till told.
@@ -46,10 +49,14 @@ pub struct Scroll {
     range: [f32; 2],
     /// The pane's width, 0 before its first layout.
     width: f32,
+    /// The pane's top in the window.
+    top: f32,
     /// The row drawn for the newest prompt sent from here.
     sent: String,
     /// A glide of ours runs till then, and its frames are not the reader's.
     gliding: f64,
+    /// When the reader last moved it in a turn's work, and that turn as they saw it.
+    moving: Option<(f64, Rc<Turns>)>,
 }
 
 impl Scrolls {
@@ -66,7 +73,62 @@ impl Scrolls {
     /// Whether the reader, scrolled up in the chat, has its row `row` in view.
     pub fn shows(&self, id: &str, row: &str) -> bool {
         self.of(id)
-            .is_some_and(|s| s.up && s.seen.iter().any(|seen| seen == row))
+            .is_some_and(|s| s.up && s.seen.iter().any(|(seen, _)| seen == row))
+    }
+
+    /// The row at the top of the view at `now`, for a reader who scrolled up in the chat. `None`
+    /// while a jump takes them elsewhere, which putting them back would end.
+    fn top_row(&self, id: &str, now: f64) -> Option<&str> {
+        let s = self.of(id).filter(|s| s.up && now >= s.gliding)?;
+        s.seen.first().map(|(row, _)| row.as_str())
+    }
+
+    /// The window over a turn's work that the reader's view starts in at `now`. Its fold's line
+    /// over it is no place of theirs: that stands wherever the work goes.
+    pub fn window(&self, id: &str, now: f64) -> Option<&str> {
+        let top = self.top_row(id, now)?;
+        let Some(fold) = top.strip_suffix("/fold") else {
+            return top.strip_suffix("/live");
+        };
+        let (next, _) = self.of(id)?.seen.get(1)?;
+        (next.strip_suffix("/live") == Some(fold)).then_some(fold)
+    }
+
+    /// The turn as it was drawn, for a reader whose scroll in its work has not come to rest.
+    pub fn moving(&self, id: &str, now: f64) -> Option<Rc<Turns>> {
+        let (at, turns) = self.of(id)?.moving.as_ref()?;
+        (now - at < STILL).then(|| turns.clone())
+    }
+
+    /// Lets go of the turns whose chats came to rest: they may be long gone from the store.
+    pub fn forget_rested(&mut self, now: f64) {
+        for scroll in self.chats.values_mut() {
+            scroll.moving.take_if(|(at, _)| now - *at >= STILL);
+        }
+    }
+
+    /// The turn whose work the reader scrolls in went on, and is drawn so.
+    pub fn went_on(&mut self, id: &str, turns: &Rc<Turns>) {
+        if let Some((_, drawn)) = self.chats.get_mut(id).and_then(|s| s.moving.as_mut()) {
+            *drawn = turns.clone();
+        }
+    }
+
+    /// Whether the reader sees nothing under the window `window`.
+    pub fn fills(&self, id: &str, window: &str) -> bool {
+        let last = self.of(id).and_then(|s| s.seen.last());
+        last.is_some_and(|(row, _)| row.strip_suffix("/live") == Some(window))
+    }
+
+    /// Where the row `row` stood in the chat's view, if it was in it.
+    pub fn stood(&self, id: &str, row: &str) -> Option<f32> {
+        let mut seen = self.of(id)?.seen.iter();
+        seen.find_map(|(name, y)| (name == row).then_some(*y))
+    }
+
+    /// Where the chat's pane starts in the window, and how high it is.
+    pub fn pane(&self, id: &str) -> [f32; 2] {
+        self.of(id).map_or([0.0; 2], |s| [s.top, s.range[1]])
     }
 
     /// What the bar takes from the chat's pane.
@@ -84,10 +146,12 @@ impl Scrolls {
         if own > 0.0 { own } else { self.width }
     }
 
-    /// The chat's pane was laid out this wide. True where that is news.
-    pub fn laid_out(&mut self, id: &str, width: f32) -> bool {
+    /// The chat's pane was laid out from `top` down, this wide. True where the width is news.
+    pub fn laid_out(&mut self, id: &str, top: f32, width: f32) -> bool {
         self.width = width;
-        std::mem::replace(&mut self.of_mut(id).width, width) != width
+        let own = self.of_mut(id);
+        own.top = top;
+        std::mem::replace(&mut own.width, width) != width
     }
 
     /// The reading column's width in the chat's pane as it is now.
@@ -118,6 +182,9 @@ pub fn shown(app: &mut App, id: &str, tx: &mut Tx) {
     }
 }
 
+/// A chat not heard moving for this long stands still.
+const STILL: f64 = 0.08;
+
 /// The longest a glide is taken to last.
 const GLIDE: f64 = 1.5;
 
@@ -139,6 +206,12 @@ enum Moved {
 }
 
 impl Scroll {
+    /// Whether it holds on to a turn, as only one still moving should.
+    #[cfg(test)]
+    pub fn keeps_a_turn(&self) -> bool {
+        self.moving.is_some()
+    }
+
     /// The view stands `at` of `max`, in a pane this high.
     fn heard(&mut self, at: f32, max: f32, height: f32, by_hand: bool) -> Moved {
         let resized = self.range != [max, height];
@@ -171,6 +244,8 @@ pub fn moved(app: &mut App, id: &str, pos: ScrollPos, tx: &mut Tx) {
     if by_hand {
         scroll.gliding = 0.0;
     }
+    move_on(app, id, by_hand, tx);
+    let scroll = of_mut(app, id);
     match scroll.heard(at, max, height, by_hand || tx.clock() < scroll.gliding) {
         Moved::Pin => return tx.scroll_to_bottom_instant(key(id)),
         Moved::Redraw => {}
@@ -186,10 +261,11 @@ pub fn moved(app: &mut App, id: &str, pos: ScrollPos, tx: &mut Tx) {
             format!("{}/rows", key(&id)),
             usize::MAX,
             move |app: &mut App, rows, tx| {
-                if let Some(top) = rows.first() {
+                let place = |row: ScrollAnchor| (row.key.clone(), row.viewport_relative_start() as f32);
+                let seen: Vec<Spot> = rows.into_iter().map(place).collect();
+                if let Some(top) = seen.first() {
                     let scroll = of_mut(app, &id);
-                    scroll.spot = Some((top.key.clone(), top.viewport_relative_start() as f32));
-                    scroll.seen = rows.into_iter().map(|row| row.key).collect();
+                    (scroll.spot, scroll.seen) = (Some(top.clone()), seen);
                 }
                 tx.live_only();
             },
@@ -200,6 +276,33 @@ pub fn moved(app: &mut App, id: &str, pos: ScrollPos, tx: &mut Tx) {
     }
     if at < height {
         app.read_older(id);
+    }
+}
+
+/// Notes that the reader turns the wheel over the chat. It moves a frame or so later, and what is
+/// put back in between would stop it.
+pub fn wheeled(app: &mut App, id: &str, tx: &mut Tx) {
+    move_on(app, id, true, tx);
+    tx.live_only();
+}
+
+/// Notes that the chat moves, where the reader is in a turn's work.
+fn move_on(app: &mut App, id: &str, by_hand: bool, tx: &mut Tx) {
+    let now = tx.clock();
+    let state = app.part::<State>().expect("made in init");
+    let held = state.still.contains_key(id);
+    let within = by_hand && !held && state.scroll.window(id, now).is_some();
+    let turns = within.then(|| app.transcript(id)).flatten();
+    let moving = &mut of_mut(app, id).moving;
+    if by_hand && !held {
+        *moving = turns.map(|turns| (now, turns));
+        if moving.is_some() {
+            // No frame comes by itself to let go of it.
+            tx.wake_after(Duration::from_secs_f64(STILL + 0.02));
+        }
+    } else if held && let Some((at, _)) = moving {
+        // Not by hand alone: a glide to the end would stop too, put back as the work folds.
+        *at = now;
     }
 }
 
@@ -337,17 +440,30 @@ mod tests {
     }
 
     #[test]
+    fn a_reader_on_their_way_to_a_message_is_held_nowhere() {
+        let mut s = Scrolls::default();
+        let chat = s.of_mut("a");
+        chat.seen = vec![("t/0/live".into(), 0.0)];
+        assert_eq!(s.top_row("a", 5.0), None, "at the end");
+        s.of_mut("a").up = true;
+        assert_eq!(s.top_row("a", 5.0), Some("t/0/live"));
+        s.of_mut("a").gliding = 6.0;
+        assert_eq!(s.top_row("a", 5.0), None);
+        assert_eq!(s.top_row("a", 6.0), Some("t/0/live"));
+    }
+
+    #[test]
     fn a_chat_shorter_than_its_pane_gives_the_bar_no_room() {
         let mut s = Scrolls::default();
         assert_eq!(s.gutter("a"), SCROLL_BAR);
         assert_eq!(s.of_mut("a").heard(0.0, 0.0, 700.0, false), Moved::Redraw);
         assert_eq!((s.gutter("a"), s.gutter("b")), (0.0, SCROLL_BAR), "its own pane alone");
-        assert!(s.laid_out("a", 600.0));
+        assert!(s.laid_out("a", 0.0, 600.0));
         assert_eq!(s.column("a"), 552.0);
         s.of_mut("a").heard(20.0, 20.0, 700.0, false);
         assert_eq!(s.column("a"), 544.0);
         assert_eq!(s.width("b"), 600.0, "till it is laid out itself");
-        s.laid_out("b", 400.0);
+        s.laid_out("b", 0.0, 400.0);
         assert_eq!((s.width("a"), s.width("b")), (600.0, 400.0));
     }
 }
