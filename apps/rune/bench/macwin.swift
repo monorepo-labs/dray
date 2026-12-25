@@ -152,6 +152,34 @@ case "drive":
                 CGEvent(mouseEventSource: source, mouseType: kind, mouseCursorPosition: at, mouseButton: .left)?.post(tap: .cgSessionEventTap)
                 usleep(30_000)
             }
+        case "wheel":
+            // `wheel <pid> <notches> <px a notch> <ms apart> <x> <y>`, the pointer resting at x, y.
+            let (pid, rest) = (pid_t(step[1])!, step[3].split(separator: " ").map { Double($0)! })
+            guard let w = window(pid), w.shown else { fail("no window on screen") }
+            let at = CGPoint(x: w.frame.minX + rest[2], y: w.frame.minY + rest[3])
+            for n in 0..<Int(step[2])! {
+                let due = ms() + rest[1]
+                guard frontPid() == pid, owner(at) == pid else { fail("not in front: scrolling stopped") }
+                if n == 0 {
+                    CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: at, mouseButton: .left)?.post(tap: .cgSessionEventTap)
+                    usleep(200_000)
+                }
+                let turn = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 1, wheel1: Int32(rest[0]), wheel2: 0, wheel3: 0)!
+                turn.location = at
+                say(ms(), "in")
+                turn.post(tap: .cgSessionEventTap)
+                usleep(UInt32(max(0, due - ms()) * 1000))
+            }
+        case "key":
+            // `key <pid> <code> [cmd]`
+            let pid = pid_t(step[1])!
+            guard frontPid() == pid else { fail("not in front: no key sent") }
+            for down in [true, false] {
+                let key = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(step[2])!, keyDown: down)!
+                key.flags = step.count > 3 ? .maskCommand : []
+                key.postToPid(pid)
+                usleep(25_000)
+            }
         case "type":
             // To the one process, so no key can reach an app the reader brings forward.
             let pid = pid_t(step[1])!
@@ -159,9 +187,11 @@ case "drive":
                 guard frontPid() == pid else { fail("not in front: typing stopped") }
                 let due = ms() + Double(step[2])!
                 for down in [true, false] {
-                    let key = CGEvent(keyboardEventSource: source, virtualKey: KEYS[c]!, keyDown: down)!
+                    let key = CGEvent(keyboardEventSource: source, virtualKey: KEYS[c] ?? 49, keyDown: down)!
                     var u = Array(String(c).utf16)
                     key.keyboardSetUnicodeString(stringLength: u.count, unicodeString: &u)
+                    // Or a Command pressed by the step before would still be down.
+                    key.flags = []
                     if down { say(ms(), "in") }
                     key.postToPid(pid)
                 }
