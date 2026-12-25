@@ -525,8 +525,10 @@ export default function Chat({
   );
 
   useLayoutEffect(() => {
-    if (sessionId) restoreBoxes(sessionId, contentRef.current, lastReply);
-  });
+    if (!lastReply || !sessionId) return;
+    const landed = contentRef.current?.querySelector<HTMLElement>(`[data-event-id="${CSS.escape(lastReply)}"]`);
+    restoreBoxes(landed ?? null, sessionId);
+  }, [lastReply]);
   useLayoutEffect(() => (sessionId ? () => forgetBoxes(sessionId) : undefined), [sessionId]);
 
   // Puts the reader back on a spot. False where its rows are not drawn, as
@@ -1244,12 +1246,17 @@ export function StreamingPreview({ sessionId }: { sessionId: string }) {
     return block.name ? <StreamingToolCall name={block.name} partialJson={block.text} /> : null;
   }
 
-  return <ReplyPreview sessionId={sessionId} reply={block.reply} />;
+  return <ReplyPreview reply={block.reply} />;
 }
 
-function ReplyPreview({ sessionId, reply }: { sessionId: string; reply: Reply }) {
+function ReplyPreview({ reply }: { reply: Reply }) {
   const root = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => restoreBoxes(sessionId, root.current));
+  useLayoutEffect(() => restoreBoxes(root.current));
+  // Later than the commit it goes in, which may be the one its message lands in.
+  useLayoutEffect(() => {
+    const preview = root.current;
+    return () => queueMicrotask(() => preview && forgetBoxes(preview));
+  }, []);
   return (
     <KeepSelection root={root}>
       <div ref={root} className="contents" {...{ [PREVIEW]: "" }}>
