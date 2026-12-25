@@ -31,6 +31,7 @@ mod notice;
 pub mod onboarding;
 pub mod pages;
 mod part;
+mod pieces;
 pub mod platform;
 mod prefs;
 mod presence;

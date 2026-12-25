@@ -157,18 +157,20 @@ case "drive":
             let (pid, rest) = (pid_t(step[1])!, step[3].split(separator: " ").map { Double($0)! })
             guard let w = window(pid), w.shown else { fail("no window on screen") }
             let at = CGPoint(x: w.frame.minX + rest[2], y: w.frame.minY + rest[3])
+            var start = 0.0
             for n in 0..<Int(step[2])! {
-                let due = ms() + rest[1]
                 guard frontPid() == pid, owner(at) == pid else { fail("not in front: scrolling stopped") }
                 if n == 0 {
                     CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: at, mouseButton: .left)?.post(tap: .cgSessionEventTap)
                     usleep(200_000)
+                    start = ms()
                 }
                 let turn = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 1, wheel1: Int32(rest[0]), wheel2: 0, wheel3: 0)!
                 turn.location = at
                 say(ms(), "in")
                 turn.post(tap: .cgSessionEventTap)
-                usleep(UInt32(max(0, due - ms()) * 1000))
+                // From the first, or each notch's own cost adds up and some refreshes get none.
+                usleep(UInt32(max(0, start + Double(n + 1) * rest[1] - ms()) * 1000))
             }
         case "key":
             // `key <pid> <code> [cmd]`

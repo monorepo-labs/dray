@@ -29,6 +29,7 @@ use crate::hover::Hover;
 use crate::keys::{Bound, quits};
 use crate::listener::{Heard, Listener};
 use crate::machines::Saving;
+use crate::pieces::Pieces;
 use crate::reach::Reach;
 use crate::{
     Action, Cover, FailedCall, OpenRuns, Page, PanelTab, Panes, Part, Place, Prefs, Press, Report, TabFacts, View,
@@ -181,6 +182,7 @@ pub struct App {
     pub(crate) net: Option<Net>,
     /// What waits for chats off screen. `None` in a snapshot.
     pub(crate) batch: Option<Arc<Batch>>,
+    pub(crate) pieces: Pieces,
     pub(crate) saving: Saving,
     /// What held flags are drawn over, by session.
     pub(crate) under: HashMap<String, crate::held::Under>,
@@ -266,6 +268,7 @@ impl App {
             wire,
             net: None,
             batch: None,
+            pieces: Pieces::default(),
             saving: Saving::default(),
             under: HashMap::new(),
             handle: None,
@@ -318,6 +321,7 @@ impl App {
         let mut app = App {
             life,
             handle: Some(handle.clone()),
+            pieces: Pieces::live(),
             now: time::now_millis(),
             ..App::saved(parts, prefs)
         };
@@ -731,6 +735,7 @@ impl App {
             let (done, call) = cancellable(move |reply| {
                 handle.update(move |app, tx| {
                     app.of(life, |app| {
+                        app.take_pieces(tx);
                         land(app, reply, tx);
                         app.tell(tx);
                     })
@@ -743,6 +748,7 @@ impl App {
             Some(handle) => self.wire.call_to(server, cmd, args, move |reply| {
                 handle.update(move |app, tx| {
                     app.of(life, |app| {
+                        app.take_pieces(tx);
                         land(app, reply, tx);
                         app.tell(tx);
                     })
@@ -1103,6 +1109,9 @@ impl App {
     pub(crate) fn signal(&mut self, signal: Signal, tx: &mut Tx) -> bool {
         let parts = self.parts;
         let mut seen = true;
+        if !matches!(signal, Signal::Event(_)) {
+            self.take_pieces(tx);
+        }
         match signal {
             Signal::Up => {
                 self.chats(Store::connected);
@@ -1111,7 +1120,10 @@ impl App {
                 ui_machines::local_up(self);
             }
             Signal::Down(reason) => self.chats(|store| store.dropped(reason)),
-            Signal::Event(Event { server, name, payload }) => {
+            Signal::Event(event) => {
+                let Some(Event { server, name, payload }) = self.hold_piece(event, tx) else {
+                    return false;
+                };
                 // Tasks at work in the background send hundreds of these a second. One
                 // for a chat not held can show nowhere, and would draw the whole window
                 // again. Where nothing waits for it either, the log has it.
@@ -1121,6 +1133,8 @@ impl App {
                     }
                     seen = self.store.chats.contains_key(id);
                 }
+                // This one may show nowhere; what waited before it does.
+                seen |= self.take_pieces(tx);
                 self.heard_from(&server, &name, payload, tx);
             }
         }

@@ -98,14 +98,14 @@ node bench/mac.mjs round $RUNE
 
 Once a newer release is out, the React app downloads it in the background: put `HTTPS_PROXY=http://127.0.0.1:9` before both commands. WindowServer's share moves between sittings, so compare it only within one.
 
-Each reading lands in `~/.dray-bench/mac.jsonl`. One taken while the keyboard or pointer was used, or while something was building, says `dropped` and is taken again.
+Each reading lands in `~/.dray-bench/mac.jsonl`. One taken while something was building says `dropped` and is taken again. One taken while the keyboard or pointer was used says so too, and ends the run.
 
 Then, once each: `open`, `place bot`, and `soak` (15 minutes). For idle: `node bench/load.mjs stop`, then `start` without `--busy`, and `node bench/mac.mjs idle` with each app. Finish with `node bench/load.mjs stop`, `rm -r bench-react`, and a `git checkout` of the files `unhook.mjs` named.
 
 - `cpu` is % of one core and `mb` is what Activity Monitor shows, over the app and, for React, its WebKit processes, which `open` picks out as the ones that came up with it. Drawing also costs `WindowServer`, given apart as `windowServer`, and `others` is what the rest of the Mac spent meanwhile.
 - Memory here is `phys_footprint`, not Linux's PSS: compare the two apps on one machine, never one app across two.
 - `feel <binary>` times what a hand feels, off the screen's own frames, five times each, turn about, with nothing busy: launch to the sidebar's last change, a click on the 3,960-event "Long chat" to its last change, and a key every 150 ms while a reply streams. Lands in `~/.dray-bench/feel.jsonl`. One 60 Hz frame (17 ms) is as fine as it gets. Changes of 2/255 in colour or less are ignored: Rune's last one was 1/255, half a second after the chat was readable.
-- `scroll <binary>` turns the wheel 250 notches, 16 ms apart, up and down the long chat and the long diff: frame times off the screen, how many came over 25 ms late, and CPU. Lands in `~/.dray-bench/scroll.jsonl`.
+- `scroll <binary>` turns the wheel 250 notches, 16 ms apart, up and down the long chat and the long diff: frame times off the screen, how many came over 25 ms after the last, how many refreshes had none, and CPU. Lands in `~/.dray-bench/scroll.jsonl`.
 - `round` and `idle` take `--browser`: `page.html` opens in front with Command T, is counted, and is closed after. The React app needs its helpers beside the binary, in `cef/Dray.app/Contents/Frameworks` (`scripts/cef-helpers.sh`), with Chromium's framework linked in, and `use-mock-keychain` on in `cef.rs`, or macOS asks for the Keychain.
 - **Not measured on a Mac:** a launch with the disk cache emptied, which needs `sudo purge`. `run.mjs` and `xbench` need X11.
 - Readings from an M1 MacBook Pro are in [results/](results). `dray-rune-ahead1` there is Rune with one frame queued for the screen in place of its default, by a patch not in this tree.

@@ -142,8 +142,10 @@ fn question(guesses: &[Guess], server: &str) -> (String, Vec<String>) {
 
 /// Asks `server`, once, which of the files `text` may name are there. A message
 /// asks as it comes on screen. `read_attachments` because every server has it,
-/// however old, and it leaves out any path that is no file.
-pub fn ask_sent_files(app: &mut App, text: &str, cwd: Option<&str>, server: &str, _: &mut Tx) {
+/// however old, and it leaves out any path that is no file. Nothing is drawn
+/// again before the answer.
+pub fn ask_sent_files(app: &mut App, text: &str, cwd: Option<&str>, server: &str, tx: &mut Tx) {
+    tx.live_only();
     let guesses = mention_guesses(text, cwd);
     if guesses.is_empty() {
         return;

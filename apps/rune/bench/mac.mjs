@@ -351,8 +351,10 @@ async function scroll() {
       const seen = frames.filter((e, i) => e.arg !== frames[i - 1]?.arg);
       const gaps = seen.slice(1).map((e, i) => e.t - seen[i].t).sort((x, y) => x - y);
       const q = (n) => +gaps[Math.min(gaps.length - 1, Math.floor(n * gaps.length))].toFixed(1);
+      // One long wait and three short ones are not the same to look at, so both.
+      const missed = gaps.reduce((sum, g) => sum + Math.max(0, Math.round(g / q(0.05)) - 1), 0);
       row[label] = {
-        median: q(0.5), p95: q(0.95), worst: q(1), over25: gaps.filter((g) => g > 25).length, frames: seen.length, first: Math.round(seen[0].t - from), over: Math.round(to - from),
+        median: q(0.5), p95: q(0.95), worst: q(1), over25: gaps.filter((g) => g > 25).length, missed, frames: seen.length, first: Math.round(seen[0].t - from), over: Math.round(to - from),
         cpu: +(of.reduce((sum, p) => sum + (b.get(p) ?? 0) - (a.get(p) ?? 0), 0) / took * 100).toFixed(1),
       };
     };

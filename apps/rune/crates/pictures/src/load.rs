@@ -255,6 +255,8 @@ fn load_saved(app: &mut App) {
     pictures.loaded = true;
     pictures.sizes = sizes;
     pictures.cache.load_refused(refused.as_ref());
+    // A size known all along is news to what is already drawn.
+    pictures.touch();
 }
 
 /// Copy `id` of `picture` came on the page, `view` saying where until a layout

@@ -134,6 +134,7 @@ impl App {
     /// One message from `server`. The parts read whose it was with
     /// `app.machines.from()`.
     pub fn heard_from(&mut self, server: &str, name: &str, mut payload: Value, tx: &mut Tx) {
+        self.take_pieces(tx);
         let listing = server == LOCAL && ["servers_changed", MACHINES_READ].contains(&name);
         if listing {
             // By the list as it was: a server turned off just now still has rows here.

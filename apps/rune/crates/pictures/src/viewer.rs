@@ -65,20 +65,24 @@ impl MediaSet {
     }
 
     /// One of these came on the page. A viewer already open on this message
-    /// takes it in, staying on the one it shows.
-    pub fn joined(&self, app: &mut App) {
+    /// takes it in, staying on the one it shows. True where it did.
+    pub fn joined(&self, app: &mut App) -> bool {
         let viewer = &app.part_mut::<Pictures>().viewer;
         let on = viewer.items.get(viewer.at).map(|item| item.copy.clone());
-        let Some(on) = on.filter(|_| viewer.open) else { return };
+        let Some(on) = on.filter(|_| viewer.open) else {
+            return false;
+        };
         if !self.0.borrow().iter().any(|item| item.copy == on) {
-            return;
+            return false;
         }
         let (items, at) = self.whole(app, &on);
         let viewer = &mut app.part_mut::<Pictures>().viewer;
-        if items.len() != viewer.items.len() {
+        let more = items.len() != viewer.items.len();
+        if more {
             (viewer.items, viewer.at) = (items, at);
             hold(app);
         }
+        more
     }
 
     /// Those with something to draw, and the place of copy `on` among them.

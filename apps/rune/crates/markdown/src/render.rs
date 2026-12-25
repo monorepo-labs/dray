@@ -243,7 +243,12 @@ impl<'a> Draw<'a> {
             ask.pin(Some(0.0), Some(0.0), None, None)
         });
         let (key, live) = (self.key.to_string(), self.streaming);
-        let gone = move |app: &mut App, _: &mut Tx| app.part_mut::<Reading>().forget(&key, live);
+        // A row that comes or goes as a chat scrolls must not have it all drawn again.
+        let gone = move |app: &mut App, tx: &mut Tx| {
+            if !app.part_mut::<Reading>().forget(&key, live) {
+                tx.live_only();
+            }
+        };
         let message = col()
             .key(self.key.to_string())
             .w_full()
@@ -567,6 +572,7 @@ impl Draw<'_> {
                 let left = app.part_mut::<Reading>().scrolled(&message, &nth);
                 let [x, y] = left.unwrap_or_default();
                 tx.scroll_to_instant(key.clone(), x, y);
+                tx.live_only();
             })
     }
 }
