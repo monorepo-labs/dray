@@ -13,7 +13,7 @@ It takes the place of the Tauri app and does not sit beside it: the same name, i
 | `server/` | The crate that keeps a server running for an installed app. |
 | `updater/` | The crate that finds, checks and installs an update. |
 
-**What has been run**: the Linux x86_64 packages, in a clean Ubuntu 22.04. **What has not**: the Mac bundle and the Windows installers have never been built from this app or opened, nor has anything on arm64. The Windows installer's script was generated and compiled on Linux, around the Tauri app's own binaries, and held the right files.
+**What has been run**: every package, installed and opened on a clean machine by [release-rune.yml](../../../.github/workflows/release-rune.yml). Updated out of the shipped app, into the version after and back to it: the Mac app on arm64, and the Linux x86_64 `.deb` and AppImage. **What has not**: an update on Windows or on Linux arm64, anything on an Intel Mac, and the MSI, which no beta has.
 
 ## What is in each
 
