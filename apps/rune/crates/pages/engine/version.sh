@@ -4,6 +4,9 @@
 #   version.sh           prints it, once what is here is what it was given for
 #   version.sh --raise   gives what is here the next one
 #
+# The sum is of the pin, the patch and our sources. A change to how it is built
+# (build.sh, the Dockerfile) that readers should get wants raising by hand.
+#
 # The client tells engines apart by number alone, and takes only its own last
 # one (76). So ours goes in Chromium's third, in thousands under the real one:
 # 158.0.7001.76 is our first over CEF 158.0.7. Two engines that differ under one
@@ -20,7 +23,6 @@ now=$(
 )
 case "${1:-}" in
   --raise)
-    [ "$now" != "$given" ] || { echo "$version is what is here already" >&2; exit 1; }
     IFS=. read -r a b c revision <<< "$version"
     version=$a.$b.$((c + 1)).$revision
     printf '%s\n%s\n' "$version" "$now" > "$here/VERSION"
