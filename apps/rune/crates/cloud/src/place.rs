@@ -18,6 +18,9 @@ use crate::{Cloud, Error, LOCAL, org_for_repo, server_of_path};
 #[serde(rename_all = "camelCase", default)]
 pub struct CloudInfo {
     pub on: bool,
+    /// The account's machines have been listed since it signed in, so one
+    /// without a row does not exist.
+    pub listed: bool,
     /// Why the last listing failed.
     pub error: Option<String>,
 }

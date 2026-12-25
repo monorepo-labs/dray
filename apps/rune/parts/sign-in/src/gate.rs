@@ -147,6 +147,8 @@ pub struct Gate {
     /// Whether the window leaving and coming back means anything.
     watching: bool,
     left_at: Option<i64>,
+    /// The gate last read for: which ways in are open is read afresh as it comes up.
+    read_for: Option<Reason>,
     /// The reason last reported as seen.
     counted: Option<Reason>,
 }
@@ -249,9 +251,11 @@ pub fn stand(app: &mut App) {
     *app.part_mut::<Gate>() = gate;
 }
 
-/// Reads who is signed in.
+/// Reads who is signed in. The server asks the site which ways in are open only for a
+/// gate on screen: a reader who skipped may read this for months.
 pub fn load(app: &mut App) {
-    app.call("account_state", json!({}), |app, reply, tx| {
+    let shown = app.part::<Gate>().is_some_and(|gate| gate.showing().is_some());
+    app.call("account_state", json!({ "gate": shown }), |app, reply, tx| {
         match reply {
             Ok(state) => land(app, Account::read(&state), tx),
             Err(e) => app.part_mut::<Gate>().failed = Some(error_text(&e)),
@@ -320,6 +324,10 @@ pub fn settle(app: &mut App) {
     }
     let gate = app.part_mut::<Gate>();
     let showing = gate.showing();
+    if std::mem::replace(&mut gate.read_for, showing) != showing && showing.is_some() {
+        load(app);
+    }
+    let gate = app.part_mut::<Gate>();
     if !seen || gate.counted == showing {
         return;
     }

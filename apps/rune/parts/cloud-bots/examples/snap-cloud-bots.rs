@@ -74,10 +74,19 @@ impl Site {
         app.use_parts(&[&part_cloud_bots::CloudBots]);
         fixture::world(app);
         app.store.land_bots(self.here.clone());
-        let cmds = ["cloud_api", "start_cloud_machine", "agent_accounts", "get_integrations"];
+        let cmds = [
+            "cloud_api",
+            "account_state",
+            "cloud_info",
+            "start_cloud_machine",
+            "agent_accounts",
+            "get_integrations",
+        ];
         let (there, machines) = (self.cloud_bots.clone(), self.machines.clone());
         app.answer_with(&cmds, move |cmd, _| match cmd {
             "cloud_api" => self.account.clone(),
+            "account_state" => Ok(json!({ "user": { "id": "u" } })),
+            "cloud_info" => Ok(json!({ "on": true, "listed": true })),
             "start_cloud_machine" => Err("Couldn't reach Dray Cloud: connection refused".into()),
             "agent_accounts" => Ok(self.accounts.clone()),
             "get_integrations" => Ok(self.trackers.clone()),

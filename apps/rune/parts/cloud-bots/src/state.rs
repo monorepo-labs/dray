@@ -37,7 +37,9 @@ pub struct CloudTab {
 struct Seen {
     account: CloudBotsState,
     servers: Vec<Server>,
-    /// The list has landed. Until it has, whether a bot lives on Cloud can't be told.
+    /// The servers have landed, and the account's machines among them. Until both have,
+    /// whether a bot lives on Cloud can't be told, and the steps make a machine where
+    /// none shows.
     listed: bool,
     /// A bot lives on the reader's machine, while that is on.
     has_bot: bool,
@@ -50,7 +52,7 @@ impl Seen {
         let has_bot = on.is_some_and(|m| app.store.bots.iter().any(|b| server_of_path(&b.path) == m.id));
         Seen {
             account: app.cloud.cloud_bots(),
-            listed: app.machines.servers.listed,
+            listed: app.machines.servers.listed && app.cloud.info().listed,
             has_bot,
             servers,
         }
@@ -208,6 +210,7 @@ pub fn opened(app: &mut App) {
         visit: tab.visits,
         ..Page::default()
     });
+    app.cloud.want_info();
     settle(app, false);
     refresh(app);
 }

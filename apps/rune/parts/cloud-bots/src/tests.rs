@@ -56,6 +56,8 @@ fn chat(id: &str, cwd: &str, created: &str, more: Value) -> Value {
 fn usual(name: &str) -> Reply {
     Ok(match name {
         "cloud_api" => account_json(true),
+        "account_state" => json!({ "user": { "id": "u" } }),
+        "cloud_info" => json!({ "on": true, "listed": true }),
         "list_servers" => machine("connected"),
         "start_cloud_machine" => json!("m1"),
         "list_bots" => json!([]),
@@ -99,6 +101,8 @@ impl World {
         });
         let cmds = [
             "cloud_api",
+            "account_state",
+            "cloud_info",
             "list_bots",
             "start_cloud_machine",
             "resume_boat",
@@ -479,6 +483,25 @@ fn with_no_server_list_there_are_no_steps_and_no_machine_is_started() {
     assert_eq!(world.count("start_cloud_machine"), 0);
     land(&mut app, machine("connected"));
     setup(&app);
+}
+
+#[test]
+fn no_machine_is_made_before_the_accounts_own_are_listed() {
+    let (mut app, world) = World::open(&[
+        ("cloud_info", || Ok(json!({ "on": true, "listed": false }))),
+        ("list_servers", || Ok(json!([]))),
+    ]);
+    assert!(on_machine(&app));
+    assert_eq!(world.count("start_cloud_machine"), 0);
+    app.heard_from(
+        LOCAL,
+        "cloud_changed",
+        json!({ "on": true, "listed": true }),
+        &mut Tx::default(),
+    );
+    state::catch_up(&mut app);
+    setup(&app);
+    assert_eq!(world.count("start_cloud_machine"), 1);
 }
 
 #[test]
