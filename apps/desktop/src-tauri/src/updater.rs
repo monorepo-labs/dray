@@ -122,7 +122,9 @@ struct InstallTurn(&'static AtomicBool);
 
 impl InstallTurn {
     fn take(flag: &'static AtomicBool) -> Option<Self> {
-        (!flag.swap(true, Ordering::AcqRel)).then_some(Self(flag))
+        // `then`, never `then_some`: that builds a turn even when refusing one,
+        // and dropping it would free the flag under the running install.
+        (!flag.swap(true, Ordering::AcqRel)).then(|| Self(flag))
     }
 
     /// Never gives the turn back: the app is quitting onto the new version.
@@ -450,11 +452,12 @@ mod install_turn_tests {
     #[test]
     fn a_second_install_waits_for_a_failed_first_and_never_follows_a_good_one() {
         static FLAG: AtomicBool = AtomicBool::new(false);
+        let refused_twice = || InstallTurn::take(&FLAG).is_none() && InstallTurn::take(&FLAG).is_none();
         let first = InstallTurn::take(&FLAG).expect("free");
-        assert!(InstallTurn::take(&FLAG).is_none());
+        assert!(refused_twice(), "a refused click must not free the turn");
         drop(first);
         InstallTurn::take(&FLAG).expect("a failed install can be tried again").keep();
-        assert!(InstallTurn::take(&FLAG).is_none());
+        assert!(refused_twice());
     }
 }
 
