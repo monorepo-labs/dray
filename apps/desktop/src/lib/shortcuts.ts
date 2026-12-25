@@ -1,4 +1,4 @@
-import { HAS_DICTATION, IS_MAC } from "@/lib/platform";
+import { HAS_DICTATION, IN_APP, IS_LINUX, IS_MAC } from "@/lib/platform";
 
 /// One key combination, as `useHotkey` matches it.
 ///
@@ -121,6 +121,7 @@ export const SHORTCUTS = [
   { id: "zoom.in", label: "Zoom in", group: "General", chord: k("=") },
   { id: "zoom.out", label: "Zoom out", group: "General", chord: k("-") },
   { id: "zoom.reset", label: "Actual size", group: "General", chord: k("0") },
+  { id: "quit", label: "Quit Dray", group: "General", chord: k("q") },
 ] as const satisfies readonly { id: string; label: string; group: ShortcutGroup; chord: Chord }[];
 
 export type ShortcutId = (typeof SHORTCUTS)[number]["id"];
@@ -175,14 +176,17 @@ export function shortcutLabel(id: ShortcutId): string {
 /// Whether this platform has the action at all. One that is not is left off
 /// the Shortcuts tab and holds no chord, or a hidden row nobody can unbind
 /// would refuse its chord to every other action.
+///
+/// Quit is Linux's: a Mac has it on the menu bar, and Windows quits by Alt+F4.
 export function offered(id: ShortcutId): boolean {
+  if (id === "quit") return IS_LINUX && IN_APP;
   return HAS_DICTATION || id !== "dictate";
 }
 
 /// Chords the platform already means something by, which the recorder refuses.
 ///
 /// ⌘Q reaches the menu bar before the webview, so a shortcut bound to it would
-/// never fire. The editing set — select all, cut, copy, paste, undo, redo — is
+/// never fire; on Linux Ctrl+Q is a row of its own (`quit`). The editing set — select all, cut, copy, paste, undo, redo — is
 /// what every text field expects, and `useHotkey` claims a chord it matches, so
 /// binding one takes it out of the composer. Plain ⌘ only, apart from redo.
 ///
@@ -191,7 +195,7 @@ export function offered(id: ShortcutId): boolean {
 /// item is left out of the menu (see `quit.rs`) and the key is the app's to
 /// spend on closing a tab or a pane.
 const RESERVED: Chord[] = [
-  k("q"),
+  ...(offered("quit") ? [] : [k("q")]),
   k("a"),
   k("x"),
   k("c"),

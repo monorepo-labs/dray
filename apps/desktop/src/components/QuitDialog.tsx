@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 
+import { useHotkey } from "@/hooks/useHotkey";
+import { offered } from "@/lib/shortcuts";
 import { invoke, listen } from "@/lib/transport";
 
 import {
@@ -15,8 +18,8 @@ import {
 
 /// Confirms every quit.
 ///
-/// The backend refuses both routes out — the window's close button and its own
-/// ⌘Q menu item — and asks here instead, so this dialog is the only thing that
+/// The backend refuses every route out — the window's close button, which
+/// Linux's Ctrl+Q presses, and its own ⌘Q menu item — and asks here instead, so this dialog is the only thing that
 /// can end the process. Cancelling is therefore not "carry on quitting later":
 /// the quit has already been dropped by the time this is on screen.
 ///
@@ -28,10 +31,27 @@ export default function QuitDialog() {
   const [open, setOpen] = useState(false);
   const quitRef = useRef<HTMLButtonElement>(null);
 
+  // A held key repeats, and the backend takes a second request before an
+  // answer as the way out of a frozen app: it exits without asking.
+  const asked = useRef(false);
+
   useEffect(() => {
-    const unlisten = listen("quit_requested", () => setOpen(true));
+    const unlisten = listen("quit_requested", () => {
+      asked.current = true;
+      setOpen(true);
+    });
     return () => void unlisten.then((f) => f());
   }, []);
+
+  useHotkey(
+    "quit",
+    () => {
+      if (asked.current) return;
+      asked.current = true;
+      void getCurrentWindow().close();
+    },
+    { enabled: offered("quit"), platformOnly: true },
+  );
 
   return (
     <AlertDialog
@@ -41,7 +61,10 @@ export default function QuitDialog() {
         // Tells the backend the question was answered. Left unsent, the next
         // ⌘Q would be read as the second half of an unanswered pair and exit
         // without asking.
-        if (!next) void invoke("dismiss_quit");
+        if (!next) {
+          asked.current = false;
+          void invoke("dismiss_quit");
+        }
       }}
     >
       <AlertDialogContent
