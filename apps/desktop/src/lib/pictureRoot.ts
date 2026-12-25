@@ -19,6 +19,11 @@ export type PictureRoot = {
   /// and the glide place the view themselves.
   canShift: () => boolean;
   shift: (delta: number) => void;
+  /// Puts a reader who has scrolled up back where the chat's last update found
+  /// them. For a part of it that draws again in answer to that update.
+  hold: () => void;
+  /// Whether that found them in a running turn's work or below it.
+  past: () => boolean;
 };
 
 /// The chat a picture is drawn in; `null` outside one, where every picture
