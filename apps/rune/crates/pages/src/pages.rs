@@ -911,10 +911,17 @@ fn on_disk() -> Option<(String, u64)> {
     let found = installer::installed()?;
     let version = found
         .version
-        .map(|v| v.cef.map(|n| n.to_string()).join("."))
+        .map(|v| chromium_version(v.cef))
         .unwrap_or_else(|| "local".into());
     let dir = version_dir(&found);
     Some((version, dir_size(dir.as_deref().or(found.bin.parent())?)))
+}
+
+/// Chromium's own version, without the number of ours that an engine's carries in thousands
+/// under its third (`engine/version.sh`).
+fn chromium_version([a, b, c]: [u32; 3]) -> String {
+    let c = if c < 1000 { c } else { c / 1000 };
+    format!("{a}.{b}.{c}")
 }
 
 /// The folder of the version installed. `None` for one named by hand, which is not ours.

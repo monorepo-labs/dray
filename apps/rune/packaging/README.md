@@ -38,7 +38,7 @@ There are no file associations: today's app has none. What today's bundle has an
 
 The usage strings (microphone, Bluetooth, camera, location) and entitlements are the Tauri app's own files, by path. `disable-library-validation` is there for a Chromium loaded into the app, which this one never does; try without it on a Mac.
 
-**Build-time variables**, the ones a release passes: `POSTHOG_KEY`, `POSTHOG_HOST`, and for the browser `OPENCODE_BROWSER_ENGINE_SOURCE`, `OPENCODE_BROWSER_ENGINE_TRUST`, `OPENCODE_BROWSER_CEF_TRUST`. Each script says which are unset. `DRAY_CLI_VERSION` must stay unset.
+**Build-time variables**, the ones a release passes: `POSTHOG_KEY`, `POSTHOG_HOST`, and for the browser `OPENCODE_BROWSER_ENGINE_SOURCE`, `OPENCODE_BROWSER_ENGINE_TRUST`. Each script says which are unset. `DRAY_CLI_VERSION` must stay unset.
 
 ## Signing
 
@@ -52,7 +52,7 @@ Nothing is decided here. What each step needs, all by environment and none of it
 | Windows `.exe`s, installers, uninstaller | none today; an Authenticode certificate or a signing service | none | `WINDOWS_SIGN_COMMAND`, with `%1` for the file | unsigned, as today |
 | Every update file | Dray's minisign key (`TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`) | the public half in `bundle/tauri.conf.json` and in every installed Dray | the bundler on Mac and Windows; `tauri signer sign <file>` for the `.deb` and AppImage | no update can be offered |
 | Linux packages | nothing else, as today | | | |
-| The browser's engine | the same Developer ID; Windows' as above; and an Ed25519 key for its index | OpenCode's team, bundle and Keychain ids, which must become Dray's | [its own README](../crates/pages/engine/README.md), apart from these | the browser says it has no engine |
+| The browser's engine | the same Developer ID, and the same Apple ID to notarize it. Windows' and Linux' are unsigned: each app takes one archive, by its SHA-256 | `com.yogesh.dray.browser-engine` | [its own README](../crates/pages/engine/README.md), apart from these | the browser says it has no engine |
 
 macOS ties permissions to the certificate and the id, so a reader keeps microphone and folder access only if both stay as they are.
 
