@@ -10,8 +10,9 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use tauri::utils::{config::BundleType, platform::bundle_type};
 use tauri::{AppHandle, Emitter, Manager};
-use tauri_plugin_updater::{Update, UpdaterExt};
+use tauri_plugin_updater::{Update, Updater, UpdaterExt};
 use tauri_plugin_window_state::{AppHandleExt, StateFlags};
 use ts_rs::TS;
 
@@ -45,6 +46,15 @@ impl UpdateChannel {
         }
     }
 
+    /// Where to look once this channel's manifest has no entry for this
+    /// install. A beta builds no MSI, so without this an MSI install on Beta
+    /// would never be offered anything again.
+    fn without_entry(self, bundle: Option<BundleType>) -> Option<Self> {
+        match (self, bundle) {
+            (Self::Beta, Some(BundleType::Msi)) => Some(Self::Stable),
+            _ => None,
+        }
+    }
 }
 
 /// What the sidebar row draws. There is no idle variant: nothing is emitted
@@ -164,40 +174,24 @@ pub async fn check_update(
     // its button rather than turning into a bar that a failed download strands.
     let quiet = pending.is_some();
 
-    let updater = app
-        .updater_builder()
-        .endpoints(vec![channel.manifest().parse().map_err(|e| format!("{e}"))?])
-        .map_err(|e| e.to_string())?
-        .version_comparator(move |running, release| {
-            release.version > version_to_beat(running, pending.as_deref())
-        })
-        // Windows only: the plugin runs the installer and exits inside
-        // `install`, so the save in `install` below is never reached there.
-        // The installer relaunches the app itself.
-        .on_before_exit({
-            let app = app.clone();
-            move || {
-                crate::crash::clean_exit();
-                if let Err(e) = app.save_window_state(StateFlags::all()) {
-                    eprintln!("[window state save err] {e}");
+    // On Windows, a manifest without this install's entry has nothing for it,
+    // which is no update rather than a failed check: NSIS on a release whose
+    // Windows job failed. An MSI on beta, which ships none, reads stable first.
+    // Elsewhere a missing entry is a release gone wrong, and stays an error.
+    let mut reading = channel;
+    let update = loop {
+        match updater_for(&app, reading, pending.clone())?.check().await {
+            Ok(Some(update)) => break update,
+            Ok(None) => return Ok(()),
+            Err(tauri_plugin_updater::Error::TargetsNotFound(targets)) if cfg!(windows) => {
+                eprintln!("[update] no entry for {targets:?} on {reading:?}");
+                match reading.without_entry(bundle_type()) {
+                    Some(next) => reading = next,
+                    None => return Ok(()),
                 }
             }
-        })
-        .build()
-        .map_err(|e| e.to_string())?;
-
-    // On Windows, a manifest without this install's entry — an MSI install on
-    // beta, which ships NSIS alone, or a release whose Windows job failed — has
-    // nothing for it, which is no update rather than a failed check. Elsewhere
-    // a missing entry is a release gone wrong, and stays an error.
-    let update = match updater.check().await {
-        Ok(Some(update)) => update,
-        Ok(None) => return Ok(()),
-        Err(tauri_plugin_updater::Error::TargetsNotFound(targets)) if cfg!(windows) => {
-            eprintln!("[update] no entry for {targets:?}");
-            return Ok(());
+            Err(e) => return Err(e.to_string()),
         }
-        Err(e) => return Err(e.to_string()),
     };
 
     let version = update.version.clone();
@@ -256,6 +250,31 @@ pub async fn check_update(
 
     emit_status(&app, UpdateStatus::Ready { version, notes });
     Ok(())
+}
+
+/// The plugin's updater, reading `channel`'s manifest for anything newer than
+/// the running version and the bundle already downloaded.
+fn updater_for(app: &AppHandle, channel: UpdateChannel, pending: Option<String>) -> Result<Updater, String> {
+    app.updater_builder()
+        .endpoints(vec![channel.manifest().parse().map_err(|e| format!("{e}"))?])
+        .map_err(|e| e.to_string())?
+        .version_comparator(move |running, release| {
+            release.version > version_to_beat(running, pending.as_deref())
+        })
+        // Windows only: the plugin runs the installer and exits inside
+        // `install`, so the save in `install` below is never reached there.
+        // The installer relaunches the app itself.
+        .on_before_exit({
+            let app = app.clone();
+            move || {
+                crate::crash::clean_exit();
+                if let Err(e) = app.save_window_state(StateFlags::all()) {
+                    eprintln!("[window state save err] {e}");
+                }
+            }
+        })
+        .build()
+        .map_err(|e| e.to_string())
 }
 
 /// Swaps the bundle for the one already downloaded, launches it, and quits.
@@ -471,6 +490,29 @@ mod live_path_tests {
         let p = |s: &str| PathBuf::from(s);
         assert_eq!(live_path(p("/usr/bin/dray-app (deleted)")), p("/usr/bin/dray-app"));
         assert_eq!(live_path(p("/usr/bin/dray-app")), p("/usr/bin/dray-app"));
+    }
+}
+
+#[cfg(test)]
+mod channel_tests {
+    use super::{BundleType, UpdateChannel};
+
+    #[test]
+    fn only_an_msi_on_beta_falls_back_to_the_stable_manifest() {
+        let next = |channel: UpdateChannel, bundle| channel.without_entry(bundle).map(UpdateChannel::manifest);
+        assert_eq!(next(UpdateChannel::Beta, Some(BundleType::Msi)), Some(super::STABLE_MANIFEST));
+        // Stable is the end of the line, so a missing entry there can't loop.
+        assert_eq!(next(UpdateChannel::Stable, Some(BundleType::Msi)), None);
+        for bundle in [
+            None,
+            Some(BundleType::Nsis),
+            Some(BundleType::App),
+            Some(BundleType::AppImage),
+            Some(BundleType::Deb),
+        ] {
+            assert_eq!(next(UpdateChannel::Beta, bundle.clone()), None, "{bundle:?}");
+            assert_eq!(next(UpdateChannel::Stable, bundle.clone()), None, "{bundle:?}");
+        }
     }
 }
 
