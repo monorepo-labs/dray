@@ -1,7 +1,7 @@
 //! From a feed to a checked file on disk.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, Once, PoisonError};
 use std::time::Duration;
 
 use semver::Version;
@@ -26,6 +26,7 @@ pub struct Updater {
     /// One check at a time, since two would write the same file. The window's own
     /// count of them starts over when it is reloaded, and a download does not.
     checking: tokio::sync::Mutex<()>,
+    tidied: Once,
     feeds: String,
     key: String,
     /// Where a fetched release waits. It outlives the app, so a reader who quits
@@ -49,6 +50,7 @@ impl Updater {
             kind,
             pending: Mutex::new(None),
             checking: Default::default(),
+            tidied: Once::new(),
             feeds,
             key: sign::key(),
             spool,
@@ -63,6 +65,10 @@ impl Updater {
     /// nothing at all where there is nothing new.
     pub async fn check(&self, channel: Channel, told: impl Fn(UpdateStatus)) -> Result<(), String> {
         let _alone = self.checking.lock().await;
+        // Never by a debug build, whose home may be a release's.
+        if !cfg!(debug_assertions) {
+            self.tidied.call_once(|| self.tidy(channel));
+        }
         // What the other channel offered is no longer what the reader asked for,
         // and a file gone from the disk is one to fetch again.
         let kept = self.held().clone();
@@ -143,8 +149,9 @@ impl Updater {
     }
 
     /// Clears away what this app has no more use for, the release it was itself
-    /// installed from above all. As it starts, when nothing is being fetched.
-    pub fn tidy(&self, channel: Channel) {
+    /// installed from above all. For a run's first check, before it fetches: a
+    /// window reloaded later may find a download under way.
+    fn tidy(&self, channel: Channel) {
         for file in std::fs::read_dir(&self.spool).into_iter().flatten().flatten() {
             let name = file.file_name();
             let version = name.to_str().and_then(|name| {

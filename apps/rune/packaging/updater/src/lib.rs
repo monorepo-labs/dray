@@ -53,12 +53,7 @@ impl Part for SelfUpdate {
 
     fn init(&self, app: &mut App) {
         if app.handle().is_some() {
-            let updater = LazyLock::force(&UPDATER);
-            // Never by a debug build, whose home may be a release's.
-            if let (Ok(updater), false) = (updater, cfg!(debug_assertions)) {
-                let channel = Channel::from_id(app.prefs.str(shown::CHANNEL).unwrap_or_default());
-                std::thread::spawn(move || updater.tidy(channel));
-            }
+            LazyLock::force(&UPDATER);
         }
     }
 
