@@ -24,6 +24,17 @@ pub fn check(bytes: &[u8], signature: &str, key: &str, version: &Version) -> Res
     let signature = Signature::decode(&text(signature)?).map_err(|e| format!("the signature: {e}"))?;
     key.verify(bytes, &signature, false)
         .map_err(|e| format!("not a release of ours: {e}"))?;
+    named(&signature, version)
+}
+
+/// Whether `signature` says it is for `version`, before its file is fetched.
+/// Nothing is trusted by this: it only spares a download [`check`] would refuse.
+pub fn names(signature: &str, version: &Version) -> Result<(), String> {
+    let signature = Signature::decode(&text(signature)?).map_err(|e| format!("the signature: {e}"))?;
+    named(&signature, version)
+}
+
+fn named(signature: &Signature, version: &Version) -> Result<(), String> {
     let signed = signature.trusted_comment().split('\t').find_map(|field| {
         let version = field.strip_prefix("version:")?;
         Version::parse(version.trim_start_matches('v')).ok()
