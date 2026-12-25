@@ -349,7 +349,7 @@ Which machine a task runs on: Dray Cloud, Boat and the other providers. Data onl
 
 From `vault`: `seal_from` should wake a stopped sandbox first. The secret cards, its one caller, wake it themselves (`parts/secrets/src/machines.rs`).
 
-Files: `lib/boat.ts` `lib/byoBoat.ts` `lib/cloud.ts` `lib/cloudAccount.ts` `lib/cloudBots.ts` `lib/boatWarm.ts` `lib/serverUpdate.ts`
+Files: `lib/boat.ts` `lib/byoBoat.ts` `lib/cloud.ts` `lib/cloudAccount.ts` `lib/cloudApi.ts` `lib/cloudBots.ts` `lib/boatWarm.ts` `lib/serverUpdate.ts`
 
 ### open-with
 
@@ -447,7 +447,7 @@ The scroller: following the end, jump to it, spots kept per chat, older pages, t
 
 `jump` goes to the message a quote answers and lights it, reading back to one above what is held. "Waiting on you" is drawn over a task's open cards.
 
-Files: `components/Chat.tsx` `components/chat/TranscriptSkeleton.tsx` `components/chat/KeepSelection.tsx` `lib/keepSelection.ts`
+Files: `components/Chat.tsx` `components/chat/TranscriptSkeleton.tsx` `components/chat/KeepSelection.tsx` `components/chat/KeepPlace.tsx` `lib/keepSelection.ts` `lib/heldPlace.ts`
 
 ### turn-rows
 
@@ -456,6 +456,8 @@ Files: `components/Chat.tsx` `components/chat/TranscriptSkeleton.tsx` `component
 One turn: prompt, reply, thinking, the live window with its 300ms slide, footers, queued prompts, the indicators. **Done.** Secret lines draw their own (`secrets`). `body.rs` colours what a prompt names and says what each opens; a bot's tag is pressed in a bot's own chat alone.
 
 A reply the reader selected in while it was written, or is scrolled up in, stays a row of its own, under the name it had, until the event after they let go of it (`ui_talk::Landing`, a bot's chat too): Rune drops a selection whose texts are renamed, and a list's place with the row it stood at. One in a message already in the live window still goes as the turn ends.
+
+**Nothing moves under the reader as a turn's work goes on or folds** (React's `heldPlace.ts`). The list keeps the row at the top of the view by itself. A running turn's window is one row to it, so `State::stay` (`live.rs`) puts back the first of its rows still drawn as the window moves on, and `stay` in `lib.rs` as it folds: where all that was on screen went, what follows comes a third of the way down. The fold's line over that window is no place of the reader's, so with it at the top the same holds. A reply landing at the end is drawn as high as it is, then in a window of that height, and only then slides (`Landing`), so its last words are never cut off. Rune lays out a row where it is without its `offset`, which both count in. Two differences: a wheel still easing in that very window stops as its rows move, where React's goes on, since Rune has no way to shift a scroll under way; and a jump to a message is left alone.
 
 A message is replied to from beside it or with a swipe, and a prompt that answers one carries its quote, all `ui-talk`'s. Reactions are a bot's chat's alone.
 
@@ -674,7 +676,8 @@ The browser's own chrome: tabs, address bar, start page, device bar, Settings' t
 - **`src/engine.rs` answers those calls**, as Tauri does in the React app: `browser_*` and `chromium_*` through `Part::answer`, and the same events back. `strip.rs` is every session's tabs, `page.rs` a tab's page in its pane, `lend.rs` what agents drive it through. `history.rs` and `profiles.rs` are the Tauri app's own, compiled in by path. Everything is under `<Dray's home>/pages`, beside the Tauri app's `browser` and never in it.
 - The engine is held on the app until Chromium is ready, then lent to `browser-control`. `engine::find` has it either way.
 - `src/prompts.rs` draws `alert`, `confirm`, `prompt`, "Leave site?", a site's password and its permissions over the page alone. Chromium draws the dialogs in the React app and this engine draws none. An answer counts once the question was up for half a second. While an agent's verb runs, a dialog is accepted and the rest turned down, or the verb would never end. A page that wants to notify is turned down: the React app never asks, and nothing here would show it.
-- **A tab whose page asks before leaving stays until the reader answers**, whoever closes it: the ×, ⌘W or an agent. `engine::ask_to_close` asks the page, `browser_asks` puts the tab back in its row, and Leave closes it. Cancel says `browser_kept`. After an agent's close the question waits in its own tab, the reader is not moved, and every verb on that tab says at once that the page is asking. Left: once React's #2696 is in main, call `automation::kept` on Cancel; until then a tab the reader let an agent close may come back with the agent's next verb. Settling a task closes its tabs unasked.
+- **A tab whose page asks before leaving stays until the reader answers**, whoever closes it: the ×, ⌘W or an agent. `engine::ask_to_close` asks the page, `browser_asks` puts the tab back in its row, and Leave closes it. Cancel says `browser_kept`. After an agent's close the question waits in its own tab, the reader is not moved, and every verb on that tab says at once that the page is asking. Once the reader answers Leave the tab counts as closed by the agent, so its next verb doesn't bring it back; Cancel takes that back (`automation::kept`). Settling a task closes its tabs unasked.
+- **A link clicked with the middle button, Ctrl or ⌘ opens in a tab behind**, with Shift in front (`popped_up`). The page opens it, in our engine's `open_link`: an address the app loaded would count as typed, and send another site its `SameSite=Strict` cookies and no `Referer`. One opened behind has no opener, so either tab may sleep. An engine built before this shows it in front, loaded as typed.
 - That close is `Page.close`, which our engine passes on. An engine built before it refuses, and the tab then closes unasked.
 - `src/page_menu.rs` is the page's right-click menu, for the same reason. Undo, Redo, Print… and View page source are our engine's (`menu` in its `src/dray.rs`), so another engine's menu goes without.
 - `src/engine/purge.rs` deletes the folders of sessions: 5 seconds after a settle, and at launch those of no active session, once `store.lists_read` has every server. `machines` must fill `servers.remotes` before the first list lands, or a task on a machine nobody named yet loses its own profile.
