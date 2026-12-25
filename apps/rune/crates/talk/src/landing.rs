@@ -1,7 +1,7 @@
-//! Keeps what the reader selected in a reply still streaming in once it lands.
-//! Rune knows a selection by where its texts stand and by their names, and a
-//! landed reply is a row of its own. So one selected in keeps the name it was
-//! written under, and stays a row, until the selection is let go.
+//! Keeps a reader's place in a reply still streaming in once it lands. Rune knows
+//! a selection, and what a scrolled list stands at, by name, and a landed reply is
+//! a row of its own. So one the reader is in keeps the name it was written under,
+//! and stays a row, until they let go of it.
 
 use std::collections::HashMap;
 
@@ -13,9 +13,19 @@ use ui_base::store::Streaming;
 /// The replies of the chats on screen that keep the name they were written under.
 #[derive(Default)]
 pub struct Landing {
-    writing: HashMap<String, BlockRef>,
-    /// By event.
-    names: HashMap<String, String>,
+    /// The block, and when it began.
+    writing: HashMap<String, (BlockRef, i64)>,
+    /// By event: its session, and the name.
+    names: HashMap<String, (String, String)>,
+}
+
+/// What an event did to the replies' names.
+#[derive(Default)]
+pub struct Heard {
+    /// A reply took or dropped its name.
+    pub moved: bool,
+    /// The reply that landed: what it was written under, and its event.
+    pub landed: Option<(String, String)>,
 }
 
 /// What a reply in `session` is called while `block` of it is written.
@@ -31,47 +41,62 @@ fn step(name: &str) -> String {
 impl Landing {
     /// What the message `event` goes on being called, where it does.
     pub fn name(&self, event: &str) -> Option<&str> {
-        self.names.get(event).map(String::as_str)
+        self.names.get(event).map(|(_, name)| name.as_str())
     }
 
-    /// `event` came in, which left `streaming` being written in its chat. True
-    /// where a reply takes or drops its name.
-    pub fn heard(&mut self, event: &Value, streaming: Option<&Streaming>, tx: &Tx) -> bool {
+    /// When the reply being written in `session` began, in milliseconds.
+    pub fn began(&self, session: &str) -> Option<i64> {
+        self.writing.get(session).map(|(_, at)| *at)
+    }
+
+    /// `event` came in at `now`, which left `streaming` being written in its chat.
+    /// `reading` says whether the reader is up in the row of a session and a name.
+    pub fn heard(
+        &mut self,
+        event: &Value,
+        streaming: Option<&Streaming>,
+        now: i64,
+        reading: impl Fn(&str, &str) -> bool,
+        tx: &Tx,
+    ) -> Heard {
+        let mut heard = Heard::default();
         let Some(session) = event["sessionId"].as_str() else {
-            return false;
+            return heard;
         };
         let payload = &event["payload"];
         if payload["type"] == "delta" {
             let words = streaming.filter(|s| matches!(s.kind, BlockType::Text));
             if let Some(s) = words
-                && self.writing.get(session) != Some(&s.block)
+                && self.writing.get(session).is_none_or(|(block, _)| *block != s.block)
             {
-                self.writing.insert(session.into(), s.block.clone());
+                self.writing.insert(session.into(), (s.block.clone(), now));
             }
-            return false;
+            return heard;
         }
         let selected = |name: &str| {
             let inside = format!("/{}/", step(name));
             tx.text_selection()
                 .is_some_and(|s| s.texts().iter().any(|t| t.path().contains(&inside)))
         };
-        let mut moved = false;
+        let held = |session: &str, name: &str| selected(name) || reading(session, name);
         if payload["type"] == "assistant_text"
             && event["subagent"].is_null()
             && let Some(id) = event["id"].as_str()
             // Another's, such as a command's, comes in the middle of one.
-            && let Some(block) = self.writing.get(session)
+            && let Some((block, _)) = self.writing.get(session)
             && payload["block"]["index"] == block.index
-            && let Some(block) = self.writing.remove(session)
+            && let Some((block, _)) = self.writing.remove(session)
         {
             let name = writing(session, &block);
-            if selected(&name) {
-                self.names.insert(id.into(), name);
-                moved = true;
+            if held(session, &name) {
+                self.names.insert(id.into(), (session.into(), name.clone()));
+                heard.moved = true;
             }
+            heard.landed = Some((name, id.into()));
         }
-        let held = self.names.len();
-        self.names.retain(|_, name| selected(name));
-        moved || self.names.len() != held
+        let before = self.names.len();
+        self.names.retain(|_, (session, name)| held(session, name));
+        heard.moved |= self.names.len() != before;
+        heard
     }
 }

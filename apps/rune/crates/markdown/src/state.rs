@@ -56,6 +56,9 @@ pub struct Reading {
     widths: HashMap<String, f32>,
     /// How often each message's own part of this has changed, by its key.
     changes: HashMap<String, u64>,
+    /// Where the reader left the code and tables they scrolled: by message, then
+    /// by which of its blocks it is.
+    scrolled: HashMap<String, HashMap<String, [f32; 2]>>,
 }
 
 /// A table's open copy menu: up while the pointer or the focus is in it.
@@ -133,6 +136,28 @@ impl Reading {
         self.fences.remove(key);
     }
 
+    /// The reader scrolled the block `nth` of `message` to `at`.
+    pub fn scroll(&mut self, message: &str, nth: &str, at: [f32; 2]) {
+        if at != [0.0; 2] {
+            let boxes = self.scrolled.entry(message.into()).or_default();
+            boxes.insert(nth.into(), at);
+        } else if let Some(boxes) = self.scrolled.get_mut(message) {
+            boxes.remove(nth);
+        }
+    }
+
+    /// Where the reader left the block `nth` of `message`, where they moved it.
+    pub fn scrolled(&self, message: &str, nth: &str) -> Option<[f32; 2]> {
+        self.scrolled.get(message)?.get(nth).copied()
+    }
+
+    /// The message `from` is called `to` from now on.
+    pub fn renamed(&mut self, from: &str, to: &str) {
+        if let Some(boxes) = self.scrolled.remove(from) {
+            self.scrolled.insert(to.into(), boxes);
+        }
+    }
+
     pub fn turn(&mut self, id: &str) {
         if !self.turned.remove(id) {
             self.turned.insert(id.into());
@@ -145,9 +170,11 @@ impl Reading {
     }
 }
 
-/// Has every fold stand as its text has it, as in a chat left and come back to.
+/// Has every fold and every block that scrolls stand as its text has it, as in a
+/// chat left and come back to.
 pub fn fold_all(app: &mut App) {
     let reading = app.part_mut::<Reading>();
+    reading.scrolled.clear();
     for id in std::mem::take(&mut reading.turned) {
         reading.touch(&id);
     }

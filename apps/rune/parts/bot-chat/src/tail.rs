@@ -7,6 +7,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Duration;
 
+use chrono::DateTime;
 use rune::{Cursor, El, Tx, row};
 use ui_base::dray_core::events::AgentEventPayload as P;
 use ui_base::dray_core::store::SessionStatus;
@@ -19,7 +20,9 @@ use ui_pictures::Root;
 
 use crate::State;
 use crate::bubble;
-use crate::items::in_review_turn;
+use crate::chat::is_bubble;
+use crate::items::{Row, in_review_turn, starts_time_run};
+use crate::view::time_label;
 
 /// How long an answered card holds its place. The next one is an event of its
 /// own, so taking this one away at once drops the chat a card's height and lifts
@@ -70,6 +73,8 @@ fn asked(app: &App, id: &str) -> Option<Rc<Transcript>> {
 /// One thing under the rows, top to bottom.
 #[derive(Clone)]
 pub enum Tail {
+    /// When the reply being written began, where its row will open with that.
+    Time(String),
     /// The reply being written. `tight` under one already said.
     Saying {
         tight: bool,
@@ -89,6 +94,7 @@ impl Tail {
     pub fn key(&self) -> Cow<'static, str> {
         match self {
             Tail::Saying { name, .. } => name.clone().into(),
+            Tail::Time(_) => "tail time".into(),
             Tail::Doing => "tail doing".into(),
             Tail::Queued => "tail queued".into(),
             Tail::Foot => "tail foot".into(),
@@ -100,8 +106,8 @@ impl Tail {
     }
 }
 
-/// What follows the rows of `id`, whose last is the bot's reply where `after_reply`.
-pub fn tails(app: &App, id: &str, after_reply: bool) -> Vec<Tail> {
+/// What follows the rows of `id`, the last of them being `after`.
+pub fn tails(app: &App, id: &str, after: Option<&Row>) -> Vec<Tail> {
     let Some(chat) = app.store.chats.get(id) else {
         return Vec::new();
     };
@@ -110,7 +116,15 @@ pub fn tails(app: &App, id: &str, after_reply: bool) -> Vec<Tail> {
     let mut tails = Vec::new();
     let mut add = |shown: bool, tail: Tail| tails.extend(shown.then_some(tail));
     if let Some(block) = chat.streaming.as_ref().filter(|_| busy && saying) {
-        let (tight, name) = (after_reply, ui_talk::writing(id, &block.block));
+        let began = app.part::<State>().and_then(|s| s.landing.began(id));
+        let at = DateTime::from_timestamp_millis(began.unwrap_or(app.now)).unwrap_or_default();
+        let at = at.to_rfc3339();
+        let timed = starts_time_run(after.map(Row::time), &at);
+        let (tight, name) = (
+            !timed && after.is_some_and(is_bubble),
+            ui_talk::writing(id, &block.block),
+        );
+        add(timed, Tail::Time(at));
         add(true, Tail::Saying { tight, name });
     }
     add(busy && !saying, Tail::Doing);
@@ -139,6 +153,7 @@ pub fn draw(app: &App, id: &str, tail: &Tail, column: f32, root: &Root) -> Optio
             let name = ui_talk::writing(id, &block.block);
             Some(bubble::writing(app, id, &name, &block.text, column))
         }
+        Tail::Time(at) => Some(time_label(app, at)),
         Tail::Doing => Some(orb(OrbState::Working, &doing(chat))),
         Tail::Queued => ui_talk::queued(app, id, column, Some(root)),
         Tail::Foot => app.draw(Place::Waiting(id)),

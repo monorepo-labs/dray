@@ -191,7 +191,7 @@ Replies and documents. **Done.** `Markdown::new(key, source)` with `.streaming`,
 
 It reads Rune's Markdown parser and builds the same tree of elements React's plugins do, raw HTML included, then draws that itself. `rune-kit-core::markdown` is not used: it has no HTML, no picture inside a link and no cap on a column. Goldens in `fixtures/` come from React's own plugins. Pictures come from `ui-pictures`: `shown` to draw one its own way, `watch` to have it read while the message is on screen. A message that names a video is drawn afresh each frame, since its player is `media`'s.
 
-`pieces` cuts what is very long and has no blank line, so a reply streaming in draws its end anew and not the whole: a paragraph over 5,000 letters where its lines break, a list or a table every 32 rows. Each text has a name of its own, which holds what the reader selected in it as more comes. **A list of messages goes through `copies_whole`**, or what is copied from a cut paragraph has a break in it; such a copy is plain text alone. `long-reply`, in `parts/transcript/examples`, times it. React's own cut (`longReply.ts` and the seven files beside it) is there for WebKit's costs and draws what it did before, so none of it is ported. Left: a giant paragraph in a list or a cell is drawn whole, and a triple click takes one piece. A bot's bubble narrows as it lands, for its buttons, so a paragraph that long is cut anew there and a selection far down it may go.
+`pieces` cuts what is very long and has no blank line, so a reply streaming in draws its end anew and not the whole: a paragraph over 5,000 letters where its lines break, a list or a table every 32 rows. Each text has a name of its own, which holds what the reader selected in it as more comes. **A list of messages goes through `copies_whole`**, or what is copied from a cut paragraph has a break in it; such a copy is plain text alone. `long-reply`, in `parts/transcript/examples`, times it. React's own cut (`longReply.ts` and the seven files beside it) is there for WebKit's costs and draws what it did before, so none of it is ported. Left: a giant paragraph in a list or a cell is drawn whole, and a triple click takes one piece. A block of code or a table the reader scrolled keeps its place by its `message` and its number in it (`Reading`), however the message is drawn next: as it lands, under its turn's fold, back from off screen. Code still written follows its newest line, then stands at its top.
 
 Later: `<picture>` ignores `<source srcset>`, so a badge with a dark version shows its light one; hundreds of pictures in a message are checked against each other on every draw; widths and film state are never let go.
 
@@ -452,7 +452,7 @@ Files: `components/Chat.tsx` `components/chat/TranscriptSkeleton.tsx` `component
 
 One turn: prompt, reply, thinking, the live window with its 300ms slide, footers, queued prompts, the indicators. **Done.** Secret lines draw their own (`secrets`). `body.rs` colours what a prompt names and says what each opens; a bot's tag is pressed in a bot's own chat alone.
 
-A reply the reader selected in while it was written stays a row of its own, under the name it had, until the event after the selection is let go (`ui_talk::Landing`, a bot's chat too): Rune drops one whose texts are renamed. One in a message already in the live window still goes as the turn ends.
+A reply the reader selected in while it was written, or is scrolled up in, stays a row of its own, under the name it had, until the event after they let go of it (`ui_talk::Landing`, a bot's chat too): Rune drops a selection whose texts are renamed, and a list's place with the row it stood at. One in a message already in the live window still goes as the turn ends.
 
 A message is replied to from beside it or with a swipe, and a prompt that answers one carries its quote, all `ui-talk`'s. Reactions are a bot's chat's alone.
 
@@ -875,6 +875,8 @@ Files: `components/composer/HandoffRow.tsx` `components/composer/handoffIcons.ts
 A bot's chat, as a messenger: bubbles over every session the chat has been held in, reactions, replies, the lines naming who was messaged, what the bot learned, and its welcome. **Done.** It takes `Place::View(View::Chat, …)` for a bot's session, and leaves one its server never answered for to the transcript's skeleton.
 
 What a message can carry is `ui-talk`'s, for `transcript` to share: `said` (the reader's bubble), `queued`, `reply_beside`, `reply_quote`, `reply_strip`, `react_button`, `reaction_badge`, `party_chip`, `swipe_reply` and `lit`. Call `ask_commands` as a chat comes on screen, and `fold_all` when it is left and come back to.
+
+The reply being written stands as it will land: its buttons' room beside it, the time over it.
 
 It draws `Place::Waiting` after the waiting prompts. `Action::LightTask(task)` jumps to the bot's reply about a task.
 

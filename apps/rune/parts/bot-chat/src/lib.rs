@@ -25,6 +25,7 @@ use std::rc::Rc;
 use rune::{El, KeyEvent, Tx};
 use ui_base::dray_core::store::SessionStatus;
 use ui_base::{Action, App, Page, Part, Place, Shortcut, Value, View, pressed};
+use ui_markdown::Reading;
 
 pub struct BotChat;
 
@@ -144,7 +145,12 @@ impl Part for BotChat {
         if name == "agent_event" {
             let chat = payload["sessionId"].as_str().and_then(|id| app.store.chats.get(id));
             let streaming = chat.and_then(|c| c.streaming.clone());
-            app.part_mut::<State>().landing.heard(payload, streaming.as_ref(), tx);
+            let now = app.now;
+            let State { landing, scroll, .. } = app.part_mut::<State>();
+            let heard = landing.heard(payload, streaming.as_ref(), now, |id, _| scroll.spot(id).is_some(), tx);
+            if let Some((name, id)) = heard.landed {
+                app.part_mut::<Reading>().renamed(&name, &id);
+            }
         }
         if on_screen(app).is_some() {
             tail::hold_cards(app);

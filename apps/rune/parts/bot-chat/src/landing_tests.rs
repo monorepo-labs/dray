@@ -48,7 +48,8 @@ impl Talking {
     fn hear(&mut self, payload: Value) -> String {
         self.seq += 1;
         let id = format!("e{}", self.seq);
-        let event = event_json("s", &id, self.seq, payload);
+        let mut event = event_json("s", &id, self.seq, payload);
+        event["ts"] = json!("2026-01-01T12:00:00Z");
         self.w
             .update(move |app, tx| app.heard_from("local", "agent_event", event, tx));
         for _ in 0..3 {
@@ -118,4 +119,52 @@ fn a_reply_that_kept_its_name_is_jumped_to() {
         t.w.frame(0.1);
     }
     assert!(top(&t).is_some_and(|y| y > 0.0), "{:?}", top(&t));
+}
+
+impl Talking {
+    fn seen(&self) -> Vec<(String, [f32; 4])> {
+        let all = self.w.elements().into_iter();
+        let texts = all.filter(|e| !e.exiting && e.path.contains("/rows/") && e.rect[1] > 0.0 && e.rect[1] < 700.0);
+        let said = texts.filter_map(|e| Some((e.text.clone()?, e.rect)));
+        said.filter(|(said, _)| said != "Working").collect()
+    }
+}
+
+#[test]
+fn a_reply_is_written_where_it_lands() {
+    let long = "A sentence that goes on for as long as it takes to wrap. ".repeat(6);
+    let mut t = Talking::new();
+    // The prompt is of another day, so the reply opens with a time.
+    t.write("m1", &long);
+    let was = t.seen();
+    assert!(
+        was.iter()
+            .any(|(said, _)| said.starts_with("Today") || said.contains(':')),
+        "{was:?}"
+    );
+    t.land("m1", &long);
+    assert_eq!(t.seen(), was, "under a time");
+    t.write("m2", &long);
+    let was = t.seen();
+    t.land("m2", &long);
+    assert_eq!(t.seen(), was, "tight under another");
+}
+
+#[test]
+fn a_reader_scrolled_up_stays_put_as_a_reply_lands() {
+    let long =
+        "## A heading\n\nWords, and more of them, to wrap in the bubble it is in.\n\n- a\n- b\n\n---\n\n".repeat(30);
+    for up in [300.0, 1500.0] {
+        let mut t = Talking::new();
+        t.write("m1", &long);
+        t.w.wheel_event(rune::WheelEvent::new(0.0, up).at(400.0, 300.0).precise(true));
+        for _ in 0..5 {
+            t.w.frame(0.1);
+        }
+        let was = t.seen();
+        t.land("m1", &long);
+        assert_eq!(t.seen(), was, "landed, {up} up");
+        t.done();
+        assert_eq!(t.seen(), was, "the turn over, {up} up");
+    }
 }

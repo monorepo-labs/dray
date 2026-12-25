@@ -238,10 +238,11 @@ pub fn failed(app: &App, completed: &Event) -> El {
         .selectable(true)
 }
 
-/// What the agent said in `session`, `streaming` while it still arrives. It
-/// keeps its own drawing between frames.
-pub fn reply(app: &App, session: &str, key: String, said: &str, streaming: bool) -> El {
+/// What the agent said in `session`, `streaming` while it still arrives: the
+/// message `message`, drawn under `key`. It keeps its own drawing between frames.
+pub fn reply(app: &App, session: &str, (key, message): (&str, &str), said: &str, streaming: bool) -> El {
     Markdown::new(key, said)
+        .message(message)
         .paths(Paths::Found)
         .session(app, session)
         .streaming(streaming)

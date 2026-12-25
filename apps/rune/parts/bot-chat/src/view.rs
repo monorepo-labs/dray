@@ -43,14 +43,11 @@ pub fn view(app: &App, id: &str) -> El {
         Load::Failed(why) => return blank().child(kit::empty(look, why.clone())),
     }
     let chat = chat(app, id);
-    let after_reply = matches!(
-        chat.lines.last(),
-        Some(Line::Row {
-            row: Row::One(Item::Assistant { .. }),
-            ..
-        })
-    );
-    let tails = Rc::new(tail::tails(app, id, after_reply));
+    let after = chat.lines.last().and_then(|line| match line {
+        Line::Row { row, .. } => Some(row),
+        _ => None,
+    });
+    let tails = Rc::new(tail::tails(app, id, after));
     let band = app.part::<State>().and_then(|s| s.seek.band.clone());
     let band = band.and_then(|(task, going)| Some((seek::context(&chat, &task)?, going)));
     let count = chat.lines.len();
@@ -92,7 +89,11 @@ pub fn view(app: &App, id: &str) -> El {
                     gap
                 };
                 let drawn = tail::draw(app, &of, tail, width(app), &near);
-                return drawn.map_or_else(el, |e| column(gap, e, None));
+                let drawn = drawn.map_or_else(el, |e| column(gap, e, None));
+                return match tail {
+                    Tail::Time(_) => drawn.no_scroll_anchor(),
+                    _ => drawn,
+                };
             };
             let band = band.as_ref().filter(|(lines, _)| lines.contains(&i));
             let tight = matches!(line, Line::Row { tight: true, .. });
@@ -201,7 +202,7 @@ fn lit(app: &App, top: f32, first: bool, last: bool, going: bool) -> El {
 }
 
 /// When what follows was said, centred and quiet.
-fn time_label(app: &App, at: &str) -> El {
+pub fn time_label(app: &App, at: &str) -> El {
     const SMALL: TextStyle = TextStyle::new(12.0, 400.0).lh(18.0);
     let words = text(chat_time(at, app.now))
         .font(SMALL)
