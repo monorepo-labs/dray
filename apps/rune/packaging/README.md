@@ -92,6 +92,28 @@ The core knows an app's own server from a `dray-serve` by its `desktop` feature,
 
 `apps/rune/VERSION` is this app's, and nothing else reads as it. The Tauri app goes on being `0.x` in `tauri.conf.json`, and this one is `1.0.0-beta.N`: above every stable release that can still ship, so none of them pulls a Beta reader back. Raise it for each beta. What's New goes on reading the Tauri app's, whose changelog the two share.
 
+## A release
+
+[release-rune.yml](../../../.github/workflows/release-rune.yml) builds, signs and notarizes all of it. The Tauri app's `release.yml` knows nothing of it, and goes on as it is.
+
+**To try one**, run it by hand. It publishes nothing and leaves the files as artifacts: `app-mac` has the `.dmg`.
+
+```bash
+gh workflow run release-rune.yml --ref <branch> -f systems=mac
+```
+
+`systems` is `mac`, `linux`, `windows` or `all`. `engine_run=<run id>` takes the browser's engines from an earlier run, which saves half an hour of a Mac. `version=1.0.0-beta.2` builds the app as another version, to try one update into the next.
+
+**To publish one**, raise `VERSION` and push the tag `rune-v<version>`. Never a `v*` tag, which releases the Tauri app. Once every system has passed, and not before:
+
+1. The engine goes to `browser-engine/<its version>/` on R2, unless that number is out already. Nothing there is ever replaced: an app knows its engine by its sum.
+2. The app goes to `rune-v<version>/`, and to a GitHub prerelease.
+3. `beta.json` offers it. `stable.json` is never written here.
+
+A stable release of the Tauri app tries to put itself in `beta.json` too, but only moves it forward, and `1.0.0-beta.N` is ahead. So from the first release here, **Beta readers get no more Tauri betas**, and no stable fixes either until this app has them.
+
+If `publish` fails, run that job again by itself. Running everything again is refused: the files are cached for a year, and new ones would not match their signatures.
+
 ## Updates
 
 `updater/` answers `check_update` and `install_update`, which Tauri's updater plugin does for today's app. It reads the same feed, `https://monorepo-labs.github.io/dray/stable.json` or `beta.json`, and takes only a file signed with the minisign key above for the very version offered.

@@ -77,15 +77,28 @@ jobs:
             exit 1
           fi
           .github/scripts/rune-release.sh newer "$version"
+          # Its files are kept for a year wherever they were read. Built again,
+          # they would no longer match the signatures. A `publish` that failed is
+          # to be run again by itself.
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            said="$(curl -sS --retry 3 -o /dev/null -w '%{http_code}' "${DOWNLOADS_URL%/}/rune-v$version/Dray_universal.app.tar.gz")"
+            [ "$said" = 404 ] || { echo "$version is out, or may be ($said): raise apps/rune/VERSION" >&2; exit 1; }
+          fi
           engine="$(apps/rune/crates/pages/engine/version.sh)"
           # An engine already out is the one to use: its number moves with any
           # change to it, and its archives never do.
           build=true
           if [ -n "$ENGINE_RUN" ]; then
             build=false
-          elif curl -fsS -o /dev/null "${DOWNLOADS_URL%/}/browser-engine/$engine/index.json"; then
-            echo "engine $engine is out already"
-            build=false
+          else
+            # Only a plain "no such file" is a no. Built again over a hiccup, the
+            # archives would replace ones that apps out there know by their sums.
+            said="$(curl -sS --retry 3 -o /dev/null -w '%{http_code}' "${DOWNLOADS_URL%/}/browser-engine/$engine/index.json")"
+            case "$said" in
+              200) echo "engine $engine is out already"; build=false ;;
+              404) ;;
+              *) echo "cannot tell whether engine $engine is out: $said" >&2; exit 1 ;;
+            esac
           fi
           for os in mac linux windows; do
             [ "$SYSTEMS" = all ] || [ "$SYSTEMS" = "$os" ] && on=true || on=false
@@ -108,19 +121,22 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: xcrun notarytool history --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" >/dev/null
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: |
+          for t in cmake ninja jq; do command -v "$t" >/dev/null || brew install "$t"; done
+      # Compiled before a key is in reach of any crate's build script.
+      - name: Compile the engine
+        run: apps/rune/crates/pages/engine/build.sh --compile "$RUNNER_TEMP/engine"
       - uses: apple-actions/import-codesign-certs@63fff01cd422d4b7b855d40ca1e9d34d2de9427d # v3
         with:
           p12-file-base64: ${{ secrets.APPLE_CERTIFICATE }}
           p12-password: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-      - run: |
-          for t in cmake ninja jq; do command -v "$t" >/dev/null || brew install "$t"; done
-      - name: Build, sign and notarize the engine
+      - name: Sign and notarize it
         env:
           MAC_APP_SIGN: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: apps/rune/crates/pages/engine/build.sh "$RUNNER_TEMP/engine"
+        run: apps/rune/crates/pages/engine/build.sh --sign "$RUNNER_TEMP/engine"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: engine-mac
@@ -159,6 +175,8 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # This runner has Ninja only inside Visual Studio, where CMake finds none.
+      - run: command -v ninja >/dev/null || choco install ninja -y --no-progress
       # Short paths: Chromium's build comes close to Windows' limit on them.
       - name: Build the engine
         env:
@@ -365,7 +383,10 @@ jobs:
           open /Applications/Dray.app
           sleep 25
           screencapture -x "$RUNNER_TEMP/shots/open.png" || true
-          pgrep -f /Applications/Dray.app/Contents/MacOS/dray
+          # Not the server, which is the same binary and outlives the app.
+          ps -Ao pid,command | grep '[D]ray.app/Contents/MacOS/dray' | tee "$RUNNER_TEMP/shots/running.txt"
+          grep -qv -- --serve "$RUNNER_TEMP/shots/running.txt"
+          grep -q -- --serve "$RUNNER_TEMP/shots/running.txt"
           cp ~/.dray/server.log "$RUNNER_TEMP/shots/" || true
           "/Applications/Dray.app/Contents/MacOS/dray-cli" session ls
       - if: always()
@@ -458,13 +479,8 @@ jobs:
       - run: |
           command -v ninja >/dev/null || choco install ninja -y --no-progress
           pnpm install --frozen-lockfile --filter dray
-      # Unsigned by Authenticode, as today's is, until WINDOWS_SIGN_COMMAND is
-      # set (release.yml).
-      - name: Build the installer
+      - name: Compile
         env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          WINDOWS_SIGN_COMMAND: ${{ vars.WINDOWS_SIGN_COMMAND }}
           POSTHOG_KEY: ${{ secrets.POSTHOG_KEY }}
           POSTHOG_HOST: ${{ vars.POSTHOG_HOST }}
           VERSION: ${{ needs.plan.outputs.version }}
@@ -472,7 +488,15 @@ jobs:
           set -euo pipefail
           printf '%s\n' "$VERSION" > apps/rune/VERSION
           test -n "$OPENCODE_BROWSER_ENGINE_TRUST"
-          apps/rune/packaging/bundle/build.sh
+          apps/rune/packaging/bundle/build.sh --compile
+      # Unsigned by Authenticode, as today's is, until WINDOWS_SIGN_COMMAND is
+      # set (release.yml).
+      - name: Make the installer
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          WINDOWS_SIGN_COMMAND: ${{ vars.WINDOWS_SIGN_COMMAND }}
+        run: apps/rune/packaging/bundle/build.sh --bundle
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: app-windows
