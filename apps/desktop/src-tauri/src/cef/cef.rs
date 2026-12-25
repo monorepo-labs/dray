@@ -1482,13 +1482,15 @@ static OPENING: Mutex<BTreeMap<i32, (String, bool)>> = Mutex::new(BTreeMap::new(
 /// The page and not Dray, or the load counts as an address the reader typed:
 /// another site is then sent its `SameSite=Strict` cookies, which a link must
 /// never do, and no site is told where the click came from. The copy keeps the
-/// link's own say on that, and a link not found is taken to have said no. It is
-/// never in the page, so none of the page's click handlers see it.
+/// link's own say on that. CEF names the address and not the link, so where
+/// links to it disagree, or none is found, no site is told. The copy is never
+/// in the page, so none of the page's click handlers see it.
 fn link_opener(url: &str) -> String {
     let url = serde_json::to_string(url).unwrap_or_default();
     format!(
         "(() => {{ const url = {url}; const links = [...document.links].filter((l) => l.href === url); \
-         const link = links.find((l) => l.relList.contains('noreferrer')) || links[0]; \
+         const says = (l) => l.relList.contains('noreferrer') + l.referrerPolicy; \
+         const link = links.every((l) => says(l) === says(links[0])) && links[0]; \
          const copy = document.createElement('a'); copy.href = url; copy.target = '_blank'; \
          copy.rel = link ? link.rel + ' noopener' : 'noreferrer'; \
          if (link) copy.referrerPolicy = link.referrerPolicy; copy.click(); }})()"
