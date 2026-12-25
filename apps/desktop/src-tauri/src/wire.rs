@@ -54,6 +54,12 @@ impl Wire {
     pub fn line(&self) -> Line {
         self.line.clone()
     }
+
+    /// A second handle on the connection, to look at what has arrived.
+    #[cfg(all(test, unix))]
+    pub fn handle(&self) -> std::net::TcpStream {
+        std::os::fd::AsFd::as_fd(&self.tcp).try_clone_to_owned().unwrap().into()
+    }
 }
 
 /// What can be told of a [`Wire`] while its socket is split and in use.

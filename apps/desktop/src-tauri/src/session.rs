@@ -7470,6 +7470,12 @@ mod tests {
         let mut guard = slot.lock().await;
         let session = guard.as_mut().unwrap();
         session.child.kill().await.unwrap();
+        // Another test's spawn holds a copy of the pipe until it execs, and a
+        // write meanwhile goes through with nobody left to read it.
+        let Transport::Lines(stdin) = &session.stdin else { unreachable!() };
+        while stdin.lock().await.write_all(b"\n").await.is_ok() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
         let err = session.send_msg("hi", &[], &[], None, None, None, &sink).await.unwrap_err();
         assert!(err.is::<KeptInChat>(), "{err:#}");
         let logged = logged_words(&id).await;

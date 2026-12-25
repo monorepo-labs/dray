@@ -1103,8 +1103,7 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn finds_a_binary_nested_under_a_version_dir() {
-        let root = std::env::temp_dir().join("dray-binpath-versioned-test");
-        let _ = std::fs::remove_dir_all(&root);
+        let root = std::env::temp_dir().join(format!("dray-binpath-versioned-{}", uuid::Uuid::new_v4()));
         let place = |rel: &str| {
             let bin = root.join(rel);
             std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
@@ -1158,15 +1157,11 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn the_app_server_probe_finds_the_interpreter_beside_the_candidate() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let dir = std::env::temp_dir().join("dray-binpath-probe-test");
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = std::env::temp_dir().join(format!("dray-binpath-probe-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let script = |name: &str, body: &str| {
             let path = dir.join(name);
-            std::fs::write(&path, body).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::test_script::script(&path, body);
             path
         };
         script("dray-fake-node", "#!/bin/sh\necho 'codex app-server'\n");

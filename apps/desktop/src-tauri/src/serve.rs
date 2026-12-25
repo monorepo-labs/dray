@@ -3157,11 +3157,9 @@ mod tests {
     #[cfg(all(unix, not(feature = "desktop")))]
     #[tokio::test]
     async fn an_update_asked_for_holds_the_restart_off_until_it_ends() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("dray-install-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("dray"), "#!/bin/sh\ncd \"$(dirname \"$0\")\"; touch started; sleep 1; echo new > dray-serve\n").unwrap();
-        std::fs::set_permissions(dir.join("dray"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_script::script(&dir.join("dray"), "#!/bin/sh\ncd \"$(dirname \"$0\")\"; touch started; sleep 1; echo new > dray-serve\n");
         std::fs::write(dir.join("dray-serve"), "old").unwrap();
         super::STARTED_FROM.set((dir.join("dray-serve"), super::stamp_of(&dir.join("dray-serve")))).unwrap();
 

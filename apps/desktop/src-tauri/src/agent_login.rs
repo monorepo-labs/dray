@@ -546,13 +546,11 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn a_cancel_ends_a_login_that_is_starting_or_checking_a_code() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("dray-login-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let login = |name: &str, body: &str| {
             let path = dir.join(name);
-            std::fs::write(&path, format!("#!/bin/sh\necho $$ > {}/{name}.pid\n{body}", dir.display())).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::test_script::script(&path, &format!("#!/bin/sh\necho $$ > {}/{name}.pid\n{body}", dir.display()));
             path
         };
         let link = "echo https://claude.com/cai/oauth/authorize?code=true\n";

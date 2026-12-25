@@ -1718,6 +1718,9 @@ pub fn run() {
         });
 }
 
+#[cfg(all(test, unix))]
+mod test_script;
+
 #[cfg(test)]
 mod tests {
     use super::with_push_line;

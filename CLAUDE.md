@@ -182,7 +182,7 @@ Messages flow one way out to CLI and one way back in; return path = what most Ru
 - **Frontend imports `invoke`/`listen` from `@/lib/transport`, never `@tauri-apps/api/core`/`event`**, and loads local files through its `fileSrc`, never `convertFileSrc`. Remotely that is the server's `/file` route, confined to attachments and recordings.
 - **A reconnect resyncs from two places**: logged events from the log tail, matched on event id because subagents restart `seq`; unlogged state from the `live_state` frame the server opens every connect with. A new piece of unlogged state the reader must see after a drop — the way an open card must be — belongs in `serve.rs`'s `Live`, or a reconnect loses it silently.
 - **Opening a held remote transcript catches it up too** (#780): `refreshHeld`, from selecting a session or a split pane coming on screen, never a hover. A socket that stays up can still leave a copy short, and nothing else would repair it. It merges, so an open card stays, and the live listener drops an event a read already delivered, since `serve.rs`'s writer lets a reply overtake one.
-- **An open connection is checked when the network moves** (#2404): on the same `network::back` tick that cuts a retry's wait short, `servers.rs`'s `serve` drops one whose own address is gone, and otherwise pings and drops only where nothing is heard in 5s. Heard = a byte read or one of ours acknowledged by the far TCP ([wire.rs](apps/desktop/src-tauri/src/wire.rs)), never a frame or the pong alone: on a slow uplink both wait behind everything else the machine is sending, and that connection is healthy. Where no ACK can be read (an SSH tunnel, Windows) the wait is 15s.
+- **An open connection is checked when the network moves** (#2404): on the same `network::back` tick that cuts a retry's wait short, `servers.rs`'s `serve` drops one whose own address is gone, and otherwise pings and drops only where nothing is heard in 5s. Heard = a byte read or one of ours acknowledged by the far TCP ([wire.rs](apps/desktop/src-tauri/src/wire.rs)), never a frame or the pong alone: on a slow uplink both wait behind everything else the machine is sending, and that connection is healthy. Where no ACK can be read (an SSH tunnel, Windows) the wait is 15s. Every wait there is counted in steps (`Patience`), so Dray itself freezing for a while spends one step and is never read as the other end's silence.
 
 ### The Mac's background server
 
@@ -340,6 +340,8 @@ The asymmetry is the point: appending to a private file is atomic, rewriting a s
 ## Test fixtures
 
 Tests use `include_str!` against real captured CLI output under `harness/<name>/fixtures/`. To add coverage, capture real output, commit it, assert against it. Shapes absent from every fixture get hand-written tests pinning the documented shape. Fixtures are a shared asset — a frontend test needing real wire output read the same file rather than committing a second capture.
+
+**A test that writes a program and runs it uses `script`** ([test_script.rs](apps/desktop/src-tauri/src/test_script.rs)), never `fs::write` and a `chmod`: another test's spawn holds the file open until it execs, and running it meanwhile fails with "Text file busy".
 
 - `complex.jsonl` — 176 lines with subagent/task traffic. Assertions hard-code exact counts, so editing it breaks tests by design.
 - `interrupted_tools.jsonl` — `interrupt` landing mid-tool-call.

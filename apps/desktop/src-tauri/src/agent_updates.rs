@@ -996,7 +996,6 @@ mod tests {
     /// `$pkg` and `$bin` set, and its way in.
     #[cfg(unix)]
     fn npm_agent(script: &str) -> (std::path::PathBuf, std::path::PathBuf) {
-        use std::os::unix::fs::PermissionsExt;
         let root = std::env::temp_dir().join(format!("dray-stopped-{}", uuid::Uuid::new_v4()));
         let pkg = root.join("lib/node_modules/@scope/agent");
         std::fs::create_dir_all(pkg.join("dist")).unwrap();
@@ -1006,8 +1005,7 @@ mod tests {
             "#!/bin/sh\nroot='{}'; pkg=$root/lib/node_modules/@scope/agent; bin=$root/bin/agent\nif [ \"$1\" = update ]; then\n{script}\nexit\nfi\ncat \"$pkg/dist/version\"\n",
             root.display()
         );
-        std::fs::write(pkg.join("cli"), cli).unwrap();
-        std::fs::set_permissions(pkg.join("cli"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_script::script(&pkg.join("cli"), &cli);
         std::os::unix::fs::symlink("../lib/node_modules/@scope/agent/cli", root.join("bin/agent")).unwrap();
         let bin = root.join("bin/agent");
         (root, bin)
