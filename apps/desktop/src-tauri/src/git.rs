@@ -9,7 +9,11 @@ use std::{
 use anyhow::{bail, Context, Result};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
-use tokio::{fs, io::AsyncWriteExt, process::Command};
+use tokio::{
+    fs,
+    io::{AsyncReadExt, AsyncWriteExt},
+    process::Command,
+};
 use ts_rs::TS;
 use uuid::Uuid;
 
@@ -629,14 +633,14 @@ pub(crate) async fn snapshot(cwd: &str) -> Option<(String, Option<Lesson>)> {
     // A repo that has never been staged has no index file yet; `add` builds one
     // from nothing, so a failed read is not fatal.
     let before = match &repo {
-        Some((index, _)) => fs::read(index).await.ok(),
+        Some((index, _)) => IndexCopy::read(index).await.ok(),
         None => None,
     };
     let repo = repo.map(|(_, root)| root).zip(config);
 
     if let Some((root, config)) = &repo {
         if let Some(checkout) = untracked::known(root, config) {
-            if let Some((tree, after, seeded)) = seeded_snapshot(cwd, root, before.as_deref(), checkout).await {
+            if let Some((tree, after, seeded)) = seeded_snapshot(cwd, root, before.as_ref(), checkout).await {
                 let (root, config) = (root.clone(), config.clone());
                 return Some((tree, Some(Lesson { root, config, before, after, started, seeded: Some(seeded) })));
             }
@@ -644,7 +648,7 @@ pub(crate) async fn snapshot(cwd: &str) -> Option<(String, Option<Lesson>)> {
         }
     }
 
-    let after = TempIndex::holding(before.as_deref()).await.ok()?;
+    let after = TempIndex::holding(before.as_ref()).await.ok()?;
     let tree = write_snapshot(cwd, after.path()).await?;
     let lesson = repo.map(|(root, config)| Lesson { root, config, before, after, started, seeded: None });
     Some((tree, lesson))
@@ -656,7 +660,7 @@ pub(crate) async fn snapshot(cwd: &str) -> Option<(String, Option<Lesson>)> {
 async fn seeded_snapshot(
     cwd: &str,
     root: &Path,
-    before: Option<&[u8]>,
+    before: Option<&IndexCopy>,
     checkout: Arc<untracked::Checkout>,
 ) -> Option<(String, TempIndex, Seeded)> {
     let index = TempIndex::holding(before).await.ok()?;
@@ -668,16 +672,41 @@ async fn seeded_snapshot(
     Some((tree, index, seeded))
 }
 
+/// An index as it was read, with the time it was written. Git compares a file's
+/// times in whole seconds and makes up for it by reading any file as new as the
+/// index: under a later time it takes an edit made in the second the file was
+/// staged, its size unmoved, for the staged version (#2700).
+pub(crate) struct IndexCopy {
+    bytes: Vec<u8>,
+    modified: SystemTime,
+}
+
+impl IndexCopy {
+    /// Both off one handle: git replaces the file whole, so the path could
+    /// answer with the next one's time.
+    pub(crate) async fn read(path: &Path) -> std::io::Result<Self> {
+        let mut file = fs::File::open(path).await?;
+        let modified = file.metadata().await?.modified()?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).await?;
+        Ok(Self { bytes, modified })
+    }
+}
+
 /// An index file of one snapshot's own, so any number can run at once. Gone
 /// with its lock on drop, which a snapshot given up on half way reaches too.
 pub(crate) struct TempIndex(PathBuf);
 
 impl TempIndex {
     /// `None` writes no file, which is how git spells an index with nothing in it.
-    pub(crate) async fn holding(index: Option<&[u8]>) -> std::io::Result<Self> {
+    pub(crate) async fn holding(index: Option<&IndexCopy>) -> std::io::Result<Self> {
         let at = Self(std::env::temp_dir().join(format!("dray-index-{}", Uuid::now_v7())));
         if let Some(index) = index {
-            fs::write(at.path(), index).await?;
+            let mut file = fs::File::create(at.path()).await?;
+            file.write_all(&index.bytes).await?;
+            // Every write lands before the time is set, or it would move it.
+            file.flush().await?;
+            file.into_std().await.set_modified(index.modified)?;
         }
         Ok(at)
     }
