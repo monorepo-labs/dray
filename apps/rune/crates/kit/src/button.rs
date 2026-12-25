@@ -64,7 +64,7 @@ impl Size {
         match self {
             Size::Default => metrics([32.0, 10.0, 8.0, 6.0, radius::LG, 16.0], (14.0, 20.0)),
             Size::Sm => metrics([28.0, 10.0, 6.0, 4.0, radius::MD, 14.0], (12.8, 20.0)),
-            Size::Xs => metrics([24.0, 8.0, 6.0, 4.0, radius::MD, 12.0], (12.0, 16.0)),
+            Size::Xs => metrics([24.0, 8.0, 6.0, 4.0, radius::MD, 12.0], (12.0, type_::XS.line_height)),
             Size::Icon => metrics([32.0, 0.0, 0.0, 0.0, radius::LG, 16.0], (14.0, 20.0)),
             Size::IconSm => metrics([28.0, 0.0, 0.0, 0.0, radius::MD, 16.0], (14.0, 20.0)),
             Size::IconXs => metrics([24.0, 0.0, 0.0, 0.0, radius::MD, 12.0], (14.0, 20.0)),
@@ -485,7 +485,7 @@ impl Button {
             }
             e = e.child(if self.wraps {
                 // `leading-[1.5]`, which one line hides.
-                let line_height = style.size * 1.5;
+                let line_height = type_::line(style.size * 1.5);
                 word.font(TextStyle { line_height, ..style }).wrap_anywhere().shrink()
             } else {
                 word

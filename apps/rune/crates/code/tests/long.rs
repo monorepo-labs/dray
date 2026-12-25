@@ -4,6 +4,7 @@ use std::cell::RefCell;
 
 use rune::runtime::ElementInfo;
 use rune::{El, Runtime, ScrollSpec, Tx, col};
+use ui_base::type_::CODE;
 use ui_base::{App, Part, Place, offscreen};
 use ui_code::{CodeLook, Opened, Press, Sides, Way, diff_view};
 
@@ -102,8 +103,14 @@ fn tallest(window: &Window) -> f32 {
 fn only_what_is_near_the_screen_is_built() {
     for pane in [None, Some(false), Some(true)] {
         let mut window = window(None, lines(6800), pane, WIDTH);
-        assert!(tallest(&window) >= 6800.0 * 22.4, "{pane:?}: the page holds every line");
-        for (y, near, far) in [(0.0, "line_3 ", "line_3400 "), (3400.0 * 22.4, "line_3405 ", "line_3 ")] {
+        assert!(
+            tallest(&window) >= 6800.0 * CODE.line_height,
+            "{pane:?}: the page holds every line"
+        );
+        for (y, near, far) in [
+            (0.0, "line_3 ", "line_3400 "),
+            (3400.0 * CODE.line_height, "line_3405 ", "line_3 "),
+        ] {
             to(&mut window, y);
             assert_eq!(finds(&window, near).len(), 1, "{pane:?} at {y}");
             assert!(finds(&window, far).is_empty(), "{pane:?} at {y}");
@@ -222,12 +229,12 @@ fn the_folds_over_a_split_view_let_the_lines_be_used() {
         .max_by(|a, b| a[0].total_cmp(&b[0]))
         .unwrap();
     // The second line of the block, left of its middle.
-    let (x, y) = (x + 60.0, y + 1.5 * 22.4);
+    let (x, y) = (x + 60.0, y + 1.5 * CODE.line_height);
 
     window.pointer_move(x, y);
     window.pointer_down(x, y);
-    window.pointer_move(x + 60.0, y + 22.4);
-    window.pointer_up(x + 60.0, y + 22.4);
+    window.pointer_move(x + 60.0, y + CODE.line_height);
+    window.pointer_up(x + 60.0, y + CODE.line_height);
     assert!(
         window.selected_text().is_some_and(|text| text.contains('\n')),
         "a drag selects"
@@ -250,7 +257,7 @@ fn a_copy_holds_the_lines_not_built() {
     window.pointer_move(start[0] + 1.0, start[1] + 8.0);
     window.pointer_down(start[0] + 1.0, start[1] + 8.0);
     window.pointer_move(start[0] + 40.0, start[1] + 30.0);
-    to(&mut window, 2000.0 * 22.4);
+    to(&mut window, 2000.0 * CODE.line_height);
     window.pointer_move(start[0] + 40.0, 300.0);
     window.pointer_up(start[0] + 40.0, 300.0);
     let copied = window.selected_text().unwrap_or_default();
@@ -272,7 +279,7 @@ fn an_opened_fold_leaves_the_lines_above_it_in_place() {
     window.update(|app, _| app.store.list_version += 1);
     settle(&mut window);
     assert!((place(&window) - before).abs() < 0.1);
-    assert!(tallest(&window) > 1900.0 * 22.4);
+    assert!(tallest(&window) > 1900.0 * CODE.line_height);
     assert!(finds(&window, "line_2000 ").is_empty());
 }
 
@@ -296,7 +303,7 @@ fn a_fold_at_the_top_of_the_screen_opens_downward() {
             window.update(|app, _| app.store.list_version += 1);
             settle(&mut window);
             assert!(
-                tallest(&window) > tall + 900.0 * 22.4,
+                tallest(&window) > tall + 900.0 * CODE.line_height,
                 "split {split}, fold {fold}: it opened"
             );
             let after = offset(&window);

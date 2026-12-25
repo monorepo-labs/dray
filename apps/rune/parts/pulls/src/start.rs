@@ -502,7 +502,11 @@ pub fn start_box(app: &App, row_: &InboxRow) -> El {
     let foot = row()
         .min_w(0.0)
         .gap(4.0)
-        .h(if !bots.is_empty() { 42.2 } else { 41.0 })
+        .h(if !bots.is_empty() {
+            type_::UI.line_height + 24.0
+        } else {
+            41.0
+        })
         .px(12.0)
         .pb(12.0)
         .items_center()

@@ -229,7 +229,7 @@ fn release(app: &App, my: &Changelog, r: &Release) -> El {
 
 /// `leading-relaxed` on the interface's 13px.
 const LINE: rune::TextStyle = rune::TextStyle {
-    line_height: 13.0 * 1.625,
+    line_height: type_::line(13.0 * 1.625),
     ..type_::UI
 };
 

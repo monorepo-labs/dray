@@ -826,7 +826,7 @@ impl<'d, 'a> Flow<'d, 'a> {
                 let disc = row()
                     .items_center()
                     .child(el().w(dot).h(dot).radius(dot / 2.0).fill(ink.color));
-                flow.run.bullet((room, ink.size * 0.66), disc);
+                flow.run.bullet((room, ink.size * DISC_TALL), disc);
             }
             None => {}
         }
@@ -1318,8 +1318,10 @@ const PULSE: Cycle = Cycle {
 
 /// A bullet's dot and the room it takes, a fold's triangle and its own, all in
 /// shares of the text's size, as a browser draws them.
-const DISC: f32 = 0.333;
-const DISC_ROOM: f32 = 1.367;
+const DISC: f32 = if cfg!(windows) { 0.333 } else { 0.367 };
+const DISC_ROOM: f32 = if cfg!(windows) { 1.367 } else { 1.0 };
+/// Twice how far its middle stands over the line's foot.
+const DISC_TALL: f32 = if cfg!(windows) { 0.66 } else { 0.633 };
 const TRIANGLE: f32 = 0.667;
 const TRIANGLE_ROOM: f32 = 1.06;
 

@@ -85,7 +85,7 @@ pub fn picker(
     };
     let style = TextStyle {
         size: 12.8,
-        line_height: 19.2,
+        line_height: type_::line(12.8 * 1.5),
         ..type_::medium(type_::UI)
     };
     let said = current.map_or(placeholder, |item| &item.label);
@@ -113,7 +113,7 @@ pub fn picker(
         app.open_menu(id.clone(), At::Key(id.clone(), Side::Bottom));
     });
     // Stacked, React's `flex-1` gives the button its words' height instead of 28.
-    let trigger = if wide { trigger } else { trigger.h(21.2) };
+    let trigger = if wide { trigger } else { trigger.h(type_::line(21.2)) };
 
     if let Some(menu) = app.menu(key) {
         let entries = items.iter().map(|item| {

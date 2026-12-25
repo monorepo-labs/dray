@@ -218,7 +218,7 @@ fn time_label(app: &App, at: &str) -> El {
 fn new_divider(app: &App) -> El {
     const NEW: TextStyle = TextStyle {
         tracking: 0.025 * 11.0,
-        ..TextStyle::new(11.0, 500.0).lh(16.5)
+        ..TextStyle::new(11.0, 500.0).lh(type_::line(16.5))
     };
     let c = &app.look().c;
     let rule = || el().h(1.0).grow(1.0).fill(c.border);

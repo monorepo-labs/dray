@@ -1,6 +1,6 @@
 use rune::{Color, El, Shape, TextStyle, col, el, row, text};
 use ui_base::theme::Theme;
-use ui_base::{App, radius};
+use ui_base::{App, radius, type_};
 
 use crate::{Card, Reel, play, playing};
 
@@ -64,7 +64,9 @@ pub fn tile(app: &App, card: &'static Card, width: f32) -> El {
         Some(reel) => reel.draw(ink),
         None => Reel::still(card.scene, ink),
     };
-    let style = TextStyle::new(13.0, 400.0).lh(13.0 * 1.2).tracking(13.0 * -0.02);
+    let style = TextStyle::new(13.0, 400.0)
+        .lh(type_::line(13.0 * 1.2))
+        .tracking(13.0 * -0.02);
     let ring = rune::Shadow {
         x: 0.0,
         y: 0.0,

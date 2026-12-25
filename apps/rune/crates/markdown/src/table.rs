@@ -452,8 +452,8 @@ fn menu(look: &Theme, id: &str, cells: &[Vec<String>], reading: &Reading) -> El 
     col()
         .key(format!("{id}/formats"))
         .fill(Color::TRANSPARENT)
-        // React's button stands on a line of text, 2.75px taller than itself.
-        .pt(6.75)
+        // React's button stands on a line of text, which is taller than its 22px.
+        .pt(4.0 + ui_theme::type_::CHAT.line_height - 22.0)
         .anchored(format!("{id}/copy"), Side::Bottom, Align::End, 0.0)
         .child(sheet)
         .on_hover_change(move |app: &mut App, on, _: &mut Tx| hold_menu(app, &open, Hold::Over(on), &over))

@@ -498,7 +498,8 @@ mod tests {
             ("prompt", type_::PROMPT),
         ] {
             near(&format!("--text-{name}"), style.size);
-            near(&format!("--text-{name}--line-height"), style.line_height / style.size);
+            let ratio = sheet.number(&format!("--text-{name}--line-height")).unwrap_or(f32::NAN);
+            assert_eq!(style.line_height, type_::line(style.size * ratio), "{name}'s line");
         }
         near("--radius-sm", radius::SM);
         near("--radius-md", radius::MD);

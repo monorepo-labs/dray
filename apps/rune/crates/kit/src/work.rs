@@ -58,7 +58,7 @@ fn todo_mark(look: &Look, status: Status) -> El {
 pub fn todo_list(look: &Look, todos: &[Todo], live: bool) -> El {
     let c = &look.c;
     let font = TextStyle {
-        line_height: type_::CHAT.size * 1.375,
+        line_height: type_::line(type_::CHAT.size * 1.375),
         ..type_::CHAT
     };
     let line = |(i, todo): (usize, &Todo)| {

@@ -17,11 +17,11 @@ pub const FORM: &str = ui_base::QUESTION_FORM;
 
 /// `text-sm leading-snug`.
 const LABEL: TextStyle = TextStyle {
-    line_height: 19.25,
+    line_height: type_::line(14.0 * 1.375),
     ..TextStyle::new(14.0, 400.0)
 };
 const TITLE: TextStyle = TextStyle {
-    line_height: 20.625,
+    line_height: type_::line(15.0 * 1.375),
     ..type_::medium(type_::CHAT)
 };
 /// The box for an answer of one's own, from one line to where it scrolls.

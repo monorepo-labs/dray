@@ -176,7 +176,9 @@ fn big_card(screen: &Screen, look: &Theme) -> El {
         inset: false,
     };
     let drawing = screen.reel.draw(ink).size(128.0 * 160.0 / 110.0, 128.0);
-    let style = TextStyle::new(22.0, 400.0).lh(22.0 * 1.15).tracking(22.0 * -0.03);
+    let style = TextStyle::new(22.0, 400.0)
+        .lh(type_::line(22.0 * 1.15))
+        .tracking(22.0 * -0.03);
     let card = face(look, radius::XL)
         .key("card")
         .w(288.0)

@@ -168,7 +168,7 @@ fn provider(app: &App, choices: &Choices, pick: &Pick, at: fn(&mut App) -> Optio
         .build(look)
         .w_full()
         // React's `flex-1` in a column takes the height to its content's.
-        .h(21.2);
+        .h(type_::line(21.2));
     let button = menu_trigger(button, |app: &mut App, _| {
         app.open_menu(MENU, At::Key(MENU.into(), Side::Bottom))
     });

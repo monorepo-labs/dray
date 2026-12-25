@@ -33,7 +33,7 @@ const RAIL: &str = "boat/rail";
 
 /// `text-lg leading-tight`, which only this card writes.
 const CLOCK: TextStyle = type_::semibold(TextStyle {
-    line_height: 22.5,
+    line_height: type_::line(18.0 * 1.25),
     ..TextStyle::new(18.0, 400.0)
 });
 

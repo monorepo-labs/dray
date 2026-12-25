@@ -137,7 +137,7 @@ pub fn draw(app: &App, ask: &AgentEvent, request: &str, beside: bool) -> Option<
         let subject = if beside { cut(subject, 140) } else { subject.to_string() };
         text(flowed(&subject))
             .font(rune::TextStyle {
-                line_height: type_::CHAT.size * 1.375,
+                line_height: type_::line(type_::CHAT.size * 1.375),
                 ..type_::CHAT
             })
             .color(c.foreground)

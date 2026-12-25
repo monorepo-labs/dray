@@ -6,9 +6,15 @@ use rune::TextStyle;
 pub mod type_ {
     use super::TextStyle;
 
-    const fn style(size: f32, line: f32) -> TextStyle {
+    /// How tall a line set to `height` is drawn: whole points, except on Windows.
+    /// Today's app is WebKit on a Mac and Linux, which drops the fraction, and Chromium there.
+    pub const fn line(height: f32) -> f32 {
+        if cfg!(windows) { height } else { height as u32 as f32 }
+    }
+
+    const fn style(size: f32, ratio: f32) -> TextStyle {
         TextStyle {
-            line_height: size * line,
+            line_height: line(size * ratio),
             ..TextStyle::new(size, 400.0)
         }
     }
@@ -21,8 +27,12 @@ pub mod type_ {
     pub const UI: TextStyle = style(13.0, 1.4);
     pub const PROMPT: TextStyle = style(15.0, 1.5);
     /// Tailwind's `text-xs` and `text-[11px]`, for times, badges and keycaps.
-    pub const XS: TextStyle = style(12.0, 16.0 / 12.0);
+    pub const XS: TextStyle = style(12.0, XS_LINE);
     pub const TINY: TextStyle = style(11.0, 1.4);
+    /// `calc(1 / .75)` comes to a hair under 16 in WebKit, which then drops to 15.
+    const XS_LINE: f32 = if cfg!(windows) { 16.0 / 12.0 } else { 1.333 };
+    /// The line of Tailwind's `text-2xl`, whose ratio is the same.
+    pub const XXL_LINE: f32 = if cfg!(windows) { 32.0 } else { 31.0 };
     /// Tailwind's own `text-sm`, `text-base` and `text-lg`, where a component still names one.
     pub const SM: TextStyle = style(14.0, 20.0 / 14.0);
     pub const BASE: TextStyle = style(16.0, 1.5);
