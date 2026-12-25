@@ -115,7 +115,7 @@ The core knows an app's own server from a `dray-serve` by its `desktop` feature,
 A reader who turns Beta updates off is offered the newest stable release, though its number is lower, and gets the Tauri app back in this one's place. Their `~/.dray` is untouched, and that app's settings are as they left them. Three things are seen to first, or it would not last:
 
 1. **That app is told it is on Stable** (`ui_carry::back_on_stable`). It last heard Beta, in its own web view's store, and would offer this app again at once. This is the only thing ever written there.
-2. **This app's server is stopped**, once the stable app is in place. Today's app takes it for a `dray-serve`, and leaves it running.
+2. **This app's server is asked to end**, which it does once no turn runs. Today's app takes it for a `dray-serve`, and would leave it running.
 3. **This app forgets the choice.** A beta build with none is on Beta (`settle_channel`), so a reader who comes back is not offered Stable at once.
 
 ## What was chosen

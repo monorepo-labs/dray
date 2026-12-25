@@ -6,6 +6,7 @@
 //! update into the other: Beta offers this one, and Stable goes back to that.
 
 use std::sync::{LazyLock, PoisonError};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use ui_base::dray_core::analytics;
@@ -19,6 +20,9 @@ mod sign;
 
 use install::{Failed, Kind};
 use release::Updater;
+
+/// How long the server has to answer before it is stopped outright.
+const ANSWERS: Duration = Duration::from_secs(5);
 
 pub struct SelfUpdate;
 
@@ -62,10 +66,7 @@ impl Part for SelfUpdate {
                 Ok(Value::Null)
             }),
             "install_update" => Box::new(move || {
-                // Or a reader who comes back to Beta is offered Stable again.
-                let left = || {
-                    handle.update(|app, _| app.prefs.set(shown::CHANNEL, Value::Null));
-                };
+                let left = || left_beta(&handle);
                 install(channel, left).map_err(|e| {
                     log::warn!("could not update: {e}");
                     let _in = rt().enter();
@@ -110,9 +111,6 @@ fn install(channel: Channel, left: impl Fn()) -> Result<(), Failed> {
     let done = updater.kind.install(&pending.file).and_then(|()| {
         if back {
             left();
-            // The stable app takes a server of this one's for a `dray-serve`, and
-            // would leave it running.
-            stop();
         }
         updater.kind.relaunch()
     });
@@ -120,6 +118,24 @@ fn install(channel: Channel, left: impl Fn()) -> Result<(), Failed> {
         part_desktop::server::resume();
     }
     done
+}
+
+/// Once the stable app is in place. The channel is forgotten, or a reader who
+/// comes back to Beta is offered Stable again. And that app takes a server of
+/// this one's for a `dray-serve`, and would leave it running: so it is asked to
+/// end itself once no turn runs, since one may have started meanwhile.
+fn left_beta(handle: &ui_base::rune::AppHandle<App>) {
+    let (say, heard) = std::sync::mpsc::channel();
+    handle.update(move |app, _| {
+        app.prefs.set(shown::CHANNEL, Value::Null);
+        app.call("restart_when_idle", json!({}), move |_, reply, _| {
+            let _ = say.send(reply.is_ok());
+        });
+    });
+    // This app ends next, and would take the question with it.
+    if !heard.recv_timeout(ANSWERS).unwrap_or(false) {
+        stop();
+    }
 }
 
 fn stop() {
