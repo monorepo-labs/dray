@@ -606,6 +606,17 @@ async fn exec_detached(c: &Conn, id: &str, command: &str, env: Value) -> Result<
     Ok(c.exec_detached(id, command, &env).await?)
 }
 
+/// Starts `command` detached, what its last run left at `left` under the home
+/// gone first. The script clears that too, but not before a slow machine has
+/// it running: a look meanwhile took the last run's verdict for this one's.
+async fn launch(c: &Conn, id: &str, left: &str, command: &str, env: Value) -> Result<(), String> {
+    let cleared = exec(c, id, "rm -rf \"$HOME/${DRAY_LEFT:?}\"", json!({ "DRAY_LEFT": left }), 30).await?;
+    if cleared.exit != 0 {
+        return Err(format!("Couldn't clear {left} on {id}."));
+    }
+    exec_detached(c, id, command, env).await
+}
+
 // The account.
 
 /// What Settings shows of this server's connection to a provider account.
@@ -1147,7 +1158,7 @@ async fn prepare_image(c: &Conn) -> Result<Note, String> {
 async fn install_dray(c: &Conn, id: &str) -> Result<(), String> {
     c.put_file(id, ".cache/dray-prepare/cloud-image.sh", CLOUD_IMAGE_SH).await?;
     c.put_file(id, ".cache/dray-prepare/prepare.sh", PREPARE_SH).await?;
-    exec_detached(c, id, "bash -l $HOME/.cache/dray-prepare/prepare.sh", json!({})).await?;
+    launch(c, id, ".cache/dray-prepare/status", "bash -l $HOME/.cache/dray-prepare/prepare.sh", json!({})).await?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(45 * 60);
     let read = "cat \"$HOME/.cache/dray-prepare/status\" 2>/dev/null || echo running";
     loop {
@@ -1357,7 +1368,8 @@ async fn open_sign_in(
         c.put_file(&id, ".cache/dray-login/keyring.py", KEYRING_PY).await?;
         c.put_file(&id, ".cache/dray-login/keyring.sh", KEYRING_SH).await?;
     }
-    exec_detached(c, &id, &format!("bash -l $HOME/.cache/dray-login/login.sh {}", agent.id), json!({})).await?;
+    let left = format!(".cache/dray-login/{}", agent.id);
+    launch(c, &id, &left, &format!("bash -l $HOME/.cache/dray-login/login.sh {}", agent.id), json!({})).await?;
     // Only the files the script writes for this are read.
     let script = r#"
 d="$HOME/.cache/dray-login/$DRAY_AGENT"
@@ -4222,7 +4234,8 @@ async fn run_step(c: &Conn, id: &str, repo: &str, step: &str, command: &str) -> 
     }
     vars.insert("DRAY_REPO".into(), Value::String(repo.to_string()));
     vars.insert("DRAY_CMD".into(), Value::String(command.to_string()));
-    exec_detached(c, id, &format!("bash -l $HOME/.cache/dray-base/run.sh {step}"), Value::Object(vars)).await?;
+    let left = format!(".cache/dray-base/{step}.status");
+    launch(c, id, &left, &format!("bash -l $HOME/.cache/dray-base/run.sh {step}"), Value::Object(vars)).await?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30 * 60);
     let read = format!("cat \"$HOME/.cache/dray-base/{step}.status\" 2>/dev/null || echo running");
     let (timed_out, oom) = loop {
@@ -4279,7 +4292,7 @@ async fn kept_log(p: Account, repo: &str, step: &str, output: &str) -> Option<St
 async fn clone_onto(c: &Conn, id: &str, repo: &str, branch: &str, within: u64) -> Result<Result<(), CloneFailure>, String> {
     c.put_file(id, ".cache/dray-base/clone.sh", CLONE_SH).await?;
     let env = json!({ "DRAY_REPO": repo, "DRAY_BRANCH": branch });
-    exec_detached(c, id, &format!("bash -l $HOME/.cache/dray-base/clone.sh {within}"), env).await?;
+    launch(c, id, ".cache/dray-base/clone.status", &format!("bash -l $HOME/.cache/dray-base/clone.sh {within}"), env).await?;
     let started = tokio::time::Instant::now();
     let late = loop {
         tokio::time::sleep(sandbox::look_again(started)).await;
