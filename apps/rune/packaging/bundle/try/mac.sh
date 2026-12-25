@@ -9,7 +9,8 @@
 # version is this one again, signed as the next, which wants
 # TAURI_SIGNING_PRIVATE_KEY; it never leaves the machine.
 set -euo pipefail
-[ "${GITHUB_ACTIONS:-}" = true ] || { echo "only on a machine to throw away" >&2; exit 1; }
+# The org's own runners are someone's real Mac, and Actions run there too.
+[ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] || { echo "only on a Mac of GitHub's, which is thrown away" >&2; exit 1; }
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../../../../.." && pwd)
 made=$(cd "$1" && pwd) feed=$2

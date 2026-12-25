@@ -95,6 +95,10 @@ jobs:
             asked() { sed -n "s/^$1=//p" .github/rune-try; }
             SYSTEMS="$(asked systems)" ENGINE_RUN="$(asked engine_run)" AS="$(asked version)" MAC_ON="$(asked mac_on)" MAC_TRY="$(asked mac_try)"
           fi
+          # These jobs replace the installed Dray and trust certificates. The org's
+          # own Mac is someone's, with their Dray on it.
+          MAC_ON="${MAC_ON:-macos-latest}"
+          [[ "$MAC_ON" =~ ^macos-[a-z0-9-]+$ ]] || { echo "mac_on takes a Mac of GitHub's, not $MAC_ON" >&2; exit 1; }
           echo "systems: $SYSTEMS, engine of run: ${ENGINE_RUN:-none}, version: ${AS:-as in VERSION}"
           version="${AS:-$(cat apps/rune/VERSION)}"
           if [ "$GITHUB_REF_TYPE" = tag ] && [ "rune-v$version" != "$GITHUB_REF_NAME" ]; then
@@ -131,7 +135,7 @@ jobs:
             [ "$on" = false ] || any=true
           done
           echo "any=${any:-false}" >> "$GITHUB_OUTPUT"
-          { echo "version=$version"; echo "engine=$engine"; echo "build_engine=$build"; echo "engine_run=$ENGINE_RUN"; echo "mac_on=${MAC_ON:-macos-latest}"; echo "mac_try=$MAC_TRY"; } >> "$GITHUB_OUTPUT"
+          { echo "version=$version"; echo "engine=$engine"; echo "build_engine=$build"; echo "engine_run=$ENGINE_RUN"; echo "mac_on=$MAC_ON"; echo "mac_try=$MAC_TRY"; } >> "$GITHUB_OUTPUT"
 
   engine-mac:
     needs: plan
@@ -139,6 +143,8 @@ jobs:
     runs-on: ${{ needs.plan.outputs.mac_on }}
     timeout-minutes: 120
     steps:
+      - name: Refuse a Mac that is someone's
+        run: test "$RUNNER_ENVIRONMENT" = github-hosted
       # A developer agreement Apple wants signed again fails here in seconds,
       # and not after the build.
       - name: Check Apple will notarize
@@ -287,6 +293,8 @@ jobs:
       OPENCODE_BROWSER_ENGINE_SOURCE: ${{ needs.engine.outputs.source }}
       OPENCODE_BROWSER_ENGINE_TRUST: ${{ needs.engine.outputs.mac }}
     steps:
+      - name: Refuse a Mac that is someone's
+        run: test "$RUNNER_ENVIRONMENT" = github-hosted
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
         with:
@@ -321,6 +329,8 @@ jobs:
     env:
       BUNDLE: apps/rune/packaging/bundle/target/universal-apple-darwin/release/bundle
     steps:
+      - name: Refuse a Mac that is someone's
+        run: test "$RUNNER_ENVIRONMENT" = github-hosted
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -435,6 +445,8 @@ jobs:
       contents: read
       actions: read
     steps:
+      - name: Refuse a Mac that is someone's
+        run: test "$RUNNER_ENVIRONMENT" = github-hosted
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
