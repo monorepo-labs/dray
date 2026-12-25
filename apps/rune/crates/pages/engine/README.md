@@ -43,10 +43,11 @@ cargo test -p ui-pages --test links -- --ignored
 
 These are read at run time by a debug build alone.
 
-**On a Mac** with no certificate named, `build.sh` leaves the app itself, in `<out-dir>/dray-browser-engine`, and no index. Run it in place, with any source set, since a build with none has no browser:
+**On a Mac** with no certificate named, `build.sh` leaves the app itself, in `<out-dir>/dray-browser-engine`, and no index. Run it in place, with any source and trust set, since a build with none has no browser:
 
 ```bash
 export OPENCODE_BROWSER_ENGINE_SOURCE=file://$HOME/dray-engine/index.json
+export OPENCODE_BROWSER_ENGINE_TRUST=local
 export OPENCODE_BROWSER_ENGINE_APP="$HOME/dray-engine/dray-browser-engine/OpenCode Browser Engine.app"
 ```
 
@@ -78,9 +79,9 @@ The client takes only revision 76, its own last one, and compares Chromium's thr
 
 Then `index.sh <dir>`, with all five in one folder, writes the one `index.json`, and `trust`, the rule each system's app is built with.
 
-- **Two variables in every build of the app**: `OPENCODE_BROWSER_ENGINE_SOURCE`, where the index is, and `OPENCODE_BROWSER_ENGINE_TRUST`, that system's line of `trust`. A release build ignores both at run time. `OPENCODE_BROWSER_CEF_TRUST` is for a download in two halves, which ours is not.
-- **An index stays where it was put, in a folder named by its version**, and the app names that very one. Linux's and Windows' archives are signed by nobody, so an app takes only the one it was built with (`sha256:`), and one index that moved on would leave every older app without a browser. A new engine reaches readers with a new app.
-- **The Mac's trust is our team** (`publisher:7WYP3LRDL8`), which the engine's own check names too.
+- **Two variables in every build of the app**: `OPENCODE_BROWSER_ENGINE_SOURCE`, where the index is, and `OPENCODE_BROWSER_ENGINE_TRUST`, that system's line of `trust` (`macos`, for both archs). A release build ignores both at run time, and does not compile with the first and no `sha256:` in the second: left to itself, the client would trust OpenCode's signature. `OPENCODE_BROWSER_CEF_TRUST` is for a download in two halves, which ours is not.
+- **An index stays where it was put, in a folder named by its version**, and the app names that very one. An app takes only the engine it was built with (`sha256:`), so the two always speak the same calls, and one index that moved on would leave every older app without a browser. A new engine reaches readers with a new app.
+- **On a Mac too**, where our signature alone would let an updated app start on the old engine. The engine is signed and notarized all the same: macOS asks for that, and the engine opens its Keychain item only as a program of our team's (`7WYP3LRDL8`).
 - **Chromium with codecs** comes from `github.com/anomalyco/cef-builds` and is checked by SHA-256 at build. No reader's machine fetches it from there: it is in our archive. If those are ever taken down, `CEF_DIST_BASE_URL` names another place to build from.
 - **It wants macOS 13**, where the app opens on 11. The outer folder and the program in it keep OpenCode's names until the client's change; macOS shows a person ours.
 

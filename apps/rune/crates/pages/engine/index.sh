@@ -4,18 +4,15 @@
 #
 #   index.sh <dir>
 #
-# Mac archives are trusted by who signed them. The rest are signed by nobody, so
-# an app takes only the very archive it was built with.
+# An app takes only the very archive it was built with. The Mac's is one app for
+# two archs, so its rule names both archives.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 cd "$1"
 version=$("$here/version.sh")
-# The team the engine's own check names, so the two can't differ.
-team=$(sed -n 's/^+const DEVELOPER_ID_REQUIREMENT.*subject\.OU\] = \\"\([A-Z0-9]*\)\\"";$/\1/p' "$here/engine.patch")
-[ -n "$team" ] || { echo "no team in engine.patch" >&2; exit 1; }
 sum() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
 
-targets='{}'
+targets='{}' mac=
 : > trust
 for file in Dray-Browser-"$version"-*; do
   [ -f "$file" ] || { echo "no archive of $version in $1" >&2; exit 1; }
@@ -23,9 +20,12 @@ for file in Dray-Browser-"$version"-*; do
   sha=$(sum "$file")
   targets=$(jq -c --arg target "$target" --arg url "$file" --arg sha "$sha" --argjson size "$(wc -c < "$file")" \
     '.[$target] = {url: $url, size: $size, sha256: $sha}' <<< "$targets")
-  case "$target" in macos-*) rule=publisher:$team ;; *) rule=sha256:$sha ;; esac
-  echo "$target $rule" >> trust
+  case "$target" in
+    macos-*) mac=${mac:+$mac,}$sha ;;
+    *) echo "$target sha256:$sha" >> trust ;;
+  esac
 done
+[ -z "$mac" ] || echo "macos sha256:$mac" >> trust
 # The client writes Chromium's three numbers and its own apart in an index.
 jq -n --arg version "${version%.*}-${version##*.}" --argjson targets "$targets" \
   '{schema: 1, artifact: "browser-engine", release: {version: $version, targets: $targets}}' > index.json

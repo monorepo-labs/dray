@@ -182,6 +182,8 @@ jobs:
     needs: plan
     if: needs.plan.outputs.linux == 'true' && needs.plan.outputs.build_engine == 'true'
     strategy:
+      # One failing says nothing of the other, whose log would go with it.
+      fail-fast: false
       matrix:
         include:
           - { arch: x64, runner: ubuntu-22.04 }
@@ -229,7 +231,14 @@ jobs:
   # The Mac's names our team and could start at once, but would be a second Mac.
   engine:
     needs: [plan, engine-mac, engine-linux, engine-windows]
-    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.plan.result == 'success' && needs.plan.outputs.any == 'true' }}
+    # Each asked for by name to have passed. A job GitHub found no Mac for reads
+    # as neither failed nor cancelled here, and the index went out without it.
+    if: >-
+      ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.any == 'true' &&
+      (needs.plan.outputs.build_engine != 'true' || (
+      (needs.plan.outputs.mac != 'true' || needs.engine-mac.result == 'success') &&
+      (needs.plan.outputs.linux != 'true' || needs.engine-linux.result == 'success') &&
+      (needs.plan.outputs.windows != 'true' || needs.engine-windows.result == 'success'))) }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -268,7 +277,7 @@ jobs:
           trust() { sed -n "s/^$1 //p" "$dir/trust"; }
           {
             echo "source=$at/index.json"
-            echo "mac=$(trust macos-arm64)"
+            echo "mac=$(trust macos)"
             echo "linux_x64=$(trust linux-x64)"
             echo "linux_arm64=$(trust linux-arm64)"
             echo "windows=$(trust windows-x64)"
@@ -480,6 +489,7 @@ jobs:
     needs: [plan, engine]
     if: ${{ !cancelled() && needs.engine.result == 'success' && needs.plan.outputs.linux == 'true' }}
     strategy:
+      fail-fast: false
       matrix:
         include:
           - { arch: x64, runner: ubuntu-22.04, trust: linux_x64 }
@@ -621,7 +631,12 @@ jobs:
   # against its file as an installed Dray checks it.
   feed:
     needs: [plan, mac, linux, windows]
-    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.plan.result == 'success' && needs.plan.outputs.any == 'true' }}
+    # By name, as `engine` asks.
+    if: >-
+      ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.any == 'true' &&
+      (needs.plan.outputs.mac != 'true' || needs.mac.result == 'success') &&
+      (needs.plan.outputs.linux != 'true' || needs.linux.result == 'success') &&
+      (needs.plan.outputs.windows != 'true' || needs.windows.result == 'success') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
