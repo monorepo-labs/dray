@@ -329,8 +329,12 @@ function lineEnd(text: string, from: number): number {
 /// run end.
 type Pair = { kind: Segment["kind"]; from: number; to: number; end: number };
 
-/// What cannot start a mark's text, so `**a**,` closes and never opens.
+/// What seldom starts a mark's text, so the second run in `**"a"**,` closes.
 const ENDS = /[\s.,;:!?)\]}]/;
+
+/// The openers a closing run of each length can take. Never one symbol of a
+/// pair, so `**2*3**` and `**Use *args here**` are bold to their end.
+const TAKES: Record<number, number[]> = { 1: [1, 3], 2: [2, 3], 3: [1, 2, 3] };
 
 /// Every bold, italic and strikethrough in `text`, keyed by where each starts.
 ///
@@ -346,8 +350,12 @@ function markPairs(text: string): Map<number, Pair> {
   const pairs = new Map<number, Pair>();
   const links: Exhausted = new Map();
   let open: { char: string; at: number; count: number }[] = [];
-  // How many of each symbol are open, so a closer with none looks no further.
-  let waiting: Record<string, number> = { "*": 0, _: 0, "~": 0 };
+  // How many runs of each symbol and length are open, so a closer with none to
+  // take looks no further.
+  let waiting: Record<string, number> = {};
+  const wait = (char: string, count: number, by: number) => {
+    waiting[char + count] = (waiting[char + count] ?? 0) + by;
+  };
   let nextTick = -1;
   let stop = -1;
 
@@ -355,14 +363,13 @@ function markPairs(text: string): Map<number, Pair> {
     const char = text[j];
     if (char === "\n") {
       open = [];
-      waiting = { "*": 0, _: 0, "~": 0 };
+      waiting = {};
       continue;
     }
     if (!MARK_OPENERS.has(char)) continue;
 
     const previous = j > 0 ? text[j - 1] : " ";
-    const symbolBefore = "*_~".includes(previous);
-    const startsWord = SPACE.test(previous) || OPENERS.includes(previous) || symbolBefore;
+    const startsWord = SPACE.test(previous) || OPENERS.includes(previous) || "*_~".includes(previous);
 
     // Nothing inside a code span or a link closes a mark around it.
     if (char === "`") {
@@ -385,19 +392,25 @@ function markPairs(text: string): Map<number, Pair> {
     if (char === "~" ? count !== 2 : count > 3) continue;
 
     const next = text[j + 1] ?? " ";
-    const opens = startsWord && !ENDS.test(next);
-    // Beside another symbol a run can do either, and closes where it can.
+    const opens = startsWord && !SPACE.test(next);
+    // After a quote or another symbol a run can do either, and closes where it
+    // can.
     const closes =
-      !SPACE.test(previous) && (!opens || (symbolBefore && !WORD.test(next))) && !(char === "_" && WORD.test(next));
+      !SPACE.test(previous) &&
+      (!opens || ENDS.test(next) || (!"([".includes(previous) && !WORD.test(next))) &&
+      !(char === "_" && WORD.test(next));
 
-    while (closes && count > 0 && waiting[char] > 0) {
+    let matched = false;
+    while (closes && count > 0 && TAKES[count].some((n) => waiting[char + n] > 0)) {
+      matched = true;
       let opener = open[open.length - 1];
-      while (opener.char !== char) {
-        waiting[opener.char] -= 1;
+      while (opener.char !== char || !TAKES[count].includes(opener.count)) {
+        wait(opener.char, opener.count, -1);
         open.pop();
         opener = open[open.length - 1];
       }
       const used = Math.min(opener.count, count, 2);
+      wait(char, opener.count, -1);
       opener.count -= used;
       const start = opener.at + opener.count;
       const to = j + 1 - count;
@@ -408,15 +421,13 @@ function markPairs(text: string): Map<number, Pair> {
         end: to + used,
       });
       count -= used;
-      if (opener.count === 0) {
-        waiting[char] -= 1;
-        open.pop();
-      }
+      if (opener.count === 0) open.pop();
+      else wait(char, opener.count, 1);
     }
 
-    if (opens && count > 0) {
-      open.push({ char, at: j + 1 - count, count });
-      waiting[char] += 1;
+    if (opens && !matched) {
+      open.push({ char, at, count });
+      wait(char, count, 1);
     }
   }
 
@@ -433,9 +444,9 @@ function inlineAt(
   text: string,
   i: number,
   exhausted: Exhausted,
-  pairs: ReadonlyMap<number, Pair>,
+  pairs?: ReadonlyMap<number, Pair>,
 ): Segment | null {
-  const pair = pairs.get(i);
+  const pair = pairs?.get(i);
   if (pair) return { kind: pair.kind, text: text.slice(i, pair.end), inner: text.slice(pair.from, pair.to) };
 
   // Must open a word, the rule an issue tag already takes.
@@ -621,7 +632,8 @@ export function highlightSegments(
       }
     }
     if (MARK_OPENERS.has(opener)) {
-      const mark = inlineAt(text, i, exhausted, (pairs ??= markPairs(text)));
+      if (opener !== "`" && opener !== "[") pairs ??= markPairs(text);
+      const mark = inlineAt(text, i, exhausted, pairs);
       if (!mark) continue;
 
       if (i > plainFrom) segments.push({ kind: "text", text: text.slice(plainFrom, i) });

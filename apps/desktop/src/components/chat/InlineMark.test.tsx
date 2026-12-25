@@ -33,11 +33,24 @@ describe("marks inside marks", () => {
     ["**note:**text", "<strong>note:</strong>text"],
     ["*args and *x*", "*args and <em>x</em>"],
     ["*a ~~b* c~~", "<em>a ~~b</em> c~~"],
+    ["~~**!a**~~", "<s><strong>!a</strong></s>"],
     ["**`code` in bold**", "<strong><code>code</code> in bold</strong>"],
     ["[**bold** label](https://a.com)", "<a><strong>bold</strong> label</a>"],
     ["**see [docs](https://a.com)**", "<strong>see <a>docs</a></strong>"],
     ["*a [**b `c`**](https://a.com)*", "<em>a <a><strong>b <code>c</code></strong></a></em>"],
   ])("draws %s", (text, html) => {
+    expect(drawn(text)).toBe(html);
+  });
+
+  it.each([
+    ["**Use *args here**", "<strong>Use *args here</strong>"],
+    ["**2*3**", "<strong>2*3</strong>"],
+    ["*a**b*", "<em>a**b</em>"],
+    ["*a **b*", "<em>a **b</em>"],
+    ["***args** x", "*<strong>args</strong> x"],
+    ["**!important** and **...**", "<strong>!important</strong> and <strong>...</strong>"],
+    ['say (**"a"**, *b*).', "say (<strong>&quot;a&quot;</strong>, <em>b</em>)."],
+  ])("keeps a lone symbol in %s as text", (text, html) => {
     expect(drawn(text)).toBe(html);
   });
 
