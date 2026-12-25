@@ -78,7 +78,7 @@ pub fn tab(app: &App) -> El {
         let title = group.label();
         let shortcuts = Shortcut::ALL
             .iter()
-            .filter(|s| s.group() == group && matches(s.label(), title))
+            .filter(|s| s.offered() && s.group() == group && matches(s.label(), title))
             .map(|s| shortcut_row(app, *s));
         let digits = DigitRow::ALL
             .into_iter()
