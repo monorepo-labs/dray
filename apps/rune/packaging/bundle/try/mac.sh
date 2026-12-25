@@ -42,6 +42,17 @@ up() { [ -n "$(window)" ] && serving; }
 reopened() { up && [ "$(window)" != "$1" ]; }
 quit() { kill "$(window)"; within 15 eval '! window | grep -q .' || fail "the app did not quit"; }
 place() { stat -f '%d:%i' "$app"; }
+page() { # <seconds>
+  "$work/see" "new task" 20 click
+  sleep 2
+  "$work/see" --command 17
+  sleep 2
+  "$work/see" --type example.com
+  "$work/see" "documentation examples" "$1" || fail "no page"
+}
+engines_log() { cat ~/.dray/pages/state/engine/browser-profile-*/engine-host.log; }
+# The browser's engine last started.
+engine_pid() { engines_log | sed -n 's/.* pid=\([0-9]*\) listening.*/\1/p' | tail -1; }
 
 say "a feed of our own"
 curl -fsS -o "$feeds/stable.json" https://monorepo-labs.github.io/dray/stable.json
@@ -108,12 +119,7 @@ jq -e '.["ade.zoom"] == 1.1 and .["dray.carried"] == "all"' ~/.dray/rune-ui.json
 cp ~/.dray/rune-ui.json "$shots/ui-after-update.json"
 
 say "a page in its own browser"
-"$work/see" "new task" 20 click
-sleep 2
-"$work/see" --command 17
-sleep 2
-"$work/see" --type example.com
-"$work/see" "documentation examples" 150 || fail "no page"
+page 150
 shot browser
 grep -q 'GET /browser-engine/.*-macos-' "$shots/requests.log" || fail "the engine did not come from our own address"
 
@@ -128,13 +134,19 @@ if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
   open "$app"
   before=$(place)
   "$work/see" "restart to update" 180 || fail "$version was not offered $next"
+  page 60
   shot offered-the-next
-  was=$(window)
+  was=$(window) ran=$(engine_pid)
+  kill -0 "$ran" || fail "no engine runs the page"
   "$work/see" "restart to update" 10 click
   within 90 eval '[ "$(place)" != '"$before"' ]' || fail "the app was not replaced"
   within 60 reopened "$was" || fail "it did not open again"
-  sleep 8
+  # At once: the engine from before the update lives up to 15 seconds.
+  page 60
   shot the-next
+  [ "$(engine_pid)" != "$ran" ] || fail "the page runs in the engine from before the update"
+  ! engines_log | grep attach-existing || fail "the app joined an engine it did not start"
+  within 20 eval '! kill -0 '"$ran" || fail "the engine from before the update stayed"
   spctl --assess --type exec "$app"
   cp "$feed" "$feeds/beta.json"
 fi
