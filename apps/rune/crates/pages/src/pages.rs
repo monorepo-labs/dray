@@ -1,10 +1,14 @@
 //! Dray's browser tabs, over one [`BrowserHost`].
 
 use std::collections::HashMap;
+use std::io::Write as _;
+#[cfg(unix)]
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
+use browser_pane::protocol::HostMsg;
 use browser_pane::{
     BrowserHost, BrowserTab, ContextKind, EngineStatus, Fault, RestoredTab, installer, set_page_reload_resolver,
     set_page_zoom_resolver,
@@ -12,6 +16,8 @@ use browser_pane::{
 use rune::dirs::AppDirs;
 use rune::{El, KeyEvent, Mods, Tx, Waker, el};
 use serde_json::{Value, json};
+#[cfg(windows)]
+use uds_windows::UnixStream;
 use ui_base::Chromium;
 
 use crate::chromium::{broken, from_engine};
@@ -178,6 +184,7 @@ impl Pages {
         installer::set_home(AppDirs::rooted(root, "engine"));
         set_page_zoom_resolver(keys::no_zoom);
         set_page_reload_resolver(keys::reload);
+        end_last();
         let mut host = BrowserHost::new();
         host.set_shell_shortcut(keys::leaves_page);
         let profiles = host.engine_profile_dir().unwrap_or_else(|| root.join("profiles"));
@@ -596,7 +603,7 @@ impl Pages {
                 events.push(Event::Closed { tab });
             }
         }
-        // An engine that outlived the app's last run may still hold that run's tabs.
+        // An engine that outlived the app's last run, past `end_last`, may still hold that run's tabs.
         let strays: Vec<u64> = self.host.tabs().iter().map(|t| t.id).collect();
         for tab in strays.into_iter().filter(|id| !self.open.contains_key(id)) {
             self.host.close_tab(tab);
@@ -833,6 +840,26 @@ fn presets(zoom: f64) -> i32 {
     let up = PRESETS_UP.iter().filter(|p| zoom > **p - 0.001).count();
     let down = PRESETS_DOWN.iter().filter(|p| zoom < **p + 0.001).count();
     up as i32 - down as i32
+}
+
+/// Ends the engine this app's last run left, which waits 15s for it to come back. The client joins
+/// whatever answers at its socket and never asks which engine that is: after an update, the old one.
+/// Without the socket, a page opened at once starts the new one, which waits for the profiles.
+fn end_last() {
+    let Ok(socket) = installer::try_socket_path() else {
+        return;
+    };
+    let Ok(mut engine) = UnixStream::connect(&socket) else {
+        return;
+    };
+    let told = serde_json::to_vec(&HostMsg::Shutdown)
+        .map_err(std::io::Error::from)
+        .and_then(|line| engine.write_all(&[&line[..], b"\n"].concat()));
+    if let Err(why) = told {
+        log::warn!("the last run's browser engine was not told to end: {why}");
+    }
+    // Windows may keep the file for as long as the engine lives.
+    let _ = std::fs::remove_file(&socket);
 }
 
 /// Whether the client named the folder. Set, this variable names one of the reader's own, and
