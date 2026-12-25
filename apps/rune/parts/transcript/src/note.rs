@@ -2,7 +2,7 @@
 //! thought, a notice, a failure, and what the agent is doing now (`EventRow.tsx`).
 
 use chrono::{DateTime, Local};
-use rune::{Cursor, El, TextStyle, col, row, text};
+use rune::{Cursor, El, Span, TextStyle, col, rich, row, text};
 use ui_base::dray_core::events::AgentEventPayload as P;
 use ui_base::faces::{Orb, OrbState};
 use ui_base::store::{Chat, time};
@@ -120,8 +120,8 @@ pub fn thought(app: &App, id: &str, said: &str, encrypted: bool, streaming: bool
         (false, false) => None,
     };
     let body = shown.map(|s| {
-        text(s)
-            // React asks for italics here and draws none: Geist has none loaded.
+        let leaning = Span::new(0, s.len()).italic();
+        rich(s, vec![leaning])
             .font(type_::CHAT)
             .color(c.muted_foreground)
             .wrap_anywhere()

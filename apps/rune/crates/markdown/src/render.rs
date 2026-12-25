@@ -944,6 +944,7 @@ impl<'d, 'a> Flow<'d, 'a> {
                 weight: if ink.weight < 600.0 { 700.0 } else { 900.0 },
                 ..ink
             },
+            "em" | "i" | "var" => Ink { slant: true, ..ink },
             "del" | "s" | "strike" => Ink { struck: true, ..ink },
             "ins" => Ink { under: true, ..ink },
             "code" => Ink {

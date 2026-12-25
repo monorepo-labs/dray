@@ -12,13 +12,14 @@ use ui_base::App;
 use ui_theme::Theme;
 
 /// How the text about to be added is drawn: what CSS would have it inherit.
-/// Nothing slants: Geist has no italic and the app lets no browser fake one.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Ink {
     pub color: Color,
     pub weight: f32,
     pub size: f32,
     pub mono: bool,
+    /// Leaning letters. Geist has no italic of its own, so its upright ones are slanted.
+    pub slant: bool,
     pub struck: bool,
     pub under: bool,
     pub code: bool,
@@ -39,6 +40,7 @@ impl Ink {
             weight: font.weight,
             size: font.size,
             mono: false,
+            slant: false,
             struck: false,
             under: false,
             code: false,
@@ -56,7 +58,8 @@ impl Hash for Ink {
         [c.r, c.g, c.b, c.a, self.weight, self.size, self.lift]
             .map(f32::to_bits)
             .hash(state);
-        (self.mono, self.struck, self.under, self.code, self.breaks, self.keeps).hash(state);
+        (self.mono, self.slant, self.struck, self.under).hash(state);
+        (self.code, self.breaks, self.keeps).hash(state);
         std::mem::discriminant(&self.align).hash(state);
     }
 }
@@ -171,6 +174,7 @@ impl Run {
         if ink.mono {
             span = span.mono();
         }
+        span.italic = ink.slant;
         self.spans.push(span);
         if ink.lift != 0.0 {
             self.lifts.push((range.clone(), ink.lift));
