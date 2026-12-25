@@ -54,7 +54,9 @@ if (args[0] === "dev" && !args.some((a) => a === "-c" || a === "--config")) {
     const browserArgs = extra
       ? { additionalBrowserArgs: `--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection ${extra}` }
       : {};
-    const windows = app.windows.map((w) => ({ ...w, transparent: false, decorations: false, ...browserArgs }));
+    // Hidden on Linux until setup shows it, as in tauri.linux.conf.json.
+    const visible = process.platform !== "linux";
+    const windows = app.windows.map((w) => ({ ...w, transparent: false, decorations: false, visible, ...browserArgs }));
     args.push("--config", JSON.stringify({ app: { windows } }));
   }
 }
