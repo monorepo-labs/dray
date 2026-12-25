@@ -123,17 +123,18 @@ impl Reading {
     }
 
     /// The message `key` left the screen: only the folds the reader turned
-    /// stay. Those of one still arriving go, as the next one takes its key.
-    pub fn forget(&mut self, key: &str, live: bool) {
+    /// stay. Those of one still arriving go, as the next one takes its key. True
+    /// where something else on screen goes with it.
+    pub fn forget(&mut self, key: &str, live: bool) -> bool {
         if live {
             self.turned.retain(|id| message_of(id) != key);
         }
-        if self.menu.as_ref().is_some_and(|m| message_of(&m.id) == key) {
-            self.menu = None;
-        }
-        OPENERS.with_borrow_mut(|all| all.remove(key));
+        let menu = self.menu.take_if(|m| message_of(&m.id) == key);
+        let opener = OPENERS.with_borrow_mut(|all| all.remove(key));
         self.changes.remove(key);
         self.fences.remove(key);
+        // The next draw puts it back where the message only moved.
+        live || menu.is_some() || opener.is_some()
     }
 
     /// The reader scrolled the block `nth` of `message` to `at`.

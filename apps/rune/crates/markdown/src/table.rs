@@ -138,9 +138,10 @@ impl Draw<'_> {
         let news = el()
             .key(format!("{id}/words/{}", hash.finish()))
             .pin(Some(0.0), Some(0.0), None, None)
-            .on_mount(move |app: &mut App, _: &mut Tx| {
-                if let Some(menu) = app.part_mut::<Reading>().menu.as_mut().filter(|m| m.id == own) {
-                    menu.cells.clone_from(&fresh);
+            .on_mount(move |app: &mut App, tx: &mut Tx| {
+                match app.part_mut::<Reading>().menu.as_mut().filter(|m| m.id == own) {
+                    Some(menu) => menu.cells.clone_from(&fresh),
+                    None => tx.live_only(),
                 }
             });
         col()

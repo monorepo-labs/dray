@@ -59,10 +59,10 @@ pub(crate) fn host(spec: AppSpec<App>) -> Host<App> {
 }
 
 /// The store's timers and news first, so the parts compare what they changed.
-fn poll(app: &mut App, clock: f64, tx: &mut Tx) -> bool {
+pub(crate) fn poll(app: &mut App, clock: f64, tx: &mut Tx) -> bool {
     // What faces and orbs move on. It changes no state, so no view is rebuilt.
     ui_faces::tick(clock, tx);
-    app.tick_chats(clock, tx) | app.settle(clock, tx)
+    app.frame_pieces(clock, tx) | app.tick_chats(clock, tx) | app.settle(clock, tx)
 }
 
 /// The whole window with nothing on screen, for tests: `click`, `key`, `frame` and

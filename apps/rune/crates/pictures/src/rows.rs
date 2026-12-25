@@ -231,7 +231,11 @@ fn in_message(
     let drawn = picture_box(app, id, root, picture, frame, true);
     let (key, joined, set) = (opener(id), set.clone(), set.clone());
     // On the outside, which stays as the picture inside it comes and goes.
-    let arrives = move |app: &mut App, _: &mut Tx| joined.joined(app);
+    let arrives = move |app: &mut App, tx: &mut Tx| {
+        if !joined.joined(app) {
+            tx.live_only();
+        }
+    };
     if copy_failed(app, &copy_id(id, &picture.key)) {
         // Still watched, out of the way, or it would be asked for again.
         let place = row().key(key).on_mount(arrives).child(drawn.absolute(0.0, 0.0));
@@ -383,15 +387,17 @@ fn watched(e: El, id: &str, root: Option<&Root>, picture: &Picture, probe: bool)
     let e = e
         .key(id.clone())
         .transition(Transition::none())
-        .on_mount(move |app: &mut App, _: &mut Tx| {
+        .on_mount(move |app: &mut App, tx: &mut Tx| {
             let view = if scroller.is_some() {
                 View::Unreported
             } else {
                 View::Visible
             };
-            load::mount(app, &held, &id, scroller.as_ref(), view, probe);
+            quietly(app, tx, |app| {
+                load::mount(app, &held, &id, scroller.as_ref(), view, probe);
+            });
         })
-        .on_unmount(move |app: &mut App, _: &mut Tx| load::unmount(app, &gone));
+        .on_unmount(move |app: &mut App, tx: &mut Tx| quietly(app, tx, |app| load::unmount(app, &gone)));
     if root.is_none() {
         return e;
     }
@@ -400,6 +406,16 @@ fn watched(e: El, id: &str, root: Option<&Root>, picture: &Picture, probe: bool)
             tx.live_only();
         }
     })
+}
+
+/// Runs `f`, and draws again only where it changed a picture: rows come and go
+/// all the while a chat scrolls.
+fn quietly(app: &mut App, tx: &mut Tx, f: impl FnOnce(&mut App)) {
+    let before = load::version(app);
+    f(app);
+    if load::version(app) == before {
+        tx.live_only();
+    }
 }
 
 /// The key of the button round copy `id`, which gets the focus back.
