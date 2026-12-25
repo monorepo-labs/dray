@@ -213,7 +213,7 @@ fn corner(state: State, live: bool) -> El {
             let tick = icon(&TICK, 18.0).key("tick").color(white(0.9));
             // A snapshot's clock stands still, so there it has landed already.
             if live {
-                tick.sequence(Sequence::new(&LAND))
+                tick.sequence(Sequence::new(&LAND)).animated_changes()
             } else {
                 tick
             }

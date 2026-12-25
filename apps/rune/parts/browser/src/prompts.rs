@@ -442,6 +442,7 @@ fn modal(look: &Theme, tab: i64, title: &str, body: impl IntoIterator<Item = El>
         .on_press(|_: &mut App, _: &mut Tx| {})
         .on_key(move |app: &mut App, key: &KeyEvent, tx: &mut Tx| keys(app, tab, key, tx))
         .transition(Transition::scale(0.95).springs(ANIMATE));
+    let card = ui_base::kit::moves(card);
     let scrim = el()
         .key(key(tab, "scrim"))
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
@@ -456,8 +457,11 @@ fn modal(look: &Theme, tab: i64, title: &str, body: impl IntoIterator<Item = El>
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .padding(16.0)
         .center()
-        .child(scrim)
+        .child(scrim.instant_changes())
         .child(card)
+        // An answer takes this whole box away, so it is what fades.
+        .animated_changes()
+        .transition(Transition::opacity().springs(ANIMATE))
 }
 
 fn keys(app: &mut App, tab: i64, key_: &KeyEvent, tx: &mut Tx) -> bool {
@@ -579,11 +583,15 @@ fn permission(look: &Theme, tab: i64, origin: &str, kinds: &[PermissionKind]) ->
             out
         })
         .transition(Transition::opacity().springs(ANIMATE));
+    let card = ui_base::kit::moves(card);
     row()
         .key(key(tab, "over"))
         .pin(Some(8.0), Some(8.0), Some(8.0), None)
         .justify_center()
-        .child(card)
+        .child(card.transition(Transition::none()))
+        // An answer takes this whole box away, so it is what fades.
+        .animated_changes()
+        .transition(Transition::opacity().springs(ANIMATE))
 }
 
 #[cfg(test)]
@@ -647,6 +655,29 @@ mod tests {
         assert!(matches!(next.asked.ask, Ask::Dialog { repeat: true, .. }));
         assert!(tell(&mut app, &TabPromptState::default()));
         assert!(web(&mut app).prompts.is_empty());
+    }
+
+    #[test]
+    fn an_answered_question_fades() {
+        let mut app = App::bare();
+        app.stage((600.0, 400.0), |app| {
+            rune::col().w_full().h_full().children(over(app, 7))
+        });
+        tell(&mut app, &page(&[DialogKind::Confirm]));
+        let mut window = ui_base::offscreen(app);
+        for _ in 0..30 {
+            window.frame(1.0 / 60.0);
+        }
+        window.update(|app, tx| {
+            tx.animated();
+            web(app).prompts.clear();
+        });
+        let mut leaving = 0;
+        for _ in 0..60 {
+            window.frame(1.0 / 60.0);
+            leaving += usize::from(window.elements().iter().any(|e| e.exiting));
+        }
+        assert!((3..40).contains(&leaving), "{leaving}");
     }
 
     /// Chromium's own dialogs, which the React app has: Enter goes ahead, and

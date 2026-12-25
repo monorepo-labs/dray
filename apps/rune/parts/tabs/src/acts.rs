@@ -17,7 +17,6 @@ use crate::row::{
     Item, Leave, Row, Rows, Staying, Watched, all_items, bot_tasks, browser_of, hidden_parent, items, keeper, own_view,
     row, row_of, rows,
 };
-use crate::tab::ease;
 use crate::tasks::{
     Pick, PickKind, TaskTab, close_pick, close_picks_on, close_task_tab, new_pick_target, open_task_tab,
 };
@@ -62,8 +61,6 @@ fn pick_key(app: &App, row: &Row, id: &str) -> Option<String> {
 
 /// Puts a tab on screen.
 pub fn pick(app: &mut App, row: &Row, item: &Item, tx: &mut Tx) {
-    // The tabs beside it, and what they hold, make room on the one curve.
-    tx.motion_curve(ease());
     let key = item.key.as_str();
     if let Some(id) = key.strip_prefix("task:") {
         if let Some(bot) = row.bot() {

@@ -44,6 +44,17 @@ Both repos are pinned in [Cargo.toml](Cargo.toml) and move together: OpenCode's 
 
 The long versions: [port/terminal-engine.md](port/terminal-engine.md) and [port/browser-engine.md](port/browser-engine.md).
 
+## What moves
+
+Rune eases every change unless told not to, and React's app eases few. So the window lands each change in one frame, and only these move:
+
+- **Kept, as React has them**: menus, dialogs, tooltips, popovers and the picture viewer coming and going; the thumb of a segmented control; switches; the arrow of a fold; hover reveals and colours; send turning into stop; the handoff buttons; reaction badges and the swipe to reply; a chat's end sliding up as it grows; what is dragged (edges, tabs, bots, settings rows) and the sidebar's snap to its rail; notices arriving; the terminal's bar; loops (working, shimmer, faces, downloads); onboarding and the holiday scene.
+- **Gone, which React never had**: fades and springs of everything else, such as chats, strips over the composer, panels, titlebar, lists and the pages of Settings; panes springing open, shut or to another task's width; anything still running as the reader goes elsewhere.
+- **Gone, though React has them**, since going from place to place is to take one frame: the Issues and Pull requests sheet rising (125 and 200 ms), tabs easing to a new width (150 ms), and the end of their row fading in (200 ms).
+- **A frame late before, right in the first now**: what is drawn by its own width (bubbles, the composer's row, issue and pull request rows, tab labels, tables), and the room a scroll bar takes.
+
+`cargo test --workspace switches` goes to every place and page with every part there, and fails if the first frame is not the last.
+
 ## Big files more than one job reads
 
 One job owns the file and its line count. The others take what is named here.
@@ -77,7 +88,7 @@ Palettes, light and dark, type, radii, shadows, glass, zoom. **Done**, bar a loo
 - On glass, lay `Theme::frame_scrim` on the frame's own pieces and never under a sheet. Settings' page does not yet: it fills the whole window with `frame()`.
 - Nothing crossfades when the theme changes: React swaps the page in one paint.
 - Left, on a Mac's glass: the sidebar's rails mix their ink from `Theme::backdrop`, which is see-through there (use `c.background`); `window.rs` pins the window's appearance where React pins the whole app's (`AppHandle::set_color_scheme`).
-- Left everywhere: the system going light or dark fades where React swaps at once; `Theme::element` and `branded_bubble` run the whole cascade on every call, so keep their answer rather than ask once a row; `motion::shimmer` replaces any shimmer of a part's own; the swatches' focus keys are bare palette names.
+- Left everywhere: `Theme::element` and `branded_bubble` run the whole cascade on every call, so keep their answer rather than ask once a row; `motion::shimmer` replaces any shimmer of a part's own; the swatches' focus keys are bare palette names.
 
 Files: `App.css` `hooks/useGlass.ts` `hooks/useTheme.ts` `lib/theme.ts` `lib/zoom.ts`
 
@@ -457,7 +468,7 @@ One turn: prompt, reply, thinking, the live window with its 300ms slide, footers
 
 A reply the reader selected in while it was written, or is scrolled up in, stays a row of its own, under the name it had, until the event after they let go of it (`ui_talk::Landing`, a bot's chat too): Rune drops a selection whose texts are renamed, and a list's place with the row it stood at. One in a message already in the live window still goes as the turn ends.
 
-**Nothing moves under the reader as a turn's work goes on or folds** (React's `heldPlace.ts`). The list keeps the row at the top of the view by itself. A running turn's window is one row to it, so `State::stay` (`live.rs`) puts back the first of its rows still drawn as the window moves on, and `stay` in `lib.rs` as it folds: where all that was on screen went, what follows comes a third of the way down. The fold's line over that window is no place of the reader's, so with it at the top the same holds. A reply landing at the end is drawn as high as it is, then in a window of that height, and only then slides (`Landing`), so its last words are never cut off. Rune lays out a row where it is without its `offset`, which both count in. Two differences: a wheel still easing in that very window stops as its rows move, where React's goes on, since Rune has no way to shift a scroll under way; and a jump to a message is left alone.
+**Nothing moves under the reader as a turn's work goes on or folds** (React's `heldPlace.ts`). The list keeps the row at the top of the view by itself. A running turn's window is one row to it, so `State::stay` (`live.rs`) puts back the first of its rows still drawn as the window moves on, and `stay` in `lib.rs` as it folds: where all that was on screen went, what follows comes a third of the way down. The fold's line over that window is no place of the reader's, so with it at the top the same holds. A reply landing at the end is drawn as high as it is, then in a window of that height, and only then slides (`Landing`), so its last words are never cut off. Rune lays out a row where it is without its `offset`, which both count in. A scroll still under way goes on: rows that stay in the window are held with `keep_on_screen`, which a wheel's easing survives, and work that folds is drawn as it was till the scroll comes to rest (`come_to_rest`, 80ms after the wheel last turned or the chat last moved), since Rune ends one to put a row that is drawn elsewhere. Only where the one row filling the view leaves the window does it stop, as the view then jumps to what follows. A jump to a message is left alone.
 
 A message is replied to from beside it or with a swipe, and a prompt that answers one carries its quote, all `ui-talk`'s. Reactions are a bot's chat's alone.
 

@@ -53,7 +53,8 @@ pub struct Reading {
     /// Files the server says are recordings.
     films: HashSet<String>,
     /// How wide each message with a web picture was laid out, by its key.
-    widths: HashMap<String, f32>,
+    /// With it the most it was given.
+    widths: HashMap<String, (f32, f32)>,
     /// How often each message's own part of this has changed, by its key.
     changes: HashMap<String, u64>,
     /// Where the reader left the code and tables they scrolled: by message, then
@@ -103,17 +104,23 @@ impl Reading {
 
     /// How wide the message `key` was last laid out, where it had to say.
     pub fn width(&self, key: &str) -> f32 {
-        self.widths.get(key).copied().unwrap_or(f32::INFINITY)
+        self.widths.get(key).map_or(f32::INFINITY, |(width, _)| *width)
     }
 
-    /// The message `key` was laid out `width` wide. True where that is news.
-    pub fn laid_out(&mut self, key: &str, width: f32) -> bool {
+    /// The most room the message `key` was given as it was last measured.
+    pub fn given(&self, key: &str) -> Option<f32> {
+        self.widths.get(key).map(|(_, given)| *given)
+    }
+
+    /// The message `key` was laid out `width` wide, of the `given` it may take. True where
+    /// that is news.
+    pub fn laid_out(&mut self, key: &str, width: f32, given: f32) -> bool {
         // A layout moves by less than a pixel for no reason of the reader's.
         let width = width.floor();
-        if self.width(key) == width {
+        if self.width(key) == width && self.given(key) == Some(given) {
             return false;
         }
-        self.widths.insert(key.into(), width);
+        self.widths.insert(key.into(), (width, given));
         true
     }
 

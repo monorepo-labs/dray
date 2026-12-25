@@ -19,7 +19,8 @@ pub fn welcome(app: &App, bot: &Bot) -> El {
     } else {
         &bot.greeting[..]
     };
-    let pane = app.part::<State>().map_or(0.0, |s| s.welcome);
+    let laid = ui_base::laid_width(&format!("welcome-{}", bot.id));
+    let pane = laid.unwrap_or_else(|| app.part::<State>().map_or(0.0, |s| s.welcome));
     let pane = if pane > 0.0 { pane.min(COLUMN) } else { COLUMN };
     let widest = (pane - 48.0) * WIDEST;
     let bubbles = said.iter().enumerate().map(|(i, said)| {

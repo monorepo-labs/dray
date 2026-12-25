@@ -54,6 +54,7 @@ pub fn lit(app: &App, event: &str, corner: f32, e: El) -> El {
             .border(WIDTH, fade(app.look().c.foreground, 0.32))
             .a11y_hidden()
             .inert()
+            .animated_changes()
             .transition(Transition::none())
             .opacity(if *fading { 0.0 } else { 1.0 })
             .opacity_motion(Curve::tween(FADE.as_secs_f32(), Easing::cubic(0.0, 0.0, 0.58, 1.0))),

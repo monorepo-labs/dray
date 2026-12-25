@@ -261,8 +261,6 @@ pub fn bots(app: &App) -> Option<El> {
             .px(8.0)
             .pt(16.0)
             .gap(GAP)
-            // A dragged row's neighbours glide out of its way.
-            .animated_changes()
             .children(rows.map(|(i, bot)| bot_row(app, bot, i))),
     )
 }
@@ -344,7 +342,8 @@ fn bot_row(app: &App, bot: &Bot, i: usize) -> El {
             // Filled and lifted, or it draws its text over the rows it passes.
             shadows(e, look.shadow("--shadow-button")).raise().instant_changes()
         } else {
-            e.offset_motion(GLIDE)
+            // Out of the way of the one in hand.
+            ui_base::kit::moves(e).offset_motion(GLIDE)
         };
     }
     if rail && held.is_none() {

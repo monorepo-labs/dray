@@ -5,7 +5,7 @@ use rune::{Color, Cursor, El, ScrollPos, ScrollSpec, Side, TextStyle, Tx, col, i
 use ui_base::icons::lucide;
 use ui_base::kit::{Button, Look, Size, Tip, Variant, grow, tall_sheet};
 use ui_base::shell::TITLEBAR;
-use ui_base::theme::{Palette, SCROLL_BAR, ScrollBar};
+use ui_base::theme::{Palette, SCROLL_BAR, ScrollBar, overfull};
 use ui_base::{App, Place, fade, radius, type_, window_controls};
 use ui_settings_rows::with_heading;
 
@@ -91,14 +91,18 @@ fn list(app: &App, at: &'static Tab) -> El {
 
 /// `overflow-y-auto`: a browser's bar takes its width from what overflows.
 fn scroller(app: &App, bar: usize, key: &str, inner: El) -> El {
-    let room = if state(app).bars[bar] { SCROLL_BAR } else { 0.0 };
-    col()
-        .key(key)
+    let mut view = col().child(col().w_full().child(inner));
+    let room = if overfull(key, &mut view, state(app).bars[bar]) {
+        SCROLL_BAR
+    } else {
+        0.0
+    };
+    view.key(key)
         .w_full()
         .grow(1.0)
         .min_h(0.0)
+        .pr(room)
         .scroll(ScrollSpec { stick_bottom: false })
-        .child(col().w_full().pr(room).child(inner))
         .on_scroll_offset_state(move |app: &mut App, pos: ScrollPos, tx: &mut Tx| {
             let overflows = pos.max[1] > 0.5;
             if std::mem::replace(&mut app.part_mut::<State>().bars[bar], overflows) == overflows {

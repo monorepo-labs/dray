@@ -200,6 +200,22 @@ pub fn animate_in(e: El, t: Transition) -> El {
     let ease = Curve::tween(0.15, Easing::EASE);
     e.transition(Transition::asymmetric(t, Transition::none()))
         .transition_motion(ease, Anim::INSTANT)
+        .animated_changes()
+}
+
+/// Lets `e` move under the window's own `instant_changes`, while what it holds by
+/// now still lands at once, bar what is let move itself. Rune fades and springs
+/// whatever is let move, so this goes only on what the React app moves.
+pub fn moves(e: El) -> El {
+    let mut e = e.animated_changes().child_exit_motion(Anim::INSTANT);
+    let held = std::mem::take(&mut e.children);
+    let still = |c: El| match c.cold.animated_changes {
+        true => c,
+        // Not `instant_entrances`, which what is further down could not undo.
+        false => c.instant_changes().transition(Transition::none()),
+    };
+    e.children = held.into_iter().map(still).collect();
+    e
 }
 
 /// A CSS `box-shadow` list, as [`Look::shadow`] answers one.

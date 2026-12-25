@@ -86,14 +86,13 @@ impl Pane<'_> {
         let hint = session::hint(app, id).filter(|(r, _)| !matches!(r, Region::Left | Region::Right));
         let zone = hint.and_then(|(region, label)| zone::drop_zone(app, region, label));
         let opacity = if self.dimmed { 0.35 } else { 1.0 };
-        let body = col()
+        let body = ui_base::kit::moves(col().children(chat(app, id)))
             .key(format!("{key}/chat"))
             .w_full()
             .grow(1.0)
             .min_h(0.0)
             .opacity(opacity)
-            .opacity_motion(Curve::tween(0.15, Easing::cubic(0.0, 0.0, 0.2, 1.0)))
-            .children(chat(app, id));
+            .opacity_motion(Curve::tween(0.15, Easing::cubic(0.0, 0.0, 0.2, 1.0)));
         let mut pane = col()
             .key(key.clone())
             .w_full()

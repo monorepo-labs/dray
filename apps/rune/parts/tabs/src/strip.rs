@@ -1,7 +1,7 @@
 //! The row itself: where it starts, its tabs, + and its menu, and the far end
 //! (`ViewTabs`).
 
-use rune::{Anim, El, Side, Spring, SpringPair, Transition, Tx, el, icon, row, text};
+use rune::{Anim, El, Side, Transition, Tx, el, icon, row, text};
 use ui_base::cloud::LOCAL;
 use ui_base::icons::lucide;
 use ui_base::kit::{At, Entry, Menu, grow, menu_trigger};
@@ -93,7 +93,6 @@ const WIRING: Wiring = Wiring {
 fn session_strip(app: &App, of: &Row) -> El {
     let items = items(app, of);
     let lone = items.len() == 1;
-    let eases = rows(app).easing(&of.id);
     let shown = app.nav.session.as_deref().unwrap_or(&of.id);
     plus_menu(app, of);
     tab_menu(app);
@@ -104,13 +103,13 @@ fn session_strip(app: &App, of: &Row) -> El {
         far.push(row_machine(app, &name));
     }
     if let Some(branch) = app.draw(Place::Branch(shown)) {
-        let far_end = appears(row()).key("tabs/branch").min_w(26.0).shrink_by(999.0);
+        let far_end = row().key("tabs/branch").min_w(26.0).shrink_by(999.0);
         far.push(far_end.pl(8.0).child(branch));
     }
     let hint = (!lone).then(|| step_hint(app)).flatten();
-    let strip = tabs(app, &of.id, items, WIRING, eases)
-        .child(settled(plus(app), eases))
-        .child(settled(hint.unwrap_or_else(|| grow().min_w(0.0)), eases))
+    let strip = tabs(app, &of.id, items, WIRING)
+        .child(settled(plus(app)))
+        .child(settled(hint.unwrap_or_else(|| grow().min_w(0.0))))
         .children(far);
     let Some(crumb) = crumb(app, of) else { return strip };
     // From beside the toggle, over the sidebar: the header's own place for it.
@@ -129,7 +128,7 @@ fn session_strip(app: &App, of: &Row) -> El {
 
 /// The row's box and its tabs. It clips rather than scrolls: past every tab's
 /// icon floor there is nothing left to give.
-pub fn tabs(app: &App, id: &str, items: Vec<Item>, wiring: Wiring, eases: bool) -> El {
+pub fn tabs(app: &App, id: &str, items: Vec<Item>, wiring: Wiring) -> El {
     let (before, pad) = match start(app) {
         // The first tab's border sits in the column the sheet's ring takes.
         Start::Sheet => (-1.0, 0.0),
@@ -143,7 +142,7 @@ pub fn tabs(app: &App, id: &str, items: Vec<Item>, wiring: Wiring, eases: bool) 
         .arranged
         .then(|| drags(items.iter().map(|i| i.key.clone()).collect()));
     let strip = row()
-        // One row for every session, so its far end fades in on arrival alone.
+        // One row for every session, so nothing in it starts over with a switch.
         .key(LIST)
         .role("tablist")
         .h_full()
@@ -169,14 +168,15 @@ pub fn tabs(app: &App, id: &str, items: Vec<Item>, wiring: Wiring, eases: bool) 
                 Some(drags) => drag.item(i, &key, drags.grip(i, e)),
                 None => e,
             };
-            settled(e, eases || held.is_some())
+            // Beside one in hand, the others slide out of its way.
+            if held.is_some() { e.mount_whole() } else { settled(e) }
         }))
 }
 
-/// Whole as it mounts, and moved at once unless the row is easing.
-pub fn settled(e: El, eases: bool) -> El {
-    let e = e.mount_whole();
-    if eases { e } else { e.instant_changes() }
+/// Whole as it mounts, and moved at once. React eases a tab's width as it takes
+/// or gives up the light, which here only made a switch look unsettled.
+pub fn settled(e: El) -> El {
+    e.mount_whole().instant_changes()
 }
 
 /// The way back from a hidden session to the one that started it.
@@ -248,18 +248,10 @@ fn step_hint(app: &App) -> Option<El> {
     Some(hint)
 }
 
-/// `animate-in fade-in duration-200`, and moved with the row at once.
-fn appears(e: El) -> El {
-    let fade = SpringPair::new(Spring::smooth(0.2, 0.0), Spring::NONE);
-    e.transition(Transition::opacity().springs(fade))
-        .enter_in_instant()
-        .frame_motion(Anim::INSTANT)
-}
-
 /// The row's far end names a remote session's machine; this computer goes unnamed.
 fn row_machine(app: &App, name: &str) -> El {
     let c = &app.look().c;
-    appears(row())
+    row()
         .key("tabs/machine")
         .min_w(26.0)
         .shrink_by(999.0)

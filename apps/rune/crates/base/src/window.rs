@@ -3,7 +3,8 @@ use std::sync::{LazyLock, OnceLock};
 
 use dray_core::store::home_override;
 use rune::{
-    App as Host, AppSpec, Cx, El, Env, FontSmoothing, Runtime, SystemMaterial, Titlebar, Tx, WindowPointerKind, col, el,
+    App as Host, AppSpec, Cx, El, Env, FontSmoothing, Runtime, Spring, SystemMaterial, Titlebar, Tx, WindowPointerKind,
+    col, el,
 };
 use ui_store::Store;
 use ui_theme::{fade, shell};
@@ -184,6 +185,13 @@ fn page(app: &App) -> El {
         .children(settings.map(|e| layer("settings", e)))
 }
 
+/// How wide the element `key` is laid out, for what is drawn by it. Unlike a width
+/// kept from `on_layout`, one that moves draws the view again before it is shown,
+/// so nothing lands a frame late. `None` before that, and while it is hidden.
+pub fn laid_width(key: &str) -> Option<f32> {
+    rune::memo::layout_with(key, |r| r[2]).filter(|w| *w > 0.0)
+}
+
 /// Draws at the reader's zoom.
 pub(crate) fn size(app: &App, cx: &mut Cx<App>) {
     let zoom = app.zoom() as f32;
@@ -249,6 +257,8 @@ pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
         Some(_) => (body.map(|stage| stage.children(over)), Vec::new()),
         None => (body, over),
     };
+    // A menu, a dialog or a tooltip comes and goes on its own motion.
+    let floated = |layer: Vec<El>| layer.into_iter().map(El::animated_changes);
     let layer = app.take_layer();
     let chrome = app.chrome();
     // Mounting under a new name is what runs it again when the choice changes.
@@ -279,24 +289,32 @@ pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
         });
     let confetti = ui_kit::confetti_layer(cx.is_reduced_motion());
     let page = if cover.is_none() || app.stage.is_some() {
-        page.children(body).children(over).children(layer).child(confetti)
+        page.children(body)
+            .children(over)
+            .children(floated(layer))
+            .child(confetti)
     } else {
         // Taken again: what the page floats was put up while it was being drawn.
         let covers = app.draw_covers();
-        let under = floats.then_some(layer).into_iter().flatten();
+        let under = floated(if floats { layer } else { Vec::new() });
         let top = if floats { app.draw_all(Place::Top) } else { Vec::new() };
         page.children(body)
             .children(over)
             .children(under)
             .children(covers)
             .children(top)
-            .children(app.take_layer())
+            .children(floated(app.take_layer()))
     };
     let page = page.children(field_menu::draw(app));
     let window = el()
         .key("window")
         .w_full()
         .h_full()
+        // Rune fades and springs whatever a press changes. A page's own changes
+        // land at once, and what does move says so (`ui_kit::moves`), on a curve of
+        // its own: the spring is what a colour would fall back to.
+        .instant_changes()
+        .motion(Spring::NONE)
         .children(material)
         .child(dress)
         .child(page);

@@ -201,13 +201,18 @@ fn worktree(app: &App, on: bool) -> El {
         .size(10.0, 10.0)
         .radius(5.0)
         .fill(c.background)
-        .offset(if on { 8.0 } else { 0.0 }, 0.0);
+        .offset(if on { 8.0 } else { 0.0 }, 0.0)
+        // React's `transition-transform`.
+        .animated_changes()
+        .offset_motion(ui_base::kit::TRANSITION);
     let track = hrow()
         .size(20.0, 12.0)
         .padding(1.0)
         .items_center()
         .radius(6.0)
         .fill(if on { c.primary } else { fade(c.muted_foreground, 0.3) })
+        .animated_changes()
+        .motion(rune::Spring::new(0.15, 0.0))
         .child(thumb);
     let label = text("Worktree").font(LABEL);
     let label = if on {

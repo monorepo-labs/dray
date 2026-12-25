@@ -131,9 +131,11 @@ impl RowReorder {
         // exactly. Nothing glides outside a drag, or the drop would animate
         // rows back from where they were drawn.
         let glides = self.offsets.is_some() && !in_hand;
-        let e = self
-            .place(i, e)
-            .offset_motion(if glides { GLIDE.into() } else { Anim::INSTANT });
+        let e = self.place(i, e);
+        let e = match glides {
+            true => ui_base::kit::moves(e).offset_motion(GLIDE),
+            false => e.offset_motion(Anim::INSTANT),
+        };
         self.drags(i, e)
     }
 

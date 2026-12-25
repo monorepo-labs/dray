@@ -50,13 +50,15 @@ impl Landing {
     }
 
     /// `event` came in at `now`, which left `streaming` being written in its chat.
-    /// `reading` says whether the reader is up in the row of a session and a name.
+    /// `reading` says whether the reader is up in the row of a session and a name, and `moving`
+    /// whether they scroll in that session: a name taken by then is kept till they stop.
     pub fn heard(
         &mut self,
         event: &Value,
         streaming: Option<&Streaming>,
         now: i64,
         reading: impl Fn(&str, &str) -> bool,
+        moving: impl Fn(&str) -> bool,
         tx: &Tx,
     ) -> Heard {
         let mut heard = Heard::default();
@@ -95,7 +97,8 @@ impl Landing {
             heard.landed = Some((name, id.into()));
         }
         let before = self.names.len();
-        self.names.retain(|_, (session, name)| held(session, name));
+        self.names
+            .retain(|_, (session, name)| moving(session) || held(session, name));
         heard.moved |= self.names.len() != before;
         heard
     }
