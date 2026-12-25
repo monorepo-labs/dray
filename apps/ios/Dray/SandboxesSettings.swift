@@ -541,14 +541,9 @@ private struct ConnectSheet: View {
                             }
                             HStack(spacing: Theme.Space.m) {
                                 Text("Key").foregroundStyle(Theme.secondary).frame(width: 72, alignment: .leading)
-                                // Not a password's content type: no password manager offers to fill or save it.
-                                SecureField("Key", text: $key, prompt: Text("API key").foregroundStyle(Theme.tertiary))
-                                    .textContentType(.oneTimeCode)
-                                    .textInputAutocapitalization(.never)
-                                    .autocorrectionDisabled()
+                                HeldField(prompt: "API key", text: $key, returnKey: .done) { Task { await submit() } }
                                     .focused($focused)
-                                    .submitLabel(.done)
-                                    .onSubmit { Task { await submit() } }
+                                    .accessibilityLabel("Key")
                                     .disabled(busy)
                             }
                             .font(Theme.Font.body)
@@ -680,12 +675,8 @@ private struct SignInSheet: View {
             if p.paste == true {
                 RowGroup(radius: Theme.Radius.group) {
                     HStack(spacing: Theme.Space.s) {
-                        SecureField("Code", text: $code, prompt: Text("Paste the code").foregroundStyle(Theme.tertiary))
-                            .textContentType(.oneTimeCode)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .submitLabel(.done)
-                            .onSubmit(sendCode)
+                        HeldField(prompt: "Paste the code", text: $code, returnKey: .done, onSubmit: sendCode)
+                            .accessibilityLabel("Code")
                             .disabled(checking)
                         Button(action: sendCode) { SmallPill("Done", enabled: !checking && !code.trimmingCharacters(in: .whitespaces).isEmpty) }
                             .buttonStyle(RowButtonStyle())
