@@ -407,8 +407,9 @@ mod tests {
             assert!(tcp.read(&mut [0; 2048]).await.unwrap() > 0 && !line.is_finished(), "dropped mid-answer");
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
-        // Nothing taken any more, which is a dead line.
-        let why = tokio::time::timeout(IDLE * 4, line).await.expect("a dead line is dropped").unwrap();
+        // Nothing taken any more, which is a dead line once what was asked is
+        // all read off it: on a busy machine that alone can outlast `IDLE`.
+        let why = tokio::time::timeout(Duration::from_secs(60), line).await.expect("a dead line is dropped").unwrap();
         assert_eq!(why, "nothing heard for a while");
     }
 

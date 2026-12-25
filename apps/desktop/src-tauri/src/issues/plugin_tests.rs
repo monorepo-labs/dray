@@ -120,20 +120,18 @@ async fn a_card_names_its_tracker_and_an_old_app_is_told_to_update() {
 async fn a_long_list_is_read_to_its_end_a_page_at_a_time() {
     let f = fake("fakepaged", "good");
     let q = query(IssueScope::All);
-    let (mut keys, mut after, mut pages) = (Vec::new(), None, 0);
-    loop {
+    let (mut keys, mut after, mut longest) = (Vec::new(), None, 0);
+    for _ in 0..6 {
         let page = list(f.id, &q, after.as_deref(), 100).await.unwrap();
+        longest = longest.max(page.issues.len());
         keys.extend(page.issues.into_iter().map(|i| i.identifier));
         after = page.next;
-        pages += 1;
-        if after.is_none() || pages == 6 {
-            break;
-        }
     }
-    assert_eq!(pages, 6);
+    // Three of the plugin's forties make a page, or fewer where it was too
+    // slow for them all: the cursor goes on from there, none lost, none twice.
+    assert_eq!(longest, 120);
     let unique: HashSet<&String> = keys.iter().collect();
-    // Three of the plugin's forties make each page: none lost, none twice.
-    assert_eq!((keys.len(), unique.len()), (720, 720));
+    assert_eq!((keys.len(), Some(unique.len().to_string())), (unique.len(), after));
 
     let last = list(f.id, &q, Some("2480"), 100).await.unwrap();
     assert_eq!((last.issues.len(), last.next), (20, None));

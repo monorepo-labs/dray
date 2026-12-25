@@ -654,20 +654,22 @@ mod keystore {
 
     fn read(keeper: Keeper, account: &str) -> Result<Option<String>> {
         #[cfg(test)]
-        if let Some((delay, key)) = *FAKE.lock().unwrap() {
-            std::thread::sleep(delay);
+        if let Some((answered, key)) = FAKE.lock().unwrap().take() {
+            let _ = answered.recv();
             return Ok(Some(encode(&key)));
         }
         native::read(keeper, account)
     }
 
-    /// A keystore that answers with `key` after `delay`, as a prompt does.
     #[cfg(test)]
-    static FAKE: std::sync::Mutex<Option<(std::time::Duration, Key)>> = std::sync::Mutex::new(None);
+    static FAKE: std::sync::Mutex<Option<(std::sync::mpsc::Receiver<()>, Key)>> = std::sync::Mutex::new(None);
 
+    /// A keystore whose next read answers `key` once told to, as a prompt does.
     #[cfg(test)]
-    pub(super) fn fake(delay: std::time::Duration, key: Key) {
-        *FAKE.lock().unwrap() = Some((delay, key));
+    pub(super) fn fake(key: Key) -> std::sync::mpsc::Sender<()> {
+        let (answer, answered) = std::sync::mpsc::channel();
+        *FAKE.lock().unwrap() = Some((answered, key));
+        answer
     }
 
     /// Whether a keystore read is out, its prompt maybe still on screen.
@@ -692,7 +694,7 @@ mod keystore {
     /// A keyring may raise an unlock prompt nobody answers, so a keystore
     /// gets 20 seconds before the vault carries on without it.
     pub(super) const WAIT: std::time::Duration =
-        std::time::Duration::from_millis(if cfg!(test) { 200 } else { 20_000 });
+        std::time::Duration::from_millis(if cfg!(test) { 2_000 } else { 20_000 });
 
     /// One read at a time: a second would stack a second prompt on the first.
     static ASKING: AtomicBool = AtomicBool::new(false);
@@ -870,10 +872,11 @@ mod tests {
     async fn a_keychain_prompt_answered_late_still_opens_the_vault() {
         let key = fresh_key();
         *KEEPER.lock().unwrap() = Some(Keeper::Keychain);
-        keystore::fake(std::time::Duration::from_millis(300), key);
+        let answer = keystore::fake(key);
         assert!(keystore::load(Keeper::Keychain).await.is_err(), "nobody answered in time");
         assert!(keystore::asking() && !is_open(), "the prompt is still up");
-        unlock("").await.expect("Unlock waits on the open prompt");
+        let (unlocked, _) = tokio::join!(unlock(""), async { answer.send(()) });
+        unlocked.expect("Unlock waits on the open prompt");
         assert!(is_open() && *KEY.lock().unwrap() == Some(key));
         assert!(!keystore::asking());
     }

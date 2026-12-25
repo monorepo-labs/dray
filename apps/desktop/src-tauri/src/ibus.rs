@@ -155,7 +155,14 @@ mod tests {
         let address = format!("unix:path={},guid=1", path.display());
         assert!(reachable(&address));
         // The socket file stays behind when its listener goes, as IBus's does.
+        // Another test's spawn holds a copy of it until it execs.
         drop(listener);
+        for _ in 0..500 {
+            if !reachable(&address) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         assert!(!reachable(&address));
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -604,16 +604,16 @@ mod tests {
     #[test]
     fn the_index_is_reused_across_searches() {
         let repo = repo();
+        let built = |repo: &str| {
+            let index = index_for(repo).unwrap();
+            let at = std::ptr::from_ref(&*index.read().unwrap());
+            (index, at)
+        };
+        // Held, so an index built anew cannot land where this one was.
+        let (_held, first) = built(&repo);
         search(&repo, "slash", 5).unwrap();
-
-        let started = std::time::Instant::now();
         search(&repo, "mention", 5).unwrap();
-
-        assert!(
-            started.elapsed() < Duration::from_millis(200),
-            "second search took {:?}, so the index was rebuilt",
-            started.elapsed()
-        );
+        assert_eq!(built(&repo).1, first, "the index was rebuilt");
     }
 
     fn scratch() -> std::path::PathBuf {
