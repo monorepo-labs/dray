@@ -19,7 +19,7 @@ pin() { sed -n 's/^browser-pane = .*rev = "\([0-9a-f]*\)".*/\1/p' "$here/../../.
 { read -r version; read -r given; } < "$here/VERSION"
 now=$(
   cd "$here"
-  { pin; find engine.patch src -type f | LC_ALL=C sort | while read -r file; do echo "$file"; cat "$file"; done; } | sum
+  { pin; find engine.patch src -type f ! -name '.*' | LC_ALL=C sort | while read -r file; do echo "$file"; cat "$file"; done; } | sum
 )
 case "${1:-}" in
   --raise)

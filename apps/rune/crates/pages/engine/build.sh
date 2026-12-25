@@ -82,8 +82,14 @@ notarize() { # <zip>
 cd "$engine"
 case "$(uname -s)" in
   Linux)
-    # Said again, as this app's own Linux packages ask for no newer.
-    OPENCODE_RUNE_MAX_GLIBC=${OPENCODE_RUNE_MAX_GLIBC:-2.35} bash "$engine/scripts/package-linux.sh" "$made"
+    # Ubuntu 22.04's, as this app's own Linux packages ask for no newer. What a newer system builds
+    # is for that system, and the check would only refuse it.
+    limit=2.35 have=$(getconf GNU_LIBC_VERSION | cut -d' ' -f2)
+    if [ "$(printf '%s\n' "$limit" "$have" | sort -V | tail -1)" != "$limit" ]; then
+      echo "note: built on glibc $have, so this engine is for this machine and not for a release" >&2
+      limit=
+    fi
+    OPENCODE_RUNE_MAX_GLIBC=${OPENCODE_RUNE_MAX_GLIBC-$limit} bash "$engine/scripts/package-linux.sh" "$made"
     case "$(uname -m)" in x86_64) target=linux-x64 ;; *) target=linux-arm64 ;; esac
     named "$made"/*.tar.zst "$target.tar.zst"
     ;;
@@ -98,8 +104,11 @@ case "$(uname -s)" in
         unsigned=$out/unsigned-$arch.zip
         if [ "$half" != --sign ]; then
           case "$arch" in arm64) triple=aarch64-apple-darwin ;; *) triple=x86_64-apple-darwin ;; esac
-          rustup toolchain install && rustup target add "$triple"
-          bash "$engine/scripts/package-release.sh" --arch "$arch" --assemble-only "$unsigned"
+          rustup toolchain install
+          rustup target add "$triple"
+          # What compiles is other people's code, and has no use for our keys.
+          env -u MAC_APP_SIGN -u APPLE_ID -u APPLE_PASSWORD -u APPLE_TEAM_ID \
+            bash "$engine/scripts/package-release.sh" --arch "$arch" --assemble-only "$unsigned"
         fi
         [ "$half" != --compile ] || continue
         # It notarizes with a key of App Store Connect's. We have none, so it is told so and only signs.
