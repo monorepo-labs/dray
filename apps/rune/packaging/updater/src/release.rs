@@ -23,6 +23,9 @@ pub struct Updater {
     pub kind: Kind,
     /// Waits on no download: only on another reader of it.
     pub pending: Mutex<Option<Pending>>,
+    /// One check at a time, since two would write the same file. The window's own
+    /// count of them starts over when it is reloaded, and a download does not.
+    checking: tokio::sync::Mutex<()>,
     feeds: String,
     key: String,
     /// Where a fetched release waits. It outlives the app, so a reader who quits
@@ -45,6 +48,7 @@ impl Updater {
             running: Version::parse(VERSION).expect("a version of ours"),
             kind,
             pending: Mutex::new(None),
+            checking: Default::default(),
             feeds,
             key: sign::key(),
             spool,
@@ -58,13 +62,21 @@ impl Updater {
     /// Looks on `channel`, and fetches what it finds. `told` hears of it, and
     /// nothing at all where there is nothing new.
     pub async fn check(&self, channel: Channel, told: impl Fn(UpdateStatus)) -> Result<(), String> {
-        // What the other channel offered is no longer what the reader asked for.
-        let have = {
-            let mut held = self.held();
-            held.take_if(|p| p.channel != channel);
-            held.as_ref().map(|p| p.version.clone())
-        };
+        let _alone = self.checking.lock().await;
+        // What the other channel offered is no longer what the reader asked for,
+        // and a file gone from the disk is one to fetch again.
+        let kept = self.held().clone();
+        let kept = kept.filter(|p| p.channel == channel && self.verify(p).is_ok());
+        let have = kept.map(|p| p.version);
+        self.held().take_if(|p| have.as_ref() != Some(&p.version));
         let feed = feed::read(&self.feeds, channel).await?;
+        if have.as_ref() == Some(&feed.version) {
+            // Said again: a window reloaded since has forgotten it.
+            let version = feed.version.to_string();
+            let notes = feed.notes;
+            told(UpdateStatus::Ready { version, notes });
+            return Ok(());
+        }
         if !wanted(&feed.version, &self.running, have.as_ref(), channel) {
             return Ok(());
         }
@@ -176,6 +188,7 @@ async fn download(url: &str, to: &Path, bar: impl Fn(Option<u8>)) -> Result<(), 
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::io::{Read, Write};
     use std::sync::Arc;
 
@@ -195,7 +208,7 @@ mod tests {
     #[derive(Clone, Default)]
     struct Site {
         at: String,
-        serves: Arc<Mutex<Vec<(String, Vec<u8>)>>>,
+        serves: Arc<Mutex<BTreeMap<String, Vec<u8>>>>,
         asked: Arc<Mutex<Vec<String>>>,
     }
 
@@ -212,9 +225,9 @@ mod tests {
                     let head = String::from_utf8_lossy(&head[..read]).to_string();
                     let path = head.split(' ').nth(1).unwrap_or_default().to_string();
                     own.asked.lock().unwrap().push(path.clone());
-                    let body = own.serves.lock().unwrap().iter().find(|(p, _)| *p == path).cloned();
+                    let body = own.serves.lock().unwrap().get(&path).cloned();
                     let status = if body.is_some() { "200 OK" } else { "404 Not Found" };
-                    let body = body.map(|(_, b)| b).unwrap_or_default();
+                    let body = body.unwrap_or_default();
                     let head = format!(
                         "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
                         body.len()
@@ -226,9 +239,7 @@ mod tests {
         }
 
         fn serve(&self, path: &str, body: &[u8]) {
-            let mut serves = self.serves.lock().unwrap();
-            serves.retain(|(p, _)| p != path);
-            serves.push((path.into(), body.into()));
+            self.serves.lock().unwrap().insert(path.into(), body.into());
         }
 
         /// Puts `version` on a channel, signed as `signed_as`.
@@ -290,7 +301,13 @@ mod tests {
         let told = vec![bar(None), bar(Some(100)), ready("1.0.0-beta.2")];
         assert_eq!(check(&first, Channel::Beta), (Ok(()), told));
         assert_eq!(std::fs::read(&first.held().as_ref().unwrap().file).unwrap(), FILE);
-        assert_eq!(check(&first, Channel::Beta), (Ok(()), vec![]), "nothing newer");
+        let again = check(&first, Channel::Beta);
+        assert_eq!(
+            again,
+            (Ok(()), vec![ready("1.0.0-beta.2")]),
+            "for a window since reloaded"
+        );
+        assert_eq!(site.fetched(), 1);
 
         let next = updater(&site, &spool);
         assert_eq!(check(&next, Channel::Beta), (Ok(()), vec![ready("1.0.0-beta.2")]));
@@ -300,6 +317,21 @@ mod tests {
         let told = check(&next, Channel::Beta).1;
         assert_eq!(told, [ready("1.0.0-beta.3")], "with no bar over the one ready");
         assert_eq!(std::fs::read_dir(&spool).unwrap().count(), 1, "the older one goes");
+        std::fs::remove_dir_all(spool).unwrap();
+    }
+
+    #[test]
+    fn two_checks_at_once_fetch_it_once() {
+        let (site, spool) = world();
+        site.offers(Channel::Beta, "1.0.0-beta.2", "1.0.0-beta.2");
+        let updater = updater(&site, &spool);
+        std::thread::scope(|s| {
+            let both = [(); 2].map(|()| s.spawn(|| check(&updater, Channel::Beta).0));
+            for one in both {
+                one.join().unwrap().unwrap();
+            }
+        });
+        assert_eq!(site.fetched(), 1);
         std::fs::remove_dir_all(spool).unwrap();
     }
 
@@ -330,6 +362,9 @@ mod tests {
         assert!(first.verify(&held).is_err(), "nor would it be installed");
         check(&updater(&site, &spool), Channel::Beta).0.unwrap();
         assert_eq!(std::fs::read(&held.file).unwrap(), FILE);
+        std::fs::remove_file(&held.file).unwrap();
+        check(&first, Channel::Beta).0.unwrap();
+        assert_eq!(std::fs::read(&held.file).unwrap(), FILE, "in one run too");
         std::fs::remove_dir_all(spool).unwrap();
     }
 

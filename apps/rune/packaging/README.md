@@ -29,7 +29,7 @@ There are no file associations: today's app has none. What today's bundle has an
 
 - **`dray-helper`** and the CEF helper apps. The browser's engine is a program of its own, fetched on first use.
 - **Dictation on the GPU on Linux, and on older CPUs.** Its engine is linked in and runs on the CPU. It wants AVX2, or Armv8.2 with dot product, and says so on a machine without. Today's Windows app is slower but runs on a Celeron with no AVX2; the core refuses one in any build without its `desktop` feature.
-- **WebKitGTK, and GStreamer in the AppImage.** The app plays video through the system's GStreamer; a desktop with none shows no video. The `.deb` depends on it.
+- **WebKitGTK, and GStreamer in the AppImage.** The app plays video through the system's GStreamer; a desktop with none shows no video. The `.deb` depends on it, and on WebKitGTK, which only the stable app opens: a reader who leaves Beta gets that by `dpkg -i`.
 
 ## How each is made
 
@@ -51,7 +51,7 @@ Nothing is decided here. What each step needs, all by environment and none of it
 | Dray Island in it | the same | its own id, from `apps/island/project.yml` | `apps/island/build.sh`, before the bundler, which signs nothing it only copies | ad hoc |
 | Notarizing | an Apple ID with an app password (`APPLE_ID`, `APPLE_PASSWORD`) | `APPLE_TEAM_ID` | the bundler, then stapled | skipped |
 | Windows `.exe`s, installers, uninstaller | none today; an Authenticode certificate or a signing service | none | `WINDOWS_SIGN_COMMAND`, with `%1` for the file | unsigned, as today |
-| Every update file | Dray's minisign key (`TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`) | the public half in `bundle/tauri.conf.json` and in every installed Dray | the bundler on Mac and Windows; `tauri signer sign <file>` for the `.deb` and AppImage | no update can be offered |
+| Every update file | Dray's minisign key (`TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`) | the public half in `bundle/tauri.conf.json` and in every installed Dray | the bundler on Mac and Windows; `tauri signer sign --app-version <version> <file>` for the `.deb` and AppImage, as this app takes no signature that names no version | no update can be offered |
 | Linux packages | nothing else, as today | | | |
 | The browser's engine | the same Developer ID; Windows' as above; and an Ed25519 key for its index | OpenCode's team, bundle and Keychain ids, which must become Dray's | [its own README](../crates/pages/engine/README.md), apart from these | the browser says it has no engine |
 
@@ -115,7 +115,7 @@ The core knows an app's own server from a `dray-serve` by its `desktop` feature,
 A reader who turns Beta updates off is offered the newest stable release, though its number is lower, and gets the Tauri app back in this one's place. Their `~/.dray` is untouched, and that app's settings are as they left them. Three things are seen to first, or it would not last:
 
 1. **That app is told it is on Stable** (`ui_carry::back_on_stable`). It last heard Beta, in its own web view's store, and would offer this app again at once. This is the only thing ever written there.
-2. **This app's server is stopped.** Today's app takes it for a `dray-serve`, and leaves it running.
+2. **This app's server is stopped**, once the stable app is in place. Today's app takes it for a `dray-serve`, and leaves it running.
 3. **This app forgets the choice.** A beta build with none is on Beta (`settle_channel`), so a reader who comes back is not offered Stable at once.
 
 ## What was chosen

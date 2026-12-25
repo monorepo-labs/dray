@@ -30,15 +30,17 @@ pub fn replace(app: &Path, archive: &Path) -> Result<(), String> {
         Err(e) if e.kind() != io::ErrorKind::PermissionDenied => exchange(app, &new, &backup),
         done => done,
     };
-    match moved {
-        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => as_admin(app, &new, &backup)?,
-        Err(e) if !app.exists() && backup.exists() => {
-            // The only copy left, so the folder it is in must stay.
-            let kept = backup.display().to_string();
-            std::mem::forget(staged);
-            return Err(format!("{e}; the previous app is at {kept}"));
+    let moved = match moved {
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => as_admin(app, &new, &backup),
+        done => done.map_err(|e| format!("{}: {e}", app.display())),
+    };
+    if let Err(e) = moved {
+        if app.exists() || !backup.exists() {
+            return Err(e);
         }
-        done => done.map_err(|e| format!("{}: {e}", app.display()))?,
+        // The only copy left, so the folder it is in must stay.
+        std::mem::forget(staged);
+        return Err(format!("{e}; the previous app is at {}", backup.display()));
     }
     // Launch Services reads the bundle again once its date moves.
     let _ = Command::new("/usr/bin/touch").arg(app).status();

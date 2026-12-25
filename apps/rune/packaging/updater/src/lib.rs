@@ -62,17 +62,17 @@ impl Part for SelfUpdate {
                 Ok(Value::Null)
             }),
             "install_update" => Box::new(move || {
-                let back = install(channel).map_err(|e| {
+                // Or a reader who comes back to Beta is offered Stable again.
+                let left = || {
+                    handle.update(|app, _| app.prefs.set(shown::CHANNEL, Value::Null));
+                };
+                install(channel, left).map_err(|e| {
                     log::warn!("could not update: {e}");
                     let _in = rt().enter();
                     // The stage alone: the message may name a path of the reader's.
                     analytics::error("update_install", json!({ "stage": e.stage() }));
                     json!({ "stage": e.stage(), "message": e.to_string() })
                 })?;
-                if back {
-                    // Or a reader who comes back to Beta is offered Stable again.
-                    handle.update(|app, _| app.prefs.set(shown::CHANNEL, Value::Null));
-                }
                 handle.quit();
                 Ok(Value::Null)
             }),
@@ -82,8 +82,8 @@ impl Part for SelfUpdate {
 }
 
 /// Puts the fetched release in place and sets the app to start again once this
-/// one ends. Whether it was the stable app this went back to.
-fn install(channel: Channel) -> Result<bool, Failed> {
+/// one ends. `left` runs once it was the stable app that went in.
+fn install(channel: Channel, left: impl Fn()) -> Result<(), Failed> {
     // It would write over the build folder, or over the reader's own Dray.
     if cfg!(debug_assertions) {
         return Err(Failed::Install("a debug build does not update itself".into()));
@@ -102,19 +102,30 @@ fn install(channel: Channel) -> Result<bool, Failed> {
             log::warn!("the stable app may ask to update to Beta again: {e}");
         }
     }
-    // Windows writes over no file that runs. And the stable app takes a server
-    // of this one's for a `dray-serve`, and would leave it running.
-    let stop = back || cfg!(windows);
-    if stop && let Err(e) = part_desktop::server::stop() {
-        log::warn!("could not stop the server: {e}");
+    // Windows writes over no file that runs. Elsewhere the reader may still turn
+    // down the password this asks for, and nothing is stopped for that.
+    if cfg!(windows) {
+        stop();
     }
-    let done = updater.kind.install(&pending.file);
-    if stop && done.is_err() {
+    let done = updater.kind.install(&pending.file).and_then(|()| {
+        if back {
+            left();
+            // The stable app takes a server of this one's for a `dray-serve`, and
+            // would leave it running.
+            stop();
+        }
+        updater.kind.relaunch()
+    });
+    if done.is_err() {
         part_desktop::server::resume();
     }
-    done?;
-    updater.kind.relaunch()?;
-    Ok(back)
+    done
+}
+
+fn stop() {
+    if let Err(e) = part_desktop::server::stop() {
+        log::warn!("could not stop the server: {e}");
+    }
 }
 
 /// For the core's async functions, on a thread of this crate's own.
