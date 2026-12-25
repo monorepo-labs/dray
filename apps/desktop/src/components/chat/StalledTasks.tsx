@@ -309,7 +309,7 @@ function StalledRow({
                   {/* What the row does with ⌘ held. A narrow chat drops it, then
                       Open's own words: hidden or not they hold their width,
                       which left the title none and pushed the time out. */}
-                  <KbdGroup className="@max-[36rem]/transcript:hidden">
+                  <KbdGroup className="in-[[data-under~='36']]:hidden">
                     <Kbd>{IS_MAC ? "⌘" : "Ctrl"}</Kbd>
                     <Kbd>
                       <MousePointerClick />
@@ -324,7 +324,7 @@ function StalledRow({
                       onOpen(id, isModClick(e));
                     }}
                   >
-                    <span className="@max-[30rem]/transcript:sr-only">Open task</span>
+                    <span className="in-[[data-under~='30']]:sr-only">Open task</span>
                     <ArrowUpRight data-icon="inline-end" />
                   </Button>
                 </span>

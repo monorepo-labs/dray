@@ -1,9 +1,10 @@
 import { Reply, X } from "lucide-react";
-import { createContext, useCallback, useContext, useRef, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useLayoutEffect, useRef, type ReactNode } from "react";
 
 import BotAvatar from "@/components/BotAvatar";
 import QuestionGlyph from "@/components/chat/QuestionGlyph";
 import { seededAvatar } from "@/lib/botAvatar";
+import { restoreBoxes } from "@/lib/keepBoxes";
 import { FIRE_OFFSET, GESTURE_GAP_MS, scrollsSideways, swipeOffset, swipeTracker } from "@/lib/swipeReply";
 import { cn } from "@/lib/utils";
 import type { ReplyRef } from "@/types/events";
@@ -42,10 +43,13 @@ export function ReplyButton({ onClick, className }: { onClick: () => void; class
 export function Replyable({ eventId, text, children }: { eventId: string; text: string; children: ReactNode }) {
   const reply = useContext(ReplyContext);
   const swipe = useSwipeReply(reply && (() => reply({ eventId, text })));
+  const ring = useRef<HTMLDivElement>(null);
+  // A turn's answer is drawn anew as its work folds and unfolds.
+  useLayoutEffect(() => restoreBoxes(ring.current!.parentElement), []);
   return (
     <div ref={swipe.ref} className="group/react relative" data-event-id={eventId}>
       {swipe.icon}
-      <div data-ring className="-mx-2 -my-1 rounded-lg px-2 py-1">
+      <div ref={ring} data-ring className="-mx-2 -my-1 rounded-lg px-2 py-1">
         {children}
       </div>
       {/* 36px out needs the pane 12px wider than the column (49.5rem). In a
@@ -53,7 +57,7 @@ export function Replyable({ eventId, text, children }: { eventId: string; text: 
           hidden it is overflow, and drew a scrollbar over the composer (#2189). */}
       {reply && (
         <ReplyButton
-          className="absolute top-0 -right-9 @max-[49.5rem]/transcript:-right-6"
+          className="absolute top-0 -right-9 in-[[data-under~='49.5']]:-right-6"
           onClick={() => reply({ eventId, text })}
         />
       )}
