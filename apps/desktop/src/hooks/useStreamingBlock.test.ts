@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { EMPTY, unsettled, written } from "@/lib/longReply";
+
 import {
   appendStreamingText,
   peekStreamingBlock,
@@ -47,21 +49,21 @@ describe("streaming block", () => {
     for (let i = 0; i < reply.length; i += 3) {
       appendStreamingText("s", 0, reply.slice(i, i + 3));
       const b = peekStreamingBlock("s")!;
-      expect(b.settled.join("") + b.tail).toBe(b.text);
+      expect(b.reply.settled.map(written).join("") + unsettled(b.reply)).toBe(b.text);
     }
     const b = peekStreamingBlock("s")!;
-    expect(b.settled.map((s) => s.trim())).toEqual([
+    expect(b.reply.settled.map((s) => written(s).trim())).toEqual([
       "# Plan",
       "First a paragraph.",
       "1. one\n2. two\n\n3. three",
       "```ts\nconst a = 1;\n\nconst b = 2;\n```",
     ]);
-    expect(b.tail.trim()).toBe("| a | b |\n|---|---|\n| 1 | 2 |\n\nLast words.");
+    expect(unsettled(b.reply).trim()).toBe("| a | b |\n|---|---|\n| 1 | 2 |\n\nLast words.");
   });
 
   it("settles nothing in a thinking block", () => {
     startStreamingBlock("s", { index: 0, type: "thinking", text: "", name: null, callId: null });
     appendStreamingText("s", 0, "a\n\nb\n\nc\n\nd");
-    expect(peekStreamingBlock("s")).toMatchObject({ settled: [], tail: "a\n\nb\n\nc\n\nd" });
+    expect(peekStreamingBlock("s")).toMatchObject({ text: "a\n\nb\n\nc\n\nd", reply: EMPTY });
   });
 });
