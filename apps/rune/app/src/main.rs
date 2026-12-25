@@ -78,6 +78,7 @@ static PARTS: &[&dyn Part] = &[
     &part_cloud_bots::CloudBots,
     &part_plugin_market::PluginMarket,
     &part_updates::Updates,
+    &part_updater::SelfUpdate,
     &part_holiday::Holiday,
     // The last page is on top: setup, then the gate, then the bot's pages.
     &part_first_run::FirstRun,
@@ -112,5 +113,8 @@ fn main() {
         return;
     }
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,ui_=info,part_=info")).init();
-    ui_base::run_with(PARTS, ui_carry::over);
+    ui_base::run_with(PARTS, |prefs| {
+        ui_carry::over(prefs);
+        part_updater::settle_channel(prefs);
+    });
 }
