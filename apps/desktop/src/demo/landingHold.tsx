@@ -87,6 +87,17 @@ function Demo() {
   const [busy, setBusy] = useState(false);
   const [bot, setBot] = useState(false);
   const [verdict, setVerdict] = useState("");
+  const [running, setRunning] = useState(true);
+
+  /// One at a time: every run writes the same transcript and preview.
+  const run = async (job: () => Promise<unknown>) => {
+    setRunning(true);
+    try {
+      await job();
+    } finally {
+      setRunning(false);
+    }
+  };
 
   /// One turn landing under one reader. Answers how far their line went.
   const land = async (turn: number, rows: number, reader: Reader) => {
@@ -120,8 +131,9 @@ function Demo() {
     const watch = async (n: number) => {
       for (; n; n--) {
         const line = lines.find((l) => from.get(l) != null && topOf(l) !== null);
-        const moved = line ? topOf(line)! - from.get(line)! : NaN;
-        if (!(Math.abs(moved) <= Math.abs(worst))) worst = moved;
+        // Infinity, so a frame with nothing drawn stays the worst one.
+        const moved = line ? topOf(line)! - from.get(line)! : Infinity;
+        if (Math.abs(moved) > Math.abs(worst)) worst = moved;
         await frames(1);
       }
     };
@@ -146,7 +158,7 @@ function Demo() {
           const moved = await land(turn++, rows, reader);
           // The window's edges sit on whole pixels, each half a pixel out at most.
           const slack = reader === "end" ? 1.5 : 0.5;
-          results.push(`${isBot ? "bot " : ""}${rows} ${reader}: ${Math.abs(moved) <= slack ? "held" : `moved ${moved}px`}`);
+          results.push(`${isBot ? "bot " : ""}${rows} ${reader}: ${Math.abs(moved) <= slack ? "held" : Number.isFinite(moved) ? `moved ${moved}px` : "gone"}`);
         }
       }
     }
@@ -159,7 +171,7 @@ function Demo() {
   useEffect(() => {
     const check = new URLSearchParams(location.search).has("run");
     // Cancelled on cleanup, or StrictMode's second mount starts a second one.
-    const timer = setTimeout(() => void (check ? runCheck() : land(1, 7, "reply")), 500);
+    const timer = setTimeout(() => void run(() => (check ? runCheck() : land(1, 7, "reply"))), 500);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -170,11 +182,11 @@ function Demo() {
         <div className="flex flex-wrap items-center gap-2">
           <h1 className="mr-2 text-lg font-medium">A reply landing under a reader</h1>
           {ROWS.map((rows) => (
-            <Button key={rows} size="sm" variant="outline" onClick={() => void land(seq, rows, "reply")}>
+            <Button key={rows} size="sm" variant="outline" disabled={running} onClick={() => void run(() => land(seq, rows, "reply"))}>
               {rows} rows
             </Button>
           ))}
-          <Button size="sm" onClick={() => void runCheck()}>
+          <Button size="sm" disabled={running} onClick={() => void run(runCheck)}>
             Run check
           </Button>
         </div>
