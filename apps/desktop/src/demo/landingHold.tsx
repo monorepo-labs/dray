@@ -15,10 +15,10 @@ import "../App.css";
 /// The question: does the line under the reader stay where it is, on every
 /// frame? **Run check** asks it for 2, 5, 7 and 20 rows of work, with the
 /// reader above the work, further above with all of it on screen, in it, in the
-/// reply and at the end, then scrolled up in a bot chat. Last it sends from up
-/// the page, which must end at the end, and presses a quote as a turn folds,
-/// which must reach the quoted message. The verdict goes in the window title so
-/// a script can read it out of Safari too.
+/// reply and at the end, then scrolled up in a bot chat. In each it also sends
+/// from up the page, which must end at the end, and presses a quote as a turn
+/// folds, which must reach the quoted message. The verdict goes in the window
+/// title so a script can read it out of Safari too.
 
 const SESSION = "demo-landing-hold";
 const ROWS = [2, 5, 7, 20];
@@ -208,11 +208,12 @@ function Demo() {
           results.push(`${isBot ? "bot " : ""}${rows} ${reader}: ${Math.abs(moved) <= slack ? "held" : Number.isFinite(moved) ? `moved ${moved}px` : "gone"}`);
         }
       }
+      const name = isBot ? "bot " : "";
+      const short = await send(turn++);
+      results.push(`${name}send: ${short <= 1 ? "held" : `${short}px short of the end`}`);
+      const off = await jump(turn++);
+      results.push(`${name}jump: ${Math.abs(off) <= 1 ? "held" : `${off}px off`}`);
     }
-    const short = await send(turn);
-    results.push(`send: ${short <= 1 ? "held" : `${short}px short of the end`}`);
-    const off = await jump(turn + 1);
-    results.push(`jump: ${Math.abs(off) <= 1 ? "held" : `${off}px off`}`);
     const text = `${results.every((r) => r.endsWith("held")) ? "PASS" : "FAIL"} — ${results.join(", ")}`;
     setVerdict(text);
     document.title = text;
