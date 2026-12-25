@@ -215,3 +215,41 @@ fn an_update_cut_off_leaves_the_next_jobs_sandbox_alone() {
         assert_eq!(read_bases(Account::first(Provider::Boat)).await[0].sandbox.as_deref(), Some(next.as_str()));
     });
 }
+
+/// Each script's shell is slow to start, and the last run's verdict is there
+/// to be read meanwhile (#2703).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_script_slow_to_start_is_never_read_off_its_last_run() {
+    alone("a_script_slow_to_start_is_never_read_off_its_last_run", |fake| async move {
+        let c = on(Provider::Boat);
+        let id = fake.sandbox("boat", "running");
+        let home = fake.home(&id);
+        let write = |path: &str, text: &str| {
+            let path = home.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        let profile = std::fs::read_to_string(home.join(".bash_profile")).unwrap();
+        let slow = "case \"$(tr '\\0' ' ' </proc/$$/cmdline)\" in *clone.sh* | *login.sh*) sleep 3 ;; *run.sh*) sleep 7 ;; esac\n";
+        write(".bash_profile", &format!("{profile}{slow}"));
+        write(".gitconfig", "[url \"file:///nowhere/\"]\n\tinsteadOf = https://github.com/\n");
+
+        write(".cache/dray-base/clone.status", "done\n");
+        assert!(clone_onto(&c, &id, REPO, "", 60).await.unwrap().is_err(), "the last clone's done was read");
+
+        std::fs::create_dir_all(home.join("dray/r")).unwrap();
+        write(".cache/dray-base/install.status", "oom\n");
+        assert!(run_step(&c, &id, REPO, "install", "true").await.is_ok(), "the last run's oom was read");
+
+        // Up until its link is read, as a login waiting on the reader is.
+        let grok = "#!/bin/sh\necho 'https://accounts.x.ai/new ABCD-EFGH'\nfor _ in $(seq 600); do [ -s ~/.cache/dray-login/grok/url ] && exit; sleep 0.1; done\n";
+        write(".local/bin/grok", grok);
+        std::fs::set_permissions(home.join(".local/bin/grok"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        write(".cache/dray-login/grok/url", "https://accounts.x.ai/old");
+        write(".cache/dray-login/grok/status", "done\n");
+        edit_home(c.account, |h| h.sandbox = Some(id.clone())).await.unwrap();
+        let (_, link) = open_sign_in(&c, agent_of("grok").unwrap(), &|_: &str| {}, &|| true).await.unwrap();
+        assert_eq!(link.url, "https://accounts.x.ai/new", "the last sign-in's link was read");
+    });
+}
