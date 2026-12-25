@@ -28,6 +28,8 @@ describe("marks inside marks", () => {
     ["**a ~~b **c** d~~ e**", "<strong>a <s>b <strong>c</strong> d</s> e</strong>"],
     ["**a **b** c**", "<strong>a <strong>b</strong> c</strong>"],
     ["*a *b* c*", "<em>a <em>b</em> c</em>"],
+    ["*a *b**", "<em>a <em>b</em></em>"],
+    ["_a _b__, c", "<em>a <em>b</em></em>, c"],
     ["*a (*b*) \"**c**\", d*", "<em>a (<em>b</em>) &quot;<strong>c</strong>&quot;, d</em>"],
     ["~~**_all_**~~.", "<s><strong><em>all</em></strong></s>."],
     ["**note:**text", "<strong>note:</strong>text"],

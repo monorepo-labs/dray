@@ -401,10 +401,16 @@ function markPairs(text: string): Map<number, Pair> {
       !(char === "_" && WORD.test(next));
 
     let matched = false;
-    while (closes && count > 0 && TAKES[count].some((n) => waiting[char + n] > 0)) {
+    while (closes && count > 0) {
+      let takes = TAKES[count];
+      if (!takes.some((n) => waiting[char + n] > 0)) {
+        // Two singles closed at once, as in `*a *b**`.
+        if (count !== 2 || !(waiting[char + 1] > 1)) break;
+        takes = [1];
+      }
       matched = true;
       let opener = open[open.length - 1];
-      while (opener.char !== char || !TAKES[count].includes(opener.count)) {
+      while (opener.char !== char || !takes.includes(opener.count)) {
         wait(opener.char, opener.count, -1);
         open.pop();
         opener = open[open.length - 1];
