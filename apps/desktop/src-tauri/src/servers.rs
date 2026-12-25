@@ -1687,12 +1687,18 @@ pub async fn extend_boat(id: String, minutes: u32) -> Result<(), String> {
 pub struct CloudInfo {
     /// Signed in to a Dray account, whose machines these are (#1820).
     pub on: bool,
+    /// The account's machines have been listed since it signed in, so one
+    /// without a row does not exist.
+    pub listed: bool,
     /// Why the last listing failed.
     pub error: Option<String>,
 }
 
 /// The last listing found someone signed in.
 static CLOUD_SIGNED_IN: AtomicBool = AtomicBool::new(false);
+/// A listing has been applied for whoever is signed in. One that fails later
+/// keeps it, its rows being kept too.
+static CLOUD_KNOWN: AtomicBool = AtomicBool::new(false);
 
 static CLOUD_ERROR: Mutex<Option<String>> = Mutex::new(None);
 /// When the control plane was last listed, which paces the listings a failed
@@ -1707,6 +1713,7 @@ static CLOUD_GENERATION: AtomicU64 = AtomicU64::new(0);
 /// listed a while, and a listing must not bring its row back.
 static CLOUD_DROPPED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+/// Matched word for word by `scriptErrors.ts`, which reports no error for it.
 const NO_SIGN_IN: &str = "Sign in to Dray to run tasks on Cloud.";
 
 /// A refusal as the reader reads it: signed out names the cure.
@@ -1723,6 +1730,7 @@ const CLOUD_RETRY_GAP: Duration = Duration::from_secs(10);
 pub async fn cloud_info() -> CloudInfo {
     CloudInfo {
         on: CLOUD_SIGNED_IN.load(Ordering::SeqCst),
+        listed: CLOUD_KNOWN.load(Ordering::SeqCst),
         error: CLOUD_ERROR.lock().unwrap_or_else(|e| e.into_inner()).clone(),
     }
 }
@@ -1792,16 +1800,24 @@ async fn sync_cloud() -> Result<(), String> {
         // Signed out is no error, and keeps every row: signing back in finds them.
         let signed_out = listed.as_ref().err().is_some_and(|e| e == cloud::SIGNED_OUT);
         let error = listed.as_ref().err().filter(|_| !signed_out).cloned();
+        // Applied before `cloud_info` says listed: a machine with no row then
+        // reads as none, which Settings answers by making one.
+        let done = match listed {
+            Ok(listing) => {
+                apply_listing(listing).await;
+                Ok(())
+            }
+            Err(e) => Err(cloud_sentence(&e)),
+        };
         let was_in = CLOUD_SIGNED_IN.swap(!signed_out, Ordering::SeqCst);
+        let was_known = CLOUD_KNOWN.load(Ordering::SeqCst);
+        let known = !signed_out && (was_known || done.is_ok());
+        CLOUD_KNOWN.store(known, Ordering::SeqCst);
         let changed = std::mem::replace(&mut *CLOUD_ERROR.lock().unwrap_or_else(|e| e.into_inner()), error.clone()) != error;
-        if changed || was_in == signed_out {
+        if changed || was_in == signed_out || known != was_known {
             announce_cloud().await;
         }
-        if signed_out {
-            return Err(NO_SIGN_IN.into());
-        }
-        apply_listing(listed?).await;
-        return Ok(());
+        return done;
     }
     Ok(())
 }
@@ -2311,6 +2327,12 @@ async fn serve(id: &str, ws: Socket) {
             // host alone and this app may not be it (#1629).
             if id == LOCAL && event == crate::machines::SERVERS_WRITTEN {
                 tokio::spawn(reload());
+            }
+            // Listed at once rather than within `CLOUD_READ`: Settings reads
+            // the plan on a sign-in, and a plan whose machine isn't listed yet
+            // reads as one never made.
+            if id == LOCAL && event == crate::dray_account::CHANGED {
+                tokio::spawn(sync_cloud());
             }
             let payload = frame["payload"].take();
             if follows && event == "machines_shared" {

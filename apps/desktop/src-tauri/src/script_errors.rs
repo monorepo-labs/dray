@@ -111,7 +111,8 @@ pub fn track_call_failed(command: String, class: CallFailure, remote: bool, meth
 }
 
 fn call_report(command: String, class: CallFailure, remote: bool, method: Option<CloudMethod>, path: Option<String>) -> Option<Value> {
-    if !is_command(&command) {
+    // Being signed out of Dray is a choice, not a failure.
+    if !is_command(&command) || class == CallFailure::SignedOut {
         return None;
     }
     let mut props = json!({ "command": command, "class": class, "remote": remote });
@@ -191,6 +192,11 @@ mod tests {
         assert!(first_time(&first));
         assert!(!first_time(&report("orgs/acme/projects/api/build")));
         assert!(call_report("not a command".into(), CallFailure::Other, false, None, None).is_none());
+    }
+
+    #[test]
+    fn being_signed_out_is_no_failure() {
+        assert!(call_report("cloud_api".into(), CallFailure::SignedOut, false, Some(CloudMethod::Get), Some("bots".into())).is_none());
     }
 
     #[test]

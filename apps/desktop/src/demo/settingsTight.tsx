@@ -109,6 +109,8 @@ mockIPC(
         return { dray: null, agents: null, exists: true, updating: false, error: null };
       case "boat_github_repos":
         return [LONG_REPO, "octocat/api", ...Array.from({ length: 12 }, (_, i) => `octocat/service-${i}`)].map((slug) => ({ slug, description: null, path: null }));
+      case "cloud_info":
+        return { on: true, listed: true, error: null };
       case "cloud_api":
         return {
           payments: true,
