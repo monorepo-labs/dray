@@ -1429,12 +1429,12 @@ pub fn run() {
             // titlebar strip. The webview answers the edit chords without it.
             // The window manager's bar sat above that strip too, so it goes and
             // `WindowControls` draws its buttons. The platform's config already
-            // says so; on Windows this is for the window-state plugin, which
-            // restores a `decorated` flag saved by a build that still had the bar.
+            // says so; this is for a config that replaces its window, and on
+            // Windows for the window-state plugin, which restores a `decorated`
+            // flag saved by a build that still had the bar.
             #[cfg(any(target_os = "linux", windows))]
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.remove_menu();
-                #[cfg(windows)]
                 let _ = window.set_decorations(false);
                 // Made hidden (tauri.linux.conf.json). tao shows a visible one
                 // first and drops its bar after, and Mutter, by then making a
