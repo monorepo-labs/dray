@@ -180,7 +180,12 @@ mod tests {
         server.lock().unwrap();
         assert!(held(&path));
         drop(server);
-        assert!(!held(&path));
+        // A program another test starts holds this file too, until it is running.
+        let freed = || {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            !held(&path)
+        };
+        assert!((0..500).any(|_| freed()));
         std::fs::remove_file(path).unwrap();
     }
 
