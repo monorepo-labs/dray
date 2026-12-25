@@ -82,6 +82,8 @@ export type Reactions = {
 
 export const ReactionsContext = createContext<Reactions>({ mine: new Map(), react: null });
 
+const ROW = "flex max-w-[85%] items-center gap-1 self-start";
+
 /// A bot's message with the reader's reaction on its bottom corner, beside what
 /// was read, and a button to pick one on hover. Takes the bubble's width and
 /// place in the chat.
@@ -100,7 +102,7 @@ export function Reactable({ event, className, children }: { event: AgentEvent; c
   return (
     <div
       ref={swipe.ref}
-      className={cn("group/react relative flex max-w-[85%] items-center gap-1 self-start", className)}
+      className={cn("group/react relative", ROW, className)}
       data-event-id={event.id}
     >
       {swipe.icon}
@@ -113,6 +115,21 @@ export function Reactable({ event, className, children }: { event: AgentEvent; c
       {reply && !event.subagent && text && (
         <ReplyButton className={cn(reaction && "translate-x-7")} onClick={() => reply({ eventId: event.id, text })} />
       )}
+    </div>
+  );
+}
+
+/// `Reactable`'s row around a reply still being written. It keeps the room its
+/// buttons will take, or the text wraps anew as the reply lands and moves under
+/// the reader.
+export function Arriving({ className, children }: { className?: string; children: ReactNode }) {
+  const { react } = useContext(ReactionsContext);
+  const reply = useContext(ReplyContext);
+  return (
+    <div className={cn(ROW, className)}>
+      <div className="min-w-0">{children}</div>
+      {react && <span className="size-7 shrink-0" />}
+      {reply && <span className="size-7 shrink-0" />}
     </div>
   );
 }
