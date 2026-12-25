@@ -521,6 +521,7 @@ fn log(app: &App, setup: &Setup) -> El {
         .scroll(ScrollSpec::stick_bottom())
         .radius(radius::MD)
         .border(1.0, if look.dark { look.c.input } else { look.c.border })
+        .border_layout()
         .px(8.0)
         .py(6.0)
         .child(

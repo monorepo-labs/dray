@@ -397,6 +397,7 @@ fn tip(app: &App) {
         .radius(radius::MD)
         .fill(look.c.popover)
         .border(1.0, look.c.border)
+        .border_layout()
         .children(caps)
         .children(words);
     // Glass palettes let what is behind through, so it is blurred to be read over.

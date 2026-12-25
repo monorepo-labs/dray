@@ -140,7 +140,8 @@ fn card(app: &App, session: Option<&str>, key: &Key, new: bool) -> El {
         };
         card = shadows(card, shadow)
             .fill(look.c.composer)
-            .border(1.0, look.var("--edge-surface"));
+            .border(1.0, look.var("--edge-surface"))
+            .border_layout();
         // Under a solid fill the blur shows nothing, and is worked out again each time
         // anything near it moves.
         if look.c.composer.a < 1.0 {
@@ -483,6 +484,7 @@ fn settled_bar(app: &App, id: &str) -> El {
         .gap(12.0)
         .radius(radius::XXL)
         .border(1.0, look.var("--hairline"))
+        .border_layout()
         .fill(c.card)
         .padding(12.0)
         .child(col().min_w(0.0).shrink().px(4.0).child(words))

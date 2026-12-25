@@ -99,6 +99,7 @@ pub fn view(app: &App, layer: &mut Layer) {
         .py(6.0)
         .radius(radius::MD)
         .border(1.0, if look.dark { c.input } else { c.border })
+        .border_layout()
         .child(
             text(fingerprint.clone())
                 .font(type_::CODE)
