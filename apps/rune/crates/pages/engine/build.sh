@@ -97,7 +97,7 @@ case "$(uname -s)" in
       for arch in ${ENGINE_ARCHS:-arm64 x64}; do
         unsigned=$out/unsigned-$arch.zip
         if [ "$half" != --sign ]; then
-          [ "$arch" = arm64 ] || rustup target add x86_64-apple-darwin
+          [ "$arch" = arm64 ] || { rustup toolchain install && rustup target add x86_64-apple-darwin; }
           bash "$engine/scripts/package-release.sh" --arch "$arch" --assemble-only "$unsigned"
         fi
         [ "$half" != --compile ] || continue
