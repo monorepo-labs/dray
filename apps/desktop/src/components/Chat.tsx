@@ -12,6 +12,7 @@ import QuestionRequest from "@/components/chat/QuestionRequest";
 import { SecretCard } from "@/components/chat/SecretRequest";
 import VaultUnlockCard from "@/components/chat/VaultUnlock";
 import { ReactionsContext, type Reactions } from "@/components/chat/Reactions";
+import KeepPlace from "@/components/chat/KeepPlace";
 import KeepSelection from "@/components/chat/KeepSelection";
 import { JumpContext, jumpToMessage, ReplyContext } from "@/components/chat/Replies";
 import { focusComposer } from "@/lib/composerFocus";
@@ -43,6 +44,7 @@ import { drawnSegments, earlierTurns, lastTurns } from "@/lib/botTranscript";
 import { readerMessagesAfter } from "@/lib/mergeCard";
 import type { Reply } from "@/lib/longReply";
 import { forgetBoxes, noteBox, restoreBoxes } from "@/lib/keepBoxes";
+import { placeShift, takePlace, type HeldPlace } from "@/lib/heldPlace";
 import { PREVIEW } from "@/lib/keepSelection";
 import { isProvisional, rowId } from "@/lib/provisional";
 import { dropOlder, loadOlder } from "@/lib/olderPages";
@@ -184,8 +186,7 @@ const spots = new Map<string, Spot>();
 const anchorRows = (content: Element) => [...content.children].filter((n) => !n.hasAttribute("data-bot-passing"));
 
 /// The first row still on screen below the scroller's top edge.
-function topRow(scroller: HTMLElement, content: HTMLElement): { row: number; offset: number } | null {
-  const rows = anchorRows(content);
+function topRow(scroller: HTMLElement, rows: Element[]): { row: number; offset: number } | null {
   const top = scroller.getBoundingClientRect().top;
   let lo = 0;
   let hi = rows.length;
@@ -874,7 +875,7 @@ export default function Chat({
     // hears of a switch or a hidden tab, the rows have moved or gone.
     const content = contentRef.current;
     if (!session || !content) return;
-    const at = followRef.current ? null : topRow(el, content);
+    const at = followRef.current ? null : topRow(el, anchorRows(content));
     if (at) spots.set(session.sessionId, { ...at, from: held, turns: slideTurns, oldest: oldestKey });
     else spots.delete(session.sessionId);
   };
@@ -980,8 +981,11 @@ export default function Chat({
   // so every write to `scrollTop` stays here; the restores above re-take the
   // pictures' heights after moving the view, so one change is never applied
   // twice ([pictureRoot]).
-  const shiftState = useRef({ botFocus, jumping, note: noteAnchor });
-  shiftState.current = { botFocus, jumping, note: noteAnchor };
+  const shiftState = useRef({ botFocus, jumping, sessionId, lastReply, note: noteAnchor });
+  shiftState.current = { botFocus, jumping, sessionId, lastReply, note: noteAnchor };
+  // Where the reader was as this update began. Good for that update alone: they
+  // may scroll before the next.
+  const place = useRef<{ sessionId: string | null; lastReply: string | null; at: HeldPlace } | null>(null);
   const pictureRoot = useMemo<PictureRoot>(
     () => ({
       scroller: () => scrollRef.current,
@@ -996,9 +1000,37 @@ export default function Chat({
         el.scrollTop += delta;
         shiftState.current.note();
       },
+      hold: () => {
+        const el = scrollRef.current;
+        const { sessionId, lastReply, note } = shiftState.current;
+        const was = place.current;
+        if (!el || !was || was.sessionId !== sessionId) return;
+        const delta = placeShift(el, was.at, lastReply === was.lastReply ? null : lastReply);
+        if (Math.abs(delta) < 0.01) return;
+        // The pad takes the part of a pixel WebKit would not scroll by, or each
+        // update left the reader a little further off.
+        const pad = parseFloat(contentRef.current!.style.getPropertyValue("--snap")) || 0;
+        const to = el.scrollTop + delta - pad;
+        contentRef.current!.style.setProperty("--snap", `${Math.ceil(to) - to}px`);
+        el.scrollTop = Math.ceil(to);
+        resyncPictures(el);
+        note();
+      },
+      past: () => !!place.current?.at.past,
     }),
     [],
   );
+  const notePlace = () => {
+    // One update can draw the chat twice, the second time already cut short.
+    if (place.current) return;
+    const el = scrollRef.current;
+    const rows = contentRef.current ? anchorRows(contentRef.current) : [];
+    const top = el && pictureRoot.canShift() ? topRow(el, rows) : null;
+    if (!el || !top) return;
+    place.current = { sessionId, lastReply, at: takePlace(el, rows.slice(top.row)) };
+    // After the update, and whatever it drew again.
+    queueMicrotask(() => (place.current = null));
+  };
 
   if (!session) return null;
 
@@ -1047,6 +1079,7 @@ export default function Chat({
             data-bot-chat={bot || undefined}
             onScrollCapture={(e) => noteBox(session.sessionId, e.target)}
           >
+            <KeepPlace take={notePlace} hold={pictureRoot.hold}>
             <KeepSelection root={contentRef} landed={lastReply}>
             {bot ? (
               <>
@@ -1092,6 +1125,7 @@ export default function Chat({
             ))}
 
             </KeepSelection>
+            </KeepPlace>
 
             {/* A task's "Waiting on you": its open questions, by the composer
                 that answers them, as a bot's sits in its chat. */}

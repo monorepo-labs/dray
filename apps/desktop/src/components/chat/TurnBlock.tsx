@@ -1,4 +1,4 @@
-import { Fragment, memo, startTransition, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, memo, startTransition, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 
 import AssistantMessage from "@/components/chat/AssistantMessage";
@@ -8,7 +8,9 @@ import MediaRow from "@/components/chat/MediaRow";
 import SubagentRow from "@/components/chat/SubagentRow";
 import ToolGroupRow from "@/components/chat/ToolGroupRow";
 import UserMessage from "@/components/chat/UserMessage";
+import { WORK_ROW } from "@/lib/heldPlace";
 import { cutChunks, heldRow, newCut, type Chunk } from "@/lib/liveChunks";
+import { PictureRootContext } from "@/lib/pictureRoot";
 import { drawsSameItem, drawsSameTurn, GROUP_MIN, isQueuedPrompt, isToolGroup, rendersRow, segmentMedia, segmentWork, type RowMaps, type SubagentRun, type Turn, type TurnSegment, type WorkItem } from "@/lib/transcript";
 import type { FileEdit, ToolResult } from "@/types/events";
 import { cn } from "@/lib/utils";
@@ -317,6 +319,8 @@ type LiveView = {
   eases?: boolean;
   /// Unset until the first measure, before anything has painted.
   height?: number;
+  /// The newest row then.
+  last?: string;
   /// The rows above `next` are parked: out of layout, or the browser lays out
   /// and paints every clipped row again for each new one, with the rest moved
   /// down by `top`, the height they had. By key, since rows joining a group and
@@ -350,6 +354,8 @@ function LiveWork({
   onToggle: () => void;
   renderItem: (item: WorkItem) => ReactNode;
 }) {
+  const chat = useContext(PictureRootContext);
+  const boxRef = useRef<HTMLDivElement>(null);
   const innerRef = useRef<HTMLDivElement>(null);
   const rows = items.filter(rendersRow);
   const keys = rows.map(rowKey);
@@ -415,7 +421,9 @@ function LiveWork({
     return () => clearTimeout(timer);
   }, [cold]);
 
-  const drawn = useRef({ windowed, parked, keys, veiled, top: 0 });
+  const newest = rows[rows.length - 1];
+  const said = !!newest && !isToolGroup(newest) && newest.payload.type === "assistant_text";
+  const drawn = useRef({ windowed, parked, keys, veiled, said, top: 0 });
   // How many rows were out of the window, and since when.
   const left = useRef<{ at: number; count: number }[]>([]);
   // Where the newest rows last sat, and the window's top among them: rows on
@@ -436,7 +444,7 @@ function LiveWork({
       arrival.current = { at: -Infinity };
       return;
     }
-    const { windowed, parked, keys, veiled } = drawn.current;
+    const { windowed, parked, keys, veiled, said } = drawn.current;
     const count = Math.max(0, keys.length - LIVE_ROWS);
     const rowAt = (i: number) => rowOf(inner, keys.length - i);
     // Off its rect and not `offsetTop`, which rounds: half a pixel lost here
@@ -456,7 +464,23 @@ function LiveWork({
 
     const now = performance.now();
     const last = keys[keys.length - 1];
-    if (arrival.current.key !== last) arrival.current = { key: last, at: arrival.current.key ? now : -Infinity };
+    if (arrival.current.key !== last) {
+      arrival.current = { key: last, at: arrival.current.key ? now : -Infinity };
+      const away = !!chat?.canShift();
+      if (windowed && arrival.current.at === now && (said || away)) {
+        // The row was on screen already, being written. Cut to the window's old
+        // height it goes, and the chat ends above whoever was reading it.
+        const outer = boxRef.current!;
+        const reach = inner.getBoundingClientRect().bottom - outer.getBoundingClientRect().top;
+        outer.style.transition = "none";
+        outer.style.height = `${reach}px`;
+        outer.getBoundingClientRect();
+        outer.style.transition = "";
+        // Sliding, the window would carry a reader who is in it or below it.
+        // One at the end of a long reply is below it too, and sees no slide.
+        if (chat && (away ? chat.past() : reach > chat.scroller()!.clientHeight)) arrival.current.at = -Infinity;
+      }
+    }
     const eases = now - arrival.current.at < SLIDE_MS;
     // Nothing slides out of a window only now going up, so none of it waits.
     if (!windowed) left.current = [{ at: -Infinity, count }];
@@ -484,9 +508,9 @@ function LiveWork({
     }
 
     setView((v) =>
-      v.offset === offset && v.height === height && v.parked.next === keys[to] && v.parked.top === top
+      v.offset === offset && v.height === height && v.last === last && v.parked.next === keys[to] && v.parked.top === top
         ? v
-        : { offset, height, eases, parked: { next: keys[to], top } },
+        : { offset, height, last, eases, parked: { next: keys[to], top } },
     );
   }, []);
 
@@ -502,13 +526,16 @@ function LiveWork({
   };
 
   useLayoutEffect(() => {
-    drawn.current = { windowed, parked, keys, veiled, top: view.parked.top };
+    drawn.current = { windowed, parked, keys, veiled, said, top: view.parked.top };
     for (const c of chunks) {
       if (isDrawn(c)) mounted.add(c.id);
       else mounted.delete(c.id);
       if (open && !isPast(c)) kept.add(c.id);
     }
+    // React writes only what it knows changed, and `measure` writes here too.
+    if (windowed && view.height !== undefined) boxRef.current!.style.height = `${view.height}px`;
     measure();
+    chat?.hold();
   });
   // A window going up on a mount or a closing fold has no earlier position to
   // slide from. With the transition on, measuring's forced style pass makes it
@@ -547,6 +574,7 @@ function LiveWork({
           The fade is the design: the oldest row shown is the next to leave.
           Hidden while empty, or it takes a gap the finished turn has not got. */}
       <div
+        ref={boxRef}
         hidden={rows.length === 0}
         className={cn(
           view.eases && "transition-[height] duration-300 ease-out",
@@ -599,7 +627,7 @@ const LiveChunk = memo(
         {items.map((item, i) => (
           // A row above the window is clipped, not gone: `inert` keeps focus
           // out of it, or tabbing in would scroll this box under the transform.
-          <div key={rowKey(item)} inert={!past && i < above} hidden={!past && i < parked}>
+          <div key={rowKey(item)} {...{ [WORK_ROW]: "" }} inert={!past && i < above} hidden={!past && i < parked}>
             {renderItem(item)}
           </div>
         ))}
