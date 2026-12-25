@@ -1707,6 +1707,7 @@ static CLOUD_GENERATION: AtomicU64 = AtomicU64::new(0);
 /// listed a while, and a listing must not bring its row back.
 static CLOUD_DROPPED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+/// Matched word for word by `scriptErrors.ts`, which reports no error for it.
 const NO_SIGN_IN: &str = "Sign in to Dray to run tasks on Cloud.";
 
 /// A refusal as the reader reads it: signed out names the cure.
@@ -1792,16 +1793,21 @@ async fn sync_cloud() -> Result<(), String> {
         // Signed out is no error, and keeps every row: signing back in finds them.
         let signed_out = listed.as_ref().err().is_some_and(|e| e == cloud::SIGNED_OUT);
         let error = listed.as_ref().err().filter(|_| !signed_out).cloned();
+        // Applied before `cloud_info` says signed in: signed in with no machine row says
+        // there is none, which Settings answers by making one.
+        let done = match listed {
+            Ok(listing) => {
+                apply_listing(listing).await;
+                Ok(())
+            }
+            Err(e) => Err(cloud_sentence(&e)),
+        };
         let was_in = CLOUD_SIGNED_IN.swap(!signed_out, Ordering::SeqCst);
         let changed = std::mem::replace(&mut *CLOUD_ERROR.lock().unwrap_or_else(|e| e.into_inner()), error.clone()) != error;
         if changed || was_in == signed_out {
             announce_cloud().await;
         }
-        if signed_out {
-            return Err(NO_SIGN_IN.into());
-        }
-        apply_listing(listed?).await;
-        return Ok(());
+        return done;
     }
     Ok(())
 }
@@ -2311,6 +2317,12 @@ async fn serve(id: &str, ws: Socket) {
             // host alone and this app may not be it (#1629).
             if id == LOCAL && event == crate::machines::SERVERS_WRITTEN {
                 tokio::spawn(reload());
+            }
+            // Listed at once rather than within `CLOUD_READ`: Settings reads
+            // the plan on a sign-in, and a plan whose machine isn't listed yet
+            // reads as one never made.
+            if id == LOCAL && event == crate::dray_account::CHANGED {
+                tokio::spawn(sync_cloud());
             }
             let payload = frame["payload"].take();
             if follows && event == "machines_shared" {
