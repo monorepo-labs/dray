@@ -298,11 +298,21 @@ export default function Chat({
   // bottom, its first frames are still within reach of the end, and read as
   // the reader coming back they re-took the pin, which cancelled the glide, and
   // let a bot chat's window go, which dropped the row it was headed for.
-  const glide = useRef<{ to: number; until: number } | null>(null);
-  const glideTo = (el: HTMLElement, top: number) => {
+  const glide = useRef<{ node: Element; above: number; to: number; height: number; until: number } | null>(null);
+  const glideTo = (el: HTMLElement, node: Element, above: number, until = performance.now() + GLIDE_MS) => {
+    const top = node.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop - above;
     const to = Math.min(Math.max(top, 0), el.scrollHeight - el.clientHeight);
-    glide.current = { to, until: performance.now() + GLIDE_MS };
+    glide.current = { node, above, to, height: el.scrollHeight, until };
     el.scrollTo({ top: to, behavior: "smooth" });
+  };
+  // The chat getting shorter near its end, as a turn's work folding makes it,
+  // has the browser move the scroll to fit, and that ends a glide where it is.
+  const keepGliding = (el: HTMLElement) => {
+    const g = glide.current;
+    if (!g?.node.isConnected || performance.now() > g.until) return;
+    const shorter = el.scrollHeight < g.height;
+    g.height = el.scrollHeight;
+    if (shorter) glideTo(el, g.node, g.above, g.until);
   };
 
   // Pads the top so the newest turn starts on a whole pixel. WebKit scrolls in
@@ -714,7 +724,7 @@ export default function Chat({
       // Within a screen of the top the scroll reads the next page, and putting
       // the reader back on their row cuts a smooth one short.
       if (to < scroller.clientHeight) scroller.scrollTo({ top: to });
-      else glideTo(scroller, to);
+      else glideTo(scroller, node, JUMP_PAD_PX);
     });
     return () => cancelAnimationFrame(frame);
   }, [botFocus, oldestKey, more]);
@@ -737,7 +747,7 @@ export default function Chat({
           const to = Math.max(box.top - scroller.getBoundingClientRect().top + scroller.scrollTop - above, 0);
           // Not smooth near the top, as a picked task's jump is above.
           if (to < scroller.clientHeight) scroller.scrollTo({ top: to });
-          else glideTo(scroller, to);
+          else glideTo(scroller, node, above);
         });
         setJumping(null);
       });
@@ -801,6 +811,7 @@ export default function Chat({
         }
       }
       if (followRef.current) pin(scroller);
+      else keepGliding(scroller);
       syncAtBottom();
     });
     ro.observe(scroller);

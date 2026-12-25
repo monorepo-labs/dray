@@ -15,8 +15,10 @@ import "../App.css";
 /// The question: does the line under the reader stay where it is, on every
 /// frame? **Run check** asks it for 2, 5, 7 and 20 rows of work, with the
 /// reader above the work, further above with all of it on screen, in it, in the
-/// reply and at the end, then scrolled up in a bot chat. Last it sends from up the page, which must end at the end. The
-/// verdict goes in the window title so a script can read it out of Safari too.
+/// reply and at the end, then scrolled up in a bot chat. Last it sends from up
+/// the page, which must end at the end, and presses a quote as a turn folds,
+/// which must reach the quoted message. The verdict goes in the window title so
+/// a script can read it out of Safari too.
 
 const SESSION = "demo-landing-hold";
 const ROWS = [2, 5, 7, 20];
@@ -162,6 +164,34 @@ function Demo() {
     return el.scrollHeight - el.scrollTop - el.clientHeight;
   };
 
+  /// The reader, at the end, presses a quote as the turn folds under them. The
+  /// chat gets shorter there, which stops a glide the browser has under way.
+  /// Answers how far from the middle the quoted message came to rest.
+  const jump = async (turn: number) => {
+    const text = reply(turn);
+    const older = [prompt("Earlier"), said(reply(0)), done(null)];
+    const quoted = prompt("The quoted one");
+    const between = [said(reply(0)), done(null)];
+    const ask = prompt(`Ask ${turn}`);
+    ask.payload = { ...ask.payload, replyTo: { text: "The quoted one", eventId: quoted.id } } as AgentEvent["payload"];
+    const all = [...older, quoted, ...between, ask, ...work(turn, 7), said(text)];
+    flushSync(() => (setBusy(true), setEvents(all)));
+    await frames(30);
+    const el = scroller();
+    el.scrollTop = el.scrollHeight;
+    await frames(3);
+    el.querySelector<HTMLElement>(`[data-event-id="${ask.id}"] button`)!.click();
+    // The glide starts in the next frame. The fold lands right after it, before
+    // the page has heard of any scroll: a frame later the glide survives it.
+    await frames(1);
+    await new Promise((r) => setTimeout(r, 0));
+    flushSync(() => (setBusy(false), setEvents([...all, done(text)])));
+    await new Promise((r) => setTimeout(r, 1800));
+    const box = el.querySelector(`[data-event-id="${quoted.id}"]`)!.getBoundingClientRect();
+    const view = el.getBoundingClientRect();
+    return Math.round(box.top + box.height / 2 - view.top - view.height / 2);
+  };
+
   const runCheck = async () => {
     const results: string[] = [];
     let turn = 1;
@@ -181,6 +211,8 @@ function Demo() {
     }
     const short = await send(turn);
     results.push(`send: ${short <= 1 ? "held" : `${short}px short of the end`}`);
+    const off = await jump(turn + 1);
+    results.push(`jump: ${Math.abs(off) <= 1 ? "held" : `${off}px off`}`);
     const text = `${results.every((r) => r.endsWith("held")) ? "PASS" : "FAIL"} — ${results.join(", ")}`;
     setVerdict(text);
     document.title = text;
