@@ -147,7 +147,14 @@ impl Part for BotChat {
             let streaming = chat.and_then(|c| c.streaming.clone());
             let now = app.now;
             let State { landing, scroll, .. } = app.part_mut::<State>();
-            let heard = landing.heard(payload, streaming.as_ref(), now, |id, _| scroll.spot(id).is_some(), tx);
+            let heard = landing.heard(
+                payload,
+                streaming.as_ref(),
+                now,
+                |id, _| scroll.spot(id).is_some(),
+                |_| false,
+                tx,
+            );
             if let Some((name, id)) = heard.landed {
                 app.part_mut::<Reading>().renamed(&name, &id);
             }

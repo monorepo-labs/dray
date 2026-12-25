@@ -2,7 +2,9 @@
 //! place of a reader who left it, and reads further back as they near the top.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use rune::{El, ScrollAnchor, ScrollPos, ScrollSource, Transition, Tx, row};
 use ui_base::dray_core::events::{AgentEvent, AgentEventPayload as P};
@@ -11,6 +13,7 @@ use ui_base::icons::lucide;
 use ui_base::kit::{Button, SHADOW_SM, Size, Tip, Variant};
 use ui_base::theme::SCROLL_BAR;
 use ui_base::{App, Shortcut, hint, shell::COLUMN};
+use ui_turns::Transcript as Turns;
 
 use crate::State;
 
@@ -52,6 +55,8 @@ pub struct Scroll {
     sent: String,
     /// A glide of ours runs till then, and its frames are not the reader's.
     gliding: f64,
+    /// When the reader last moved it in a turn's work, and that turn as they saw it.
+    moving: Option<(f64, Rc<Turns>)>,
 }
 
 impl Scrolls {
@@ -87,6 +92,26 @@ impl Scrolls {
         };
         let (next, _) = self.of(id)?.seen.get(1)?;
         (next.strip_suffix("/live") == Some(fold)).then_some(fold)
+    }
+
+    /// The turn as it was drawn, for a reader whose scroll in its work has not come to rest.
+    pub fn moving(&self, id: &str, now: f64) -> Option<Rc<Turns>> {
+        let (at, turns) = self.of(id)?.moving.as_ref()?;
+        (now - at < STILL).then(|| turns.clone())
+    }
+
+    /// Lets go of the turns whose chats came to rest: they may be long gone from the store.
+    pub fn forget_rested(&mut self, now: f64) {
+        for scroll in self.chats.values_mut() {
+            scroll.moving.take_if(|(at, _)| now - *at >= STILL);
+        }
+    }
+
+    /// The turn whose work the reader scrolls in went on, and is drawn so.
+    pub fn went_on(&mut self, id: &str, turns: &Rc<Turns>) {
+        if let Some((_, drawn)) = self.chats.get_mut(id).and_then(|s| s.moving.as_mut()) {
+            *drawn = turns.clone();
+        }
     }
 
     /// Whether the reader sees nothing under the window `window`.
@@ -157,6 +182,9 @@ pub fn shown(app: &mut App, id: &str, tx: &mut Tx) {
     }
 }
 
+/// A chat not heard moving for this long stands still.
+const STILL: f64 = 0.08;
+
 /// The longest a glide is taken to last.
 const GLIDE: f64 = 1.5;
 
@@ -178,6 +206,12 @@ enum Moved {
 }
 
 impl Scroll {
+    /// Whether it holds on to a turn, as only one still moving should.
+    #[cfg(test)]
+    pub fn keeps_a_turn(&self) -> bool {
+        self.moving.is_some()
+    }
+
     /// The view stands `at` of `max`, in a pane this high.
     fn heard(&mut self, at: f32, max: f32, height: f32, by_hand: bool) -> Moved {
         let resized = self.range != [max, height];
@@ -210,6 +244,8 @@ pub fn moved(app: &mut App, id: &str, pos: ScrollPos, tx: &mut Tx) {
     if by_hand {
         scroll.gliding = 0.0;
     }
+    move_on(app, id, by_hand, tx);
+    let scroll = of_mut(app, id);
     match scroll.heard(at, max, height, by_hand || tx.clock() < scroll.gliding) {
         Moved::Pin => return tx.scroll_to_bottom_instant(key(id)),
         Moved::Redraw => {}
@@ -240,6 +276,33 @@ pub fn moved(app: &mut App, id: &str, pos: ScrollPos, tx: &mut Tx) {
     }
     if at < height {
         app.read_older(id);
+    }
+}
+
+/// Notes that the reader turns the wheel over the chat. It moves a frame or so later, and what is
+/// put back in between would stop it.
+pub fn wheeled(app: &mut App, id: &str, tx: &mut Tx) {
+    move_on(app, id, true, tx);
+    tx.live_only();
+}
+
+/// Notes that the chat moves, where the reader is in a turn's work.
+fn move_on(app: &mut App, id: &str, by_hand: bool, tx: &mut Tx) {
+    let now = tx.clock();
+    let state = app.part::<State>().expect("made in init");
+    let held = state.still.contains_key(id);
+    let within = by_hand && !held && state.scroll.window(id, now).is_some();
+    let turns = within.then(|| app.transcript(id)).flatten();
+    let moving = &mut of_mut(app, id).moving;
+    if by_hand && !held {
+        *moving = turns.map(|turns| (now, turns));
+        if moving.is_some() {
+            // No frame comes by itself to let go of it.
+            tx.wake_after(Duration::from_secs_f64(STILL + 0.02));
+        }
+    } else if held && let Some((at, _)) = moving {
+        // Not by hand alone: a glide to the end would stop too, put back as the work folds.
+        *at = now;
     }
 }
 
