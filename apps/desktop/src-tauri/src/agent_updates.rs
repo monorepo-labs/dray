@@ -902,12 +902,10 @@ mod tests {
     async fn a_silent_installer_is_stopped_as_stalled_with_its_children() {
         let marker = std::env::temp_dir().join(format!("dray-stall-{}", uuid::Uuid::new_v4()));
         let script = format!("sleep 60 & echo $! > {}; wait", marker.display());
-        let started = Instant::now();
         let err = run_watched_with(sh(&script), "Test", Duration::from_secs(2), Duration::from_secs(60), Duration::from_millis(250))
             .await
             .unwrap_err();
         assert!(err.to_string().contains("install stalled"), "{err}");
-        assert!(started.elapsed() < Duration::from_secs(10));
         let sleeper: u32 = std::fs::read_to_string(&marker).unwrap().trim().parse().unwrap();
         let _ = std::fs::remove_file(&marker);
         std::thread::sleep(Duration::from_millis(200));
@@ -934,12 +932,11 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_child_left_running_does_not_hold_the_answer() {
-        let started = Instant::now();
-        let out = run_watched_with(sh("sleep 30 & echo installed"), "Test", Duration::from_secs(60), Duration::from_secs(60), Duration::from_secs(1))
-            .await
-            .unwrap();
-        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "installed");
-        assert!(started.elapsed() < Duration::from_secs(15));
+        let cap = Duration::from_secs(600);
+        let out = run_watched_with(sh("sleep 600 & echo $!"), "Test", cap, cap, Duration::from_secs(1)).await.unwrap();
+        let left: u32 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();
+        assert!(!stopped(left), "answered only once the child had ended");
+        crate::platform::kill(left);
     }
 
     /// Where no bytes can be counted, the cap still ends it.
@@ -1020,6 +1017,22 @@ mod tests {
         run_updater(updater, bin, "Test", copies, limit, clean_up).await
     }
 
+    /// [`update_for`] whose limit passes once the updater has made each of
+    /// `made`, however long this machine takes to get there.
+    #[cfg(unix)]
+    async fn update_past_its_limit(bin: &std::path::Path, clean_up: Duration, made: &[std::path::PathBuf]) -> String {
+        let limit = Duration::from_secs(60);
+        let pass = async {
+            while !made.iter().all(|file| std::fs::read_to_string(file).is_ok_and(|said| said.ends_with('\n'))) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            tokio::time::pause();
+            tokio::time::advance(limit).await;
+            tokio::time::resume();
+        };
+        tokio::join!(update_for(bin, limit, clean_up), pass).0.unwrap_err()
+    }
+
     #[cfg(unix)]
     async fn pid_in(file: &std::path::Path) -> u32 {
         std::fs::read_to_string(file).unwrap().trim().parse().unwrap()
@@ -1044,10 +1057,11 @@ mod tests {
              sh -c '\"$AWAY\" agent_updates::tests::leaves_its_group --ignored --exact &'\nwait; sleep 60",
         );
         let mut bystander = std::process::Command::new("sleep").arg("60").spawn().unwrap();
-        let err = update_for(&bin, Duration::from_secs(5), Duration::from_millis(600)).await.unwrap_err();
+        let helpers = [root.join("child"), root.join("away")];
+        let err = update_past_its_limit(&bin, Duration::from_millis(600), &helpers).await;
         assert_eq!(err, "stopped after 1 minute");
-        for helper in ["child", "away"] {
-            assert!(stopped(pid_in(&root.join(helper)).await), "{helper} outlived the update");
+        for helper in &helpers {
+            assert!(stopped(pid_in(helper).await), "{helper:?} outlived the update");
         }
         assert!(!stopped(bystander.id()), "a program the update did not start was stopped");
         bystander.kill().unwrap();
@@ -1070,7 +1084,7 @@ mod tests {
         let Some(root) = std::env::var_os("AWAY_ROOT") else { return };
         // SAFETY: only makes this process a session of its own.
         assert!(unsafe { libc::setsid() } > 0);
-        std::fs::write(std::path::Path::new(&root).join("away"), std::process::id().to_string()).unwrap();
+        std::fs::write(std::path::Path::new(&root).join("away"), format!("{}\n", std::process::id())).unwrap();
         std::thread::sleep(Duration::from_secs(60));
     }
 
@@ -1078,11 +1092,12 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_stopped_updater_gets_to_clean_up_after_itself() {
-        let (root, bin) = npm_agent("trap 'sleep 1; touch \"$root/cleaned\"; exit 1' INT; touch \"$root/on\"; while :; do sleep 0.1; done");
+        let (root, bin) = npm_agent("trap 'sleep 1; touch \"$root/cleaned\"; exit 1' INT; echo > \"$root/on\"; while :; do sleep 0.1; done");
         let started = Instant::now();
-        update_for(&bin, Duration::from_secs(1), Duration::from_secs(20)).await.unwrap_err();
+        let clean_up = Duration::from_secs(600);
+        update_past_its_limit(&bin, clean_up, &[root.join("on")]).await;
         assert!(root.join("cleaned").exists(), "killed before it could clean up");
-        assert!(started.elapsed() < Duration::from_secs(15), "waited on after it had ended");
+        assert!(started.elapsed() < clean_up / 2, "waited on after it had ended");
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -1090,10 +1105,8 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_finished_update_is_kept() {
-        let (root, bin) = npm_agent("mkdir \"$root/bin/copies/earlier\"; printf 2.0.0 > \"$pkg/dist/version\"; sleep 30 & echo $! > \"$root/child\"; echo done");
-        let started = Instant::now();
-        let out = update_for(&bin, Duration::from_secs(20), Duration::from_secs(1)).await.unwrap();
-        assert!(started.elapsed() < Duration::from_secs(15));
+        let (root, bin) = npm_agent("mkdir \"$root/bin/copies/earlier\"; printf 2.0.0 > \"$pkg/dist/version\"; sleep 600 & echo $! > \"$root/child\"; echo done");
+        let out = update_for(&bin, Duration::from_secs(600), Duration::from_secs(1)).await.unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "done");
         let said = command(&bin).output().await.unwrap();
         assert_eq!(String::from_utf8_lossy(&said.stdout), "2.0.0");
@@ -1111,7 +1124,7 @@ mod tests {
         let (root, bin) = npm_agent("sleep 60");
         let cli = root.join("lib/node_modules/@scope/agent/cli");
         let broken = std::fs::read_to_string(&cli).unwrap().replace("cat ", "exit 1; cat ");
-        std::fs::write(&cli, broken).unwrap();
+        crate::test_script::script(&cli, &broken);
         let err = update_for(&bin, Duration::from_secs(1), Duration::from_secs(1)).await.unwrap_err();
         assert_eq!(err, "stopped after 1 minute. Test needs reinstalling");
         std::fs::remove_dir_all(&root).unwrap();
