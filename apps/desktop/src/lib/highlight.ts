@@ -304,16 +304,6 @@ export function withPaths(segments: Segment[]): Segment[] {
 const SPACE = /\s/;
 const WORD = /[\p{L}\p{N}]/u;
 
-/// Emphasis delimiters, longest first so `**` reads as bold rather than as two
-/// empty italics, and `~~` before a lone `~`, which opens nothing.
-const MARKS: [string, Segment["kind"]][] = [
-  ["**", "strong"],
-  ["__", "strong"],
-  ["~~", "strike"],
-  ["*", "em"],
-  ["_", "em"],
-];
-
 /// Every character that could open an inline mark, so the scanner skips the
 /// ordinary ones in a single test.
 const MARK_OPENERS = new Set(["*", "_", "~", "`", "["]);
@@ -335,69 +325,102 @@ function lineEnd(text: string, from: number): number {
   return nl === -1 ? text.length : nl;
 }
 
-/// Whether a mark at `text[j]` opens a word inside a mark whose text starts at
-/// `from`: what may come before it at the top level, or another mark's symbol.
-function opensInside(text: string, j: number, from: number): boolean {
-  const previous = text[j - 1];
-  return j === from || SPACE.test(previous) || OPENERS.includes(previous) || "*_~".includes(previous);
-}
+/// One matched mark: where its text starts, and where that text and the whole
+/// run end.
+type Pair = { kind: Segment["kind"]; from: number; to: number; end: number };
 
-/// Where `mark` closes the run opened at `from`, or `-1`.
+/// What cannot start a mark's text, so `**a**,` closes and never opens.
+const ENDS = /[\s.,;:!?)\]}]/;
+
+/// Every bold, italic and strikethrough in `text`, keyed by where each starts.
 ///
-/// Written to under-match, the reading `findFilePaths` takes: a closing
-/// delimiter cannot follow a space, since `a * b * c` is arithmetic rather than
-/// emphasis, and a run cannot cross a line — an unpaired `*` would otherwise
-/// reach down the message and emphasize half of it.
+/// One pass, each closer taking the nearest opener of its own symbol, which is
+/// markdown's own rule and what puts a mark inside another of its kind:
+/// `**a **b** c**`. Whatever opened in between and never closed stays text.
 ///
-/// Delimiters are read a whole run at a time, so `*` never closes on half of a
-/// `**`: `Use *args, **kwargs` is an ordinary thing to type. A run of three
-/// closes two marks, the inner one first, where the other is open in here.
-function closeIndex(text: string, mark: string, from: number): number {
-  const char = mark[0];
-  const pairs = char !== "~";
-  // Its own memo: it reads ahead of the scanner, whose openers it would spoil.
+/// Written to under-match. A closer cannot follow a space, since `a * b * c` is
+/// arithmetic, and an opener has to start a word, or `snake_case_name` is an
+/// italic. A mark cannot cross a line: an unpaired `*` would otherwise reach
+/// down the message and emphasize half of it.
+function markPairs(text: string): Map<number, Pair> {
+  const pairs = new Map<number, Pair>();
   const links: Exhausted = new Map();
-  let ticks = true;
-  let otherOpen = false;
+  let open: { char: string; at: number; count: number }[] = [];
+  // How many of each symbol are open, so a closer with none looks no further.
+  let waiting: Record<string, number> = { "*": 0, _: 0, "~": 0 };
+  let nextTick = -1;
+  let stop = -1;
 
-  for (let j = from; j < text.length; j += 1) {
-    if (text[j] === "\n") return -1;
-    // Nothing inside a code span or a link closes a mark around it.
-    if (text[j] === "`" && ticks && opensInside(text, j, from)) {
-      const close = text.indexOf("`", j + 1);
-      if (close === -1 || text.slice(j, close).includes("\n")) ticks = false;
-      else if (close > j + 1) j = close;
+  for (let j = 0; j < text.length; j += 1) {
+    const char = text[j];
+    if (char === "\n") {
+      open = [];
+      waiting = { "*": 0, _: 0, "~": 0 };
       continue;
     }
-    if (text[j] === "[" && opensInside(text, j, from)) {
-      const link = linkAt(text, j, links);
+    if (!MARK_OPENERS.has(char)) continue;
+
+    const previous = j > 0 ? text[j - 1] : " ";
+    const symbolBefore = "*_~".includes(previous);
+    const startsWord = SPACE.test(previous) || OPENERS.includes(previous) || symbolBefore;
+
+    // Nothing inside a code span or a link closes a mark around it.
+    if (char === "`") {
+      if (!startsWord) continue;
+      if (nextTick <= j) nextTick = text.indexOf("`", j + 1);
+      if (nextTick === -1) nextTick = text.length;
+      if (stop < j) stop = lineEnd(text, j);
+      if (nextTick > j + 1 && nextTick < stop) j = nextTick;
+      continue;
+    }
+    if (char === "[") {
+      const link = startsWord ? linkAt(text, j, links) : null;
       if (link) j += link.text.length - 1;
       continue;
     }
-    if (text[j] !== char) continue;
 
-    let after = j + 1;
-    while (text[after] === char) after += 1;
-    const length = after - j;
-    const start = j;
-    j = after - 1;
+    const at = j;
+    while (text[j + 1] === char) j += 1;
+    let count = j + 1 - at;
+    if (char === "~" ? count !== 2 : count > 3) continue;
 
+    const next = text[j + 1] ?? " ";
+    const opens = startsWord && !ENDS.test(next);
+    // Beside another symbol a run can do either, and closes where it can.
     const closes =
-      start > from &&
-      !SPACE.test(text[start - 1]) &&
-      // Markdown's own rule, or `_use snake_case here_` ends at `snake`.
-      !(char === "_" && WORD.test(text[after] ?? ""));
+      !SPACE.test(previous) && (!opens || (symbolBefore && !WORD.test(next))) && !(char === "_" && WORD.test(next));
 
-    if (closes) {
-      if (pairs && length === 3 && otherOpen) return start + 3 - mark.length;
-      if (length === mark.length || (mark.length === 2 && length > 2)) return start;
+    while (closes && count > 0 && waiting[char] > 0) {
+      let opener = open[open.length - 1];
+      while (opener.char !== char) {
+        waiting[opener.char] -= 1;
+        open.pop();
+        opener = open[open.length - 1];
+      }
+      const used = Math.min(opener.count, count, 2);
+      opener.count -= used;
+      const start = opener.at + opener.count;
+      const to = j + 1 - count;
+      pairs.set(start, {
+        kind: char === "~" ? "strike" : used === 2 ? "strong" : "em",
+        from: start + used,
+        to,
+        end: to + used,
+      });
+      count -= used;
+      if (opener.count === 0) {
+        waiting[char] -= 1;
+        open.pop();
+      }
     }
-    if (pairs && length === 3 - mark.length) {
-      if (closes && otherOpen) otherOpen = false;
-      else if (!SPACE.test(text[after] ?? " ") && opensInside(text, start, from)) otherOpen = true;
+
+    if (opens && count > 0) {
+      open.push({ char, at: j + 1 - count, count });
+      waiting[char] += 1;
     }
   }
-  return -1;
+
+  return pairs;
 }
 
 /// The inline mark opening at `text[i]`, or `null`.
@@ -406,10 +429,16 @@ function closeIndex(text: string, mark: string, from: number): number {
 /// construct is deliberately not read: a heading, a bullet or a fence stays the
 /// literal text it was typed as, because a prompt is one person's sentence and
 /// the bubble drawing it is not a document.
-function inlineAt(text: string, i: number, exhausted: Exhausted): Segment | null {
-  // Must open a word, the rule an issue tag already takes. Without it
-  // `snake_case_name` is an italic and so is `2 * 3 * 4`, and both are ordinary
-  // things to type into a prompt.
+function inlineAt(
+  text: string,
+  i: number,
+  exhausted: Exhausted,
+  pairs: ReadonlyMap<number, Pair>,
+): Segment | null {
+  const pair = pairs.get(i);
+  if (pair) return { kind: pair.kind, text: text.slice(i, pair.end), inner: text.slice(pair.from, pair.to) };
+
+  // Must open a word, the rule an issue tag already takes.
   const previous = i > 0 ? text[i - 1] : " ";
   if (!SPACE.test(previous) && !OPENERS.includes(previous)) return null;
 
@@ -434,31 +463,7 @@ function inlineAt(text: string, i: number, exhausted: Exhausted): Segment | null
 
   if (text[i] === "[") return linkAt(text, i, exhausted);
 
-  let found: Segment | null = null;
-  for (const [mark, kind] of MARKS) {
-    if (!text.startsWith(mark, i)) continue;
-    if (i < (exhausted.get(mark) ?? -1)) continue;
-
-    const from = i + mark.length;
-    // The content has to start straight away, or a list bullet — `* ` at the
-    // head of a line — opens an italic reaching the next `*` in the message.
-    if (from >= text.length || SPACE.test(text[from])) continue;
-
-    const close = closeIndex(text, mark, from);
-    if (close === -1) {
-      exhausted.set(mark, lineEnd(text, from));
-      continue;
-    }
-
-    const end = close + mark.length;
-    if (!found || end > i + found.text.length) {
-      found = { kind, text: text.slice(i, end), inner: text.slice(from, close) };
-    }
-    // Three symbols open two marks, and the outer is whichever closes last.
-    if (mark.length === 1 || !text.startsWith(mark[0].repeat(3), i)) break;
-  }
-
-  return found;
+  return null;
 }
 
 /// The `[label](href)` opening at `text[i]`, or `null`.
@@ -566,6 +571,7 @@ export function highlightSegments(
   const segments: Segment[] = [];
   // Per call, not module-level: it describes this string and nothing else.
   const exhausted: Exhausted = new Map();
+  let pairs: Map<number, Pair> | undefined;
   let plainFrom = 0;
   let i = 0;
 
@@ -615,7 +621,7 @@ export function highlightSegments(
       }
     }
     if (MARK_OPENERS.has(opener)) {
-      const mark = inlineAt(text, i, exhausted);
+      const mark = inlineAt(text, i, exhausted, (pairs ??= markPairs(text)));
       if (!mark) continue;
 
       if (i > plainFrom) segments.push({ kind: "text", text: text.slice(plainFrom, i) });
