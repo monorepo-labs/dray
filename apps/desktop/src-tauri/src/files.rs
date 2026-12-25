@@ -76,12 +76,14 @@ const MAX_INDEXES: usize = 4;
 /// Rebuilding costs one walk (25ms on this repo) on the next `@`.
 const IDLE_DROP: Duration = Duration::from_secs(10 * 60);
 
-/// A cold index still has to answer the first `@` typed after a project switch.
-/// Short enough that a huge repo returns a partial list rather than hanging the
-/// menu — the search runs against whatever has been walked so far, so waiting
-/// longer only buys completeness on a list that is about to be re-queried on the
-/// next keystroke anyway.
+/// How long a search waits on a walk that is replacing a list already there.
+/// Past it the old list answers, about to be asked again on the next keystroke.
 const SCAN_WAIT: Duration = Duration::from_millis(1500);
+
+/// How long a search waits on a directory's first walk. The list arrives whole
+/// when the walk ends, never in part, so answering sooner is an empty menu that
+/// stays empty until another key. A cap only for a disk that never answers.
+const FIRST_SCAN_WAIT: Duration = Duration::from_secs(60);
 
 /// Each index beside when it was last asked for, keyed by directory.
 static INDEXES: OnceLock<Mutex<HashMap<String, (SharedFilePicker, Instant)>>> = OnceLock::new();
@@ -111,6 +113,24 @@ fn index_for(cwd: &str) -> Result<SharedFilePicker> {
         return Ok(hit.clone());
     }
 
+    let shared = start_index(cwd)?;
+
+    indexes.insert(cwd.to_string(), (shared.clone(), Instant::now()));
+
+    while indexes.len() > MAX_INDEXES {
+        let oldest = indexes
+            .iter()
+            .min_by_key(|(_, (_, used))| *used)
+            .map(|(path, _)| path.clone());
+        if let Some(oldest) = oldest {
+            indexes.remove(&oldest);
+        }
+    }
+
+    Ok(shared)
+}
+
+fn start_index(cwd: &str) -> Result<SharedFilePicker> {
     let shared = SharedFilePicker::default();
     FilePicker::new_with_shared_state(
         shared.clone(),
@@ -134,19 +154,6 @@ fn index_for(cwd: &str) -> Result<SharedFilePicker> {
         },
     )
     .context("couldn't start indexing the project's files")?;
-
-    indexes.insert(cwd.to_string(), (shared.clone(), Instant::now()));
-
-    while indexes.len() > MAX_INDEXES {
-        let oldest = indexes
-            .iter()
-            .min_by_key(|(_, (_, used))| *used)
-            .map(|(path, _)| path.clone());
-        if let Some(oldest) = oldest {
-            indexes.remove(&oldest);
-        }
-    }
-
     Ok(shared)
 }
 
@@ -184,13 +191,15 @@ pub async fn search_files(cwd: String, query: String, limit: usize) -> Result<Ve
 /// the right list to open a bare `@` on, so it is deliberately not replaced with
 /// an alphabetical dump.
 fn search(cwd: &str, query: &str, limit: usize) -> Result<Vec<FileMatch>> {
-    let shared = index_for(cwd)?;
+    search_index(&index_for(cwd)?, query, limit, SCAN_WAIT)
+}
 
-    // Only costs anything while the first scan is still running; afterwards the
-    // flag is already clear and this returns at once. Its result is ignored on
-    // purpose — a scan still in flight has a partial list, and a partial list is
-    // a better answer than none.
-    shared.wait_for_scan(SCAN_WAIT);
+fn search_index(shared: &SharedFilePicker, query: &str, limit: usize, wait: Duration) -> Result<Vec<FileMatch>> {
+    // Costs nothing once no walk is running.
+    let listed = || shared.read().is_ok_and(|guard| guard.as_ref().is_some_and(|picker| !picker.get_files().is_empty()));
+    if !shared.wait_for_scan(wait) && !listed() {
+        shared.wait_for_scan(FIRST_SCAN_WAIT);
+    }
 
     let guard = shared.read().map_err(|e| anyhow::anyhow!("{e}"))?;
     let picker = guard
@@ -519,6 +528,14 @@ mod tests {
             .unwrap()
             .to_string_lossy()
             .into_owned()
+    }
+
+    /// However long the first walk takes, a search during it answers with files:
+    /// an empty answer left the menu blank until another key.
+    #[test]
+    fn a_search_during_the_first_walk_waits_for_its_list() {
+        let index = start_index(&repo()).unwrap();
+        assert_eq!(search_index(&index, "", 8, Duration::ZERO).unwrap().len(), 8);
     }
 
     /// Typo tolerance is the reason for the dependency, so it is the thing worth
