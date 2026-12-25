@@ -22,6 +22,11 @@ on:
   push:
     tags:
       - "rune-v*"
+    # TEMPORARY, out before this reaches main: GitHub starts a workflow by hand
+    # only once main has it. A push that changes .github/rune-try runs what that
+    # file names, and publishes nothing: `publish` wants a tag.
+    branches: [worktree-zesty-peach-ridge-release]
+    paths: [.github/rune-try]
   workflow_dispatch:
     inputs:
       systems:
@@ -57,6 +62,7 @@ jobs:
       version: ${{ steps.plan.outputs.version }}
       engine: ${{ steps.plan.outputs.engine }}
       build_engine: ${{ steps.plan.outputs.build_engine }}
+      engine_run: ${{ steps.plan.outputs.engine_run }}
       mac: ${{ steps.plan.outputs.mac }}
       linux: ${{ steps.plan.outputs.linux }}
       windows: ${{ steps.plan.outputs.windows }}
@@ -71,6 +77,12 @@ jobs:
         run: |
           set -euo pipefail
           : "${DOWNLOADS_URL:?}"
+          # TEMPORARY, with the trigger above.
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF_TYPE" = branch ]; then
+            asked() { sed -n "s/^$1=//p" .github/rune-try; }
+            SYSTEMS="$(asked systems)" ENGINE_RUN="$(asked engine_run)" AS="$(asked version)"
+          fi
+          echo "systems: $SYSTEMS, engine of run: ${ENGINE_RUN:-none}, version: ${AS:-as in VERSION}"
           version="${AS:-$(cat apps/rune/VERSION)}"
           if [ "$GITHUB_REF_TYPE" = tag ] && [ "rune-v$version" != "$GITHUB_REF_NAME" ]; then
             echo "tag $GITHUB_REF_NAME does not match apps/rune/VERSION $version" >&2
@@ -101,10 +113,10 @@ jobs:
             esac
           fi
           for os in mac linux windows; do
-            [ "$SYSTEMS" = all ] || [ "$SYSTEMS" = "$os" ] && on=true || on=false
+            case " $SYSTEMS " in *" all "* | *" $os "*) on=true ;; *) on=false ;; esac
             echo "$os=$on" >> "$GITHUB_OUTPUT"
           done
-          { echo "version=$version"; echo "engine=$engine"; echo "build_engine=$build"; } >> "$GITHUB_OUTPUT"
+          { echo "version=$version"; echo "engine=$engine"; echo "build_engine=$build"; echo "engine_run=$ENGINE_RUN"; } >> "$GITHUB_OUTPUT"
 
   engine-mac:
     needs: plan
@@ -210,13 +222,13 @@ jobs:
       windows: ${{ steps.index.outputs.windows }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - if: needs.plan.outputs.build_engine == 'true' || inputs.engine_run != ''
+      - if: needs.plan.outputs.build_engine == 'true' || needs.plan.outputs.engine_run != ''
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: engine-*
           merge-multiple: true
           path: ${{ runner.temp }}/engine
-          run-id: ${{ inputs.engine_run || github.run_id }}
+          run-id: ${{ needs.plan.outputs.engine_run || github.run_id }}
           github-token: ${{ github.token }}
       - id: index
         env:
@@ -266,7 +278,7 @@ jobs:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
       - run: |
           for t in cmake ninja xcodegen; do command -v "$t" >/dev/null || brew install "$t"; done
-          (cd apps/rune && rustup target add aarch64-apple-darwin x86_64-apple-darwin)
+          (cd apps/rune && rustup toolchain install && rustup target add aarch64-apple-darwin x86_64-apple-darwin)
       - name: Compile
         env:
           POSTHOG_KEY: ${{ secrets.POSTHOG_KEY }}
