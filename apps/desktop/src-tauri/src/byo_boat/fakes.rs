@@ -11,6 +11,10 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+#[path = "../test_script.rs"]
+mod test_script;
+pub use test_script::script;
+
 pub const KEY: &str = "sk_test_key";
 
 #[derive(Default)]
@@ -192,6 +196,16 @@ fn raw(body: Vec<u8>) -> Response<http_body_util::Full<Bytes>> {
     Response::builder().status(200).body(http_body_util::Full::new(Bytes::from(body))).unwrap()
 }
 
+/// A copied program is run too, so on Unix a child does the copying, for
+/// [`script`]'s reason.
+#[cfg(unix)]
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    let copied = std::process::Command::new("/bin/cp").arg("-RL").arg(from.join(".")).arg(to).status().unwrap();
+    assert!(copied.success(), "{from:?} was not copied");
+}
+
+#[cfg(not(unix))]
 fn copy_dir(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
     for entry in std::fs::read_dir(from).unwrap().flatten() {
@@ -219,23 +233,17 @@ fn stubs() -> &'static Path {
         // half a minute for one: `run` hands it on.
         let pgrep = "#!/bin/sh\n[ -n \"$DRAY_FAKE_SERVES\" ] || exit 1\ncase \"$*\" in *dray-serve*) [ ! -e \"$HOME/.fake-stopped\" ]; exit ;; esac\nexit 1\n";
         for (name, exit) in [("systemctl", 0), ("loginctl", 0), ("killall", 0), ("dray", 0), ("dray-serve", 0), ("sudo", 0)] {
-            let path = dir.join(name);
-            std::fs::write(&path, format!("#!/bin/sh\nexit {exit}\n")).unwrap();
-            make_executable(&path);
+            script(&dir.join(name), &format!("#!/bin/sh\nexit {exit}\n"));
         }
         // gh as far as a clone goes: a login in its own file, or in a keyring
         // only a session bus reaches, and a refusal of any repo named private.
-        for (name, script) in [("pgrep", pgrep), ("pkill", "#!/bin/sh\ncase \"$*\" in *dray-serve*) touch \"$HOME/.fake-stopped\" ;; esac\n"), ("gh", GH), ("dbus-run-session", "#!/bin/sh\nshift\nFAKE_BUS=1 exec \"$@\"\n")] {
-            let path = dir.join(name);
-            std::fs::write(&path, script).unwrap();
-            make_executable(&path);
+        for (name, body) in [("pgrep", pgrep), ("pkill", "#!/bin/sh\ncase \"$*\" in *dray-serve*) touch \"$HOME/.fake-stopped\" ;; esac\n"), ("gh", GH), ("dbus-run-session", "#!/bin/sh\nshift\nFAKE_BUS=1 exec \"$@\"\n")] {
+            script(&dir.join(name), body);
         }
         // macOS ships no `setsid`, which a detached exec's line starts with:
         // there it just runs the command. A host with one keeps its own.
         if !on_path("setsid") {
-            let path = dir.join("setsid");
-            std::fs::write(&path, "#!/bin/sh\nexec \"$@\"\n").unwrap();
-            make_executable(&path);
+            script(&dir.join("setsid"), "#!/bin/sh\nexec \"$@\"\n");
         }
         dir
     })
@@ -292,17 +300,6 @@ async fn stubs_hold() {
         assert_eq!(found.lines().collect::<Vec<_>>(), want, "{argv:?} reaches the host's own programs, not the stubs");
     }
     let _ = std::fs::remove_dir_all(&home);
-}
-
-/// Windows has no mode bit to set; without this the test build failed there.
-fn make_executable(path: &Path) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    #[cfg(not(unix))]
-    let _ = path;
 }
 
 fn on_path(program: &str) -> bool {

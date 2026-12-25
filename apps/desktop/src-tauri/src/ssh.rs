@@ -1074,13 +1074,11 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn the_script_tells_an_attaching_tunnel_from_none() {
-        use std::os::unix::fs::PermissionsExt;
         let home = std::env::temp_dir().join(format!("dray-script-{}", uuid::Uuid::new_v4().simple()));
         let (bin, dray) = (home.join(".local/bin"), home.join(".dray"));
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::create_dir_all(&dray).unwrap();
-        std::fs::write(bin.join("dray"), "#!/bin/sh\nexit 0\n").unwrap();
-        std::fs::set_permissions(bin.join("dray"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_script::script(&bin.join("dray"), "#!/bin/sh\nexit 0\n");
         std::fs::write(dray.join("serve-token"), "t\n").unwrap();
         let says = || {
             let out = std::process::Command::new("/bin/sh")

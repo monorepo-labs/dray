@@ -729,13 +729,16 @@ fn park(id: &str, line: Line) {
         tokio::pin!(until);
         loop {
             tokio::select! {
+                // A close already here beats the call come to take it, which
+                // would be sent, lost, and never safe to send again.
+                biased;
+                frame = ws.next() => if !matches!(frame, Some(Ok(frame)) if !frame.is_close()) { return None },
                 // Also resolves when the entry is dropped, which is a close.
                 taken = &mut taken => match taken {
                     Ok(()) => return Some(ws),
                     Err(_) => break,
                 },
                 () = &mut until => break,
-                frame = ws.next() => if !matches!(frame, Some(Ok(frame)) if !frame.is_close()) { return None },
             }
         }
         ws.close(None).await.ok();
@@ -1427,9 +1430,8 @@ mod tests {
         assert_eq!(miss, Some(Miss::Silent));
         assert!(started.elapsed() > ADMIT, "gave up before the relay could say why");
 
-        let gone = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("ws://{}", gone.local_addr().unwrap());
-        drop(gone);
+        let (_unheard, gone) = crate::wire::unheard();
+        let url = format!("ws://{gone}");
         let miss = try_admit(&url, json!({ "via": "box" })).await.err();
         assert!(matches!(miss, Some(Miss::Unopened(_))), "{miss:?}");
     }
@@ -1480,9 +1482,8 @@ mod tests {
     /// so reading to a bare id's sweep as a machine holding nothing.
     #[tokio::test]
     async fn a_kept_login_gone_stale_logs_in_again_within_the_call() {
-        let dead = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let dead_port = dead.local_addr().unwrap().port();
-        drop(dead);
+        let (_unheard, dead) = crate::wire::unheard();
+        let dead_port = dead.port();
         let live = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", live.local_addr().unwrap());
         tokio::spawn(async move {
@@ -1601,24 +1602,66 @@ mod tests {
     #[tokio::test]
     async fn calls_in_a_row_share_a_connection() {
         let saved = machine("box", counting_server(2, Default::default()).await);
-        let ask = || async {
-            let answer = call(&saved, "list", json!({})).await.unwrap();
-            // Long enough for the server's hang-up to arrive.
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            answer
+        let ask = || async { call(&saved, "list", json!({})).await.unwrap() };
+        // The server's hang-up seen, however long it takes to arrive.
+        let hung_up = || async {
+            while parked().get(&saved.id).is_some_and(|p| !p.socket.is_finished()) {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
         };
         assert_eq!((ask().await, ask().await), (json!(1), json!(1)));
+        hung_up().await;
         assert_eq!((ask().await, ask().await), (json!(2), json!(2)));
+        hung_up().await;
 
         // Past the point it is taken on trust, a machine that answers a ping keeps it.
         assert_eq!(ask().await, json!(3));
         tokio::time::sleep(TRUSTED + Duration::from_millis(100)).await;
         assert_eq!(ask().await, json!(3));
+        hung_up().await;
 
         // Turned off or removed, nothing of it is kept.
         assert_eq!(ask().await, json!(4));
         forget(&saved.id).await;
         assert_eq!(ask().await, json!(5));
+    }
+
+    /// A close seen in the same look as the call come for the connection is
+    /// read first: the call would be sent, lost, and never safe to send again.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_kept_connection_already_closed_is_never_handed_on() {
+        let hang_up = std::sync::Arc::new(tokio::sync::Notify::new());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let saved = machine("box", format!("ws://{}", listener.local_addr().unwrap()));
+        let told = hang_up.clone();
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+                ws.next().await;
+                ws.send(Message::text(json!({ "v": crate::serve::PROTOCOL }).to_string())).await.unwrap();
+                told.notified().await;
+            }
+        });
+        for _ in 0..20 {
+            let line = connect_met(&saved).await.unwrap();
+            let key = line.key.clone();
+            let tokio_tungstenite::MaybeTlsStream::Plain(wire) = line.ws.get_ref() else { unreachable!() };
+            let arrived = wire.handle();
+            park(&saved.id, line);
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            // The server hangs up, then this test's one thread is held until
+            // that is here and past the sleep below: the next look finds both.
+            hang_up.notify_one();
+            tokio::spawn(async move {
+                std::thread::sleep(Duration::from_millis(10));
+                while arrived.peek(&mut [0]).is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            });
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            assert!(unpark(&saved.id, &key).await.is_none(), "handed on closed");
+        }
     }
 
     /// A machine whose last wait ran out is given a second and no more, in

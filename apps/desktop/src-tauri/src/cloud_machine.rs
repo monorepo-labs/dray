@@ -1030,14 +1030,11 @@ mod tests {
     /// helper protocol as the real one does.
     #[cfg(unix)]
     fn fake_dray(dir: &Path) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let path = dir.join("it's dray");
-        std::fs::write(
+        crate::test_script::script(
             &path,
             "#!/bin/sh\ncat >/dev/null\ncase \"$2\" in\n  token) echo ghs_live ;;\n  credential) [ \"$3\" = get ] && printf 'username=x-access-token\\npassword=ghs_live\\n' ;;\nesac\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         path
     }
 
@@ -1049,14 +1046,16 @@ mod tests {
         let dray = fake_dray(&root);
         let bin = root.join(SHIM_DIR);
         write_shim(&bin, &dray).unwrap();
+        assert_eq!(std::fs::metadata(bin.join("gh")).unwrap().permissions().mode() & 0o777, 0o755);
         let real = root.join("real");
         std::fs::create_dir_all(&real).unwrap();
-        std::fs::write(real.join("gh"), "#!/bin/sh\necho \"token=$GH_TOKEN args=$*\"\n").unwrap();
-        std::fs::set_permissions(real.join("gh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_script::script(&real.join("gh"), "#!/bin/sh\necho \"token=$GH_TOKEN args=$*\"\n");
         let path = format!("{}:{}:/usr/bin:/bin", bin.display(), real.display());
         let run = |token: Option<&str>| {
-            let mut cmd = std::process::Command::new(bin.join("gh"));
-            cmd.args(["pr", "view", "1"]).env("PATH", &path).env_remove("GH_TOKEN");
+            // Read by `sh`, not run: this process wrote it, and another test's
+            // spawn may hold it open still, which makes it "Text file busy".
+            let mut cmd = std::process::Command::new("/bin/sh");
+            cmd.arg(bin.join("gh")).args(["pr", "view", "1"]).env("PATH", &path).env_remove("GH_TOKEN");
             if let Some(token) = token {
                 cmd.env("GH_TOKEN", token);
             }

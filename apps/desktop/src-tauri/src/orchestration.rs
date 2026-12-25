@@ -5420,7 +5420,10 @@ mod tests {
         let mut socket = Socket::bind(&path).unwrap();
 
         let stale = dir.join("stale.sock");
-        drop(UnixListener::bind(&stale).unwrap());
+        // Bound and never listening. One that listened would still take
+        // connections while another test's spawn holds a copy of it.
+        let unheard = tokio::net::UnixSocket::new_stream().unwrap();
+        unheard.bind(&stale).unwrap();
         std::fs::rename(&stale, &path).unwrap();
         assert!(UnixStream::connect(&path).await.is_err());
 

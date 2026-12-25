@@ -2197,7 +2197,43 @@ async fn tunnel_gone(url: &str) -> bool {
     }
 }
 
-async fn serve(id: &str, ws: Socket) {
+/// A wait counted in steps, each timed from when the last was seen to end. A
+/// process frozen or starved for all of one has spent a step, not the wait, and
+/// what arrived meanwhile is still there to read.
+struct Patience {
+    step: Duration,
+    left: u32,
+    until: tokio::time::Instant,
+}
+
+impl Patience {
+    const STEPS: u32 = 5;
+
+    fn of(whole: Duration) -> Self {
+        let step = whole / Self::STEPS;
+        Self { step, left: Self::STEPS, until: tokio::time::Instant::now() + step }
+    }
+
+    /// Ends a step, answering whether it was the last.
+    fn spent(&mut self) -> bool {
+        self.left -= 1;
+        self.until = tokio::time::Instant::now() + self.step;
+        self.left == 0
+    }
+}
+
+/// Why [`serve`] let a connection go.
+#[derive(Debug, PartialEq)]
+enum Ended {
+    /// By either end, or by an error on the way.
+    Closed,
+    /// Nothing heard for [`SILENCE`].
+    Silent,
+    /// Dead under a network that moved.
+    Moved,
+}
+
+async fn serve(id: &str, ws: Socket) -> Ended {
     let mut back = crate::network::back();
     let line = ws.get_ref().get_ref().line();
     let poke = std::sync::Arc::new(tokio::sync::Notify::new());
@@ -2206,7 +2242,7 @@ async fn serve(id: &str, ws: Socket) {
     {
         let mut list = conns();
         let Some(conn) = list.iter_mut().find(|c| c.saved.id == id) else {
-            return;
+            return Ended::Closed;
         };
         conn.outgoing = Some(outgoing.clone());
         conn.status = ServerStatus::Connected;
@@ -2248,49 +2284,62 @@ async fn serve(id: &str, ws: Socket) {
         }
         write.close().await.ok();
     });
-    let mut heard = tokio::time::Instant::now();
-    // When to have heard from it by, and what had been when it was asked.
-    let mut probe: Option<(tokio::time::Instant, u64)> = None;
-    loop {
+    let mut silence = Patience::of(SILENCE);
+    // How long is left to hear from it, and what had been when it was asked.
+    let mut probe: Option<(Patience, u64)> = None;
+    let ended = loop {
         let message = tokio::select! {
+            // Read first: an answer already here counts, however late the look.
+            biased;
             message = read.next() => match message {
                 Some(Ok(message)) => message,
-                _ => break,
+                _ => break Ended::Closed,
             },
-            _ = tokio::time::sleep_until(heard + SILENCE), if remote => break,
+            // Not while a probe is out, which asks the same and sooner.
+            _ = tokio::time::sleep_until(silence.until), if remote && probe.is_none() => {
+                if silence.spent() {
+                    break Ended::Silent;
+                }
+                continue;
+            }
             // The network moved, or the machine woke, and the connection may
             // have died of it without a word. A healthy one only gets a ping.
             Ok(()) = back.changed(), if remote => {
                 if line.severed() {
-                    break;
+                    break Ended::Moved;
                 }
                 // One still unanswered keeps its deadline, or a network moving
                 // every few seconds would put it off for good.
                 let so_far = line.heard();
-                if probe.is_none_or(|(_, before)| before != so_far) {
+                if probe.as_ref().is_none_or(|(_, before)| *before != so_far) {
                     let wait = if line.sees_acks() { PROBE } else { PROBE_BLIND };
-                    probe = Some((tokio::time::Instant::now() + wait, so_far));
+                    probe = Some((Patience::of(wait), so_far));
                 }
                 poke.notify_one();
                 continue;
             }
-            _ = crate::relay::sleep_until_some(probe.map(|(until, _)| until)) => {
-                if probe.take().is_some_and(|(_, before)| line.heard() == before) {
-                    break;
+            _ = crate::relay::sleep_until_some(probe.as_ref().map(|(wait, _)| wait.until)) => {
+                match &mut probe {
+                    Some((wait, before)) if line.heard() == *before => {
+                        if wait.spent() {
+                            break Ended::Moved;
+                        }
+                    }
+                    _ => probe = None,
                 }
                 continue;
             }
         };
-        heard = tokio::time::Instant::now();
+        silence = Patience::of(SILENCE);
         if matches!(message, Message::Close(_)) {
-            break;
+            break Ended::Closed;
         }
         let binary = matches!(message, Message::Binary(_));
         let Some(text) = crate::serve::frame_in(message) else {
             // A frame that will not inflate within the cap is a broken or
             // hostile server, not one to keep reading from.
             if binary {
-                break;
+                break Ended::Closed;
             }
             continue;
         };
@@ -2349,8 +2398,9 @@ async fn serve(id: &str, ws: Socket) {
             #[cfg(not(feature = "desktop"))]
             let _ = sink.emit("server_event", json!({ "server": id, "event": event, "payload": payload }));
         }
-    }
+    };
     writer.abort();
+    ended
 }
 
 /// Every other machine's server connected now, by id, with the channel its
@@ -4140,9 +4190,7 @@ mod tests {
 
     #[tokio::test]
     async fn waits_for_a_tunnel_address_to_come_back() {
-        let free = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = free.local_addr().unwrap();
-        drop(free);
+        let (free, addr) = crate::wire::unheard();
         let mut backoff = Duration::from_millis(5);
         let waiting = tokio::spawn(async move {
             let mut back = crate::network::back();
@@ -4152,7 +4200,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(60)).await;
         assert!(!waiting.is_finished(), "nothing is listening yet");
 
-        let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
+        let listener = free.listen(8).unwrap();
         tokio::spawn(async move {
             let (tcp, _) = listener.accept().await.unwrap();
             let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
@@ -4250,9 +4298,8 @@ mod tests {
         let wrong = refused(forward_over_dray(url.clone(), "nope".into(), "box", remote).await);
         assert!(wrong.contains("wrong token"), "{wrong}");
 
-        let unused = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let dead = unused.local_addr().unwrap().port();
-        drop(unused);
+        let (_unheard, dead) = crate::wire::unheard();
+        let dead = dead.port();
         let stopped = refused(forward_over_dray(url, "t".into(), "box", dead).await);
         assert!(stopped.contains(&format!("nothing is listening on port {dead}")), "{stopped}");
 
@@ -4275,7 +4322,7 @@ mod tests {
         assert!(kept);
     }
 
-    async fn served_for(id: &str, answers: bool) -> Option<()> {
+    async fn served_for(id: &str, answers: bool) -> Option<Ended> {
         let saved = Saved { id: id.into(), name: id.into(), url: String::new(), ssh: None, off: true, beta: false, ignored: None, boat: None, cloud: None, cloud_bot: false, byo: None, os: None, unknown: Default::default() };
         conns().push(Conn::new(saved));
         let (ws, _) = admit(&fake_server(answers).await, "t").await.unwrap();
@@ -4309,38 +4356,55 @@ mod tests {
 
     #[tokio::test]
     async fn drops_a_server_gone_silent() {
+        // `Moved` where another test's network does.
         assert!(served_for("silent", false).await.is_some(), "a silent server is dropped");
-        assert!(served_for("alive", true).await.is_none(), "a server answering pings is kept");
+        assert_eq!(served_for("alive", true).await, None, "a server answering pings is kept");
     }
 
-    /// How long [`serve`] holds a connection to `url` with the network moving
-    /// under it every 50ms, looking no further than `long`.
-    async fn held_through_moves(id: &str, url: &str, long: Duration) -> Duration {
+    /// Why [`serve`] let go of a connection to `url` with the network moving
+    /// under it every 50ms, or `None` still holding it after `long`.
+    async fn held_through_moves(id: &str, url: &str, long: Duration) -> Option<Ended> {
+        held_through(id, url, long, Duration::ZERO).await
+    }
+
+    /// [`held_through_moves`], this thread frozen for `freeze` after each move,
+    /// once it has been noticed and before the other end can answer.
+    async fn held_through(id: &str, url: &str, long: Duration, freeze: Duration) -> Option<Ended> {
         let saved = Saved { id: id.into(), name: id.into(), url: String::new(), ssh: None, off: true, beta: false, ignored: None, boat: None, cloud: None, cloud_bot: false, byo: None, os: None, unknown: Default::default() };
         conns().push(Conn::new(saved));
         let (ws, _) = admit(url, "t").await.unwrap();
-        let since = tokio::time::Instant::now();
         let moving = async {
             loop {
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 crate::network::came_back();
+                tokio::task::yield_now().await;
+                tokio::task::yield_now().await;
+                std::thread::sleep(freeze);
             }
         };
-        tokio::select! {
-            _ = serve(id, ws) => {}
-            _ = moving => {}
-            _ = tokio::time::sleep(long) => {}
-        }
+        let ended = tokio::select! {
+            ended = serve(id, ws) => Some(ended),
+            () = moving => None,
+            _ = tokio::time::sleep(long) => None,
+        };
         conns().retain(|c| c.saved.id != id);
-        since.elapsed()
+        ended
     }
 
     #[tokio::test]
     async fn a_moved_network_drops_a_dead_connection_at_once_and_no_other() {
-        let dead = held_through_moves("moved-dead", &fake_server(false).await, SILENCE).await;
-        assert!(dead < SILENCE, "found by the probe, not the silence: {dead:?}");
-        let long = SILENCE * 2;
-        assert!(held_through_moves("moved-alive", &fake_server(true).await, long).await >= long, "a healthy one is kept");
+        let dead = held_through_moves("moved-dead", &fake_server(false).await, Duration::from_secs(20)).await;
+        assert_eq!(dead, Some(Ended::Moved), "found by the probe, not the silence");
+        let alive = held_through_moves("moved-alive", &fake_server(true).await, SILENCE * 2).await;
+        assert_eq!(alive, None, "a healthy one is kept");
+    }
+
+    /// Frozen past the whole of a probe as soon as one is asked, over and over:
+    /// the time this process did not run is none the other end had to answer in.
+    #[tokio::test]
+    async fn a_healthy_connection_outlives_this_process_freezing() {
+        let url = fake_server(true).await;
+        assert_eq!(held_through("moved-frozen", &url, SILENCE * 6, PROBE * 2).await, None);
     }
 
     /// A long reply on a slow link is one frame, the pong queued behind it.
@@ -4363,7 +4427,7 @@ mod tests {
         });
         let long = PROBE_BLIND * 5 / 2;
         assert!(long < SILENCE);
-        assert!(held_through_moves("moved-slow", &url, long).await >= long);
+        assert_eq!(held_through_moves("moved-slow", &url, long).await, None);
     }
 
     #[test]

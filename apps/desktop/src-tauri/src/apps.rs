@@ -1333,8 +1333,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("dray-agent-line-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(&dir).unwrap();
         let bin = dir.join("agent");
-        std::fs::write(&bin, "#!/bin/sh\necho \"ran $1 with $PATH\"\n").unwrap();
-        std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        crate::test_script::script(&bin, "#!/bin/sh\necho \"ran $1 with $PATH\"\n");
         let out = std::process::Command::new("/bin/sh").args(["-c", &agent_line(&bin, "login", "")]).env("PATH", "/nowhere").output().unwrap();
         let said = String::from_utf8_lossy(&out.stdout);
         assert!(said.starts_with("ran login with "), "{said}");

@@ -25,7 +25,7 @@ use super::{
 use crate::byo_boat::plugin::{self as envelope, Field, Maker, Plugin, Stopped};
 
 /// How long a read may take before Dray gives up on it, and a write.
-pub const READ: Duration = Duration::from_secs(if cfg!(test) { 6 } else { 20 });
+pub const READ: Duration = Duration::from_secs(20);
 pub const WRITE: Duration = Duration::from_secs(30);
 /// A tag's lookup as a prompt goes out: the send waits on it.
 const TAG: Duration = Duration::from_secs(5);
