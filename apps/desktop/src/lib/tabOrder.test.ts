@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { forgetClosedTabs, moveKey, movedTo, popClosedTab, pushClosedTab, reconcile } from "./tabOrder";
+import { forgetClosedPage, forgetClosedTabs, moveKey, movedTo, popClosedTab, pushClosedTab, reconcile } from "./tabOrder";
 
 describe("forgetClosedTabs", () => {
   it("drops a deleted task's tab from its bot's closed list", () => {
@@ -17,6 +17,17 @@ describe("forgetClosedTabs", () => {
     forgetClosedTabs("t2");
     expect(popClosedTab("bot")?.key).toBe("pick:1");
     expect(popClosedTab("bot")).toBeUndefined();
+  });
+});
+
+describe("forgetClosedPage", () => {
+  it("drops a page that stayed open from every row's closed list", () => {
+    pushClosedTab("a", { key: "page:1" });
+    pushClosedTab("a", { key: "page:2" });
+    pushClosedTab("b", { key: "page:2" });
+    forgetClosedPage(2);
+    expect(popClosedTab("a")?.key).toBe("page:1");
+    expect(popClosedTab("b")).toBeUndefined();
   });
 });
 

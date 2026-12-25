@@ -2,8 +2,9 @@ import { useEffect, useSyncExternalStore } from "react";
 
 import { channel } from "@/lib/channel";
 import { type CloudSize, githubSlug, setCloudAllowed } from "@/lib/cloud";
+import { cloudCall } from "@/lib/cloudApi";
 import { invokeNewer } from "@/lib/serverUpdate";
-import { invoke, listen, LOCAL, serverOfPath } from "@/lib/transport";
+import { listen, LOCAL, serverOfPath } from "@/lib/transport";
 import type { Project } from "@/types/events";
 
 /// Dray Cloud as the reader's account sees it (Settings › Cloud): each org's
@@ -131,19 +132,16 @@ export type ProjectSave = {
   env: EnvEdit[];
 };
 
-const call = <T>(method: string, path: string, body?: unknown) =>
-  invoke<T>("cloud_api", { method, path, body: body ?? null }, LOCAL);
-
 const projectPath = (org: string, slug: string) => `orgs/${org}/projects/${slug}`;
 
 export const cloudApi = {
-  account: () => call<{ orgs: CloudOrg[]; accounts: CloudAccounts }>("GET", ""),
-  project: (org: string, slug: string) => call<CloudProjectConfig>("GET", projectPath(org, slug)),
+  account: () => cloudCall<{ orgs: CloudOrg[]; accounts: CloudAccounts }>("GET", ""),
+  project: (org: string, slug: string) => cloudCall<CloudProjectConfig>("GET", projectPath(org, slug)),
   /// Every value but a sensitive one's, which no one is shown.
-  reveal: (org: string, slug: string) => call<{ env: Record<string, string>; sensitive?: string[] }>("GET", `${projectPath(org, slug)}/env`),
-  save: (org: string, slug: string, body: ProjectSave) => call<CloudProjectConfig>("PUT", projectPath(org, slug), body),
-  build: (org: string, slug: string) => call<CloudProjectConfig>("POST", `${projectPath(org, slug)}/build`),
-  cancel: (org: string, slug: string) => call<CloudProjectConfig>("DELETE", `${projectPath(org, slug)}/build`),
+  reveal: (org: string, slug: string) => cloudCall<{ env: Record<string, string>; sensitive?: string[] }>("GET", `${projectPath(org, slug)}/env`),
+  save: (org: string, slug: string, body: ProjectSave) => cloudCall<CloudProjectConfig>("PUT", projectPath(org, slug), body),
+  build: (org: string, slug: string) => cloudCall<CloudProjectConfig>("POST", `${projectPath(org, slug)}/build`),
+  cancel: (org: string, slug: string) => cloudCall<CloudProjectConfig>("DELETE", `${projectPath(org, slug)}/build`),
   detect: (path: string, server = LOCAL) => invokeNewer<DetectedSetup>("detect_cloud_setup", { path }, server),
   /// The same read off GitHub, for a repo with no checkout: This Mac's `gh` asks.
   detectRepo: (repo: string) => invokeNewer<DetectedSetup>("detect_cloud_setup_github", { repo }, LOCAL),

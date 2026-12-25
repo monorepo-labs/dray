@@ -5,7 +5,7 @@ import AssistantMessage from "@/components/chat/AssistantMessage";
 import DiffView from "@/components/chat/DiffView";
 import EventRow from "@/components/chat/EventRow";
 import { PartyChip, type Party } from "@/components/chat/PartyChip";
-import { Reactable } from "@/components/chat/Reactions";
+import { Arriving, Reactable } from "@/components/chat/Reactions";
 import { Button } from "@/components/ui/button";
 import UserMessage from "@/components/chat/UserMessage";
 import { OrbLine } from "@/components/chat/WorkingIndicator";
@@ -162,7 +162,7 @@ export default function BotTranscript({
       {shown}
       {busy &&
         (preview && streaming === "text" && !review ? (
-          <BotBubble tight={rows[rows.length - 1]?.kind === "assistant"}>{preview}</BotBubble>
+          <ArrivingReply after={rows[rows.length - 1]}>{preview}</ArrivingReply>
         ) : (
           <OrbLine
             state="working"
@@ -309,6 +309,21 @@ const ChatRow = memo(function ChatRow({ item, time, tight, isNew, bots, taskOf, 
 }, sameRow);
 
 
+/// The reply being written, laid out as its row will be once it lands, time
+/// label included, so landing moves nothing.
+function ArrivingReply({ after, children }: { after: BotRow | undefined; children: ReactNode }) {
+  const [at] = useState(() => new Date().toISOString());
+  const time = startsTimeRun(after ? itemTime(after) : null, at);
+  return (
+    <>
+      {time && <TimeLabel at={at} />}
+      <Arriving className={!time && isBubble(after) ? "-mt-2.5" : undefined}>
+        <BotBubble className="max-w-full">{children}</BotBubble>
+      </Arriving>
+    </>
+  );
+}
+
 /// The task a message went to or came from. A send may name its task by an id
 /// prefix, which `taskOf` resolves.
 function partyOf(item: TalkItem, taskOf: TaskOf | undefined): Party {
@@ -424,21 +439,12 @@ function TimeLabel({ at }: { at: string }) {
 
 /// A bot's reply as a messenger draws the other side: a bubble on the left,
 /// quieter than the reader's own card.
-export function BotBubble({
-  tight = false,
-  className,
-  children,
-}: {
-  tight?: boolean;
-  className?: string;
-  children: ReactNode;
-}) {
+export function BotBubble({ className, children }: { className?: string; children: ReactNode }) {
   return (
     <div
       data-ring
       className={cn(
         "bot-bubble max-w-[85%] self-start rounded-xl bg-muted/50 px-3 py-2",
-        tight && "-mt-2.5",
         className,
       )}
     >

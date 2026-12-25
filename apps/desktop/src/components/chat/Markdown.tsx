@@ -3,6 +3,7 @@ import { memo, useMemo, useState } from "react";
 import { Streamdown, defaultComponents, type Components, type ThemeInput } from "streamdown";
 
 import FileLink from "@/components/chat/FileLink";
+import { BlocksOf, ShownContext, type Shown } from "@/components/chat/LongMarkdown";
 import ImageGallery, {
   GalleryPicture,
   MessageMedia,
@@ -53,8 +54,13 @@ type MarkdownProps = {
   /// images, for a markdown file read on its own machine: its prose is the
   /// author's, so a path in a sentence stays text.
   linkFilePaths?: boolean | "written";
+  /// Draw what [ShownContext] holds in place of `children`, which Streamdown
+  /// is then given nothing of to read.
+  cut?: boolean;
   className?: string;
 };
+
+const ONE_BLOCK = (text: string) => [text];
 
 // A plugin's `getThemes()` outranks the `shikiTheme` prop, so the pair has to
 // reach it through construction. Cached per pair because each instance owns its
@@ -122,6 +128,7 @@ function MarkdownImpl({
   streaming = false,
   components,
   linkFilePaths = false,
+  cut = false,
   className,
 }: MarkdownProps) {
   // Shiki takes a [light, dark] pair and picks by the `.dark` class our theme
@@ -151,7 +158,8 @@ function MarkdownImpl({
 
   const rendered = (
     <Streamdown
-      mode={streaming ? "streaming" : "static"}
+      mode={streaming || cut ? "streaming" : "static"}
+      {...(cut && { BlockComponent: BlocksOf, parseMarkdownIntoBlocksFn: ONE_BLOCK, parseIncompleteMarkdown: false })}
       isAnimating={streaming}
       plugins={plugins}
       components={overrides}
@@ -427,3 +435,14 @@ function textOf(node: React.ReactNode): string | null {
 
 // Every event re-renders the running turn, so identical text must not re-parse.
 export const Markdown = memo(MarkdownImpl);
+
+/// A message whose text is already cut into blocks ([longReply]).
+export function CutMarkdown({ shown, className }: { shown: Shown; className?: string }) {
+  return (
+    <ShownContext value={shown}>
+      <Markdown cut streaming={shown.streaming} linkFilePaths className={className}>
+        .
+      </Markdown>
+    </ShownContext>
+  );
+}

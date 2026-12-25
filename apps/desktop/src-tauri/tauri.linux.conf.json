@@ -9,7 +9,8 @@
         "minWidth": 720,
         "minHeight": 480,
         "transparent": false,
-        "decorations": false
+        "decorations": false,
+        "visible": false
       }
     ]
   },

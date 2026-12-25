@@ -1,6 +1,6 @@
 import type { KeyboardEvent, MouseEvent, ReactElement, ReactNode } from "react";
 
-import type { Segment } from "@/lib/highlight";
+import { highlightSegments, type Segment } from "@/lib/highlight";
 import { openLink } from "@/lib/openLink";
 import { cn } from "@/lib/utils";
 
@@ -16,20 +16,22 @@ import { cn } from "@/lib/utils";
 /// which is what lets the composer's editor draw the same segments over a
 /// value that still holds every one of them.
 export function inlineMark(segment: Segment, key: number): ReactElement | null {
-  const inner = segment.inner ?? "";
+  // Read again for the marks inside it. Only marks are drawn there; a tag, a
+  // path or a URL stays the text it was typed as.
+  const inner = () => highlightSegments(segment.inner ?? "").map((s, i) => inlineMark(s, i) ?? s.text);
 
   switch (segment.kind) {
     case "strong":
       return (
         <strong key={key} className="font-semibold">
-          {inner}
+          {inner()}
         </strong>
       );
 
     case "em":
       return (
         <em key={key} className="italic">
-          {inner}
+          {inner()}
         </em>
       );
 
@@ -39,7 +41,7 @@ export function inlineMark(segment: Segment, key: number): ReactElement | null {
       // kind of run rather than as the same words withdrawn.
       return (
         <s key={key} className="opacity-60">
-          {inner}
+          {inner()}
         </s>
       );
 
@@ -49,7 +51,7 @@ export function inlineMark(segment: Segment, key: number): ReactElement | null {
       // height and pushes the sentence's lines apart.
       return (
         <code key={key} className="rounded bg-muted/60 px-1 py-0.5 font-mono text-code">
-          {inner}
+          {segment.inner}
         </code>
       );
 
@@ -63,7 +65,7 @@ export function inlineMark(segment: Segment, key: number): ReactElement | null {
           title={segment.href}
           className="font-medium underline decoration-current/60 underline-offset-2"
         >
-          {inner}
+          {inner()}
         </InlineLink>
       );
 

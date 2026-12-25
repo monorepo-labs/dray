@@ -28,6 +28,7 @@ import {
   useCloudBots,
 } from "@/lib/cloudBots";
 import { serverOfBot, useBots } from "@/lib/bots";
+import { useCloud } from "@/lib/cloud";
 import { useServers } from "@/lib/servers";
 import { askSignIn } from "@/lib/signInNudge";
 import type { ServerId } from "@/lib/transport";
@@ -43,6 +44,7 @@ export default function CloudBotsSettings({ onOpenChat }: { onOpenChat: (chat: S
   // Held while Create or Move runs: the bot lands on Cloud before its chat
   // opens, and the steps going first left the page blank-faced for seconds.
   const [adding, setAdding] = useState(false);
+  const { listed } = useCloud();
   if (error?.includes("signed_out")) return <SignedOut />;
   if (!bots) {
     return error ? (
@@ -54,7 +56,8 @@ export default function CloudBotsSettings({ onOpenChat }: { onOpenChat: (chat: S
       </div>
     ) : null;
   }
-  const setup = !!bots.plan && (!hasBot || adding);
+  // Not before the machines are listed: the steps make one where none shows.
+  const setup = !!bots.plan && listed && (!hasBot || adding);
   return (
     <>
       {setup && <CloudBotsSetup onOpenChat={onOpenChat} onAdding={setAdding} />}

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const invoke = vi.fn((..._: unknown[]) => Promise.resolve());
@@ -70,7 +71,6 @@ describe("call failures", () => {
 
   it("classes a rejection without keeping it", () => {
     expect(callFailure("cancelled")).toBeNull();
-    expect(callFailure("signed_out")).toBe("signed_out");
     expect(callFailure("unknown command send_msg")).toBe("unknown_command");
     expect(callFailure("drayhq.com answered 503 Service Unavailable")).toBe("http_5xx");
     expect(callFailure("the archive store answered 404 Not Found")).toBe("http_4xx");
@@ -98,6 +98,16 @@ describe("call failures", () => {
   it("passes a cloud call's path on for the server to cut", () => {
     reportCallFailure("cloud_api", { method: "POST", path: "orgs/acme/projects/web/build", body: { env: [] } }, "local", "drayhq.com answered 500");
     expect(invoke.mock.calls[0][1]).toEqual({ command: "cloud_api", class: "http_5xx", remote: false, method: "POST", path: "orgs/acme/projects/web/build" });
+  });
+
+  it("never reports being signed out of Dray", () => {
+    reportCallFailure("cloud_api", { method: "GET", path: "bots" }, "local", "signed_out");
+    // The words `servers.rs` puts a Cloud machine's refusal in.
+    const said = /const NO_SIGN_IN: &str = "(.+)";/.exec(readFileSync(new URL("../../src-tauri/src/servers.rs", import.meta.url), "utf8"))![1];
+    reportCallFailure("start_cloud_machine", {}, "local", said);
+    expect(invoke).not.toHaveBeenCalled();
+    expect(scriptError("rejection", "signed_out")).toBeNull();
+    expect(scriptError("rejection", said)).toBeNull();
   });
 
   it("leaves a command off the list alone", () => {

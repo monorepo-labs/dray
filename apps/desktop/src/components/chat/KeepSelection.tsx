@@ -1,12 +1,22 @@
 import { Component, type ReactNode, type RefObject } from "react";
 
-import { carryOffset } from "@/lib/keepSelection";
+import { carryOffset, PREVIEW } from "@/lib/keepSelection";
 
-/// Marks the reply still streaming, for a selection inside it.
-export const PREVIEW = "data-reply-preview";
-
-/// One end of the selection: where it is, and where in its message's text.
-type End = { node: Node; offset: number; message: Element | null; id: string | null; text: string; at: number };
+/// One end of the selection: where it is, and the text that leads up to it from
+/// the start of `from`, or of its message where that is nearer.
+type End = {
+  node: Node;
+  offset: number;
+  message: Element | null;
+  id: string | null;
+  from: Text | null;
+  lead: string;
+  /// The largest element around it to start after `from`, an item or a row say,
+  /// and the text in there up to it. A list set apart keeps its items and draws
+  /// all of their text again.
+  box: Element | null;
+  inBox: string;
+};
 type Ends = { anchor: End; focus: End };
 
 type Props = {
@@ -48,44 +58,82 @@ export default class KeepSelection extends Component<Props, object, Ends | null>
     }
     const from = this.place(root, anchor);
     const to = this.place(root, focus);
-    if (from && to) selection.setBaseAndExtent(from.node, from.offset, to.node, to.offset);
+    if (!from || !to) return;
+    selection.setBaseAndExtent(from.node, from.offset, to.node, to.offset);
   }
 
   render() {
     return this.props.children;
   }
 
-  place(root: HTMLElement, end: End): { node: Node; offset: number } | null {
-    if (!end.message) return end.node.isConnected ? end : null;
+  place(root: HTMLElement, end: End): Place | null {
+    const { node, offset, message, from, lead, box, inBox } = end;
+    if (!message) return node.isConnected ? end : null;
+    const near =
+      (from?.isConnected ? placeIn(message, from, lead) : null) ??
+      (from && box?.isConnected ? placeIn(box, null, inBox) : null);
+    if (near) return near;
+    // What was taken off the page still holds its text, so more of it can be
+    // read this once: a reply may say the same thing twice. Not where the update
+    // wrote into it first.
+    const size = node instanceof Text ? node.length : node.childNodes.length;
+    const held = offset <= size ? textTo(message.contains(node) ? message : node.getRootNode(), node, offset) : "";
+    const longest = held.endsWith(lead) ? held : lead;
     const id = end.id ?? this.props.landed;
-    const drawn = [
-      end.message.isConnected ? end.message : null,
-      id ? root.querySelector(`[data-event-id="${CSS.escape(id)}"]`) : null,
-    ];
-    for (const message of drawn) {
-      const at = message && carryOffset(end.text, end.at, message.textContent ?? "");
-      if (message && at !== null) return textAt(message, at);
-    }
-    return null;
+    const landed = id ? root.querySelector(`[data-event-id="${CSS.escape(id)}"]`) : null;
+    return (message.isConnected ? placeIn(message, null, longest) : null) ?? (landed && placeIn(landed, null, longest));
   }
 }
+
+type Place = { node: Node; offset: number };
+
+/// How many text nodes back an end's `lead` reaches. This is read on every
+/// update while something is selected, so it can't be all of a long reply; and
+/// it is well past the end of one that an update may draw again.
+const LEAD = 200;
 
 function endOf(root: HTMLElement, node: Node, offset: number): End {
   const element = node instanceof Element ? node : node.parentElement;
   const message = element && root.contains(element) ? element.closest(`[${PREVIEW}], [data-event-id]`) : null;
-  if (!message) return { node, offset, message: null, id: null, text: "", at: 0 };
-  const before = document.createRange();
-  before.setStart(message, 0);
-  before.setEnd(node, offset);
-  const at = before.toString().length;
-  return { node, offset, message, id: message.getAttribute("data-event-id"), text: message.textContent ?? "", at };
+  if (!message) return { node, offset, message: null, id: null, from: null, lead: "", box: null, inBox: "" };
+  const walker = document.createTreeWalker(message, NodeFilter.SHOW_TEXT);
+  walker.currentNode = node;
+  let from: Text | null = null;
+  for (let i = 0; i < LEAD; i++) {
+    from = walker.previousNode() as Text | null;
+    if (!from) break;
+  }
+  let box: Element | null = null;
+  for (let el = element; from && el && el !== message && !el.contains(from); el = el.parentElement) box = el;
+  return {
+    node,
+    offset,
+    message,
+    id: message.getAttribute("data-event-id"),
+    from,
+    lead: textTo(from ?? message, node, offset),
+    box,
+    inBox: box ? textTo(box, node, offset) : "",
+  };
 }
 
-/// The text node of `message` holding its offset `at`, and the offset in it.
-function textAt(message: Element, at: number): { node: Node; offset: number } | null {
+function textTo(from: Node, node: Node, offset: number): string {
+  const range = document.createRange();
+  range.setStart(from, 0);
+  range.setEnd(node, offset);
+  return range.toString();
+}
+
+/// The place in `message` that `lead` leads up to, looked for from `from` on.
+function placeIn(message: Element, from: Text | null, lead: string): Place | null {
+  const rest = document.createRange();
+  rest.selectNodeContents(message);
+  if (from) rest.setStart(from, 0);
+  let left = carryOffset(lead, rest.toString());
+  if (left === null) return null;
   const walker = document.createTreeWalker(message, NodeFilter.SHOW_TEXT);
-  let left = at;
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+  if (from) walker.currentNode = from;
+  for (let node = from ?? walker.nextNode(); node; node = walker.nextNode()) {
     const length = node.nodeValue?.length ?? 0;
     if (left <= length) return { node, offset: left };
     left -= length;
