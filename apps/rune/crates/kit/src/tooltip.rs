@@ -8,6 +8,8 @@ use crate::{ANIMATE, Caps, Layer, Look, SHADOW_XS, popover_surface, shadows};
 const GAP: f32 = 6.0;
 /// Radix's `skipDelayDuration`: how soon after one shuts the next needs no delay.
 const WARM: f64 = 0.3;
+/// A move and the hover it makes come in one go, the move first.
+const TOGETHER: f64 = 0.05;
 
 /// Which tooltip is up. The app holds one, so there is only ever one.
 ///
@@ -29,6 +31,17 @@ pub struct Tips {
     due: Option<f64>,
     /// When the last one shut, on the same clock.
     shut: Option<f64>,
+    came: Came,
+    /// A button is down on the control. Rune tells of its release as a move first.
+    held: bool,
+}
+
+/// The last move over a control with a tooltip: when, and over which, since one
+/// can hold another.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Came {
+    at: f64,
+    over: Vec<String>,
 }
 
 impl Tips {
@@ -68,6 +81,7 @@ impl Tips {
                 *self = Tips {
                     key,
                     due,
+                    came: std::mem::take(&mut self.came),
                     ..Tips::default()
                 };
             } else if !self.is_open(key) {
@@ -79,6 +93,28 @@ impl Tips {
             self.focus = false;
             self.left = self.spent;
             self.due = None;
+        }
+    }
+
+    /// Notes that the pointer moved over `key`.
+    fn note_move(&mut self, key: &str, clock: f64) {
+        let last = &mut self.came;
+        if clock >= last.at + TOGETHER {
+            last.over.clear();
+        }
+        last.at = clock;
+        if !last.over.iter().any(|k| k == key) {
+            last.over.push(key.into());
+        }
+    }
+
+    /// `key` came under a pointer that lay still, as a page opening or a list
+    /// scrolling puts it there: it waits for a move.
+    fn wait_for_move(&mut self, clock: f64) {
+        let last = &self.came;
+        let moved = clock < last.at + TOGETHER && last.over.contains(&self.key);
+        if !moved && !self.focus {
+            (self.spent, self.left, self.due) = (true, true, None);
         }
     }
 
@@ -107,6 +143,7 @@ impl Tips {
                 key: key.into(),
                 over: self.over && self.key == key,
                 focus: true,
+                came: std::mem::take(&mut self.came),
                 ..Tips::default()
             };
         } else if !on && self.key == key {
@@ -296,7 +333,12 @@ impl Tip {
         let hover = BoolHandler::new(move |s: &mut S, on: bool, tx: &mut Tx| {
             let clock = tx.clock();
             let due = opens(at(s), clock);
-            at(s).change(clock, |tips| tips.hover(&k, on, due));
+            at(s).change(clock, |tips| {
+                tips.hover(&k, on, due);
+                if on {
+                    tips.wait_for_move(clock);
+                }
+            });
             if let (true, Some(due)) = (on, due) {
                 tx.wake_at(due);
             }
@@ -305,10 +347,15 @@ impl Tip {
             if on {
                 at(s).change(tx.clock(), Tips::close);
             }
+            at(s).held = on;
         });
         let (k, moving) = (owned(), owned());
         let mut trigger = trigger
             .on_pointer_move_local(move |s: &mut S, _, tx: &mut Tx| {
+                if at(s).held && at(s).key == moving {
+                    return tx.live_only();
+                }
+                at(s).note_move(&moving, tx.clock());
                 let due = opens(at(s), tx.clock());
                 match (at(s).moved(&moving, due), due) {
                     (true, Some(due)) => tx.wake_at(due),
@@ -478,6 +525,24 @@ mod tests {
         assert!(tips.is_open("a"));
         tips.content("a", false);
         assert!(!tips.is_open("a"));
+    }
+
+    #[test]
+    fn a_control_that_comes_under_a_still_pointer_waits_for_a_move() {
+        let mut tips = Tips::default();
+        tips.note_move("row", 1.0);
+        tips.note_move("a", 1.0);
+        tips.hover("row", true, None);
+        tips.wait_for_move(1.0);
+        tips.hover("a", true, None);
+        tips.wait_for_move(1.0);
+        assert!(tips.is_open("a"), "the pointer moved onto it");
+        tips.close();
+        tips.hover("b", true, None);
+        tips.wait_for_move(1.01);
+        assert!(!tips.is_open("b"), "a page opened under the pointer");
+        assert!(tips.moved("b", None));
+        assert!(tips.is_open("b"));
     }
 
     #[test]
