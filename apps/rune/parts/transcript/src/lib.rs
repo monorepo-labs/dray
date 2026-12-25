@@ -38,9 +38,9 @@ use ui_issues::Issues;
 use ui_markdown::Reading;
 use ui_pictures::{Media, Picture, Root, media_row, watch_scroller};
 use ui_turns::media::segment_media;
-use ui_turns::{Event, Item, Transcript as Turns, secret_card, tools};
+use ui_turns::{Event, Item, Transcript as Turns, Turn, secret_card, tools};
 
-use rows::{GAP, Line, Row, TURN_GAP, fold_key, live_key};
+use rows::{GAP, LIVE_ROWS, Line, Row, TURN_GAP, fold_key, live_key};
 
 pub struct Transcript;
 
@@ -61,6 +61,8 @@ struct State {
     /// The transcript [`hold_cards`] and [`count_waits`] last saw.
     counted: std::rc::Weak<Turns>,
     heights: HashMap<String, f32>,
+    /// By chat, the message landing in a running turn's window.
+    landed: HashMap<String, live::Landed>,
     slides: HashMap<String, live::Slide>,
     waits: HashMap<String, Wait>,
     lines: RefCell<Option<Lines>>,
@@ -183,6 +185,7 @@ impl Part for Transcript {
     fn event(&self, name: &str, payload: &Value, app: &mut App, tx: &mut Tx) {
         if name == "agent_event" {
             land(app, payload, tx);
+            stay(app, payload, tx);
         }
         if name == "agent_event" && payload["payload"]["type"] == "user_message" {
             keep_pictures(app, payload);
@@ -192,8 +195,9 @@ impl Part for Transcript {
     }
 
     fn frame(&self, _: f64, app: &mut App, tx: &mut Tx) -> bool {
+        let landing = app.part_mut::<State>().land_on(tx);
         let Some(id) = app.nav.session.clone() else {
-            return false;
+            return landing;
         };
         // One opened, not only one an event moved.
         if let Some(turns) = app.transcript(&id)
@@ -208,7 +212,7 @@ impl Part for Transcript {
         if let Some(sent) = sent {
             scroll::sent(app, &id, sent, tx);
         }
-        jump::go_on(app, &id, tx)
+        jump::go_on(app, &id, tx) || landing
     }
 }
 
@@ -222,7 +226,82 @@ fn land(app: &mut App, event: &Value, tx: &Tx) {
     let heard = landing.heard(event, streaming.as_ref(), now, |id, row| scroll.shows(id, row), tx);
     state.folded += u64::from(heard.moved);
     if let Some((name, id)) = heard.landed {
+        let session = event["sessionId"].as_str().unwrap_or_default();
+        // Its height as it was written, so that it need not be laid out once to be known.
+        if let Some(height) = state.heights.remove(&name) {
+            let up = state.scroll.of(session).is_some_and(|s| s.up);
+            if !up {
+                state.landed.insert(session.into(), live::Landed::new(id.clone()));
+            }
+            if !up || state.landing.name(&id).is_some() {
+                state.heights.insert(id.clone(), height);
+            }
+        }
         app.part_mut::<Reading>().renamed(&name, &id);
+    }
+}
+
+/// Keeps a reader up in the work of a turn, where the window over it just went, on what they had
+/// before them, or puts what follows there where none of it is drawn. What else goes from over
+/// them, the list makes up for itself.
+fn stay(app: &App, event: &Value, tx: &mut Tx) {
+    let Some(state) = app.part::<State>() else { return };
+    let id = event["sessionId"].as_str().unwrap_or_default();
+    if event["payload"]["type"] == "delta" || !app.store.on_screen(id) {
+        return;
+    }
+    let Some(window) = state.scroll.window(id, tx.clock()) else {
+        return;
+    };
+    let Some(turns) = app.transcript(id) else { return };
+    let lines = lines(app, &turns);
+    let name = |row: &Row| key(state, &turns, row);
+    let live = |l: &&Line| matches!(l.row, Row::Live { .. });
+    if lines
+        .iter()
+        .filter(live)
+        .any(|l| name(&l.row).strip_suffix("/live") == Some(window))
+    {
+        return;
+    }
+    // One that went on under a message is of the same stretch.
+    let stretch = window.split("/from/").next().unwrap_or(window);
+    let within = |t: &Turn| stretch.strip_prefix(&*t.key).is_some_and(|rest| rest.starts_with('/'));
+    let Some(turn) = turns.turns.iter().rposition(within) else {
+        return;
+    };
+    let of = &turns.turns[turn];
+    let [_, height] = state.scroll.pane(id);
+    let stood = |item: &str| state.stood(id, window, item).filter(|y| *y < height);
+    let apart = |l: &Line| {
+        let row = name(&l.row);
+        let y = state.scroll.stood(id, &row)?;
+        Some((row, y))
+    };
+    let seen = lines
+        .iter()
+        .filter(|l| l.row.turn() == turn && !matches!(l.row, Row::Prompt(_) | Row::Fold { .. }))
+        .find_map(|l| {
+            apart(l).or_else(|| match &l.row {
+                Row::Work(_, i) => Some((name(&l.row), stood(of.work[*i].key())? - l.gap)),
+                Row::Final(_) => Some((name(&l.row), stood(&jump::last_said(of)?.id)? - l.gap)),
+                Row::Live { items, .. } => {
+                    let rows: Vec<&Item> = of.work[items.clone()].iter().filter(|i| i.draws()).collect();
+                    let shown = &rows[rows.len().saturating_sub(LIVE_ROWS)..];
+                    let (row, y) = shown.iter().find_map(|i| Some((i.key(), stood(i.key())?)))?;
+                    Some((row.to_string(), y + state.offset(&rows)))
+                }
+                _ => None,
+            })
+        });
+    let next = || {
+        let is = |row: &Row| matches!(row, Row::Fold { turn: t, stretch: s, .. } if *t == turn && fold_key(of, *s) == stretch);
+        let at = lines.iter().position(|l| is(&l.row))?;
+        let line = lines.get(at + 1)?;
+        Some((name(&line.row), height / 3.0 - line.gap))
+    };
+    if let Some((row, y)) = seen.or_else(|| state.scroll.fills(id, window).then(next).flatten()) {
+        tx.scroll_key_to(row, y);
     }
 }
 
@@ -505,7 +584,8 @@ fn chat(app: &App, id: &str) -> El {
     // Nothing of the turn it follows is drawn: it stands off the one before.
     let apart = lines.last().is_none_or(|l| l.row.turn() + 1 < turns.turns.len());
     let writing = chat.streaming.as_ref().filter(|s| matches!(s.kind, BlockType::Text));
-    let writing = writing.map_or("tail/preview".into(), |s| ui_talk::writing(id, &s.block));
+    let of_writing = writing.map(|s| ui_talk::writing(id, &s.block));
+    let writing = of_writing.clone().unwrap_or_else(|| "tail/preview".into());
     let keys = (turns.clone(), lines.clone(), tails.clone(), asked.clone(), writing);
     let guessed = (turns.clone(), lines.clone(), column_width(app, id));
     let of = id.to_string();
@@ -542,7 +622,11 @@ fn chat(app: &App, id: &str) -> El {
                     _ if i == count && apart => TURN_GAP,
                     _ => tail.gap(),
                 };
-                column(gap, drawn)
+                let e = column(gap, drawn);
+                match &of_writing {
+                    Some(name) if tail == Tail::Preview => watched(e, name, gap),
+                    _ => e,
+                }
             }
         },
     );
@@ -590,10 +674,19 @@ fn chat(app: &App, id: &str) -> El {
 /// Has `pane` say how wide it is, which the reading column follows.
 fn measured(pane: El, id: &str) -> El {
     let id = id.to_string();
-    pane.on_layout_tx(move |app: &mut App, [_, _, w, _], tx: &mut Tx| {
-        if !app.part_mut::<State>().scroll.laid_out(&id, w) {
+    pane.on_layout_tx(move |app: &mut App, [_, y, w, _], tx: &mut Tx| {
+        if !app.part_mut::<State>().scroll.laid_out(&id, y, w) {
             tx.live_only();
         }
+    })
+}
+
+/// Has the reply being written say how tall it is, which it still is as it lands.
+fn watched(row: El, name: &str, gap: f32) -> El {
+    let name = name.to_string();
+    row.on_layout_tx(move |app: &mut App, [_, _, _, h], tx: &mut Tx| {
+        app.part_mut::<State>().heights.insert(name.clone(), h - gap);
+        tx.live_only();
     })
 }
 
@@ -661,14 +754,14 @@ fn draw(app: &App, session: &str, turns: &Rc<Turns>, line: &Row) -> El {
             items,
             goes_on,
         } => {
-            let turn = &turns.turns[*turn];
-            let of = |item: &Item| work(app, session, turns, item);
-            Some(live::live(
-                app,
-                &turn.work[items.clone()],
-                &live_key(turn, *stretch, items, *goes_on),
-                of,
-            ))
+            let of = live::Stretch {
+                session: session.into(),
+                turns: turns.clone(),
+                turn: *turn,
+                items: items.clone(),
+                key: live_key(&turns.turns[*turn], *stretch, items, *goes_on).into(),
+            };
+            Some(live::live(app, &of, |item| work(app, session, turns, item)))
         }
         Row::Card(t, i) => app.draw(Place::Row(session, &turns.turns[*t].cards[*i])),
         Row::Final(t) => {
