@@ -38,16 +38,17 @@ const topOf = (el: Element, id: string | null | undefined) =>
 
 /// What the reader has on screen in `rows`, from the top of the view down to the
 /// first thing that is sure to outlast the turn: work folds away, and the reply
-/// being written is drawn anew as it lands. Null with no turn at work, or above
-/// it, where nothing it does moves them: this runs on every update, so the turn
-/// is looked for from the end and nothing else is read.
+/// being written is drawn anew as it lands. Null with no turn at work. Above
+/// one, where it starts is all there is to hold: a chat cut short for a moment
+/// scrolls them too. This runs on every update, so nothing more is read there.
 export function takePlace(scroller: Element, rows: Element[]): HeldPlace | null {
   let from = rows.length;
   let work: Element | null = null;
   while (!work && from > 0) work = rows[--from].querySelector(`[${WORK_ROW}]`);
   if (!work) return null;
   const view = scroller.getBoundingClientRect().top;
-  if (rows[from].getBoundingClientRect().top > view) return null;
+  const start = rows[from].getBoundingClientRect().top - view;
+  if (start > 0) return { seen: [{ el: rows[from], top: start }], past: false };
   const seen: Seen[] = [];
   let past = false;
   for (const row of rows.slice(from)) {

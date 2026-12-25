@@ -1015,7 +1015,9 @@ export default function Chat({
         const pad = parseFloat(contentRef.current!.style.getPropertyValue("--snap")) || 0;
         const to = el.scrollTop + delta - pad;
         contentRef.current!.style.setProperty("--snap", `${Math.ceil(to) - to}px`);
-        el.scrollTop = Math.ceil(to);
+        // By, not to: WebKit adds it to a scroll still under way, where a place
+        // to go took back what the reader had scrolled since.
+        el.scrollBy({ top: Math.ceil(to) - el.scrollTop, behavior: "instant" });
         resyncPictures(el);
         note();
       },

@@ -534,8 +534,17 @@ function LiveWork({
       if (open && !isPast(c)) kept.add(c.id);
     }
     // React writes only what it knows changed, and `measure` writes here too.
-    if (windowed && view.height !== undefined) boxRef.current!.style.height = `${view.height}px`;
+    const box = boxRef.current!;
+    if (windowed && view.height !== undefined) {
+      // A reply landing is let out whole before anything is measured: cut to the
+      // old height even for one read, the chat is short and the scroll with it.
+      const lands = said && view.last !== keys[keys.length - 1];
+      box.style.transition = lands ? "none" : "";
+      box.style.height = lands ? "auto" : `${view.height}px`;
+    }
     measure();
+    if (box.style.height === "auto") box.style.height = `${view.height}px`;
+    box.style.transition = "";
     chat?.hold();
   });
   // A window going up on a mount or a closing fold has no earlier position to

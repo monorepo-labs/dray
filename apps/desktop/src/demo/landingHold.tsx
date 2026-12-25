@@ -124,7 +124,8 @@ function Demo() {
     const first = lines.find((line) => topOf(line) !== null)!;
     if (reader !== "end") {
       el.dispatchEvent(new WheelEvent("wheel", { deltaY: -1, bubbles: true }));
-      el.scrollTop += topOf(first)! - 8;
+      // Above, with the turn before still at the top of the view.
+      el.scrollTop += topOf(first)! - (reader === "above" ? 60 : 8);
       await frames(4);
     }
     const from = new Map(lines.map((line) => [line, topOf(line)]));
