@@ -6,3 +6,4 @@ engine_run=
 version=
 mac_on=
 mac_try=
+# Asked again after: every app tied to its own engine.
