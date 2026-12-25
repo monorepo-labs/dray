@@ -450,7 +450,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          pattern: "{app-mac,feed}"
+          pattern: "{app-mac,feed,engine-mac,index}"
           path: ${{ runner.temp }}/made
           run-id: ${{ needs.plan.outputs.mac_try }}
           github-token: ${{ github.token }}
@@ -462,7 +462,10 @@ jobs:
       - env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: apps/rune/packaging/bundle/try/mac.sh "$RUNNER_TEMP/made/app-mac" "$RUNNER_TEMP/made/feed/beta.json" "$RUNNER_TEMP/shots"
+        run: |
+          mv "$RUNNER_TEMP"/made/index/* "$RUNNER_TEMP/made/engine-mac/"
+          apps/rune/packaging/bundle/try/mac.sh "$RUNNER_TEMP/made/app-mac" "$RUNNER_TEMP/made/feed/beta.json" \
+            "$RUNNER_TEMP/shots" "$RUNNER_TEMP/made/engine-mac"
       - if: always()
         run: cp -R ~/.dray/*.log ~/Library/Logs/DiagnosticReports "$RUNNER_TEMP/shots/" 2>/dev/null || true
       - if: always()

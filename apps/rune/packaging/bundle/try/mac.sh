@@ -3,9 +3,10 @@
 # Stable, from the real files over the real addresses, on a Mac to throw away:
 # it trusts a certificate of its own and takes over two hosts.
 #
-#   mac.sh <app-mac> <beta.json> <shots>
+#   mac.sh <app-mac> <beta.json> <shots> <engines>
 #
-# <app-mac> is release-rune.yml's artifact, <beta.json> its feed. The next
+# <app-mac> is release-rune.yml's artifact, <beta.json> its feed, <engines> a
+# folder of the browser's archives and their index.json. The next
 # version is this one again, signed as the next, which wants
 # TAURI_SIGNING_PRIVATE_KEY; it never leaves the machine.
 set -euo pipefail
@@ -13,7 +14,7 @@ set -euo pipefail
 [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] || { echo "only on a Mac of GitHub's, which is thrown away" >&2; exit 1; }
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../../../../.." && pwd)
-made=$(cd "$1" && pwd) feed=$2
+made=$(cd "$1" && pwd) feed=$2 engines=$4
 mkdir -p "$3"; shots=$(cd "$3" && pwd)
 work=$(mktemp -d)
 site=$work/site certs=$work/certs
@@ -50,6 +51,9 @@ curl -fsS -o "$downloads/v$stable/Dray_universal.app.tar.gz" "$(jq -r '.platform
 curl -fsSL -o "$work/shipped.dmg" "https://github.com/monorepo-labs/dray/releases/download/v$stable/Dray_${stable}_universal.dmg"
 cp "$made/Dray_universal.app.tar.gz" "$downloads/rune-v$version/"
 cp "$feed" "$feeds/beta.json"
+engine=$downloads/browser-engine/$("$here/../../../crates/pages/engine/version.sh")
+mkdir -p "$engine"
+cp "$engines"/Dray-Browser-*-macos-* "$engines/index.json" "$engine/"
 (
   cd "$certs"
   printf '[req]\ndistinguished_name=d\n[d]\n[ca]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\nsubjectKeyIdentifier=hash\n' > ca.conf
@@ -102,6 +106,16 @@ jq -e '.["ade.updateChannel"] == "beta"' ~/.dray/rune-ui.json || fail "Beta was 
 # Beta alone proves nothing: the app picks it by itself where nothing says.
 jq -e '.["ade.zoom"] == 1.1 and .["dray.carried"] == "all"' ~/.dray/rune-ui.json || fail "the settings were not carried over"
 cp ~/.dray/rune-ui.json "$shots/ui-after-update.json"
+
+say "a page in its own browser"
+"$work/see" "new task" 20 click
+sleep 2
+"$work/see" --command 17
+sleep 2
+"$work/see" --type example.com
+"$work/see" "documentation examples" 150 || fail "no page"
+shot browser
+grep -q 'GET /browser-engine/.*-macos-' "$shots/requests.log" || fail "the engine did not come from our own address"
 
 if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
   say "into the version after"
