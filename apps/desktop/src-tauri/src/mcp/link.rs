@@ -408,8 +408,16 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
         // Nothing taken any more, which is a dead line once what was asked is
-        // all read off it: on a busy machine that alone can outlast `IDLE`.
-        let why = tokio::time::timeout(Duration::from_secs(60), line).await.expect("a dead line is dropped").unwrap();
+        // all read off it. Counted in turns, since a starved machine can take
+        // any length of time over that.
+        for _ in 0..600 {
+            if line.is_finished() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(line.is_finished(), "a dead line is dropped");
+        let why = line.await.unwrap();
         assert_eq!(why, "nothing heard for a while");
     }
 
