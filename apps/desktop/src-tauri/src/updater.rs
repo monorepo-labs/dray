@@ -427,6 +427,19 @@ fn emit_status(app: &AppHandle, status: UpdateStatus) {
 }
 
 #[cfg(test)]
+mod live_path_tests {
+    use super::live_path;
+    use std::path::PathBuf;
+
+    #[test]
+    fn names_the_path_a_package_update_replaced() {
+        let p = |s: &str| PathBuf::from(s);
+        assert_eq!(live_path(p("/usr/bin/dray-app (deleted)")), p("/usr/bin/dray-app"));
+        assert_eq!(live_path(p("/usr/bin/dray-app")), p("/usr/bin/dray-app"));
+    }
+}
+
+#[cfg(test)]
 mod channel_tests {
     use super::{BundleType, UpdateChannel};
 
@@ -446,19 +459,6 @@ mod channel_tests {
             assert_eq!(next(UpdateChannel::Beta, bundle.clone()), None, "{bundle:?}");
             assert_eq!(next(UpdateChannel::Stable, bundle.clone()), None, "{bundle:?}");
         }
-    }
-}
-
-#[cfg(test)]
-mod live_path_tests {
-    use super::live_path;
-    use std::path::PathBuf;
-
-    #[test]
-    fn names_the_path_a_package_update_replaced() {
-        let p = |s: &str| PathBuf::from(s);
-        assert_eq!(live_path(p("/usr/bin/dray-app (deleted)")), p("/usr/bin/dray-app"));
-        assert_eq!(live_path(p("/usr/bin/dray-app")), p("/usr/bin/dray-app"));
     }
 }
 
