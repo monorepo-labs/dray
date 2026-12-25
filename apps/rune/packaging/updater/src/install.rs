@@ -28,6 +28,8 @@ pub enum Kind {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Failed {
     Install(String),
+    // The installer opens the app itself there.
+    #[cfg_attr(windows, allow(dead_code))]
     Relaunch(String),
 }
 
