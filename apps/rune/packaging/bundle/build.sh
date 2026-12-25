@@ -26,7 +26,7 @@ licences() { # <triple>
   node "$here/licences.mjs" "$1" > "$beside/LICENCES.txt"
 }
 
-args=(--no-binary-patching)
+args=(--no-binary-patching --config "{\"version\":\"$VERSION\"}")
 case "$(uname -s)" in
   Darwin)
     target=universal-apple-darwin

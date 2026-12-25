@@ -5,7 +5,10 @@
 //! window's place in a file of its own ([`place`]). They come over once, on the
 //! first launch, each in the form this app keeps it ([`forms`]). Nothing of the
 //! other app's is written to: the reader may go back, and it may be running.
+//!
+//! But for one word, as the reader does go back ([`back_on_stable`]).
 
+mod back;
 mod forms;
 mod place;
 mod stores;
@@ -26,6 +29,9 @@ const MARK: &str = "dray.carried";
 /// The home folder a debug build carries from. Without it, it carries nothing:
 /// it is no reader's own, and the release app on the same machine has settings.
 const FROM: &str = "DRAY_CARRY_FROM";
+
+/// Where that app keeps which updates its reader takes.
+const CHANNEL: &str = "ade.updateChannel";
 
 /// Settings that say one thing between them, so where this app holds any of a
 /// row, none of it is brought over.
@@ -98,6 +104,20 @@ pub fn over(prefs: &mut Prefs) {
         }
         _ => {}
     }
+}
+
+/// Tells the other app its reader is on Stable, just before it takes this one's
+/// place. It last heard Beta, and would offer this app again at once. `home` is
+/// the Dray home it would be open on, where it keeps its settings to itself.
+pub fn back_on_stable(home: &Path) -> Result<(), stores::Error> {
+    if cfg!(debug_assertions) {
+        return Err("a debug build writes to no other app's settings".into());
+    }
+    let reader = std::env::home_dir().ok_or("no home folder")?;
+    if [home, &reader.join(".dray")].into_iter().any(is_open) {
+        return Err("the other app is open".into());
+    }
+    back::say(&stores::Places::of(&reader), CHANNEL, "\"stable\"")
 }
 
 /// `homes` are the Dray homes the other app may be open on.

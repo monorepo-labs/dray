@@ -1,7 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Dray",
-  "version": "../../../desktop/src-tauri/tauri.conf.json",
   "identifier": "com.yogesh.dray",
   "bundle": {
     "active": true,

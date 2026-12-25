@@ -1,22 +1,17 @@
 //! The app's own updates (`hooks/useUpdater.ts`): when to check, what was
 //! found, and what a check or an install the reader asked for came to.
 //!
-//! No Rune build of Dray is published yet, so nothing here downloads or
-//! installs: a check only compares versions. Whatever does the installing
-//! reports through [`report`], and everything drawn already follows it.
+//! The fetching and the installing are `packaging/updater`'s, which answers
+//! `check_update` and `install_update` and says how it goes through [`report`].
 
 use std::time::Duration;
 
-use dray_core::releases::{self, Releases};
 use dray_core::store::SessionStatus;
 use rune::Tx;
-use serde_json::{Value, json};
-use ui_base::cloud::{LOCAL, compare_versions};
+use serde_json::json;
+use ui_base::cloud::LOCAL;
 use ui_base::store::time::now_millis;
-use ui_base::{App, ManualCheck, Reply, UpdateStatus, Updater, error_text};
-
-use crate::changelog::APP_VERSION;
-use crate::host::host;
+use ui_base::{App, ManualCheck, UpdateStatus, Updater, error_text};
 
 const HOURLY: Duration = Duration::from_secs(60 * 60);
 /// Coming back to the window is when an update is most worth finding, but
@@ -24,7 +19,8 @@ const HOURLY: Duration = Duration::from_secs(60 * 60);
 const FOCUS_GAP_MS: i64 = 15 * 60 * 1000;
 /// How long "Up to date" stays.
 const VERDICT: Duration = Duration::from_millis(4000);
-const CHANNEL: &str = "ade.updateChannel";
+/// The preference the reader's channel is kept under.
+pub const CHANNEL: &str = "ade.updateChannel";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Channel {
@@ -40,6 +36,15 @@ impl Channel {
             Channel::Beta => "beta",
         }
     }
+
+    /// Stable for any word but Beta's.
+    pub fn from_id(id: &str) -> Channel {
+        if id == Channel::Beta.id() {
+            Channel::Beta
+        } else {
+            Channel::Stable
+        }
+    }
 }
 
 /// What [`Updater`]'s readers have no use for.
@@ -49,6 +54,8 @@ struct Checks {
     /// When the last check started, failed ones included: offline, a check per
     /// window switch would only fail again sooner.
     last_check: Option<i64>,
+    /// The channel that check asked, and so the one an update on offer is from.
+    asked: Option<Channel>,
     /// Counts what [`Updater::manual`] has been, so a verdict's timer clears only its own.
     said: u64,
 }
@@ -76,10 +83,7 @@ pub fn state(app: &App) -> Updater {
 }
 
 pub fn channel(app: &App) -> Channel {
-    match app.prefs.str(CHANNEL) {
-        Some("beta") => Channel::Beta,
-        _ => Channel::Stable,
-    }
+    Channel::from_id(app.prefs.str(CHANNEL).unwrap_or_default())
 }
 
 /// [`local_turn_running`] over every session held.
@@ -137,11 +141,15 @@ pub fn check(app: &mut App, by_hand: bool) {
         return;
     }
     checks.last_check = Some(now_millis());
+    if checks.asked.replace(used).is_some_and(|before| before != used) {
+        // Leaving Beta with one of its releases ready must not leave that on offer.
+        app.part_mut::<Updater>().status = None;
+    }
     if by_hand {
         say(app, ManualCheck::Checking);
     }
     let args = json!({ "channel": used.id() });
-    host(app, "check_update", args, newest(used), move |app, reply, _| {
+    app.call("check_update", args, move |app, reply, _| {
         app.part_mut::<Checks>().in_flight = false;
         let updater = app.part_mut::<Updater>();
         let verdict = match reply {
@@ -164,33 +172,11 @@ pub fn check(app: &mut App, by_hand: bool) {
     });
 }
 
-async fn newest(channel: Channel) -> Reply {
-    let (releases, failed) = releases::read().await;
-    judge(&releases, failed, channel, &APP_VERSION)
-}
-
-/// An error where a newer release than `running` is out: this build can't fetch
-/// it, and "Up to date" would be untrue. So would it be with the channel's own
-/// releases unread, whatever the other's say.
-fn judge(releases: &Releases, failed: Option<String>, channel: Channel, running: &str) -> Reply {
-    let beta = channel == Channel::Beta;
-    let own = if beta { &releases.app_beta } else { &releases.app_stable };
-    if let Some(out) = releases.newest(beta, true)
-        && compare_versions(&out.to_string(), running).is_gt()
-    {
-        return Err(format!("Dray {out} is out, and this build can't update itself").into());
-    }
-    match failed {
-        Some(e) if own.is_none() => Err(e.into()),
-        _ => Ok(Value::Null),
-    }
-}
-
 /// Swaps in the update and starts it. Returns only where that failed.
 pub fn install(app: &mut App, _: &mut Tx) {
     say(app, ManualCheck::Idle);
-    let failed = async { Err(json!({ "stage": "install", "message": "This build can't update itself" })) };
-    host(app, "install_update", json!({}), failed, |app, reply, _| {
+    let args = json!({ "channel": channel(app).id() });
+    app.call("install_update", args, |app, reply, _| {
         let Err(e) = reply else { return };
         log::warn!("update install: {}", error_text(&e));
         // Off the error's own tag, never its words. An unshaped one reads as the
@@ -207,6 +193,8 @@ pub fn install(app: &mut App, _: &mut Tx) {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::Value;
+
     use super::*;
 
     const MIN: i64 = 60 * 1000;
@@ -315,17 +303,15 @@ mod tests {
     }
 
     #[test]
-    fn a_channel_that_could_not_be_read_is_never_up_to_date() {
-        let judged = |tags: &[&str], failed: bool, channel| {
-            let failed = failed.then(|| "beta.json: 503".to_string());
-            let releases = Releases::from_tags(tags.iter().copied());
-            judge(&releases, failed, channel, "0.54.0-beta.1")
-        };
-        assert!(judged(&["v0.53.0"], true, Channel::Beta).is_err());
-        assert!(judged(&["v0.53.0"], true, Channel::Stable).is_ok());
-        assert!(judged(&["v0.53.0", "v0.54.0-beta.1"], true, Channel::Beta).is_ok());
-        assert!(judged(&["v0.53.0", "v0.54.0-beta.2"], false, Channel::Beta).is_err());
-        let newer = judged(&["v0.54.0"], true, Channel::Beta).unwrap_err();
-        assert!(error_text(&newer).contains("0.54.0 is out"));
+    fn a_channel_left_takes_its_update_with_it() {
+        let mut app = answering(&[("check_update", Value::Null)]);
+        app.prefs.set(CHANNEL, "beta");
+        check(&mut app, false);
+        report(&mut app, ready());
+        check(&mut app, false);
+        assert_eq!(state(&app).status, Some(ready()));
+        app.prefs.set(CHANNEL, "stable");
+        check(&mut app, false);
+        assert_eq!(state(&app).status, None);
     }
 }

@@ -1,5 +1,10 @@
 use serde::Deserialize;
 
+/// This build's own version: what an update is compared with, and what Settings
+/// says. Apart from the Tauri app's, whose next stable release must never sort
+/// above it and pull a Beta reader back.
+pub const VERSION: &str = include_str!("../../../VERSION").trim_ascii();
+
 /// What `update_status` says. Nothing is said until there is an update.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(tag = "state", rename_all = "snake_case")]

@@ -74,6 +74,7 @@ pub static PARTS: &[&dyn Part] = &[
     &part_cloud_bots::CloudBots,
     &part_plugin_market::PluginMarket,
     &part_updates::Updates,
+    &part_updater::SelfUpdate,
     &part_holiday::Holiday,
     // The last page is on top: setup, then the gate, then the bot's pages.
     &part_first_run::FirstRun,

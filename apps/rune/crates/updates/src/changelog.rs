@@ -12,7 +12,8 @@ use ui_base::cloud::compare_versions;
 use crate::host::host;
 use crate::updater::{self, Channel};
 
-/// The release this build is, which the React app reads from the same file.
+/// The release of today's app this build matches, whose changelog the two share.
+/// Not [`ui_base::VERSION`], which is this app's own.
 pub static APP_VERSION: LazyLock<String> = LazyLock::new(|| {
     let conf: Value = serde_json::from_str(include_str!("../../../../desktop/src-tauri/tauri.conf.json"))
         .expect("tauri.conf.json is JSON");

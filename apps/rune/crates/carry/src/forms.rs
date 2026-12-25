@@ -81,7 +81,9 @@ fn shaped(key: &str, value: Value) -> Option<Value> {
         "ade.mentionKind" => one_of(value, &["issues", "prs"]),
         "ade.pullsPeople" => one_of(value, &["all", "involving", "mine", "review"]),
         "ade.pullsScope" => one_of(value, &["space", "all"]),
-        "ade.updateChannel" => one_of(value, &["stable", "beta"]),
+        // Stable is what no word at all means there. Here it would hand a reader who
+        // installed a beta of this app by hand straight back to that one.
+        "ade.updateChannel" => one_of(value, &["beta"]),
         "dray.prStartMode" => one_of(value, &["bot", "task"]),
 
         "ade.changelogSeen" | "ade.codeTheme" | "ade.issueRepo" | "ade.issueTracker" | "ade.openFileWith"

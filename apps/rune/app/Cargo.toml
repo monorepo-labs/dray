@@ -75,6 +75,7 @@ part-terminal.workspace = true
 part-tools.workspace = true
 part-tracker-settings.workspace = true
 part-transcript.workspace = true
+part-updater.workspace = true
 part-updates.workspace = true
 part-vault-settings.workspace = true
 ui-vault.workspace = true
