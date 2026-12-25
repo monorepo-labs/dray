@@ -13,10 +13,10 @@ Every screen and behaviour of the React app (`apps/desktop/src`), cut into jobs 
 
 | | Jobs | React lines |
 |---|---|---|
-| Wave 1 | 26 | 44,671 |
-| Wave 2 | 38 | 50,461 |
-| Wave 3 | 24 | 22,269 |
-| All | 88 | 117,851 in 554 files |
+| Wave 1 | 26 | 44,729 |
+| Wave 2 | 38 | 50,502 |
+| Wave 3 | 24 | 22,296 |
+| All | 88 | 117,977 in 555 files |
 
 <!-- /totals -->
 
@@ -67,7 +67,7 @@ Shared crates first. A screen that needs one can start beside it against a stand
 
 ### theme
 
-`crates/theme` · needs nothing · [cases](port/theme.md) · 2,485 lines
+`crates/theme` · needs nothing · [cases](port/theme.md) · 2,477 lines
 
 Palettes, light and dark, type, radii, shadows, glass, zoom. **Done**, bar a look at glass on a real Mac.
 
@@ -89,6 +89,7 @@ The registry, the root and what `App.tsx` decides. **Done**: shortcuts and their
 
 - **A shortcut reaches the parts before a focused field.** In order: a digit row, `Part::key_first`, then `Part::key`. One nobody claims goes on to the field, so claim only what is on screen. `pressed` is already false where something covers the shell.
 - `Action::Go(Page::NewTask)` is the way to New Task, never `nav.page`: it is what makes a notice still being looked up give way.
+- **Ctrl+Q asks to quit on Linux** (`keys::quits`), ahead of everything, from any field and under any page, unless Settings is recording a key. In a terminal it stays the shell's, as Ctrl+W does. `Shortcut::offered` keeps its row off a Mac and Windows.
 - Left: dates in the system's own locale in Settings' changelog, Sandboxes and Cloud bots, and in a bot's chat. `store::time` has `day`, `dated` and `clock`; the chat also needs weekday names. On a Mac a shortcut on ⌥ and an accent key (⌥N, ⌥E) records but does not fire: Rune tells only a focused element of that key.
 
 Files: `App.tsx` `main.tsx` `components/CrashScreen.tsx` `hooks/useHotkey.ts` `hooks/useShortcuts.ts` `hooks/useLocalStorage.ts` `lib/shortcuts.ts` `lib/digitChords.ts` `lib/platform.ts` `lib/format.ts` `lib/channel.ts` `lib/openPage.ts`
@@ -185,13 +186,15 @@ Files: `lib/filePath.ts` `lib/highlight.ts` `lib/markdown.ts` `lib/markdownPlugi
 
 ### markdown
 
-`crates/markdown` · needs `text` `code` `pictures` · [cases](port/markdown.md) · 2,399 lines
+`crates/markdown` · needs `text` `code` `pictures` · [cases](port/markdown.md) · 2,465 lines
 
 Replies and documents. **Done.** `Markdown::new(key, source)` with `.streaming`, `.paths`, `.session` and `.width`, then `.render(app)`; `markdown_doc` for a document, `file_link` for a path in a row, `link_dialog` for the overlay. It keeps its own drawing: a `memo` round it hides its folds, copies and pictures. `reply` is for a caller with no app: nothing in it folds, copies or opens.
 
 It reads Rune's Markdown parser and builds the same tree of elements React's plugins do, raw HTML included, then draws that itself. `rune-kit-core::markdown` is not used: it has no HTML, no picture inside a link and no cap on a column. Goldens in `fixtures/` come from React's own plugins. Pictures come from `ui-pictures`: `shown` to draw one its own way, `watch` to have it read while the message is on screen. A message that names a video is drawn afresh each frame, since its player is `media`'s.
 
-`pieces` cuts what is very long and has no blank line, so a reply streaming in draws its end anew and not the whole: a paragraph over 5,000 letters where its lines break, a list or a table every 32 rows. Each text has a name of its own, which holds what the reader selected in it as more comes. **A list of messages goes through `copies_whole`**, or what is copied from a cut paragraph has a break in it; such a copy is plain text alone. `long-reply`, in `parts/transcript/examples`, times it. React's own cut (`longReply.ts` and the seven files beside it) is there for WebKit's costs and draws what it did before, so none of it is ported. Left: a giant paragraph in a list or a cell is drawn whole, and a triple click takes one piece. A bot's bubble narrows as it lands, for its buttons, so a paragraph that long is cut anew there and a selection far down it may go.
+*Emphasis* slants, and so does a thought (`note.rs` in `parts/transcript`). Geist has no italic, so Rune leans the upright one. A code theme's italics stay upright.
+
+`pieces` cuts what is very long and has no blank line, so a reply streaming in draws its end anew and not the whole: a paragraph over 5,000 letters where its lines break, a list or a table every 32 rows. Each text has a name of its own, which holds what the reader selected in it as more comes. **A list of messages goes through `copies_whole`**, or what is copied from a cut paragraph has a break in it; such a copy is plain text alone. `long-reply`, in `parts/transcript/examples`, times it. React's own cut (`longReply.ts` and the seven files beside it) is there for WebKit's costs and draws what it did before, so none of it is ported. Left: a giant paragraph in a list or a cell is drawn whole, and a triple click takes one piece. A block of code or a table the reader scrolled keeps its place by its `message` and its number in it (`Reading`), however the message is drawn next: as it lands, under its turn's fold, back from off screen. Code still written follows its newest line, then stands at its top.
 
 Later: `<picture>` ignores `<source srcset>`, so a badge with a dark version shows its light one; hundreds of pictures in a message are checked against each other on every draw; widths and film state are never let go.
 
@@ -201,7 +204,7 @@ From `text`: over one run, `find_bare_urls` comes before `find_agent_paths`, as 
 
 From `issue-panel`: measured in React, blocks stand 16px apart with nothing above the first (`paragraph_margin(0, 16)`), a list's numbers sit in the text at its left edge in the text's colour, each item is 32.75px, and inline code is padded 6px and 22px tall. Rune reads `\[…\]` as math, which React does not. Any image with `.images()` set is never memoised. None of that is `ui-markdown`'s, which descriptions now use.
 
-Files: `components/chat/Markdown.tsx` `components/chat/MarkdownTable.tsx` `components/chat/LinkDialog.tsx` `components/chat/InlineMark.tsx` `components/chat/FileLink.tsx` `components/MarkdownDoc.tsx` `components/chat/StreamingReply.tsx` `components/chat/LongMarkdown.tsx` `components/chat/LiveCode.tsx` `lib/longReply.ts` `lib/longTree.ts` `lib/lineRuns.ts` `lib/landedReply.ts` `lib/codeTint.ts`
+Files: `components/chat/Markdown.tsx` `components/chat/MarkdownTable.tsx` `components/chat/LinkDialog.tsx` `components/chat/InlineMark.tsx` `components/chat/FileLink.tsx` `components/MarkdownDoc.tsx` `components/chat/StreamingReply.tsx` `components/chat/LongMarkdown.tsx` `components/chat/LiveCode.tsx` `lib/longReply.ts` `lib/longTree.ts` `lib/lineRuns.ts` `lib/landedReply.ts` `lib/codeTint.ts` `lib/keepBoxes.ts`
 
 ### code
 
@@ -436,7 +439,7 @@ Files: `lib/swipe.ts`
 
 ### transcript
 
-`parts/transcript` (`lib`) · needs `turns` `markdown` · [cases](port/transcript.md) · 1,467 lines
+`parts/transcript` (`lib`) · needs `turns` `markdown` · [cases](port/transcript.md) · 1,490 lines
 
 The scroller: following the end, jump to it, spots kept per chat, older pages, the skeleton. **Done**, but for what waits on other jobs:
 
@@ -448,11 +451,11 @@ Files: `components/Chat.tsx` `components/chat/TranscriptSkeleton.tsx` `component
 
 ### turn-rows
 
-`parts/transcript` (`rows` `live` `note` `said`) · needs `turns` `markdown` `code` · [cases](port/transcript.md) · 2,051 lines
+`parts/transcript` (`rows` `live` `note` `said`) · needs `turns` `markdown` `code` · [cases](port/transcript.md) · 2,069 lines
 
 One turn: prompt, reply, thinking, the live window with its 300ms slide, footers, queued prompts, the indicators. **Done.** Secret lines draw their own (`secrets`). `body.rs` colours what a prompt names and says what each opens; a bot's tag is pressed in a bot's own chat alone.
 
-A reply the reader selected in while it was written stays a row of its own, under the name it had, until the event after the selection is let go (`ui_talk::Landing`, a bot's chat too): Rune drops one whose texts are renamed. One in a message already in the live window still goes as the turn ends.
+A reply the reader selected in while it was written, or is scrolled up in, stays a row of its own, under the name it had, until the event after they let go of it (`ui_talk::Landing`, a bot's chat too): Rune drops a selection whose texts are renamed, and a list's place with the row it stood at. One in a message already in the live window still goes as the turn ends.
 
 A message is replied to from beside it or with a swipe, and a prompt that answers one carries its quote, all `ui-talk`'s. Reactions are a bot's chat's alone.
 
@@ -671,6 +674,8 @@ The browser's own chrome: tabs, address bar, start page, device bar, Settings' t
 - **`src/engine.rs` answers those calls**, as Tauri does in the React app: `browser_*` and `chromium_*` through `Part::answer`, and the same events back. `strip.rs` is every session's tabs, `page.rs` a tab's page in its pane, `lend.rs` what agents drive it through. `history.rs` and `profiles.rs` are the Tauri app's own, compiled in by path. Everything is under `<Dray's home>/pages`, beside the Tauri app's `browser` and never in it.
 - The engine is held on the app until Chromium is ready, then lent to `browser-control`. `engine::find` has it either way.
 - `src/prompts.rs` draws `alert`, `confirm`, `prompt`, "Leave site?", a site's password and its permissions over the page alone. Chromium draws the dialogs in the React app and this engine draws none. An answer counts once the question was up for half a second. While an agent's verb runs, a dialog is accepted and the rest turned down, or the verb would never end. A page that wants to notify is turned down: the React app never asks, and nothing here would show it.
+- **A tab whose page asks before leaving stays until the reader answers**, whoever closes it: the ×, ⌘W or an agent. `engine::ask_to_close` asks the page, `browser_asks` puts the tab back in its row, and Leave closes it. Cancel says `browser_kept`. After an agent's close the question waits in its own tab, the reader is not moved, and every verb on that tab says at once that the page is asking. Left: once React's #2696 is in main, call `automation::kept` on Cancel; until then a tab the reader let an agent close may come back with the agent's next verb. Settling a task closes its tabs unasked.
+- That close is `Page.close`, which our engine passes on. An engine built before it refuses, and the tab then closes unasked.
 - `src/page_menu.rs` is the page's right-click menu, for the same reason. Undo, Redo, Print… and View page source are our engine's (`menu` in its `src/dray.rs`), so another engine's menu goes without.
 - `src/engine/purge.rs` deletes the folders of sessions: 5 seconds after a settle, and at launch those of no active session, once `store.lists_read` has every server. `machines` must fill `servers.remotes` before the first list lands, or a task on a machine nobody named yet loses its own profile.
 - The engine opens http(s) without a password in the address, and `about:blank`. `refused` in `engine.rs` says so for the rest, ahead of the client, which would only drop them.
@@ -870,11 +875,13 @@ Files: `components/composer/HandoffRow.tsx` `components/composer/handoffIcons.ts
 
 ### bot-chat
 
-`parts/bot-chat`, `crates/talk` · needs `transcript` `turn-rows` `faces` · [cases](port/bot-chat.md) · 1,887 lines
+`parts/bot-chat`, `crates/talk` · needs `transcript` `turn-rows` `faces` · [cases](port/bot-chat.md) · 1,914 lines
 
 A bot's chat, as a messenger: bubbles over every session the chat has been held in, reactions, replies, the lines naming who was messaged, what the bot learned, and its welcome. **Done.** It takes `Place::View(View::Chat, …)` for a bot's session, and leaves one its server never answered for to the transcript's skeleton.
 
 What a message can carry is `ui-talk`'s, for `transcript` to share: `said` (the reader's bubble), `queued`, `reply_beside`, `reply_quote`, `reply_strip`, `react_button`, `reaction_badge`, `party_chip`, `swipe_reply` and `lit`. Call `ask_commands` as a chat comes on screen, and `fold_all` when it is left and come back to.
+
+The reply being written stands as it will land: its buttons' room beside it, the time over it.
 
 It draws `Place::Waiting` after the waiting prompts. `Action::LightTask(task)` jumps to the bot's reply about a task.
 

@@ -22,7 +22,7 @@ Nothing is published yet. **A build with no `OPENCODE_BROWSER_ENGINE_SOURCE` has
 | A page's menu can't undo, redo, print or show the source | It can. Print is the system's own dialog, and the source opens in the system's text editor |
 | On a Mac, Chromium asks to show notifications of its own as it starts, in the engine and in its Alerts helper | macOS is never asked. The app turns down a page that wants to show one, as nobody would see it |
 | OpenCode's names and ids on the Mac, and a helper app for each of Chromium's jobs | "Dray Browser" and one "Dray Browser Helper", `com.yogesh.dray.browser-engine`, our team, and a Keychain item of our own |
-| `Emulation.*`, clipboard keys, and `Runtime.evaluate` without a frame are refused | Four calls pass: set and clear a page's size, a key press, and `Runtime.evaluate` on the page itself |
+| `Emulation.*`, clipboard keys, and `Runtime.evaluate` without a frame are refused | Five calls pass: set and clear a page's size, a key press, `Runtime.evaluate` on the page itself, and `Page.close`, which lets a page ask before it leaves |
 
 The client is unchanged, so ours are carried in fields it already sends: a profile and a pop-up's opener in `ContextKind::Preview`, our calls in the params of `Page.getLayoutMetrics`, our rows of a page's menu as an extension's. `src/dray.rs` and `../src/pages.rs` are the two ends (`page_menu.rs` in `parts/browser`, for the menu). `hello` tells our engine from theirs; raise `VERSION` when a call changes shape.
 

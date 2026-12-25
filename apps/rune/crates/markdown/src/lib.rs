@@ -44,6 +44,7 @@ pub use tree::Paths;
 /// A text to draw as Markdown.
 pub struct Markdown {
     key: String,
+    message: Option<String>,
     source: String,
     streaming: bool,
     paths: Paths,
@@ -74,6 +75,7 @@ impl Markdown {
     pub fn new(key: impl Into<String>, source: impl Into<String>) -> Markdown {
         Markdown {
             key: key.into(),
+            message: None,
             source: source.into(),
             streaming: false,
             paths: Paths::Off,
@@ -91,6 +93,13 @@ impl Markdown {
     /// It is still arriving: a mark not yet closed is drawn as it will be.
     pub fn streaming(mut self, on: bool) -> Self {
         self.streaming = on;
+        self
+    }
+
+    /// The message it is, wherever it is drawn: what the reader scrolled in it
+    /// stands as they left it. Its key, unless said.
+    pub fn message(mut self, id: impl Into<String>) -> Self {
+        self.message = Some(id.into());
         self
     }
 
@@ -186,6 +195,7 @@ impl Markdown {
                 app,
                 reading,
                 key: &self.key,
+                message: self.message.as_deref().unwrap_or(&self.key),
                 paths: self.paths,
                 font: self.font,
                 color: self.color.unwrap_or(look.c.foreground),
@@ -272,7 +282,7 @@ impl Markdown {
             .map(|c| [c.r, c.g, c.b, c.a].map(f32::to_bits))
             .hash(&mut hash);
         (&self.whose.session, &self.whose.cwd, self.whose.local).hash(&mut hash);
-        self.whose.open.is_some().hash(&mut hash);
+        (self.whose.open.is_some(), &self.message).hash(&mut hash);
         hash.finish()
     }
 }

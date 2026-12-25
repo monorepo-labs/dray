@@ -14,7 +14,7 @@ pub fn inline_mark(run: &mut Run, segment: &Segment, ink: &Ink, look: &Theme) ->
     let inner = segment.inner.as_deref().unwrap_or_default();
     match segment.kind {
         Kind::Strong => run.push(inner, &Ink { weight: 600.0, ..*ink }),
-        Kind::Em => run.push(inner, ink),
+        Kind::Em => run.push(inner, &Ink { slant: true, ..*ink }),
         // Fainter rather than muted: the same words withdrawn, not another kind.
         Kind::Strike => {
             let color = fade(ink.color, 0.6);

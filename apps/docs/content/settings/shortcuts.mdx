@@ -23,7 +23,7 @@ The tab lists every shortcut by group. Type in **Search shortcuts** to narrow th
 
 Dray refuses a combination that is already taken and says by what: "Already used by Next agent." Free that one first, then try again.
 
-These are refused because macOS and every text field need them: `⌘Q`, `⌘A`, `⌘X`, `⌘C`, `⌘V`, `⌘Z` and `⌘⇧Z` ("Reserved for a system shortcut.").
+These are refused because macOS and every text field need them: `⌘Q`, `⌘A`, `⌘X`, `⌘C`, `⌘V`, `⌘Z` and `⌘⇧Z` ("Reserved for a system shortcut."). On Linux `Ctrl+Q` is Dray's own **Quit Dray** shortcut, which you can move like any other.
 
 ## Remove a shortcut
 
@@ -50,6 +50,7 @@ Three rows bind one set of modifier keys over a run of digits: **Jump to session
 | Zoom in | `⌘=` |
 | Zoom out | `⌘-` |
 | Actual size | `⌘0` |
+| Quit Dray (Linux only) | `Ctrl+Q` |
 
 ### Sessions
 
@@ -127,4 +128,5 @@ In Dray, the app draws `⇧` as the word **Shift**, so `⌘⇧↑` appears as `�
 
 - A shortcut works only where its action applies. `⌘G` does nothing with no card on screen, and Send queued prompts now only on an fx or OpenCode session with prompts waiting.
 - `⌘W` closes a tab or pane, never the window.
+- On Linux, `Ctrl` with a single letter goes to the terminal while you type in one, `Ctrl+W` and `Ctrl+Q` included. Click outside it first.
 - While the built-in browser has focus, only some keys reach Dray, so a shortcut you moved onto an unusual key may not work there.

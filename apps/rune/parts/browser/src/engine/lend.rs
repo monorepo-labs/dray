@@ -1,7 +1,7 @@
 //! What `browser-control` drives the pages through for agents.
 
 use serde_json::Value;
-use ui_base::pages::{Done, Pages, Size, Tab};
+use ui_base::pages::{Done, Pages, Size, Tab, asking};
 
 use super::{Engine, Focus};
 
@@ -19,6 +19,8 @@ impl Pages for Engine {
             waking: t.waking,
             failed: t.error.is_some(),
             opener: t.opener,
+            closing: self.closing.contains_key(&t.id),
+            asks: self.asks(t.id),
         };
         self.tabs.all.iter().map(read).collect()
     }
@@ -28,7 +30,7 @@ impl Pages for Engine {
     }
 
     fn close(&mut self, tab: i32) {
-        Engine::close(self, tab);
+        self.ask_to_close(tab);
     }
 
     fn activate(&mut self, tab: i32) {
@@ -63,6 +65,10 @@ impl Pages for Engine {
     }
 
     fn cdp(&mut self, tab: i32, method: &str, params: Value, done: Done) {
+        // A page answers nothing under its question.
+        if self.asks(tab) {
+            return done(Err(asking(tab)));
+        }
         let page = self.page_of(tab).ok_or_else(|| "that tab is gone".to_string());
         match page.and_then(|page| self.pages.cdp(page, method, params)) {
             Ok(call) => drop(self.waiting.insert(call, done)),

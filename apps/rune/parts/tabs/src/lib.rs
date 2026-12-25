@@ -63,8 +63,24 @@ impl Part for Tabs {
         new_task::tick(app) | acts::tick(app, tx)
     }
 
-    fn event(&self, name: &str, payload: &Value, app: &mut App, _: &mut Tx) {
+    fn event(&self, name: &str, payload: &Value, app: &mut App, tx: &mut Tx) {
+        let page = || Some((payload["sessionId"].as_str()?, payload["tab"].as_i64()?));
         match name {
+            "browser_asks" => {
+                if let Some((browser, id)) = page() {
+                    acts::page_asks(app, browser, id, tx);
+                }
+            }
+            "browser_kept" => {
+                if let Some((browser, id)) = page() {
+                    acts::page_kept(app, browser, id);
+                }
+            }
+            "browser_tabs" => {
+                let tabs = payload["tabs"].as_array().into_iter().flatten();
+                let left: Vec<i64> = tabs.filter_map(|t| t["id"].as_i64()).collect();
+                acts::pages_left(app, payload["sessionId"].as_str().unwrap_or_default(), &left, tx);
+            }
             "session_changed" => acts::session_changed(app, payload),
             "session_deleted" => acts::session_deleted(app, payload),
             _ => {}

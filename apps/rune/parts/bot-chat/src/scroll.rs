@@ -48,7 +48,7 @@ pub struct Scroll {
 }
 
 impl Scroll {
-    #[cfg(test)]
+    /// Where the reader left the chat, scrolled up.
     pub fn spot(&self, id: &str) -> Option<&Spot> {
         self.spots.get(id)
     }

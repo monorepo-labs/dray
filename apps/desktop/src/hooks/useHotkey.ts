@@ -48,6 +48,7 @@ const APP_WIDE: ReadonlySet<ShortcutId> = new Set([
   "zoom.in",
   "zoom.out",
   "zoom.reset",
+  "quit",
 ]);
 
 let suspended = false;

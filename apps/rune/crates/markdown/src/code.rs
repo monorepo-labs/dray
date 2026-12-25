@@ -10,7 +10,7 @@ use ui_code::{CODE_THEME_KEY, CodeLook, highlight_fence};
 use ui_icons::lucide;
 use ui_theme::{SCROLL_BAR, fade, radius, type_};
 
-use crate::render::{Draw, keeps_sideways};
+use crate::render::Draw;
 use crate::state::{self, Reading};
 
 /// Its padding and its border, which takes room of its own.
@@ -47,7 +47,7 @@ impl Draw<'_> {
             .copy_breaks(2, 2);
         self.widen(|| rune::text::measure(shown, &[], type_::CODE, None).0 + 2.0 * PAD);
         let bar = self.look.scroll_bar();
-        let scroll = keeps_sideways(col().w_full(), format!("{id}/scroll"));
+        let scroll = self.scroller(&id, growing);
         let height = shown.split('\n').count() as f32 * type_::CODE.line_height + 2.0 * PAD;
         // Each bar takes its room from the box, as a browser's does.
         let longest = shown
@@ -60,10 +60,10 @@ impl Draw<'_> {
         let below = taken(wide + beside > self.place.get().room);
         let height = height + below;
         let inside = col().padding(PAD).pr(PAD + beside).pb(PAD + below).child(text);
-        let scroll = if height > TALLEST || self.streaming {
+        let scroll = if height > TALLEST || growing {
             // One still being written keeps its newest line in view, from before
             // it has more than fits: Rune holds a list to its end only from then.
-            let spec = if self.streaming {
+            let spec = if growing {
                 ScrollSpec::stick_bottom()
             } else {
                 ScrollSpec::default()
@@ -90,6 +90,8 @@ impl Draw<'_> {
                 .pin(Some(0.0), Some(0.0), None, None)
                 .on_mount(move |app: &mut App, _: &mut Tx| grow(app, &key, &lang, &code));
             card = card.child(grown);
+        } else if self.app.is_some() {
+            card = card.child(self.placed(&id));
         }
         card
     }

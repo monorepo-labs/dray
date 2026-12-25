@@ -83,6 +83,23 @@ enum Focus {
     From(u64, i32),
 }
 
+/// A close a page may refuse.
+struct Closing {
+    /// The call that asked, answered once the page was told.
+    call: u64,
+    step: Step,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Step {
+    /// The page was told, and may yet ask.
+    Told,
+    /// "Leave site?" is up.
+    Asks,
+    /// The reader answered Leave.
+    Goes,
+}
+
 pub struct Engine {
     pages: Pages,
     handle: AppHandle<App>,
@@ -106,6 +123,9 @@ pub struct Engine {
     /// Tabs laid out at a size of an agent's.
     laid: HashMap<i32, Size>,
     held: HashMap<i32, page::Held>,
+    closing: HashMap<i32, Closing>,
+    /// What the closing tabs' pages and the reader did about it, not raised yet.
+    leaving: Vec<(&'static str, Value)>,
     focus: Option<Focus>,
     /// When the timer for the next question to come alive runs out.
     prompt: Option<Instant>,
@@ -186,6 +206,8 @@ pub fn start(app: &mut App) {
         room: ROOM,
         laid: HashMap::new(),
         held: HashMap::new(),
+        closing: HashMap::new(),
+        leaving: Vec::new(),
         focus: None,
         prompt: None,
         purges: purge::Purges::default(),
@@ -250,6 +272,8 @@ fn look(app: &mut App, tx: &mut Tx) -> bool {
     let status = engine.status();
     let chromium = (engine.chromium.as_ref() != Some(&status)).then(|| json!(status));
     let ready = matches!(status, Chromium::Ready { .. });
+    engine.note_questions();
+    let leaving = std::mem::take(&mut engine.leaving);
     let came = ready && !matches!(engine.chromium, Some(Chromium::Ready { .. }));
     engine.chromium = Some(status);
     let profiles = std::mem::take(&mut engine.profiles_moved).then(|| json!(profiles::read()));
@@ -276,6 +300,7 @@ fn look(app: &mut App, tx: &mut Tx) -> bool {
     if let Some(profiles) = profiles {
         app.emit("browser_profiles", profiles, tx);
     }
+    leaving.into_iter().for_each(|(name, of)| app.emit(name, of, tx));
     moved |= prompts::told(app, asked, tx);
     if let Some((asked, at)) = menu {
         page_menu::open(app, asked, at);
@@ -342,6 +367,26 @@ pub fn reply(app: &mut App, tab: i64, say: impl FnOnce(&mut BrowserHost, u64) ->
         }
         engine.soon();
     }
+}
+
+/// The reader kept the tab: "Leave site?" was answered Cancel.
+pub fn keep(app: &mut App, tab: i64) {
+    if let Some((engine, id)) = find_mut(app).zip(i32::try_from(tab).ok()) {
+        engine.keep(id);
+    }
+}
+
+/// "Leave site?" was answered Leave.
+pub fn leave(app: &mut App, tab: i64) {
+    if let Some((engine, id)) = find_mut(app).zip(i32::try_from(tab).ok()) {
+        engine.closing.entry(id).and_modify(|c| c.step = Step::Goes);
+    }
+}
+
+/// Whether the tab was told to close and its page asks about that.
+pub fn closing(app: &App, tab: i64) -> bool {
+    let closing = |id| find(app).is_some_and(|e| e.closing.contains_key(&id));
+    i32::try_from(tab).is_ok_and(closing)
 }
 
 /// Opens a link of a tab's page in a new one, behind it.
@@ -423,6 +468,13 @@ impl Engine {
                     }
                 }
                 Event::Answered { call, reply } => {
+                    let asked = self
+                        .closing
+                        .iter()
+                        .find(|(_, c)| c.call == call && c.step == Step::Told);
+                    if let Some(id) = asked.filter(|_| reply.is_err()).map(|(id, _)| *id) {
+                        self.close(id);
+                    }
                     if let Some(done) = self.waiting.remove(&call) {
                         done(reply);
                     }
@@ -705,10 +757,70 @@ impl Engine {
     /// Closes a tab's page and keeps the tab.
     fn sleep(&mut self, id: i32) {
         if let Some(page) = self.tabs.change(id, Tab::slept).flatten() {
+            self.keep(id);
             self.forget(id);
             self.pages.close(page);
             self.soon();
         }
+    }
+
+    /// Closes a tab unless its page asks the reader and they keep it. A page with
+    /// another dialog up can't ask.
+    fn ask_to_close(&mut self, id: i32) {
+        if self.asks(id) {
+            return;
+        }
+        let page = self.page_of(id);
+        let busy = page.and_then(|p| self.pages.tab(p));
+        let busy = busy.is_some_and(|t| t.prompts.has_blocking_modal());
+        let call = page
+            .filter(|_| !busy)
+            .map(|p| self.pages.cdp(p, "Page.close", json!({})));
+        let Some(Ok(call)) = call else { return self.close(id) };
+        self.closing.insert(id, Closing { call, step: Step::Told });
+        self.soon();
+    }
+
+    /// Whether a closing tab waits on the reader.
+    fn asks(&self, id: i32) -> bool {
+        self.closing.get(&id).is_some_and(|c| c.step == Step::Asks)
+    }
+
+    /// Tells of each closing tab whose page has just asked, and of each whose
+    /// question went unanswered, with its page or the engine.
+    fn note_questions(&mut self) {
+        let up = |id: i32| {
+            let page = self.page_of(id).and_then(|p| self.pages.tab(p));
+            page.and_then(|p| prompts::of(&p.prompts))
+                .is_some_and(|a| a.ask.leaves())
+        };
+        let now: Vec<(i32, Step, bool)> = self.closing.iter().map(|(id, c)| (*id, c.step, up(*id))).collect();
+        for (id, step, up) in now {
+            match (step, up) {
+                (Step::Told, true) => {
+                    self.closing.entry(id).and_modify(|c| c.step = Step::Asks);
+                    self.tell_leaving("browser_asks", id);
+                }
+                (Step::Asks, false) => self.keep(id),
+                _ => {}
+            }
+        }
+    }
+
+    /// The tab stays open.
+    fn keep(&mut self, id: i32) {
+        if self.closing.remove(&id).is_some() {
+            self.tell_leaving("browser_kept", id);
+        }
+    }
+
+    fn tell_leaving(&mut self, name: &'static str, id: i32) {
+        let Some(session) = self.tabs.get(id).map(|t| t.session.clone()) else {
+            return;
+        };
+        self.tabs.touch(&session);
+        self.leaving.push((name, json!({ "sessionId": session, "tab": id })));
+        self.soon();
     }
 
     fn close(&mut self, id: i32) {
@@ -724,6 +836,7 @@ impl Engine {
         self.visited.remove(&id);
         self.laid.remove(&id);
         self.held.remove(&id);
+        self.closing.remove(&id);
     }
 
     fn page_of(&self, id: i32) -> Option<u64> {
@@ -748,6 +861,11 @@ impl Engine {
         let moved = |t: &&Tab| t.page.is_some() && before.dir_of(&t.session) != after.dir_of(&t.session);
         let ids: Vec<i32> = self.tabs.all.iter().filter(moved).map(|t| t.id).collect();
         for id in ids.into_iter().filter(|id| !filmed.contains(id)) {
+            // Kept, it would stay on the old profile.
+            if self.closing.contains_key(&id) {
+                self.close(id);
+                continue;
+            }
             self.sleep(id);
             if self.shown.contains_key(&id) {
                 let _ = self.wake(id);

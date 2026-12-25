@@ -49,7 +49,7 @@ mod registry {
     #[test]
     fn ships_no_default_the_settings_tab_would_refuse() {
         for s in Shortcut::ALL {
-            assert!(!s.default_chord().reserved(), "{} is reserved", s.id());
+            assert!(!s.offered() || !s.default_chord().reserved(), "{} is reserved", s.id());
         }
     }
 
@@ -61,7 +61,9 @@ mod registry {
 
     #[test]
     fn keeps_quit_and_the_editing_set_and_nothing_wider() {
-        assert!(k("q").reserved());
+        // A row of its own on Linux, whose key can be moved.
+        assert_eq!(k("q").reserved(), !Shortcut::Quit.offered());
+        assert_eq!(Shortcut::Quit.offered(), cfg!(target_os = "linux"));
         assert!(k("c").reserved());
         assert!(k("z").shift().reserved());
         assert!(!k("w").alt().reserved());

@@ -1,6 +1,9 @@
 use rune::{Color, InlineAlign, SpanBox, TextStyle, el};
+use ui_text::highlight::{Known, highlight_segments};
+use ui_theme::{Palette, Theme};
 
 use super::{Ink, Run, Underline};
+use crate::inline_mark::inline_mark;
 
 fn ink() -> Ink {
     Ink::new(TextStyle::new(15.0, 400.0), Color::BLACK)
@@ -21,6 +24,35 @@ fn a_space_after_a_picture_still_parts_it() {
     run.slot((10.0, 10.0), InlineAlign::Middle, el());
     run.push("  in the line", &ink());
     assert_eq!(run.text, "a  in the line");
+}
+
+#[test]
+fn emphasis_leans_and_the_words_round_it_do_not() {
+    let mut run = Run::default();
+    let look = Theme::new(Palette::Default, true, false);
+    for segment in highlight_segments("a *b* c", &Known::default()) {
+        if !inline_mark(&mut run, &segment, &ink(), &look) {
+            run.push(&segment.text, &ink());
+        }
+    }
+    let leans = |s: &rune::Span| s.italic.then(|| &run.text[s.start as usize..s.end as usize]);
+    assert_eq!(run.text, "a b c");
+    assert_eq!(run.spans.iter().filter_map(leans).collect::<Vec<_>>(), ["b"]);
+}
+
+#[test]
+fn code_in_emphasis_stays_upright() {
+    let mut run = Run::default();
+    let mono = true;
+    run.push(
+        "d",
+        &Ink {
+            slant: true,
+            mono,
+            ..ink()
+        },
+    );
+    assert!(run.spans.iter().all(|s| !s.italic));
 }
 
 #[test]

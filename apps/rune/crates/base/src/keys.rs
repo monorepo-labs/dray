@@ -120,7 +120,8 @@ impl Chord {
     /// Chords the system means something by, which the recorder refuses. ⌘W is
     /// not one: this app has one window, and quitting asks.
     pub fn reserved(&self) -> bool {
-        self.same(&k("z").shift()) || ["q", "a", "x", "c", "v", "z"].iter().any(|key| self.same(&k(key)))
+        let quits = !Shortcut::Quit.offered() && self.same(&k("q"));
+        quits || self.same(&k("z").shift()) || ["a", "x", "c", "v", "z"].iter().any(|key| self.same(&k(key)))
     }
 
     /// The key's own cap, with the modifiers left off.
@@ -362,6 +363,7 @@ shortcuts! {
         ZoomIn "zoom.in" "Zoom in" k("=");
         ZoomOut "zoom.out" "Zoom out" k("-");
         ZoomReset "zoom.reset" "Actual size" k("0");
+        Quit "quit" "Quit Dray" k("q");
     }
 }
 
@@ -397,9 +399,16 @@ impl Shortcut {
         SHARED_CHORDS.contains(&(self, other)) || SHARED_CHORDS.contains(&(other, self))
     }
 
+    /// Whether this system has it at all. One it has not is no row in Settings
+    /// and holds no chord. Quit is Linux's: a Mac has it on the menu bar, and
+    /// Windows quits by Alt+F4.
+    pub const fn offered(self) -> bool {
+        cfg!(target_os = "linux") || !matches!(self, Self::Quit)
+    }
+
     /// Only this system's own accelerator: the other spelling is a text field's.
     const fn platform_only(self) -> bool {
-        matches!(self, Self::Dictate | Self::PullsOpen | Self::AgentUpdate)
+        matches!(self, Self::Dictate | Self::PullsOpen | Self::AgentUpdate | Self::Quit)
     }
 
     /// Given up while a text field has focus, which selects to the line's end with it.
@@ -449,7 +458,8 @@ impl Bound {
 }
 
 fn resolve(held: &Overrides, s: Shortcut) -> Option<Chord> {
-    held.get(&s).cloned().unwrap_or_else(|| Some(s.default_chord()))
+    let chord = held.get(&s).cloned().unwrap_or_else(|| Some(s.default_chord()));
+    chord.filter(|_| s.offered())
 }
 
 /// A row that will not read is dropped, never the rest with it.
@@ -574,6 +584,14 @@ pub fn pressed(app: &App, shortcut: Shortcut, key: &KeyEvent, tx: &Tx) -> bool {
 /// What the reader calls it.
 pub fn label(shortcut: Shortcut) -> &'static str {
     shortcut.label()
+}
+
+/// Whether `key` quits, under any page. Not in a terminal, whose shell has its
+/// own use for Ctrl and a letter.
+pub(crate) fn quits(app: &App, key: &KeyEvent, tx: &Tx) -> bool {
+    let shell = || tx.focused().is_some_and(|f| f.starts_with("terminal/"));
+    let kept = |c: &Chord| !c.shift && !c.alt && single(&c.key) && shell();
+    chord(app, Shortcut::Quit).is_some_and(|c| c.matches(&Press::of(key, tx), true) && !kept(&c))
 }
 
 /// The caps a tooltip or a menu draws for it, in the app's own order.

@@ -43,6 +43,19 @@ pub enum Ask {
     },
 }
 
+impl Ask {
+    /// Whether it is "Leave site?".
+    pub fn leaves(&self) -> bool {
+        matches!(
+            self,
+            Ask::Dialog {
+                kind: DialogKind::Leave,
+                ..
+            }
+        )
+    }
+}
+
 /// The question a page waits on. Any behind it come after.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Asked {
@@ -165,11 +178,13 @@ fn kin(a: &Ask, b: &Ask) -> bool {
 
 /// Answers for the agent whose verb is running, which can neither see a question
 /// nor go on until it is answered. And turns down a page that wants to notify:
-/// the React app never asks for one, and nobody would see its notices.
+/// the React app never asks for one, and nobody would see its notices. Whether a
+/// tab may close is the reader's to say, whoever closes it.
 pub fn settle(app: &mut App) {
     let w = web(app);
     let settled = |(tab, open): (&i64, &Open)| (w.driving(*tab) || notifies(&open.asked.ask)).then_some(*tab);
-    let tabs: Vec<i64> = w.prompts.iter().filter_map(settled).collect();
+    let mut tabs: Vec<i64> = w.prompts.iter().filter_map(settled).collect();
+    tabs.retain(|tab| !(web(app).prompts[tab].asked.ask.leaves() && engine::closing(app, *tab)));
     for tab in tabs {
         let ask = &web(app).prompts[&tab].asked.ask;
         let yes = matches!(ask, Ask::Dialog { .. });
@@ -220,6 +235,7 @@ fn answer(app: &mut App, tab: i64, yes: bool, tx: Option<&Tx>) {
         return;
     };
     let id = asked.id;
+    let leaves = asked.ask.leaves();
     let mut typed = |of: fn(&mut Form) -> &mut TextEdit| std::mem::take(&mut of(&mut form).text);
     let (text, user, password) = (
         typed(|f| &mut f.text),
@@ -240,6 +256,11 @@ fn answer(app: &mut App, tab: i64, yes: bool, tx: Option<&Tx>) {
         }
     };
     engine::reply(app, tab, say, tx);
+    match (leaves, yes) {
+        (true, true) => engine::leave(app, tab),
+        (true, false) => engine::keep(app, tab),
+        _ => {}
+    }
 }
 
 fn block(app: &mut App, tab: i64, tx: &Tx) {

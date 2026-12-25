@@ -171,7 +171,7 @@ export default function QuestionRequest({
             key={question.question}
             name={question.question}
             multiple={question.multiSelect}
-            // `max-h-max`: under the transcript's `@container`, WebKit sizes a
+            // `max-h-max`: under an `@container`, WebKit sizes a
             // flex `<fieldset>` with a `<legend>` as if the legend were there
             // twice, leaving a gap the title's height under the choices.
             className="gap-2 max-h-max"

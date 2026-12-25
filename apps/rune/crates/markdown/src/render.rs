@@ -6,8 +6,8 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
 use rune::{
-    Align, Color, Curve, Cycle, El, InlineAlign, Pixels, PointerButton, SpanBox, TextStyle, Tx, WheelEvent, col, el,
-    row, text,
+    Align, Color, Curve, Cycle, El, InlineAlign, Pixels, PointerButton, ScrollPos, ScrollSource, SpanBox, TextStyle,
+    Tx, WheelEvent, col, el, row, text,
 };
 use ui_base::store::place::{LOCAL, qualify, server_of, split};
 use ui_base::{Action, App, Place as Spot, Shown};
@@ -70,6 +70,8 @@ pub struct Draw<'a> {
     pub app: Option<&'a App>,
     pub reading: Option<&'a Reading>,
     pub key: &'a str,
+    /// What it is known by however it is drawn.
+    pub message: &'a str,
     pub paths: Paths,
     pub font: TextStyle,
     pub color: Color,
@@ -510,18 +512,63 @@ pub fn open_url(app: &mut App, url: &str, away: bool, tx: &mut Tx) {
     }
 }
 
-/// `e`, which scrolls sideways under `key`, keeping a sideways wheel to itself:
-/// the panel round it would take that for a swipe to its next tab.
-pub fn keeps_sideways(e: El, key: String) -> El {
-    e.key(key.clone())
-        .on_wheel(move |_: &mut App, e: WheelEvent, tx: &mut Tx| {
+/// How close to its end code still being written follows its newest line.
+const AT_END: f32 = 8.0;
+
+/// The scroller of the block `id`.
+fn scroller(id: &str) -> String {
+    format!("{id}/scroll")
+}
+
+/// Which of its message's blocks `id` is.
+fn nth(id: &str) -> &str {
+    id.rsplit_once('/').map_or(id, |(_, nth)| nth)
+}
+
+impl Draw<'_> {
+    /// What the block `id` scrolls in, noting where the reader leaves it. It keeps
+    /// a sideways wheel to itself: the panel round it would take that for a swipe
+    /// to its next tab.
+    pub fn scroller(&self, id: &str, growing: bool) -> El {
+        let key = scroller(id);
+        let e = col().w_full().key(key.clone());
+        let e = e.on_wheel(move |_: &mut App, e: WheelEvent, tx: &mut Tx| {
             let across = e.dx.abs() > e.dy.abs();
             if across {
                 tx.forward_wheel_to(key.clone());
                 tx.live_only();
             }
             across
+        });
+        let (message, nth) = (self.message.to_string(), nth(id).to_string());
+        e.on_scroll_offset_state(move |app: &mut App, pos: ScrollPos, tx: &mut Tx| {
+            tx.live_only();
+            let by_hand = matches!(
+                pos.source,
+                ScrollSource::Direct | ScrollSource::Momentum | ScrollSource::EdgeReturn
+            );
+            if by_hand {
+                let [x, y] = pos.offset;
+                let follows = growing && pos.max[1] - y < AT_END;
+                let at = [x, if follows { 0.0 } else { y }];
+                app.part_mut::<Reading>().scroll(&message, &nth, at);
+            }
         })
+    }
+
+    /// Puts what the block `id` scrolls in where the reader left it. Drawn once
+    /// the block is whole: up to there its newest line was followed, which is no
+    /// place of theirs.
+    pub fn placed(&self, id: &str) -> El {
+        let (key, message, nth) = (scroller(id), self.message.to_string(), nth(id).to_string());
+        el().key(format!("{id}/placed"))
+            .pin(Some(0.0), Some(0.0), None, None)
+            .on_mount(move |app: &mut App, tx: &mut Tx| {
+                let left = app.part_mut::<Reading>().scrolled(&message, &nth);
+                let [x, y] = left.unwrap_or_default();
+                tx.scroll_to_instant(key.clone(), x, y);
+            })
+    }
 }
 
 /// What the list item `e` is numbered, where it would be `at` by its place.
@@ -897,6 +944,7 @@ impl<'d, 'a> Flow<'d, 'a> {
                 weight: if ink.weight < 600.0 { 700.0 } else { 900.0 },
                 ..ink
             },
+            "em" | "i" | "var" => Ink { slant: true, ..ink },
             "del" | "s" | "strike" => Ink { struck: true, ..ink },
             "ins" => Ink { under: true, ..ink },
             "code" => Ink {

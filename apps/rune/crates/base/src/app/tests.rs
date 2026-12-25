@@ -378,6 +378,42 @@ mod keys {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
+    fn ctrl_q_asks_to_quit_from_anywhere() {
+        for cover in [None, Some(Cover::Over), Some(Cover::Instead)] {
+            let mut rt = start(Set {
+                cover,
+                ..Set::default()
+            });
+            press(&mut rt, "c", "q", Code::KeyQ);
+            assert!(rt.quit_consent.take().is_some(), "under {cover:?}");
+            press(&mut rt, "cs", "q", Code::KeyQ);
+            assert!(rt.quit_consent.is_none());
+            assert_eq!(said(&mut rt), ["key q"], "and no part hears it");
+            rt.state.quit_asked = true;
+            press(&mut rt, "c", "q", Code::KeyQ);
+            let drawn = cover.is_none();
+            assert_eq!(
+                rt.quit_consent.take().is_none(),
+                drawn,
+                "asked already, under {cover:?}"
+            );
+            rt.state.crashed = true;
+            press(&mut rt, "c", "q", Code::KeyQ);
+            assert!(rt.quit_consent.is_some(), "the crash screen has no question");
+        }
+        let mut rt = start(Set::default());
+        // Settings is recording it.
+        (rt.state.nav.settings, rt.state.part_mut::<Set>().first) = (Some("shortcuts"), true);
+        press(&mut rt, "c", "q", Code::KeyQ);
+        assert!(rt.quit_consent.is_none());
+        rt.state.nav.settings = None;
+        rt.state.clear_chord(Shortcut::Quit);
+        press(&mut rt, "c", "q", Code::KeyQ);
+        assert!(rt.quit_consent.is_none(), "unbound");
+    }
+
+    #[test]
     fn an_escape_nothing_answered_goes_to_the_shell() {
         let mut rt = start(Set::default());
         press(&mut rt, "", "Escape", Code::Escape);

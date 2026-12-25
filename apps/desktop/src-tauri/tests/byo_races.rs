@@ -110,6 +110,12 @@ impl Lab {
         serde_json::from_str::<Value>(&text).unwrap()[0].clone()
     }
 
+    /// Whether `sandbox-notes.json`, which every test here shares, still names
+    /// `sandbox`: whatever made it would delete it if cut off now.
+    fn noted(&self, sandbox: &str) -> bool {
+        std::fs::read_to_string(self.home.join("sandbox-notes.json")).is_ok_and(|text| text.contains(sandbox))
+    }
+
     /// A sandbox with an agent's login on it, and omp, which a base job
     /// would otherwise fetch from its vendor.
     fn signed_in(&self, prefix: &str) -> String {
@@ -242,7 +248,10 @@ fn a_cancel_whose_delete_is_refused_deletes_it_later() {
         lab.base(Provider::Boat, json!({ "status": "setup" }));
         // Held where the build waits for the sandbox to run.
         byo_boat::boat_base_build(REPO.into(), false, None).await.unwrap();
-        assert!(until(15, async || lab.row(Provider::Boat)["sandbox"].is_string()).await, "the build never made one");
+        // Its row names one a moment before the build lets go of its own delete,
+        // which would be the one refused (#2699).
+        let named = until(15, async || lab.row(Provider::Boat)["sandbox"].as_str().is_some_and(|id| !lab.noted(id))).await;
+        assert!(named, "the build never made one");
         let sandbox = lab.row(Provider::Boat)["sandbox"].as_str().unwrap().to_string();
         lab.fake.fault("DELETE", &sandbox, Fault::Refused);
         byo_boat::boat_base_cancel(REPO.into(), None).await.unwrap_err();

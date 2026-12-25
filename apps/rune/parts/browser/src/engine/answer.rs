@@ -214,7 +214,7 @@ impl Engine {
                 done
             }
             "browser_close" => {
-                named.into_iter().for_each(|id| self.close(id));
+                named.into_iter().for_each(|id| self.ask_to_close(id));
                 done
             }
             "browser_move" => {

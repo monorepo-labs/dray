@@ -5,34 +5,30 @@ use rune::{Color, Tx};
 use ui_base::kit::{Button, Dialog, Size, Variant};
 use ui_base::{App, Cover, json, type_};
 
-/// Whether the question is on screen, unanswered.
-#[derive(Default)]
-struct Asking(bool);
-
 /// Puts the question up. False where the sign-in gate or onboarding covers the
 /// app: React's opens behind the gate, where nobody can answer it.
 pub fn ask(app: &mut App) -> bool {
     let ask = app.cover() <= Some(Cover::Veil);
-    app.part_mut::<Asking>().0 = ask;
+    app.quit_asked = ask;
     ask
 }
 
 /// Any answer but quitting. Left unsaid, the next quit would read as the second
 /// half of an unanswered pair and go through unasked.
 fn dismiss(app: &mut App) {
-    app.part_mut::<Asking>().0 = false;
+    app.quit_asked = false;
     app.call("dismiss_quit", json!({}), |_, _, _| {});
 }
 
 /// Quits, leaving the server and its sessions running unless `stop_sessions`.
 fn confirm(app: &mut App, stop_sessions: bool) {
-    app.part_mut::<Asking>().0 = false;
+    app.quit_asked = false;
     app.call("confirm_quit", json!({ "stopSessions": stop_sessions }), |_, _, _| {});
 }
 
 /// Floats the question while it is open.
 pub fn dialog(app: &App) {
-    if !app.part::<Asking>().is_some_and(|q| q.0) {
+    if !app.quit_asked {
         return;
     }
     let look = app.look();
@@ -116,9 +112,9 @@ mod tests {
     fn a_dismissed_question_is_said_to_be_and_asked_again() {
         let mut app = App::with_parts(&[&Updates, &Desktop]);
         assert!(quit(&mut app));
-        assert!(app.part::<Asking>().unwrap().0);
+        assert!(app.quit_asked);
         dismiss(&mut app);
-        assert!(!app.part::<Asking>().unwrap().0);
+        assert!(!app.quit_asked);
         assert_eq!(calls(&app), ["dismiss_quit"]);
         assert!(quit(&mut app));
     }
@@ -128,7 +124,7 @@ mod tests {
         let mut app = App::with_parts(&[&Updates, &Desktop]);
         app.part_mut::<Said>().cover = Some(Cover::Instead);
         assert!(!quit(&mut app));
-        assert!(!app.part::<Asking>().unwrap().0);
+        assert!(!app.quit_asked);
         app.part_mut::<Said>().cover = None;
         assert!(quit(&mut app));
     }
@@ -138,6 +134,6 @@ mod tests {
         let mut app = App::with_parts(&[&Updates, &Desktop]);
         app.part_mut::<Said>().cover = Some(Cover::Veil);
         assert!(quit(&mut app));
-        assert!(app.part::<Asking>().unwrap().0);
+        assert!(app.quit_asked);
     }
 }

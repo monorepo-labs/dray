@@ -12,7 +12,7 @@ use ui_text::table::{TableFormat, serialize_table};
 use ui_theme::{Theme, fade, radius};
 
 use crate::pieces::{Asked, GROUP};
-use crate::render::{self, Copying, Draw, keeps_sideways, stack};
+use crate::render::{self, Copying, Draw, stack};
 use crate::run::Ink;
 use crate::state::{self, Menu, Reading};
 use crate::tree::{Element, Node};
@@ -125,7 +125,8 @@ impl Draw<'_> {
         let total: f32 = widths.iter().sum();
         let body = col().w(total).min_w_frac(1.0).children(pieces.collect::<Vec<_>>());
         let thumb = fade(self.look.c.muted_foreground, 0.35);
-        let scroll = keeps_sideways(col().w_full(), format!("{id}/scroll"))
+        let scroll = self
+            .scroller(&id, false)
             .scroll_x()
             .child(body)
             .scroll_bar_styled(ScrollBarStyle::table_overlay(thumb, thumb).horizontal());
@@ -150,6 +151,7 @@ impl Draw<'_> {
             .child(scroll)
             .child(self.copy_table(&id, words))
             .child(news)
+            .child(self.placed(&id))
     }
 
     /// Some of a table's rows, and what each asks of its columns. Measuring a cell

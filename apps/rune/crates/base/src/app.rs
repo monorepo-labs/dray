@@ -26,7 +26,7 @@ use crate::chats::{Follow, News, Timers};
 use crate::digits::Jump;
 use crate::field_menu::{self, FieldMenu};
 use crate::hover::Hover;
-use crate::keys::Bound;
+use crate::keys::{Bound, quits};
 use crate::listener::{Heard, Listener};
 use crate::machines::Saving;
 use crate::reach::Reach;
@@ -201,6 +201,8 @@ pub struct App {
     pub(crate) life: u64,
     /// Drawing failed, and only the crash screen is up.
     pub(crate) crashed: bool,
+    /// The quit question is on screen, unanswered.
+    pub quit_asked: bool,
     /// The window is hidden or minimised.
     away: bool,
     /// Other windows cover this one whole.
@@ -278,6 +280,7 @@ impl App {
             moves: 0,
             life: 0,
             crashed: false,
+            quit_asked: false,
             away: false,
             buried: false,
             looked: Looking::default(),
@@ -1218,6 +1221,17 @@ impl App {
     /// A key going down, before any field has it. Shortcuts are read here, since
     /// a text field would keep ⌘⇧↑ for its own.
     pub(crate) fn capture(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
+        if quits(self, key, tx) {
+            // Settings' recorder may be asking for this very key.
+            let recorded = self.nav.settings.is_some() && self.parts.iter().any(|p| p.key_first(key, self, tx));
+            // Held down or pressed again, it would answer its own question. One
+            // that isn't drawn has no other answer.
+            let drawn = !self.crashed && self.cover() <= Some(Cover::Veil);
+            if !recorded && !(self.quit_asked && drawn) && !tx.key_repeat() {
+                tx.request_quit();
+            }
+            return true;
+        }
         if self.crashed {
             return false;
         }

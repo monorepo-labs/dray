@@ -437,10 +437,10 @@ function textOf(node: React.ReactNode): string | null {
 export const Markdown = memo(MarkdownImpl);
 
 /// A message whose text is already cut into blocks ([longReply]).
-export function CutMarkdown({ shown }: { shown: Shown }) {
+export function CutMarkdown({ shown, className }: { shown: Shown; className?: string }) {
   return (
     <ShownContext value={shown}>
-      <Markdown cut streaming={shown.streaming} linkFilePaths>
+      <Markdown cut streaming={shown.streaming} linkFilePaths className={className}>
         .
       </Markdown>
     </ShownContext>

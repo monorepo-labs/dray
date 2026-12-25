@@ -36,6 +36,8 @@ pub struct Scrolls {
 pub struct Scroll {
     /// Where it was left, scrolled up. One followed at its end has none.
     spot: Option<Spot>,
+    /// The rows in view then.
+    seen: Vec<String>,
     /// The chat is away from its end.
     pub up: bool,
     /// The chat is shorter than its pane. Rare, so the bar keeps its room till told.
@@ -59,6 +61,12 @@ impl Scrolls {
     /// [`Scrolls::of`], made where there is none.
     pub fn of_mut(&mut self, id: &str) -> &mut Scroll {
         self.chats.entry(id.into()).or_default()
+    }
+
+    /// Whether the reader, scrolled up in the chat, has its row `row` in view.
+    pub fn shows(&self, id: &str, row: &str) -> bool {
+        self.of(id)
+            .is_some_and(|s| s.up && s.seen.iter().any(|seen| seen == row))
     }
 
     /// What the bar takes from the chat's pane.
@@ -174,14 +182,21 @@ pub fn moved(app: &mut App, id: &str, pos: ScrollPos, tx: &mut Tx) {
     let scroll = of_mut(app, id);
     if scroll.up {
         let id = id.to_string();
-        tx.read_anchor(format!("{}/rows", key(&id)), move |app: &mut App, spot, tx| {
-            if let Some(spot) = spot {
-                of_mut(app, &id).spot = Some(spot);
-            }
-            tx.live_only();
-        });
+        tx.read_anchors(
+            format!("{}/rows", key(&id)),
+            usize::MAX,
+            move |app: &mut App, rows, tx| {
+                if let Some(top) = rows.first() {
+                    let scroll = of_mut(app, &id);
+                    scroll.spot = Some((top.key.clone(), top.viewport_relative_start() as f32));
+                    scroll.seen = rows.into_iter().map(|row| row.key).collect();
+                }
+                tx.live_only();
+            },
+        );
     } else {
         scroll.spot = None;
+        scroll.seen.clear();
     }
     if at < height {
         app.read_older(id);

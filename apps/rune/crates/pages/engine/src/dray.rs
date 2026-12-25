@@ -79,12 +79,14 @@ pub fn apply_prefs(ctx: &RequestContext) -> bool {
 pub const VERSION: u32 = 1;
 
 /// The page calls Dray makes that are refused otherwise: a page shown, or shot, at a set size;
-/// `dray browser press`, whose clipboard keys `browser_policy` turns away; and `dray browser eval`,
-/// which means the page itself where the ledger wants a frame's context named.
-pub const PASSED: [&str; 4] = [
+/// `dray browser press`, whose clipboard keys `browser_policy` turns away; a close the page may
+/// refuse; and `dray browser eval`, which means the page itself where the ledger wants a frame's
+/// context named.
+pub const PASSED: [&str; 5] = [
     "Emulation.setDeviceMetricsOverride",
     "Emulation.clearDeviceMetricsOverride",
     "Input.dispatchKeyEvent",
+    "Page.close",
     "Runtime.evaluate",
 ];
 

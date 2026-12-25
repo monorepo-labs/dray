@@ -21,11 +21,20 @@ const PAD: f32 = 12.0;
 const BUTTON: f32 = 28.0 + 4.0;
 
 /// The bot's words, as a messenger draws the other side: a bubble on the left,
-/// quieter than the reader's own. At most `widest` across.
-pub fn bubble(app: &App, session: Option<&str>, key: &str, said: &str, widest: f32, streaming: bool) -> El {
+/// quieter than the reader's own: the message `message`, drawn under `key`. At
+/// most `widest` across.
+pub fn bubble(
+    app: &App,
+    session: Option<&str>,
+    (key, message): (&str, &str),
+    said: &str,
+    widest: f32,
+    streaming: bool,
+) -> El {
     let look = app.look();
     let own = look.element("bot-bubble", &[]).own_color("background");
     let words = Markdown::new(format!("{key}/said"), said)
+        .message(message)
         .paths(Paths::Found)
         .width(widest - 2.0 * PAD)
         .hug()
@@ -46,10 +55,24 @@ pub fn bubble(app: &App, session: Option<&str>, key: &str, said: &str, widest: f
         .child(words.render(app))
 }
 
-/// A message still being written, standing as it will once it lands: a selection
-/// in it stays with it.
+/// What the buttons beside a message in `session` leave of the column for it.
+/// A settled chat has none.
+fn widest(app: &App, session: &str, column: f32) -> f32 {
+    let open = app.store.session(session).is_some_and(|s| !s.archived);
+    column * WIDEST - if open { 2.0 * BUTTON } else { 0.0 }
+}
+
+/// A message still being written, standing as it will once it lands, in the room
+/// its buttons will leave: landing moves nothing, and a selection stays.
 pub fn writing(app: &App, session: &str, name: &str, said: &str, column: f32) -> El {
-    let bubble = bubble(app, Some(session), name, said, column * WIDEST, true);
+    let bubble = bubble(
+        app,
+        Some(session),
+        (name, name),
+        said,
+        widest(app, session, column),
+        true,
+    );
     framed(name, column, bubble, None)
 }
 
@@ -75,10 +98,10 @@ pub fn message(app: &App, session: &str, event: &Event, mine: Option<&str>, colu
         return None;
     };
     let open = app.store.session(session).is_some_and(|s| !s.archived);
-    let room = if open { 2.0 * BUTTON } else { 0.0 };
     let name = app.part::<State>().and_then(|s| s.landing.name(&event.id));
     let name = name.unwrap_or(&event.id);
-    let bubble = bubble(app, Some(&event.session_id), name, text, column * WIDEST - room, false);
+    let most = widest(app, session, column);
+    let bubble = bubble(app, Some(&event.session_id), (name, &event.id), text, most, false);
     let bubble = lit(app, &event.id, radius::XL, bubble);
     let badge = mine.map(|emoji| reaction_badge(app, emoji, true).pin(None, None, Some(-24.0), Some(0.0)));
     let e = framed(name, column, bubble, badge).hover_group_pointer();

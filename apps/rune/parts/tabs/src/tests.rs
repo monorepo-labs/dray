@@ -851,6 +851,125 @@ fn the_last_page_closed_leaves_the_browser_though_an_empty_tab_is_left() {
     assert_eq!(app.new_task_view(), View::Chat);
 }
 
+fn told(app: &mut App, name: &str, payload: Value) {
+    Tabs.event(name, &payload, app, &mut tx());
+}
+
+#[test]
+fn a_page_that_asks_is_back_on_screen_until_the_reader_answers() {
+    let about = json!({ "sessionId": "idle", "tab": 1 });
+    for leave in [false, true] {
+        let mut app = mixed();
+        app.part_mut::<Kept>().asks = true;
+        press(&mut app, "page:1");
+        close(&mut app, "page:1");
+        let near = lit(&app);
+        assert_ne!(near.as_deref(), Some("page:1"));
+        told(&mut app, "browser_asks", about.clone());
+        assert_eq!(lit(&app).as_deref(), Some("page:1"));
+        if leave {
+            app.part_mut::<Kept>().asks = false;
+            let own = app.part_mut::<Kept>().rows.get_mut("idle").unwrap();
+            own.retain(|o| o.key != "page:1");
+            told(&mut app, "browser_tabs", json!({ "sessionId": "idle", "tabs": [] }));
+            assert_eq!(lit(&app), near);
+        } else {
+            told(&mut app, "browser_kept", about.clone());
+            told(&mut app, "browser_tabs", json!({ "sessionId": "idle", "tabs": [] }));
+            assert_eq!(lit(&app).as_deref(), Some("page:1"));
+        }
+        acts::reopen(&mut app, &mut tx());
+        let back = drawn(&app).contains(&"blank:9".to_string());
+        assert_eq!(back, leave, "only a page that went comes back");
+    }
+}
+
+#[test]
+fn a_page_an_agent_closes_asks_without_moving_the_reader() {
+    let mut app = mixed();
+    press(&mut app, "chat");
+    told(&mut app, "browser_asks", json!({ "sessionId": "idle", "tab": 1 }));
+    assert_eq!(lit(&app).as_deref(), Some("chat"));
+    // Closing it too shows the question, and leaves nothing to reopen.
+    for _ in 0..2 {
+        close(&mut app, "page:1");
+        assert_eq!(lit(&app).as_deref(), Some("page:1"));
+    }
+    told(&mut app, "browser_kept", json!({ "sessionId": "idle", "tab": 1 }));
+    acts::reopen(&mut app, &mut tx());
+    assert!(!drawn(&app).contains(&"blank:9".to_string()));
+}
+
+#[test]
+fn a_new_tasks_page_that_asks_is_shown_and_not_closed_again() {
+    let mut app = on("idle");
+    app.nav.page = Page::NewTask;
+    holder::fill(&mut app, "new-task");
+    app.set_view("new-task", View::Browser);
+    let browser = app.part_mut::<ui_base::NewTaskBrowser>().id().to_string();
+    told(&mut app, "browser_asks", json!({ "sessionId": browser, "tab": 1 }));
+    assert!(new_task::close_lit(&mut app, &mut tx()));
+    let lit = new_task::items(&app).into_iter().find(|i| i.active).map(|i| i.key);
+    assert_eq!(lit.as_deref(), Some("page:1"));
+    told(&mut app, "browser_kept", json!({ "sessionId": browser, "tab": 1 }));
+    new_task::close_lit(&mut app, &mut tx());
+    assert!(!new_task::items(&app).iter().any(|i| i.key == "page:1"));
+}
+
+#[test]
+fn a_page_kept_after_the_reader_moved_on_is_not_reopened() {
+    let about = json!({ "sessionId": "idle", "tab": 1 });
+    let mut app = mixed();
+    app.part_mut::<Kept>().asks = true;
+    close(&mut app, "page:1");
+    app.nav.session = Some("working".into());
+    told(&mut app, "browser_asks", about.clone());
+    told(&mut app, "browser_kept", about);
+    app.nav.session = Some("idle".into());
+    acts::reopen(&mut app, &mut tx());
+    assert!(!drawn(&app).contains(&"blank:9".to_string()));
+}
+
+#[test]
+fn a_splits_page_stays_in_it_until_it_goes() {
+    let about = json!({ "sessionId": "idle", "tab": 1 });
+    let together = |app: &App| !ui_splits::of(app).unwrap().panes.groups("idle").is_empty();
+    for leave in [false, true] {
+        let mut app = mixed();
+        press(&mut app, "page:1");
+        let panes = &mut app.part_mut::<ui_splits::Splits>().panes;
+        panes.add("idle", "page:1", "changes", ui_splits::panes::Side::Right);
+        acts::tick(&mut app, &mut tx());
+        app.part_mut::<Kept>().asks = true;
+        for _ in 0..2 {
+            assert!(acts::close_member(&mut app, "page:1", &mut tx()));
+            told(&mut app, "browser_asks", about.clone());
+            assert!(together(&app));
+            assert_eq!(lit(&app).as_deref(), Some("page:1"));
+        }
+        if leave {
+            let own = app.part_mut::<Kept>().rows.get_mut("idle").unwrap();
+            own.retain(|o| o.key != "page:1");
+            told(&mut app, "browser_tabs", json!({ "sessionId": "idle", "tabs": [] }));
+            assert_eq!(lit(&app).as_deref(), Some("changes"));
+        } else {
+            told(&mut app, "browser_kept", about.clone());
+        }
+        assert_eq!(together(&app), !leave);
+        acts::reopen(&mut app, &mut tx());
+        assert_eq!(drawn(&app).contains(&"blank:9".to_string()), leave);
+    }
+    // One that asks nothing goes at once.
+    let mut app = mixed();
+    press(&mut app, "page:1");
+    let panes = &mut app.part_mut::<ui_splits::Splits>().panes;
+    panes.add("idle", "page:1", "changes", ui_splits::panes::Side::Right);
+    acts::tick(&mut app, &mut tx());
+    acts::close_member(&mut app, "page:1", &mut tx());
+    assert!(!together(&app));
+    assert_eq!(lit(&app).as_deref(), Some("changes"));
+}
+
 #[test]
 fn a_new_task_terminal_puts_the_page_away_until_it_is_left_or_closed() {
     let mut app = on("idle");

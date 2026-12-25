@@ -24,7 +24,7 @@ pub fn welcome(app: &App, bot: &Bot) -> El {
     let widest = (pane - 48.0) * WIDEST;
     let bubbles = said.iter().enumerate().map(|(i, said)| {
         let key = format!("welcome-{}-{i}", bot.id);
-        bubble(app, None, &key, said, widest, false).key(key)
+        bubble(app, None, (&key, &key), said, widest, false).key(key)
     });
     let column = col()
         .w_full()

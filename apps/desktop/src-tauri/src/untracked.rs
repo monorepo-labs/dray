@@ -23,7 +23,7 @@ use std::{
 use anyhow::{bail, Result};
 use tokio::{io::AsyncWriteExt, process::Command};
 
-use crate::git::{stderr_or, TempIndex};
+use crate::git::{stderr_or, IndexCopy, TempIndex};
 
 /// Below both of these, hashing again costs less than asking.
 const WORTH_FILES: usize = if cfg!(test) { 1 } else { 500 };
@@ -187,7 +187,7 @@ pub(crate) struct Lesson {
     pub(crate) config: Vec<u8>,
     /// The real index as the snapshot copied it, which is what says which of
     /// its files were untracked. `None` in a repo never staged.
-    pub(crate) before: Option<Vec<u8>>,
+    pub(crate) before: Option<IndexCopy>,
     pub(crate) after: TempIndex,
     pub(crate) started: SystemTime,
     pub(crate) seeded: Option<Seeded>,
@@ -198,7 +198,7 @@ impl Lesson {
     /// while it did.
     pub(crate) async fn learn(self) -> Result<()> {
         let Self { root, config, before, after, started, seeded } = self;
-        let index = TempIndex::holding(before.as_deref()).await?;
+        let index = TempIndex::holding(before.as_ref()).await?;
 
         let paths = list(&root, index.path()).await?;
         if paths.len() > MAX_FILES {
@@ -384,7 +384,8 @@ mod tests {
         /// from memory. `None` where it was a plain one itself.
         async fn snap(&self) -> Option<usize> {
             let before = fs::read(self.0.join(".git/index")).ok();
-            let plain = TempIndex::holding(before.as_deref()).await.unwrap();
+            let copy = IndexCopy::read(&self.0.join(".git/index")).await.ok();
+            let plain = TempIndex::holding(copy.as_ref()).await.unwrap();
             let expected = write_snapshot(self.at(), plain.path()).await.expect("a plain snapshot");
             let (tree, lesson) = snapshot(self.at()).await.expect("a snapshot");
             assert_eq!(tree, expected);
@@ -482,6 +483,34 @@ mod tests {
         repo.snap().await;
         repo.git(&["commit", "-qam", "tracked"]).await;
         repo.snap().await;
+    }
+
+    /// Git tells the two apart only by the index being no newer than the file,
+    /// so the times are set here: on the clock, it took a second ticking over
+    /// between two snapshots to miss the edit.
+    #[tokio::test]
+    async fn an_edit_in_the_second_it_was_staged_is_seen() {
+        let repo = Repo::new().await;
+        // The change time can't be set.
+        repo.git(&["config", "core.trustctime", "false"]).await;
+        let staged = SystemTime::now() - Duration::from_secs(60);
+        let stamp = |path: &str| {
+            fs::File::options().write(true).open(repo.0.join(path)).unwrap().set_modified(staged).unwrap();
+        };
+        repo.write("a.txt", "a");
+        repo.write("staged.txt", "v1");
+        stamp("staged.txt");
+        repo.git(&["add", "staged.txt"]).await;
+        repo.write("staged.txt", "v2");
+        stamp("staged.txt");
+        stamp(".git/index");
+
+        repo.settle().await;
+        for seeded in [None, Some(1)] {
+            assert_eq!(repo.snap().await, seeded);
+            let (tree, _) = snapshot(repo.at()).await.unwrap();
+            assert_eq!(repo.git(&["show", &format!("{tree}:staged.txt")]).await, "v2");
+        }
     }
 
     #[tokio::test]

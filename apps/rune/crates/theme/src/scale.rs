@@ -6,10 +6,13 @@ use rune::TextStyle;
 pub mod type_ {
     use super::TextStyle;
 
-    /// How tall a line set to `height` is drawn: whole points, except on Windows.
-    /// Today's app is WebKit on a Mac and Linux, which drops the fraction, and Chromium there.
+    /// WebKitGTK, today's app on Linux, drops the fraction of a line's height.
+    /// WebKit on a Mac and Chromium on Windows keep it.
+    const WHOLE: bool = cfg!(target_os = "linux");
+
+    /// How tall a line set to `height` is drawn: whole points on Linux.
     pub const fn line(height: f32) -> f32 {
-        if cfg!(windows) { height } else { height as u32 as f32 }
+        if WHOLE { height as u32 as f32 } else { height }
     }
 
     const fn style(size: f32, ratio: f32) -> TextStyle {
@@ -29,10 +32,10 @@ pub mod type_ {
     /// Tailwind's `text-xs` and `text-[11px]`, for times, badges and keycaps.
     pub const XS: TextStyle = style(12.0, XS_LINE);
     pub const TINY: TextStyle = style(11.0, 1.4);
-    /// `calc(1 / .75)` comes to a hair under 16 in WebKit, which then drops to 15.
-    const XS_LINE: f32 = if cfg!(windows) { 16.0 / 12.0 } else { 1.333 };
+    /// `calc(1 / .75)` comes to a hair under 16, which WebKitGTK then drops to 15.
+    const XS_LINE: f32 = if WHOLE { 1.333 } else { 16.0 / 12.0 };
     /// The line of Tailwind's `text-2xl`, whose ratio is the same.
-    pub const XXL_LINE: f32 = if cfg!(windows) { 32.0 } else { 31.0 };
+    pub const XXL_LINE: f32 = if WHOLE { 31.0 } else { 32.0 };
     /// Tailwind's own `text-sm`, `text-base` and `text-lg`, where a component still names one.
     pub const SM: TextStyle = style(14.0, 20.0 / 14.0);
     pub const BASE: TextStyle = style(16.0, 1.5);

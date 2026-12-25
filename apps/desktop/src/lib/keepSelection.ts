@@ -1,3 +1,6 @@
+/// Marks the reply still streaming, for what a reader holds inside it.
+export const PREVIEW = "data-reply-preview";
+
 /// How far into `after` the text `lead` reaches, `after` being a later drawing
 /// of the message it led up to a place in: a reply that grew, or its committed
 /// copy. `null` where that text is gone.

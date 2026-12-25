@@ -35,6 +35,7 @@ use ui_base::dray_core::store::SessionStatus;
 use ui_base::store::{Chat, Link, Load, is_provisional};
 use ui_base::{App, Page, PanelTab, Part, Place, QUESTION_FORM, Shortcut, View, kit, pressed, shell::COLUMN, type_};
 use ui_issues::Issues;
+use ui_markdown::Reading;
 use ui_pictures::{Media, Picture, Root, media_row, watch_scroller};
 use ui_turns::media::segment_media;
 use ui_turns::{Event, Item, Transcript as Turns, secret_card, tools};
@@ -211,13 +212,17 @@ impl Part for Transcript {
     }
 }
 
-/// Has a reply the reader selected in stay where it is as it lands.
+/// Has a reply the reader is in stay where it is as it lands.
 fn land(app: &mut App, event: &Value, tx: &Tx) {
+    let now = app.now;
     let chat = event["sessionId"].as_str().and_then(|id| app.store.chats.get(id));
     let streaming = chat.and_then(|c| c.streaming.clone());
     let state = app.part_mut::<State>();
-    if state.landing.heard(event, streaming.as_ref(), tx) {
-        state.folded += 1;
+    let State { landing, scroll, .. } = state;
+    let heard = landing.heard(event, streaming.as_ref(), now, |id, row| scroll.shows(id, row), tx);
+    state.folded += u64::from(heard.moved);
+    if let Some((name, id)) = heard.landed {
+        app.part_mut::<Reading>().renamed(&name, &id);
     }
 }
 
@@ -400,7 +405,7 @@ fn preview(app: &App, id: &str, chat: &Chat) -> Option<El> {
         BlockType::Text => {
             // By block, as below: a fold opened in one is not the next one's.
             let name = ui_talk::writing(id, &block.block);
-            let said = note::reply(app, id, name.clone(), &block.text, true);
+            let said = note::reply(app, id, (&name, &name), &block.text, true);
             // As it is once it lands, so that a selection in it stays.
             Some(ui_talk::reply_beside(
                 app,
@@ -671,9 +676,11 @@ fn draw(app: &App, session: &str, turns: &Rc<Turns>, line: &Row) -> El {
             let said = turn.final_text.as_deref();
             said.map(|said| {
                 let last = jump::last_said(turn);
-                let name = jump::ends_on(turn).and_then(|e| named(app, &e.id));
+                let ends = jump::ends_on(turn);
+                let name = ends.and_then(|e| named(app, &e.id));
                 let key = name.map_or_else(|| format!("{}/final", turn.key), str::to_string);
-                let drawn = note::reply(app, session, key, said, false);
+                let message = last.map_or(&key, |e| &e.id);
+                let drawn = note::reply(app, session, (&key, message), said, false);
                 match last {
                     Some(event) => replyable(app, session, (&event.id, name.unwrap_or(&event.id)), said, drawn),
                     None => drawn,
@@ -753,7 +760,7 @@ fn words(app: &App, session: &str, event: &Event) -> Option<El> {
         P::UserMessage { .. } => Some(said::prompt(app, session, event)),
         P::AssistantText { text, .. } => {
             let key = named(app, &event.id).unwrap_or(&event.id);
-            let drawn = note::reply(app, session, key.into(), text, false);
+            let drawn = note::reply(app, session, (key, &event.id), text, false);
             Some(match &event.subagent {
                 Some(_) => drawn,
                 None => replyable(app, session, (&event.id, key), text, drawn),
