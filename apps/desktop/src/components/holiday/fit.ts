@@ -17,19 +17,26 @@ const ENDS = [400, 470];
 /// scene's halves are cut 1360 long, and slide up to 29 with the cursor.
 const REACH = 1331;
 
+/// How deep inside a tree a place is, 0 between them. They stand in order, so
+/// the first that ends past it is the only one it can be in.
+function tall(at: number) {
+  for (const tree of TREES) if (at < tree[1]) return Math.max(Math.min(at - tree[0], tree[1] - at), 0);
+  return 0;
+}
+
 /// How big the picture is drawn, and where its halves meet: near the middle,
 /// with no tall tree of either half inside the fade.
 export function fit(w: number): { k: number; x: number } {
   if (w >= 0.84 * WIDE) return { k: w / WIDE, x: w / 2 };
   const base = Math.min(0.84, w / 1080);
-  const tall = (at: number) => TREES.reduce((most, [a, b]) => Math.max(most, Math.min(at - a, b - at)), 0);
   let best = { k: base, x: w / 2, cost: Infinity };
   for (let k = base * 0.93; k <= base * 1.07; k += base * 0.01) {
     const reach = REACH * k - SEAM / 2;
     const last = Math.min(w - ENDS[1] * k, reach);
     for (let x = Math.max(ENDS[0] * k, w - reach); x <= last; x += 3) {
       let cost = Math.abs(x - w / 2) * 0.006 + Math.abs(k / base - 1) * 20;
-      for (let i = -2; i <= 2; i++) {
+      // The trees only add to it, so a place already behind can stop here.
+      for (let i = -2; i <= 2 && cost < best.cost; i++) {
         const at = (x + (i * SEAM) / 4) / k;
         cost += tall(at) + tall(WIDE - w / k + at);
       }

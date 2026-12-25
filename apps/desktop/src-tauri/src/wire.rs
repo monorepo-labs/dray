@@ -54,6 +54,12 @@ impl Wire {
     pub fn line(&self) -> Line {
         self.line.clone()
     }
+
+    /// A second handle on the connection, to look at what has arrived.
+    #[cfg(all(test, unix))]
+    pub fn handle(&self) -> std::net::TcpStream {
+        std::os::fd::AsFd::as_fd(&self.tcp).try_clone_to_owned().unwrap().into()
+    }
 }
 
 /// What can be told of a [`Wire`] while its socket is split and in use.
@@ -167,6 +173,17 @@ impl AsyncWrite for Wire {
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.tcp).poll_shutdown(cx)
     }
+}
+
+/// A local address that refuses connections while the socket is held. Bound and
+/// never listening, since a listener bound and dropped still takes connections
+/// while a child another test is spawning holds its copy.
+#[cfg(test)]
+pub(crate) fn unheard() -> (tokio::net::TcpSocket, std::net::SocketAddr) {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let addr = socket.local_addr().unwrap();
+    (socket, addr)
 }
 
 #[cfg(test)]

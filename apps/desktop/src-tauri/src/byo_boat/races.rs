@@ -244,8 +244,8 @@ fn a_script_slow_to_start_is_never_read_off_its_last_run() {
 
         // Up until its link is read, as a login waiting on the reader is.
         let grok = "#!/bin/sh\necho 'https://accounts.x.ai/new ABCD-EFGH'\nfor _ in $(seq 600); do [ -s ~/.cache/dray-login/grok/url ] && exit; sleep 0.1; done\n";
-        write(".local/bin/grok", grok);
-        std::fs::set_permissions(home.join(".local/bin/grok"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        std::fs::create_dir_all(home.join(".local/bin")).unwrap();
+        crate::test_script::script(&home.join(".local/bin/grok"), grok);
         write(".cache/dray-login/grok/url", "https://accounts.x.ai/old");
         write(".cache/dray-login/grok/status", "done\n");
         edit_home(c.account, |h| h.sandbox = Some(id.clone())).await.unwrap();

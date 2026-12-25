@@ -605,8 +605,9 @@ impl IndexStamp {
 }
 
 /// The index as last read or written, beside the stamp of the file it came from.
-static INDEX_CACHE: std::sync::Mutex<Option<(IndexStamp, Arc<Vec<SessionIndexItem>>)>> =
-    std::sync::Mutex::new(None);
+static INDEX_CACHE: IndexCache = std::sync::Mutex::new(None);
+
+type IndexCache = std::sync::Mutex<Option<(IndexStamp, Arc<Vec<SessionIndexItem>>)>>;
 
 /// The parsed index, from memory while the file has not moved.
 ///
@@ -617,15 +618,15 @@ static INDEX_CACHE: std::sync::Mutex<Option<(IndexStamp, Arc<Vec<SessionIndexIte
 /// a parse per `get_session_index_item` used to cost on every send and status
 /// change (~600 entries, 370KB).
 async fn cached_index() -> Result<Arc<Vec<SessionIndexItem>>> {
-    cached_index_at(&get_sessions_dir().await?.join("index.json")).await
+    cached_index_at(&get_sessions_dir().await?.join("index.json"), &INDEX_CACHE).await
 }
 
-async fn cached_index_at(path: &Path) -> Result<Arc<Vec<SessionIndexItem>>> {
+async fn cached_index_at(path: &Path, cache: &IndexCache) -> Result<Arc<Vec<SessionIndexItem>>> {
     // Stamped before the read, so a file replaced between the two is cached
     // under the older stamp — which costs a re-read, never a stale answer.
     let stamp = IndexStamp::at(path).await;
     if let Some(stamp) = stamp {
-        if let Some((cached, items)) = &*INDEX_CACHE.lock().unwrap() {
+        if let Some((cached, items)) = &*cache.lock().unwrap() {
             if *cached == stamp {
                 return Ok(items.clone());
             }
@@ -639,7 +640,7 @@ async fn cached_index_at(path: &Path) -> Result<Arc<Vec<SessionIndexItem>>> {
     let items = Arc::new(items);
 
     if let Some(stamp) = stamp {
-        *INDEX_CACHE.lock().unwrap() = Some((stamp, items.clone()));
+        *cache.lock().unwrap() = Some((stamp, items.clone()));
     }
     Ok(items)
 }
@@ -3923,12 +3924,15 @@ mod tests {
         };
 
         write_atomic(&path, serde_json::to_string(&[item("a")]).unwrap()).await.unwrap();
-        let first = cached_index_at(&path).await.unwrap();
-        assert!(Arc::ptr_eq(&first, &cached_index_at(&path).await.unwrap()), "unchanged file re-parsed");
+        // Its own cache: the app's holds one file, so another test reading the
+        // real index would take this one's place in it.
+        let cache = IndexCache::new(None);
+        let first = cached_index_at(&path, &cache).await.unwrap();
+        assert!(Arc::ptr_eq(&first, &cached_index_at(&path, &cache).await.unwrap()), "unchanged file re-parsed");
 
         write_atomic(&path, serde_json::to_string(&[item("a"), item("b")]).unwrap()).await.unwrap();
         let ids: Vec<String> =
-            cached_index_at(&path).await.unwrap().iter().map(|i| i.session_id.clone()).collect();
+            cached_index_at(&path, &cache).await.unwrap().iter().map(|i| i.session_id.clone()).collect();
         assert_eq!(ids, ["a", "b"]);
 
         fs::remove_dir_all(&dir).await.unwrap();

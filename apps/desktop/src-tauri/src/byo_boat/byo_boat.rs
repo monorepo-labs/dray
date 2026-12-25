@@ -5876,8 +5876,18 @@ timeout 5 sh -c 'printf "\r" > "$1"' _ "$p""#));
             settled_of(&String::from_utf8_lossy(&out.stdout))
         };
         let script = dir.join("login.sh").display().to_string().replace(".cache/dray-login/claude/", ".cache/dray-login/");
-        let mut login = std::process::Command::new("bash").args(["-c", "sleep 30; true", &script]).spawn().unwrap();
-        std::fs::write(dir.join("pid"), login.id().to_string()).unwrap();
+        // Its pid written by itself, as login.sh does: right after a spawn a
+        // process can still have no command line to know it by.
+        let pid = dir.join("pid");
+        let mut login = std::process::Command::new("bash")
+            .args(["-c", r#"printf %s "$$" >"$1"; sleep 30; true"#, &script])
+            .arg(&pid)
+            .spawn()
+            .unwrap();
+        while std::fs::read_to_string(&pid).unwrap_or_default().is_empty() {
+            assert!(login.try_wait().unwrap().is_none(), "the login ended early");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         assert_eq!(read(), Settled::Waiting, "its login runs");
         login.kill().unwrap();
         login.wait().unwrap();

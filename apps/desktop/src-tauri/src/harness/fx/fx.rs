@@ -2028,7 +2028,7 @@ mod tests {
         agent.say(words("late")).await;
         agent.sends("turn_started", 2).await;
         agent.sends("turn_completed", 2).await;
-        assert!(!status.lock().await.turn_in_flight());
+        agent.turn_closes(&status).await;
         assert!(agent.sent("assistant_text").iter().any(|e| e["text"] == "late"));
 
         // And fx taking a card back on Stop takes it off the screen.
