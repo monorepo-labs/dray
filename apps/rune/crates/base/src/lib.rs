@@ -76,7 +76,7 @@ pub use runs::{OpenRuns, RunTab};
 pub use start::{DraftRow, Start, draft_key};
 pub use tab::{NEW_TASK_ROW, Tab, TabAct, TerminalPlace, Turn};
 pub use taggable::taggable;
-pub use updater::{ManualCheck, UpdateStatus, Updater};
+pub use updater::{ManualCheck, UpdateStatus, Updater, VERSION};
 pub use window::{home, offscreen, run, run_with};
 pub use window_controls::window_controls;
 
