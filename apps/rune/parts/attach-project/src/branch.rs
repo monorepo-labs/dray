@@ -119,6 +119,7 @@ pub fn float(app: &App) {
         layer.push(
             surface
                 .anchored(over.clone(), *side, Align::Start, 8.0)
+                .anchored_margin(0.0)
                 .transition(Transition::scale(0.95).springs(ANIMATE)),
         );
     });

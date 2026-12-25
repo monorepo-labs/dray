@@ -126,6 +126,7 @@ fn chip(app: &App, command: String) -> El {
         .items_center()
         .radius(radius::MD)
         .border(1.0, if look.dark { c.input } else { c.border })
+        .border_layout()
         .child(text(command).font(type_::CODE).color(c.foreground))
         .child(
             focus_ring(look, button).on_press(move |app: &mut App, tx: &mut rune::Tx| {

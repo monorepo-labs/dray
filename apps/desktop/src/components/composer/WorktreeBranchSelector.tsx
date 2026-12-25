@@ -68,7 +68,12 @@ export default function WorktreeBranchSelector({
             onChange={(e) => setQuery(e.target.value)}
             // The menu's typeahead would otherwise eat every letter typed here.
             onKeyDown={(e) => {
-              if (e.key !== "ArrowDown" && e.key !== "Escape") e.stopPropagation();
+              if (e.key === "Escape") return;
+              e.stopPropagation();
+              if (e.key !== "ArrowDown") return;
+              // Radix moves the highlight only from the menu itself or a row.
+              e.preventDefault();
+              e.currentTarget.closest("[role=menu]")?.querySelector<HTMLElement>("[role=menuitemradio]")?.focus();
             }}
             placeholder="Filter branches"
             className="mb-1 w-full rounded-md bg-transparent px-2 py-1 text-ui outline-none placeholder:text-muted-foreground/60"

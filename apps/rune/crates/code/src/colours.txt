@@ -3591,6 +3591,8 @@ token string
 token 
 *	m 842
 lang json
+token constant.builtin
+*	8z 1000
 token boolean
 *	8z 746
 <	[	91 945

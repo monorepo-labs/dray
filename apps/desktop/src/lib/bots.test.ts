@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { botAt, botBadge, botBrowser, botChat, botNamed, botSession, greetingOf, inBotTree, inOrder, placesAfterMove, previewLine } from "@/lib/bots";
+import { botAt, botBadge, botBrowser, botChat, botNamed, botSession, earlierChats, greetingOf, inBotTree, inOrder, placesAfterMove, previewLine } from "@/lib/bots";
 import type { Bot, SessionIndexItem } from "@/types/events";
 
 const bot: Bot = { id: "b", name: "Ops", path: "/h/bots/b", created: "" };
@@ -139,6 +139,22 @@ describe("botChat", () => {
       item("elsewhere", { cwd: "/repo" }),
     ];
     expect(botChat(items, bot).map((i) => i.sessionId)).toEqual(["claude", "codex"]);
+  });
+});
+
+describe("earlierChats", () => {
+  const items = [
+    item("claude", { created: "2026-11-01T00:00:00Z" }),
+    item("codex", { created: "2026-11-02T00:00:00Z" }),
+  ];
+
+  it("is what came before the chat on screen, all of it for one just started", () => {
+    expect(earlierChats(items, bot, "codex", false)).toEqual(["claude"]);
+    expect(earlierChats(items, bot, "started", false)).toEqual(["claude", "codex"]);
+  });
+
+  it("draws a settled chat alone, never under the one that followed it", () => {
+    expect(earlierChats(items, bot, "settled", true)).toEqual([]);
   });
 });
 

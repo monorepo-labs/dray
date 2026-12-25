@@ -1,9 +1,10 @@
 import { useCallback, useLayoutEffect, useReducer, useRef } from "react";
 import { flushSync } from "react-dom";
-import { parseMarkdownIntoBlocks } from "streamdown";
 
 import { hasText } from "@/lib/botTranscript";
 import { channel } from "@/lib/channel";
+import { rememberLanded } from "@/lib/landedReply";
+import { EMPTY, grow, type Reply } from "@/lib/longReply";
 
 export type StreamingBlock = {
     index: number,
@@ -18,13 +19,9 @@ export type StreamingBlock = {
     /// repeats as its `callId` and is matched on to retire this preview.
     name: string | null,
     callId: string | null,
-    /// A text block's markdown blocks that later text can no longer change,
-    /// then the rest, still being written; together they are `text`. The
-    /// preview draws each settled block once and re-renders only `tail`:
-    /// handed the whole reply, Streamdown copied and re-read all of it every
-    /// frame, and fell behind the frame rate as a long reply grew.
-    settled: string[],
-    tail: string,
+    /// A text block's `text`, cut so that drawing it costs the same however long
+    /// it is ([longReply](../lib/longReply.ts)).
+    reply: Reply,
     /// Whether `text` holds more than whitespace, kept up as each delta lands.
     /// Testing `text` itself flattens the string JSC builds by appending, so a
     /// whole-text test per delta copied the reply so far 20 times a second.
@@ -63,9 +60,9 @@ function publish() {
 /// A block opened. Replaces whatever the session had, as `block_start` does.
 export function startStreamingBlock(
   sessionId: string,
-  block: Omit<StreamingBlock, "filled" | "settled" | "tail">,
+  block: Omit<StreamingBlock, "filled" | "reply">,
 ) {
-  live = { ...live, [sessionId]: { ...block, filled: hasText(block.text), settled: NONE, tail: block.text } };
+  live = { ...live, [sessionId]: { ...block, filled: hasText(block.text), reply: replyOf(block.type, block.text) } };
   publish();
 }
 
@@ -78,19 +75,10 @@ export function appendStreamingText(sessionId: string, index: number, text: stri
   // here is what used to make streamed thinking render as assistant prose
   // until it committed.
   const type = cur.type ?? "text";
-  let { settled, tail } = cur;
-  tail += text;
-  // A block ends only at a line break, so only a delta holding one can settle any.
-  if (type === "text" && text.includes("\n")) {
-    const cut = settle(tail);
-    if (cut) {
-      settled = [...settled, ...cut.blocks];
-      tail = cut.rest;
-    }
-  }
+  const reply = type === "text" ? grow(cur.reply, text) : cur.reply;
   live = {
     ...live,
-    [sessionId]: { ...cur, type, text: cur.text + text, settled, tail, filled: cur.filled || hasText(text) },
+    [sessionId]: { ...cur, type, text: cur.text + text, reply, filled: cur.filled || hasText(text) },
   };
   // Undrawn, growth changes nothing on screen once the block holds text: its
   // kind is the only thing read, and that is settled by then.
@@ -102,22 +90,8 @@ export function appendStreamingText(sessionId: string, index: number, text: stri
   if (!frame) frame = requestAnimationFrame(() => flushSync(publish));
 }
 
-const NONE: string[] = [];
-
-/// The blocks at the head of a reply's tail that no later text can change,
-/// split off it. Streamdown's own rule for what is stable: all but the last two,
-/// since the last is still being written and the one before can still take the
-/// next line, as a list does its next item.
-export function settle(tail: string): { blocks: string[]; rest: string } | null {
-  const blocks = parseMarkdownIntoBlocks(tail);
-  if (blocks.length <= 2) return null;
-  const done = blocks.slice(0, -2);
-  const cut = done.reduce((n, b) => n + b.length, 0);
-  // Cut by offset, so only where the blocks are the tail's own text: the parser
-  // rewrites `\r\n`.
-  if (cut + blocks.at(-2)!.length + blocks.at(-1)!.length !== tail.length) return null;
-  return { blocks: done, rest: tail.slice(cut) };
-}
+/// A block opened mid-reply holds all of it at once.
+const replyOf = (type: StreamingBlock["type"], text: string) => (type === "text" ? grow(EMPTY, text) : EMPTY);
 
 /// The session's open block, read at call time rather than subscribed to.
 export function peekStreamingBlock(sessionId: string): StreamingBlock | null {
@@ -127,6 +101,7 @@ export function peekStreamingBlock(sessionId: string): StreamingBlock | null {
 /// Drops the session's preview.
 export function retireStreamingBlock(sessionId: string) {
   if (!live[sessionId]) return;
+  if (drawn.has(sessionId)) rememberLanded(live[sessionId].reply);
   const { [sessionId]: _, ...rest } = live;
   live = rest;
   publish();

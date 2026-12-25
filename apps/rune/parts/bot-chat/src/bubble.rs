@@ -11,7 +11,7 @@ use ui_base::{App, json, radius};
 use ui_markdown::{Markdown, Paths};
 use ui_talk::{React, Reply, lit, react_button, reaction_badge, reply_button, set_reply, swipe_reply};
 
-use crate::scroll;
+use crate::{State, scroll};
 
 /// The most of the reading column a message takes.
 pub const WIDEST: f32 = 0.85;
@@ -46,6 +46,24 @@ pub fn bubble(app: &App, session: Option<&str>, key: &str, said: &str, widest: f
         .child(words.render(app))
 }
 
+/// A message still being written, standing as it will once it lands: a selection
+/// in it stays with it.
+pub fn writing(app: &App, session: &str, name: &str, said: &str, column: f32) -> El {
+    let bubble = bubble(app, Some(session), name, said, column * WIDEST, true);
+    framed(name, column, bubble, None)
+}
+
+/// The row a message is, called `name`.
+fn framed(name: &str, column: f32, bubble: El, badge: Option<El>) -> El {
+    row()
+        .key(name.to_string())
+        .self_start()
+        .max_w(column * WIDEST)
+        .gap(4.0)
+        .items_center()
+        .child(row().shrink().child(bubble).children(badge))
+}
+
 /// One message of the bot's, with the reader's reaction to it in `mine`. Hover
 /// brings the buttons that react and reply, but not in a settled chat.
 ///
@@ -58,24 +76,12 @@ pub fn message(app: &App, session: &str, event: &Event, mine: Option<&str>, colu
     };
     let open = app.store.session(session).is_some_and(|s| !s.archived);
     let room = if open { 2.0 * BUTTON } else { 0.0 };
-    let bubble = bubble(
-        app,
-        Some(&event.session_id),
-        &event.id,
-        text,
-        column * WIDEST - room,
-        false,
-    );
+    let name = app.part::<State>().and_then(|s| s.landing.name(&event.id));
+    let name = name.unwrap_or(&event.id);
+    let bubble = bubble(app, Some(&event.session_id), name, text, column * WIDEST - room, false);
     let bubble = lit(app, &event.id, radius::XL, bubble);
     let badge = mine.map(|emoji| reaction_badge(app, emoji, true).pin(None, None, Some(-24.0), Some(0.0)));
-    let e = row()
-        .key(event.id.clone())
-        .self_start()
-        .max_w(column * WIDEST)
-        .gap(4.0)
-        .items_center()
-        .hover_group_pointer()
-        .child(row().shrink().child(bubble).children(badge));
+    let e = framed(name, column, bubble, badge).hover_group_pointer();
     if !open {
         return Some(e);
     }

@@ -180,7 +180,7 @@ pub fn person_lettered(look: &Theme, name: &str, size: f32, letter: f32) -> El {
     let initial = name.chars().next().map(|c| c.to_uppercase().to_string());
     let style = rune::TextStyle {
         size: letter,
-        line_height: letter * 1.5,
+        line_height: type_::line(letter * 1.5),
         ..type_::TINY
     };
     row()

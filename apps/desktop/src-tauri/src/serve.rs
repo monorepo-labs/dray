@@ -656,6 +656,7 @@ async fn shut_down(code: i32) -> ! {
     let walk = move || tokio::task::spawn_blocking(move || crate::local_servers::descendants(me));
     let mut tree = walk().await.unwrap_or_default();
     let _ = tokio::time::timeout(std::time::Duration::from_secs(3), crate::session::manager().stop_all()).await;
+    crate::session::keep_open_replies().await;
     // Again, for whatever a send already under way started meanwhile.
     tree.extend(walk().await.unwrap_or_default());
     // ponytail: a pid that exited in those 3s could be reused; a process
@@ -2586,6 +2587,23 @@ fn reply(id: &Value, answer: Answer) -> String {
     frame
 }
 
+/// A bot made or deleted through one client, told to the rest, whose lists are
+/// otherwise read only as they connect.
+fn tell_bots<T, E>(sink: &Sink, answer: Result<T, E>) -> Result<T, E> {
+    if answer.is_ok() {
+        sink.emit(crate::bots::BOTS_CHANGED, ()).ok();
+    }
+    answer
+}
+
+/// [`tell_bots`] for the project list, which goes along.
+fn tell_projects<E>(sink: &Sink, answer: Result<Vec<crate::projects::Project>, E>) -> Result<Vec<crate::projects::Project>, E> {
+    if let Ok(projects) = &answer {
+        sink.emit(crate::import::PROJECTS_CHANGED, projects).ok();
+    }
+    answer
+}
+
 /// For a command that cannot fail.
 fn ok<T>(value: T) -> Result<T, ()> {
     Ok(value)
@@ -2621,6 +2639,16 @@ macro_rules! table {
             _ => Err(Json::text(format!("unknown command {}", $cmd))),
         }
     };
+}
+
+/// Runs a change to a sign-in every window draws, and has the others read theirs
+/// again once it lands.
+async fn telling<T, E>(sink: Sink, change: impl std::future::Future<Output = Result<T, E>>) -> Result<T, E> {
+    let done = change.await;
+    if done.is_ok() {
+        sink.emit(crate::byo_boat::PLUGINS_CHANGED, ()).ok();
+    }
+    done
 }
 
 /// Remote access, on every server: the Mac's, where it moved from the app,
@@ -2914,17 +2942,17 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         // Projects and settings.
         list_projects() => crate::projects::list_projects().await;
         new_scratch_dir(hint: String) => crate::scratch::new_dir(&hint).await.map_err(crate::Fail::from);
-        add_project(path: String) => crate::projects::add_project(&path).await;
+        add_project(path: String) => tell_projects(&sink, crate::projects::add_project(&path).await);
         github_repos() => crate::projects::github_repos().await;
         github_repo_access(slug: String) => ok(crate::projects::github_repo_access(slug).await);
         work_suggestions(cwd: String) => ok(crate::git::work_suggestions(cwd).await);
-        clone_github_repo(slug: String) => crate::projects::clone_github_repo(slug, sink).await;
-        remove_project(path: String) => crate::projects::remove_project(&path).await;
+        clone_github_repo(slug: String) => tell_projects(&sink.clone(), crate::projects::clone_github_repo(slug, sink).await);
+        remove_project(path: String) => tell_projects(&sink, crate::projects::remove_project(&path).await);
         set_last_selected_project(path: String) => crate::projects::set_last_selected_project(&path).await;
-        set_project_space(path: String, space: Option<String>) => crate::projects::set_project_space(&path, space).await;
-        set_project_runs_on(path: String, runs_on: Option<String>) => crate::projects::set_project_runs_on(&path, runs_on).await;
-        move_project(path: String, delta: isize) => crate::projects::move_project(&path, delta).await;
-        retag_space(from: String, to: Option<String>) => crate::projects::retag_space(&from, to).await;
+        set_project_space(path: String, space: Option<String>) => tell_projects(&sink, crate::projects::set_project_space(&path, space).await);
+        set_project_runs_on(path: String, runs_on: Option<String>) => tell_projects(&sink, crate::projects::set_project_runs_on(&path, runs_on).await);
+        move_project(path: String, delta: isize) => tell_projects(&sink, crate::projects::move_project(&path, delta).await);
+        retag_space(from: String, to: Option<String>) => tell_projects(&sink, crate::projects::retag_space(&from, to).await);
         analytics_identity() => ok(crate::analytics::analytics_identity().await);
         analytics_setting() => ok(crate::analytics::analytics_setting().await);
         // A keyless server's errors, for the app to report as its own (#2240).
@@ -2981,7 +3009,8 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         delete_draft(id: String) => crate::drafts::delete_draft(id).await;
         list_bots() => crate::bots::list_bots().await;
         greet_next(id: String, messages: Vec<String>) => ok(crate::bots::greet_next(id, messages, sink).await);
-        create_bot(name: String, avatar: Option<crate::bots::BotAvatar>) => crate::bots::create_bot(name, avatar).await;
+        create_bot(name: String, avatar: Option<crate::bots::BotAvatar>) =>
+            tell_bots(&sink, crate::bots::create_bot(name, avatar).await);
         bot_previews(session_ids: Vec<String>) => crate::bots::bot_previews(session_ids).await;
         bot_task_reply(session_id: String, task_id: String) => crate::bots::bot_task_reply(session_id, task_id).await;
         nudge_bot(session_id: String, problem: Option<String>, ready: Option<u32>, judged: Option<String>) => crate::orchestration::nudge_bot(session_id, problem, ready, judged, sink).await;
@@ -2989,7 +3018,7 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
             crate::orchestration::auto_merge_card(session_id, task_id, number, url, branch, sink).await;
         start_bot(id: String, harness: crate::session::Harness, model: crate::models::ModelId, effort: Option<crate::models::Effort>, permission_mode: crate::events::ApprovalPolicy, fast: bool) =>
             crate::bots::start_bot(id, harness, model, effort, permission_mode, fast, sink).await;
-        delete_bot(id: String) => crate::bots::delete_bot(id, sink).await;
+        delete_bot(id: String) => tell_bots(&sink.clone(), crate::bots::delete_bot(id, sink).await);
         // Edit bot's Runs on: the old server's steps and the new one's, in turn.
         begin_bot_move(id: String, move_id: String) => crate::bots::transfer::begin_bot_move(id, move_id).await;
         keep_bot_move(move_id: String) => crate::bots::transfer::keep_bot_move(move_id).await;
@@ -3046,9 +3075,9 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         plugin_listings(fresh: bool) => crate::byo_boat::plugin_listings(fresh).await;
         plugin_add(source: String) => crate::byo_boat::plugin_add(source).await;
         plugin_remove(id: String) => crate::byo_boat::plugin_remove(id).await;
-        boat_connect(key: String, provider: Option<String>) => crate::byo_boat::boat_connect(key, provider).await;
-        sandbox_add(key: String, provider: String) => crate::byo_boat::sandbox_add(key, provider).await;
-        boat_disconnect(provider: Option<String>) => crate::byo_boat::boat_disconnect(provider).await;
+        boat_connect(key: String, provider: Option<String>) => telling(sink, crate::byo_boat::boat_connect(key, provider)).await;
+        sandbox_add(key: String, provider: String) => telling(sink, crate::byo_boat::sandbox_add(key, provider)).await;
+        boat_disconnect(provider: Option<String>) => telling(sink, crate::byo_boat::boat_disconnect(provider)).await;
         boat_sign_ins(provider: Option<String>) => crate::byo_boat::boat_sign_ins(provider).await;
         boat_sign_in(agent: String, provider: Option<String>) => crate::byo_boat::boat_sign_in(agent, provider).await;
         boat_sign_in_code(code: String, provider: Option<String>) => crate::byo_boat::boat_sign_in_code(code, provider).await;
@@ -3103,21 +3132,21 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         merge_access(cwd: String) => ok(github::merge_access(cwd).await);
         get_integrations() => ok(issues::get_integrations().await);
         github_repo(cwd: String) => ok(issues::github_repo(cwd).await);
-        connect_linear(key: String) => issues::connect_linear(key).await;
-        disconnect_linear() => issues::disconnect_linear().await;
-        connect_tracker(id: String, fields: issues::plugin::Auth) => issues::connect_tracker(id, fields).await;
-        disconnect_tracker(id: String) => issues::disconnect_tracker(id).await;
+        connect_linear(key: String) => telling(sink, issues::connect_linear(key)).await;
+        disconnect_linear() => telling(sink, issues::disconnect_linear()).await;
+        connect_tracker(id: String, fields: issues::plugin::Auth) => telling(sink, issues::connect_tracker(id, fields)).await;
+        disconnect_tracker(id: String) => telling(sink, issues::disconnect_tracker(id)).await;
         list_issues(query: IssueQuery, limit: usize) => issues::list_issues(query, limit).await;
         list_issues_page(query: IssueQuery, after: Option<String>, limit: usize) => issues::list_issues_page(query, after, limit).await;
         create_issue(tracker: IssueTracker, issue: issues::NewIssue) => issues::create_issue(tracker, issue).await;
         comment_issue(identifier: String, id: Option<String>, body: String) => issues::comment_issue(identifier, id, body).await;
-        set_issue_tracker(tracker: IssueTracker, on: bool) => issues::set_issue_tracker(tracker, on).await;
+        set_issue_tracker(tracker: IssueTracker, on: bool) => telling(sink, issues::set_issue_tracker(tracker, on)).await;
         get_issue(identifier: String, id: Option<String>) => issues::get_issue(identifier, id).await;
         update_issue(identifier: String, id: String, state_id: Option<String>, priority: Option<IssuePriority>) =>
             issues::update_issue(identifier, id, state_id, priority).await;
         fetch_issue_asset(url: String) => issues::fetch_issue_asset(url).await;
         list_issue_filters(tracker: IssueTracker, repo: Option<String>) => issues::list_issue_filters(tracker, repo).await;
-        unlink_issue(session_id: String, key: String) => issues::unlink_issue(session_id, key).await;
+        unlink_issue(session_id: String, key: String) => issues::unlink_issue(session_id, key, sink).await;
     }
 }
 

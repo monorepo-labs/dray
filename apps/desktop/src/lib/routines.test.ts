@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { nextRunLabel, scheduleLabel } from "@/lib/routines";
+import { nextRunLabel, routineChanged, scheduleLabel } from "@/lib/routines";
 import type { Routine } from "@/types/events";
 
 const NOW = Date.parse("2026-11-13T12:00:00Z");
@@ -43,5 +43,17 @@ describe("scheduleLabel", () => {
     expect(scheduleLabel(routine({ schedule: { at: "09:00", days: [] } }))).toBe("Daily at 09:00");
     expect(scheduleLabel(routine({ schedule: { at: "09:00", days: [4, 0, 1, 2, 3] } }))).toBe("Weekdays at 09:00");
     expect(scheduleLabel(routine({ schedule: { at: "09:00", days: [2, 0] } }))).toBe("Mon, Wed at 09:00");
+  });
+});
+
+describe("routineChanged", () => {
+  it("opens a prompt ending in a space as unchanged", () => {
+    const spaced = routine({ prompt: "Check PR 970 " });
+    expect(routineChanged(spaced, spaced.name, spaced.prompt)).toBe(false);
+  });
+
+  it("sees an edit to either field", () => {
+    expect(routineChanged(routine(), "Other", routine().prompt)).toBe(true);
+    expect(routineChanged(routine(), routine().name, "Check PR 971")).toBe(true);
   });
 });

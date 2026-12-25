@@ -9,7 +9,7 @@ use ui_base::dray_core::analytics::OnboardingStep;
 use ui_base::dray_core::projects::GithubRepo;
 use ui_base::onboarding::DrayBotAsk;
 use ui_base::store::LOCAL;
-use ui_base::{App, Detail, Outcome, Reply, Report, Value, json};
+use ui_base::{App, Detail, Outcome, Reply, Report, Value, json, type_};
 
 use crate::flow;
 use crate::page::{FADE, RISE, body, button, face, headline_type, hint, hints, line, rise, step, white, width};
@@ -561,7 +561,7 @@ fn switcher(it: &Task, repos: &[Repo]) -> El {
             .justify_between()
             .hover_fill(white(0.1))
             .child(cut(text(repo.name.clone())
-                .font(line(15.0, 22.5))
+                .font(line(15.0, type_::line(22.5)))
                 .color(white(if on { 1.0 } else { 0.7 }))))
             .children(owner.map(|owner| cut(text(owner.to_string()).font(line(12.0, 18.0)).color(white(0.3)))))
     });

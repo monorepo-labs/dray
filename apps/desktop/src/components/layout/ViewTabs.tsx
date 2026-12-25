@@ -49,6 +49,7 @@ import {
   addBlankTab,
   closeBlankTab,
   closeTab,
+  leaveBlankTab,
   openInBrowser,
   pageColour,
   setPendingTab,
@@ -450,7 +451,8 @@ export default function ViewTabs({
       pick: () => {
         onChange("browser");
         setPendingTab(browserId, false);
-        if (!page.active) void activateTab(browserId, page.id);
+        // The one already lit too: this is what gives a page the keyboard.
+        void activateTab(browserId, page.id);
       },
       close: () => {
         void closeTab(browserId, page.id);
@@ -629,7 +631,7 @@ export default function ViewTabs({
             picks?.onClose(pick.id);
           });
     if (!close) return undefined;
-    return () => {
+    const leave = () => {
       removeSplit(sessionId, key);
       // The store hands a lost lead's group to its leftmost card.
       const next = group.keys.find((k) => k !== key);
@@ -637,6 +639,11 @@ export default function ViewTabs({
         if (byKey.has(next)) byKey.get(next)!.pick();
         else if (next.startsWith("pick:")) picks?.onPick(next.slice(5));
       }
+    };
+    // A file with unsaved edits asks first, and stays in the split until told.
+    if (key.startsWith("file:")) return () => closeFile(sessionId, key.slice("file:".length), leave);
+    return () => {
+      leave();
       close();
     };
   };
@@ -1615,7 +1622,8 @@ export function NewTaskTabs({
   // for the URL bar instead.
   const browserPicked = useRef(false);
   const pages = useBrowserTabs(browser.id) ?? [];
-  const pending = usePendingTab(browser.id);
+  const blanks = useBlankTabs(browser.id);
+  const pending = blanks.active !== null;
   const open = (server: ServerId) => {
     lightNewTaskBrowser(false);
     openTerminal(NEW_TASK_ROW, newTerminal(NEW_TASK_ROW, server, true));
@@ -1627,7 +1635,7 @@ export function NewTaskTabs({
     onChange?.();
   };
   const newTab = () => {
-    setPendingTab(browser.id, true);
+    if (!pending) setPendingTab(browser.id, true);
     showBrowser();
   };
   useHotkey("browser.newTab", newTab);
@@ -1665,23 +1673,32 @@ export function NewTaskTabs({
           active={browser.lit && page.active && !pending}
           strip
           onPick={() => {
-            setPendingTab(browser.id, false);
-            if (!page.active) void activateTab(browser.id, page.id);
+            leaveBlankTab(browser.id);
+            void activateTab(browser.id, page.id);
             showBrowser();
           }}
           onClose={() => void closeTab(browser.id, page.id)}
         />
       ))}
-      {pending && (
+      {blanks.ids.map((id) => (
         <ItemTab
+          key={`blank:${id}`}
           icon={<GlobeFilledIcon className={MARK} />}
           label="New tab"
-          active={browser.lit}
+          active={browser.lit && blanks.active === id}
           strip
-          onPick={showBrowser}
-          onClose={() => setPendingTab(browser.id, false)}
+          onPick={() => {
+            if (blanks.active !== id) {
+              leaveBlankTab(browser.id);
+              activateBlankTab(browser.id, id);
+            }
+            showBrowser();
+          }}
+          // Gone from the store too, or it would turn up as a tab of the task
+          // sent from here.
+          onClose={() => closeBlankTab(browser.id, id, false)}
         />
-      )}
+      ))}
       {tabs.map((t) => (
         <ItemTab
           key={t.key}

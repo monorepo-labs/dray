@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, ChartColumn, Check, ChevronDown, ExternalLink, Eye, MousePointer2, RotateCcw, Scan, Snowflake, SquareCheck, Star, Trash2 } from "lucide-react";
 
 import {
@@ -75,6 +75,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { setHolidayMode, useHolidayDays, useHolidayMode } from "@/hooks/useHoliday";
 import type { Integrations } from "@/hooks/useIntegrations";
 import { useLocalStorage } from "@/hooks/useLocalStorage";
+import { type VoiceModel, useIslandVoice } from "@/hooks/useIslandVoice";
 import { chordFor, useShortcutOverrides } from "@/hooks/useShortcuts";
 import { useTheme } from "@/hooks/useTheme";
 import { type ManualCheck, updateFailure } from "@/hooks/useUpdater";
@@ -1130,8 +1131,6 @@ function initials(name: string): string {
     .join("");
 }
 
-type VoiceModel = { state: "missing" | "downloading" | "ready" | "failed"; done: number; total: number };
-
 /// The voice's size on disk before the island has said: a Mac's carries the
 /// Python it runs in, where Linux and Windows link the engine.
 const VOICE_DISK = IS_MAC ? 118e6 : 73e6;
@@ -1141,7 +1140,6 @@ const VOICE_DISK = IS_MAC ? 118e6 : 73e6;
 /// is fetched from here, since the island never downloads on its own.
 function LabsSettings() {
   const [prefs, setPrefs] = useState<Record<string, string>>({});
-  const [model, setModel] = useState<VoiceModel | null>(null);
   useEffect(() => {
     void invoke<Record<string, string>>("island_prefs").then(setPrefs).catch(() => {});
   }, []);
@@ -1149,29 +1147,10 @@ function LabsSettings() {
     setPrefs((p) => ({ ...p, [name]: value }));
     invoke("set_island_pref", { name, value }).catch((err) => console.warn("[island]", err));
   };
-  const downloading = model?.state === "downloading";
-  useEffect(() => {
-    const read = () =>
-      void invoke<VoiceModel>("island_voice_model")
-        .then((m) => {
-          setModel(m);
-          // Off again, so turning it on is the retry.
-          if (m.state === "failed") save("island.voice", "off");
-        })
-        .catch(() => {});
-    read();
-    if (!downloading) return;
-    const timer = setInterval(read, 1000);
-    return () => clearInterval(timer);
-  }, [downloading]);
-  const download = () => {
-    setModel((m) => ({ state: "downloading", done: 0, total: m?.total ?? 0 }));
-    invoke("download_island_voice_model").catch((err) => console.warn("[island]", err));
-  };
+  const { model, downloading, want, remove } = useIslandVoice(() => save("island.voice", "off"));
   const deleteModel = () => {
-    setModel((m) => m && { ...m, state: "missing", done: 0 });
     setPrefs((p) => ({ ...p, "island.voice": "off" }));
-    invoke("delete_island_voice_model").catch((err) => console.warn("[island]", err));
+    remove();
   };
   const [confirmDelete, setConfirmDelete] = useState(false);
   const voiceLabel = useId();
@@ -1225,9 +1204,7 @@ function LabsSettings() {
         checked={prefs["island.voice"] === "on"}
         onChange={(next) => {
           save("island.voice", next ? "on" : "off");
-          // Asked fresh: the model may have gone since this page read it.
-          if (next && !downloading)
-            void invoke<VoiceModel>("island_voice_model").then((m) => (m.state === "ready" ? setModel(m) : download()));
+          if (next && !downloading) void want();
         }}
       />
       <LabCard
@@ -1846,6 +1823,11 @@ function SettingsTabs({
   // ref holds nothing on the first one.
   const [slot, setSlot] = useState<HTMLElement | null>(null);
   const [ownTitle, setOwnTitle] = useState(false);
+  // One scroll box holds every tab, so a new one would open where the last was.
+  const scroller = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (scroller.current) scroller.current.scrollTop = 0;
+  }, [tab]);
 
   const index = SETTINGS_TABS.findIndex((t) => t.id === tab);
   const { refs, onKeyDown } = useRovingGroup(SETTINGS_TABS.length, index, (next) =>
@@ -1942,7 +1924,7 @@ function SettingsTabs({
           its label and its switch a screen apart. `shrink-0` on the sections,
           since a column flex item shrinks toward its content before the
           container agrees to scroll. */}
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto">
         {/* Centred: the column is cards now, and cards read as the page rather
             than as rows hung off its left edge. */}
         <div className="mx-auto flex w-full max-w-160 flex-col gap-4 px-8 pt-2 pb-16 [&>*]:shrink-0">

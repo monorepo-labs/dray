@@ -346,7 +346,8 @@ fn slot_continue(app: &App) -> El {
         .min_h(192.0)
         .justify_between()
         .padding(32.0)
-        .border(1.0, Color::WHITE.alpha(0.4));
+        .border(1.0, Color::WHITE.alpha(0.4))
+        .border_layout();
     continue_button(app, e, continue_words(28.0, 36.0, -0.02), true)
 }
 

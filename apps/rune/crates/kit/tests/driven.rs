@@ -10,6 +10,8 @@ struct State {
     dialog: Option<Kind>,
     field: TextEdit,
     off: bool,
+    /// The first button is not there yet, only its room.
+    late: bool,
     said: Vec<&'static str>,
 }
 
@@ -79,6 +81,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             .footer(buttons.into_iter().skip(skip))
             .build(&look, &mut layer, shut);
     }
+    let refresh = if s.late { rune::el().size(80.0, 32.0) } else { refresh };
     let bar = row().gap(40.0).child(refresh).child(other).child(picks);
     col()
         .size(800.0, 600.0)
@@ -165,6 +168,29 @@ mod tooltip {
         click(&mut rt, "refresh");
         assert!(!tip_up(&rt));
         assert_eq!(rt.state.said, ["refresh"]);
+    }
+
+    #[test]
+    fn one_under_a_still_pointer_waits_for_a_move_and_no_click_is_one() {
+        let mut rt = start(State {
+            late: true,
+            ..State::default()
+        });
+        let (x, y) = (120.0, 110.0);
+        rt.pointer_move(x, y);
+        rest(&mut rt);
+        rt.update(|s, _| s.late = false);
+        rest(&mut rt);
+        assert!(!tip_up(&rt), "it came under the pointer");
+        rt.pointer_down(x, y);
+        rest(&mut rt);
+        rt.pointer_up(x, y);
+        rest(&mut rt);
+        assert_eq!(rt.state.said, ["refresh"]);
+        assert!(!tip_up(&rt), "a release is no move");
+        rt.pointer_move(x + 1.0, y);
+        rest(&mut rt);
+        assert!(tip_up(&rt));
     }
 
     #[test]

@@ -17,7 +17,7 @@ import { botChat, refreshBots, serverOfBot, useBots, useBotWorking } from "@/lib
 import { type SignInAgent, signedIn, signInOf, startBotMachine } from "@/lib/cloudBots";
 import { agentLabel, defaultModelFor, HARNESS_ORDER, usableModel } from "@/lib/model";
 import { stanceFor } from "@/lib/permission";
-import { useServers } from "@/lib/servers";
+import { serverName, useServers } from "@/lib/servers";
 import { invoke, LOCAL, type ServerId } from "@/lib/transport";
 import { cn } from "@/lib/utils";
 import type { Bot, Harness, Model, SessionIndexItem } from "@/types/events";
@@ -34,7 +34,7 @@ export default function CloudBotsSetup({
 }: {
   onOpenChat: (chat: SessionIndexItem) => void;
   /// Whether step 3 is making or moving a bot, so the page keeps the steps up
-  /// until its chat opens.
+  /// until its chat opens, or for as long as it could not.
   onAdding: (adding: boolean) => void;
 }) {
   const machine = useServers().find((s) => s.cloudBot);
@@ -229,6 +229,8 @@ function AddBot({
   const [picked, setPicked] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // A bot on Cloud whose chat would not start, so trying again only opens it.
+  const [made, setMade] = useState<Bot | null>(null);
   const bot = local.find((b) => b.id === picked) ?? null;
   const working = useBotWorking(bot?.id);
 
@@ -236,13 +238,16 @@ function AddBot({
     setBusy(true);
     onAdding(true);
     setError(null);
+    let there = made;
     try {
-      onOpenChat(bot ? await moveHere(bot, cloud, harness) : await createHere(cloud, harness));
+      there ??= bot ? await moveBot(bot, LOCAL, cloud) : await createHere(cloud);
+      onOpenChat(await openChat(there, cloud, harness));
+      onAdding(false);
     } catch (e) {
+      setMade(there);
       setError(String(e));
     } finally {
       setBusy(false);
-      onAdding(false);
     }
   };
 
@@ -252,25 +257,27 @@ function AddBot({
       title="Add a bot"
       below={
         <>
-          <div role="radiogroup" aria-label="Bot" className="grid grid-cols-3 gap-2">
-            <Tile picked={!bot} onPick={() => setPicked(null)} name={CLOUD_BOT_NAME} where="New">
-              <span className="flex size-6 items-center justify-center rounded-full border-[1.5px] border-dashed border-foreground/25 text-muted-foreground">
-                <Plus className="size-3" strokeWidth={2.4} />
-              </span>
-            </Tile>
-            {local.map((b) => (
-              <Tile key={b.id} picked={b.id === picked} onPick={() => setPicked(b.id)} name={b.name} where="This Mac" here>
-                <BotAvatar seed={b.id} avatar={b.avatar ?? undefined} still className="size-6" />
+          {!made && (
+            <div role="radiogroup" aria-label="Bot" className="grid grid-cols-3 gap-2">
+              <Tile picked={!bot} onPick={() => setPicked(null)} name={CLOUD_BOT_NAME} where="New">
+                <span className="flex size-6 items-center justify-center rounded-full border-[1.5px] border-dashed border-foreground/25 text-muted-foreground">
+                  <Plus className="size-3" strokeWidth={2.4} />
+                </span>
               </Tile>
-            ))}
-          </div>
+              {local.map((b) => (
+                <Tile key={b.id} picked={b.id === picked} onPick={() => setPicked(b.id)} name={b.name} where={serverName(LOCAL)} here>
+                  <BotAvatar seed={b.id} avatar={b.avatar ?? undefined} still className="size-6" />
+                </Tile>
+              ))}
+            </div>
+          )}
           {error && <p className="text-ui break-words text-destructive">{error}</p>}
         </>
       }
     >
       <Button size="sm" disabled={busy || working} onClick={() => void go()}>
         {busy && <Spinner className="size-3.5" />}
-        {bot ? `Move ${bot.name}` : `Create ${CLOUD_BOT_NAME}`}
+        {made ? "Try again" : bot ? `Move ${bot.name}` : `Create ${CLOUD_BOT_NAME}`}
       </Button>
     </CardRow>
   );
@@ -321,22 +328,19 @@ function Tile({
   );
 }
 
-/// Makes Cloud Bot on the machine and starts its chat on the agent signed in
-/// there.
-async function createHere(cloud: ServerId, harness: Harness): Promise<SessionIndexItem> {
+/// Makes Cloud Bot on the machine.
+async function createHere(cloud: ServerId): Promise<Bot> {
   const bot = await invoke<Bot>("create_bot", { name: CLOUD_BOT_NAME, avatar: DEFAULT_AVATAR }, cloud);
   await refreshBots(cloud);
-  return startChat(bot, cloud, harness);
+  return bot;
 }
 
-/// Moves a bot from This Mac to the machine: its chat there, or a new one
-/// where it never had one.
-async function moveHere(bot: Bot, cloud: ServerId, harness: Harness): Promise<SessionIndexItem> {
-  const moved = await moveBot(bot, LOCAL, cloud);
+/// A bot's chat on the machine, or a new one where it has none.
+async function openChat(bot: Bot, cloud: ServerId, harness: Harness): Promise<SessionIndexItem> {
   // Read from the machine itself: this app's index hears of the moved chat
   // on its own time, and a chat looked up there too soon starts a second one.
   const items = await invoke<SessionIndexItem[]>("list_session_index_items", { archived: false }, cloud);
-  return botChat(items, moved).at(-1) ?? startChat(moved, cloud, harness);
+  return botChat(items, bot).at(-1) ?? startChat(bot, cloud, harness);
 }
 
 /// The chat's model is asked of the machine: what an agent serves depends on

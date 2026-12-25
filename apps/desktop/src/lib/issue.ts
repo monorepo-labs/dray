@@ -37,6 +37,11 @@ const SPACE = /\s/;
 /// tag that links nothing is the drift worth guarding against.
 export const OPENERS = "([\"'";
 
+/// Whether Return is on a bare `#` whose list is up with nothing in it: the
+/// reader is still choosing, so it must not send.
+export const bareIssueTag = (span: IssueSpan | null, menuOpen: boolean, rows: number): boolean =>
+  menuOpen && rows === 0 && span?.query === "";
+
 /// The tag being typed, or `null` when the caret isn't in one.
 ///
 /// A bare `#` counts: it opens the picker on the reader's own assigned issues,

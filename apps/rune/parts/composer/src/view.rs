@@ -3,7 +3,7 @@
 use rune::{Anim, Color, Cursor, Curve, Easing, El, Icon, Spring, Tx, col, el, icon, row, text};
 use ui_base::dray_core::store::SessionStatus;
 use ui_base::icons::lucide;
-use ui_base::kit::{Button, Size, Tip, Variant, focus_ring, grow, kbd, shadows};
+use ui_base::kit::{Button, Size, Tip, Variant, focus_ring, grow, kbd, shadows, veiled};
 use ui_base::shell::COLUMN;
 use ui_base::{Action, App, Landmark, Place, Shortcut, Start, Tray, fade, json, keycaps, radius, taggable, type_};
 use ui_editor::{Editor, Field};
@@ -138,14 +138,9 @@ fn card(app: &App, session: Option<&str>, key: &Key, new: bool) -> El {
         } else {
             own
         };
-        card = shadows(card, shadow)
-            .fill(look.c.composer)
-            .border(1.0, look.var("--edge-surface"));
-        // Under a solid fill the blur shows nothing, and is worked out again each time
-        // anything near it moves.
-        if look.c.composer.a < 1.0 {
-            card = card.backdrop_blur(24.0);
-        }
+        card = veiled(shadows(card, shadow), look.c.composer)
+            .border(1.0, look.var("--edge-surface"))
+            .border_layout();
     }
     let tray = Tray {
         key: key.as_deref(),
@@ -483,6 +478,7 @@ fn settled_bar(app: &App, id: &str) -> El {
         .gap(12.0)
         .radius(radius::XXL)
         .border(1.0, look.var("--hairline"))
+        .border_layout()
         .fill(c.card)
         .padding(12.0)
         .child(col().min_w(0.0).shrink().px(4.0).child(words))

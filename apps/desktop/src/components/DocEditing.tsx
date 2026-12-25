@@ -175,7 +175,9 @@ export function DocTextarea({
       spellCheck={false}
       // Tab is deliberately left alone: stealing it takes the keyboard's way
       // out of this box, and markdown lists need no indent to be written.
-      className={cn("h-full w-full resize-none bg-transparent px-3 py-2 font-mono text-code outline-none", className)}
+      // `block`: inline, the line it sits on is taller than the box by a
+      // descender, and the pane around it grew a scroll bar of its own.
+      className={cn("block h-full w-full resize-none bg-transparent px-3 py-2 font-mono text-code outline-none", className)}
     />
   );
 }

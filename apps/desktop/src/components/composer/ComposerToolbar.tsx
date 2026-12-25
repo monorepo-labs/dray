@@ -41,6 +41,8 @@ type ComposerToolbarProps = {
   onHarnessChange: (harness: Harness) => void;
 
   models: Model[];
+  /// What to call the model while `models` has yet to list it.
+  modelName?: string;
   modelId: ModelId;
   effort: Effort | null;
   /// Whether the session runs at its agent's faster tier. Sits beside the model
@@ -118,6 +120,7 @@ export default function ComposerToolbar({
   harness,
   onHarnessChange,
   models,
+  modelName,
   modelId,
   effort,
   fast,
@@ -187,6 +190,7 @@ export default function ComposerToolbar({
         harness={harness}
         onHarnessChange={onHarnessChange}
         models={models}
+        modelName={modelName}
         modelId={modelId}
         effort={effort}
         fast={fast}

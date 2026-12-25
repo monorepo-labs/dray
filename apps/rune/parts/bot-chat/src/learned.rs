@@ -132,6 +132,7 @@ pub fn learned(app: &App, key: &str, session: &str, commit: &str, file: &Learned
                 .w_full()
                 .radius(radius::LG)
                 .border(1.0, fade(c.border, 0.6))
+                .border_layout()
                 .clip_rounded(radius::LG)
                 .child(diff)
         });

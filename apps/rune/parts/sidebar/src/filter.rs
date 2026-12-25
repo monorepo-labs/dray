@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use rune::{Align, El, Key, KeyEvent, Side, TextStyle, Tx, col, icon, row, text};
 use ui_base::icons::hero;
-use ui_base::kit::{Entry, Item, Menu, SHADOW_XS, TRANSITION, kbd, shadows};
+use ui_base::kit::{Entry, Item, Menu, SHADOW_XS, TRANSITION, kbd, popover_surface, shadows};
 use ui_base::{Action, App, Page, Shortcut, fade, keycaps, radius, type_};
 
 use crate::hover::{self, PROJECTS, SPACES};
@@ -395,17 +395,13 @@ fn tip(app: &App) {
         .px(6.0)
         .py(6.0)
         .radius(radius::MD)
-        .fill(look.c.popover)
         .border(1.0, look.c.border)
+        .border_layout()
         .children(caps)
         .children(words);
-    // Glass palettes let what is behind through, so it is blurred to be read over.
-    let chip = if look.c.popover.a < 1.0 {
-        chip.backdrop_blur(24.0)
-    } else {
-        chip
-    };
-    let chip = shadows(chip, SHADOW_XS).anchored_fit(BAND, Side::Bottom, Align::Start, 6.0);
+    let chip = shadows(popover_surface(look, chip), SHADOW_XS)
+        .anchored_fit(BAND, Side::Bottom, Align::Start, 6.0)
+        .anchored_margin(0.0);
     app.float(|layer| layer.push(chip));
 }
 

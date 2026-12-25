@@ -2,7 +2,7 @@
 
 use rune::{Align, Cursor, El, ScrollSpec, Side, Transition, col, icon, row, text};
 use ui_base::icons::{dray, lucide};
-use ui_base::kit::{SHADOW_MD, shadows};
+use ui_base::kit::{SHADOW_MD, popover_surface, shadows};
 use ui_base::{App, Typing, Value, fade, radius, type_};
 
 use crate::menu::{self, Token};
@@ -183,13 +183,8 @@ fn float(app: &App, at: &Composer, folder: &str, repos: &[String], picked: Optio
         .child(look.scroll_box("mentions/repo-list", list))
         .radius(radius::LG)
         .outline(1.0, 0.0, fade(c.foreground, 0.1))
-        .fill(c.popover)
         .transition(Transition::opacity());
-    let list = match c.popover.a < 1.0 {
-        true => list.backdrop_blur(24.0),
-        false => list,
-    };
-    let list = shadows(list, SHADOW_MD).anchored_rect(anchor, side, Align::Start, GAP);
+    let list = shadows(popover_surface(look, list), SHADOW_MD).anchored_rect(anchor, side, Align::Start, GAP);
     app.float(|layer| layer.push(list.anchored_flip(false)));
 }
 

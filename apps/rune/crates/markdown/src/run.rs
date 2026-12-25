@@ -1,9 +1,10 @@
 //! One paragraph's worth of inline text, gathered node by node and drawn as a
 //! single Rune text, so it wraps, selects and copies as one.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 
-use rune::text::{RichLayoutOptions, measure_inline_with, measure_lines_styled};
+use rune::text::{RichLayoutOptions, advance, measure_inline_with, measure_lines_styled};
 use rune::{
     Align, Color, El, InlineAlign, InlineBox, Link, LinkPaint, Span, SpanBox, TextDecoration, TextStyle, Tx, rich,
 };
@@ -49,6 +50,17 @@ impl Ink {
     }
 }
 
+impl Hash for Ink {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let c = self.color;
+        [c.r, c.g, c.b, c.a, self.weight, self.size, self.lift]
+            .map(f32::to_bits)
+            .hash(state);
+        (self.mono, self.struck, self.under, self.code, self.breaks, self.keeps).hash(state);
+        std::mem::discriminant(&self.align).hash(state);
+    }
+}
+
 /// A place in the text something other than text stands.
 struct Slot {
     at: usize,
@@ -71,11 +83,17 @@ pub struct Run {
     slots: Vec<Slot>,
     /// The line ends in something seen, so a space after it counts.
     inked: bool,
+    /// What was said about each stretch, hashed.
+    said: Vec<(Range<usize>, u64)>,
+    /// More of its paragraph stands in a text of its own under it.
+    goes_on: bool,
 }
 
 const ZERO_WIDTH: char = '\u{200b}';
 /// Nothing seen, and no place for a line to end.
-const JOINER: char = '\u{2060}';
+pub const JOINER: char = '\u{2060}';
+/// A space no line breaks at.
+const SPACE: &str = "\u{a0}";
 
 impl Run {
     pub fn is_empty(&self) -> bool {
@@ -145,6 +163,7 @@ impl Run {
         if range.is_empty() {
             return;
         }
+        self.says(range.clone(), ink);
         let mut span = Span::new(range.start, range.end)
             .weight(ink.weight)
             .size(ink.size)
@@ -168,6 +187,7 @@ impl Run {
     /// Puts `chip` round everything since `start`: inline code's fill.
     pub fn boxed(&mut self, start: usize, chip: SpanBox) {
         if start < self.at() {
+            self.says(start..self.at(), ("chip", chip.pad_left().to_bits()));
             self.boxes.push((start..self.at(), chip));
         }
     }
@@ -180,6 +200,8 @@ impl Run {
 
     /// Underlines everything since `start` in `color`.
     pub fn underline(&mut self, start: usize, color: Color) {
+        let c = [color.r, color.g, color.b, color.a].map(f32::to_bits);
+        self.says(start..self.at(), ("line", c));
         // CSS counts its 2px from the baseline, Rune from the font's own line.
         let line = TextDecoration::underline(start..self.at()).color(color).offset(0.5);
         self.lines.push(line);
@@ -191,6 +213,10 @@ impl Run {
         if range.is_empty() {
             return;
         }
+        self.says(
+            range.clone(),
+            ("link", &id, &help, matches!(line, Underline::OnHover(_))),
+        );
         let mut link = Link::new(range.clone(), id);
         if let Some(help) = help {
             link = link.help(help);
@@ -206,6 +232,7 @@ impl Run {
     /// Draws `face` where the text since `start` stands. A copy gets the text.
     pub fn face(&mut self, start: usize, face: String) {
         if start < self.at() {
+            self.says(start..self.at(), ("face", &face));
             self.faces.push((start..self.at(), face));
         }
     }
@@ -286,6 +313,217 @@ impl Run {
         let mut all: Vec<_> = slots.chain(chips).collect();
         all.sort_by_key(|(at, _)| *at);
         all
+    }
+
+    fn says(&mut self, range: Range<usize>, what: impl Hash) {
+        let mut hash = DefaultHasher::new();
+        what.hash(&mut hash);
+        self.said.push((range, hash.finish()));
+    }
+
+    /// Everything the text in `range` is drawn from.
+    pub fn stamp(&self, range: Range<usize>, hash: &mut impl Hasher) {
+        self.text[range.clone()].hash(hash);
+        for (said, what) in &self.said {
+            if said.start < range.end && range.start < said.end {
+                let from = said.start.max(range.start) - range.start;
+                (from, said.end.min(range.end) - range.start, what).hash(hash);
+            }
+        }
+    }
+
+    /// Whether it can be set in several texts: nothing but words stands in it.
+    pub fn may_cut(&self) -> bool {
+        self.slots.is_empty()
+    }
+
+    /// `at`, or the start of the character it is inside.
+    pub fn floor(&self, at: usize) -> usize {
+        self.text.floor_char_boundary(at)
+    }
+
+    /// Whether the line before `at` ends there because its author said so.
+    pub fn breaks_at(&self, at: usize) -> bool {
+        self.text[..at].ends_with('\n')
+    }
+
+    /// Whether a new text can start at `at`. A face stands whole; code and a link
+    /// come apart only with `anyway`.
+    pub fn parts_at(&self, at: usize, anyway: bool) -> bool {
+        let inside = |r: &Range<usize>| r.start < at && at < r.end;
+        let whole = self.boxes.iter().any(|(r, _)| inside(r))
+            || self.links.iter().any(|l| inside(&(l.start as usize..l.end as usize)));
+        (anyway || !whole) && !self.faces.iter().any(|(r, _)| inside(r))
+    }
+
+    /// Where each line of the text in `range` starts, wrapped at `width`.
+    pub fn lines(&self, range: Range<usize>, font: TextStyle, width: f32) -> Vec<usize> {
+        // Code keeps room at its ends that lines aren't measured with, so a space
+        // as wide stands for it, which no line breaks at.
+        let space = advance(SPACE, TextStyle { size: 100.0, ..font }) / 100.0;
+        let mut marks: Vec<(usize, usize, Option<&str>, f32)> = Vec::new();
+        for (r, chip) in &self.boxes {
+            marks.push((r.start, r.start, None, chip.pad_left()));
+            marks.push((r.end, r.end, None, chip.pad_right()));
+        }
+        marks.extend(
+            self.faces
+                .iter()
+                .map(|(r, face)| (r.start, r.end, Some(face.as_str()), 0.0)),
+        );
+        marks.retain(|(from, to, ..)| range.start <= *from && *to <= range.end);
+        marks.sort_by_key(|m| (m.0, m.1));
+
+        let (mut text, mut spans) = (String::new(), Vec::new());
+        // Where each stretch of the text measured starts, there and here.
+        let mut from: Vec<(usize, usize, bool)> = Vec::new();
+        let mut at = range.start;
+        let mut words = |text: &mut String, spans: &mut Vec<Span>, at: usize, to: usize| {
+            if at >= to {
+                return;
+            }
+            let (start, end) = (text.len(), text.len() + to - at);
+            from.push((start, at, true));
+            text.push_str(&self.text[at..to]);
+            let first = self.spans.partition_point(|s| s.end as usize <= at);
+            for s in self.spans[first..].iter().take_while(|s| (s.start as usize) < to) {
+                spans.push(Span {
+                    start: ((s.start as usize).max(at) - at + start) as u32,
+                    end: ((s.end as usize).min(to) - at + start).min(end) as u32,
+                    ..*s
+                });
+            }
+        };
+        let mut stood = Vec::new();
+        for (start, end, face, pad) in marks {
+            if start < at {
+                continue;
+            }
+            words(&mut text, &mut spans, at, start);
+            at = end;
+            let here = text.len();
+            stood.push((here, start, false));
+            match face {
+                Some(face) => {
+                    text.push_str(face);
+                    let ink = self
+                        .spans
+                        .iter()
+                        .find(|s| s.start as usize <= start && start < s.end as usize);
+                    spans.extend(ink.map(|s| Span {
+                        start: here as u32,
+                        end: text.len() as u32,
+                        ..*s
+                    }));
+                }
+                None if space > 0.0 && pad > 0.0 => {
+                    text.push_str(SPACE);
+                    spans.push(Span::new(here, text.len()).size(pad / space));
+                }
+                None => {}
+            }
+        }
+        words(&mut text, &mut spans, at, range.end);
+        from.extend(stood);
+        from.sort_by_key(|f| (f.0, f.1));
+
+        let options = RichLayoutOptions::default().wrap_anywhere();
+        let lines = measure_lines_styled(&text, &spans, font, Some(width), options);
+        let back = |line: usize| {
+            let (there, here, words) = from[from.partition_point(|f| f.0 <= line).max(1) - 1];
+            if words { here + line - there } else { here }
+        };
+        lines
+            .into_iter()
+            .filter(|_| !from.is_empty())
+            .map(|(r, _)| back(r.start))
+            .collect()
+    }
+
+    /// The run in as many texts as `cuts` part it into, in order, and whether each
+    /// ends where its author wanted a new line.
+    pub fn cut(mut self, cuts: &[usize]) -> Vec<(Run, bool)> {
+        let mut out = Vec::with_capacity(cuts.len() + 1);
+        for (i, at) in cuts.iter().enumerate().rev() {
+            let mut rest = self.split_off(*at);
+            rest.goes_on = i + 1 < cuts.len();
+            let ends = rest.goes_on && rest.breaks_off();
+            out.push((rest, ends));
+        }
+        self.goes_on = !cuts.is_empty();
+        let ends = self.goes_on && self.breaks_off();
+        out.push((self, ends));
+        out.reverse();
+        out
+    }
+
+    /// Drops the new line it ends in, which its own text ending says, and leaves
+    /// a mark of it for a copy.
+    fn breaks_off(&mut self) -> bool {
+        let ends = self.text.ends_with('\n');
+        if ends {
+            // Not `pop`: what was said about the new line would reach into the mark.
+            let end = self.at() - 1;
+            self.split_off(end);
+            self.text.push(JOINER);
+            self.uncopied.push(end..self.at());
+        }
+        ends
+    }
+
+    fn split_off(&mut self, at: usize) -> Run {
+        fn part<T: Clone>(
+            all: &mut Vec<T>,
+            at: usize,
+            range: impl Fn(&mut T) -> (usize, usize),
+            put: impl Fn(&mut T, usize, usize),
+        ) -> Vec<T> {
+            let mut rest = Vec::new();
+            all.retain_mut(|one| {
+                let (start, end) = range(one);
+                if end > at {
+                    let mut over = one.clone();
+                    put(&mut over, start.max(at) - at, end - at);
+                    rest.push(over);
+                    put(one, start, at.max(start));
+                }
+                start < at
+            });
+            rest
+        }
+        let ranged = |r: &Range<usize>| (r.start, r.end);
+        Run {
+            text: self.text.split_off(at),
+            spans: part(
+                &mut self.spans,
+                at,
+                |s| (s.start as usize, s.end as usize),
+                |s, a, b| {
+                    (s.start, s.end) = (a as u32, b as u32);
+                },
+            ),
+            boxes: part(&mut self.boxes, at, |b| ranged(&b.0), |x, a, b| x.0 = a..b),
+            lines: part(
+                &mut self.lines,
+                at,
+                |l| ranged(&l.range()),
+                |l, a, b| *l = l.with_range(a..b),
+            ),
+            lifts: part(&mut self.lifts, at, |l| ranged(&l.0), |x, a, b| x.0 = a..b),
+            links: part(
+                &mut self.links,
+                at,
+                |l| (l.start as usize, l.end as usize),
+                |l, a, b| {
+                    (l.start, l.end) = (a as u32, b as u32);
+                },
+            ),
+            faces: part(&mut self.faces, at, |f| ranged(&f.0), |x, a, b| x.0 = a..b),
+            uncopied: part(&mut self.uncopied, at, |r| ranged(r), |r, a, b| *r = a..b),
+            said: part(&mut self.said, at, |s| ranged(&s.0), |x, a, b| x.0 = a..b),
+            inked: self.inked,
+            ..Run::default()
+        }
     }
 
     /// The width its longest line would take unwrapped.
@@ -373,7 +611,9 @@ impl Run {
 
     /// The text as an element, with whatever its links do still to be said.
     pub fn build(mut self, font: TextStyle, color: Color, align: Align, look: &Theme) -> El {
-        self.finish();
+        if !self.goes_on {
+            self.finish();
+        }
         let end = self.text.len();
         self.spans.retain_mut(|s| {
             s.end = s.end.min(end as u32);

@@ -121,11 +121,8 @@ fn from_log(s: &SubagentSummary, live: &HashSet<String>) -> Run {
 /// The sessions the bot's chat was held in before `session`, newest first: each
 /// switch of agent starts another.
 fn earlier(app: &App, session: &str) -> Vec<String> {
-    let bot = app.store.session(session).and_then(|i| app.store.bot_at(&i.cwd));
-    let Some(bot) = bot else { return Vec::new() };
-    let chat = app.store.bot_chat(bot);
-    let here = chat.iter().position(|i| i.session_id == session).unwrap_or(chat.len());
-    chat[..here].iter().rev().map(|i| i.session_id.clone()).collect()
+    let ids = app.store.earlier_chats(session).into_iter().rev();
+    ids.map(str::to_string).collect()
 }
 
 /// Shows `session`'s runs, or none where it is no bot's chat, reading the first

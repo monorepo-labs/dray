@@ -262,10 +262,7 @@ impl Store {
     /// Everything `id` started. A bot's chat spans a session for each agent it
     /// has been on, so the earlier ones' tasks are its own.
     pub fn crew_of<'a>(&'a self, id: &'a str) -> Vec<CrewRow<'a>> {
-        let bot = self.session(id).and_then(|i| self.bot_at(&i.cwd));
-        let chat = bot.map_or_else(Vec::new, |b| self.bot_chat(b));
-        let earlier = chat.iter().map(|i| i.session_id.as_str());
-        let earlier: Vec<_> = earlier.take_while(|i| *i != id).collect();
+        let earlier = self.earlier_chats(id);
         let items: Vec<_> = self.sessions.iter().collect();
         self.heard(|heard| rows(&items, id, &earlier, heard))
     }

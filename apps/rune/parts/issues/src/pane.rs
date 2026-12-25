@@ -6,7 +6,7 @@ use dray_core::projects::Project;
 use rune::{Cursor, El, TextStyle, Tx, col, el, icon, row, text, text_input};
 use ui_base::agents::effort_label;
 use ui_base::icons::lucide;
-use ui_base::kit::{Button, Entry, Item, Menu, Size, Tip, Variant, menu_trigger, pill_segmented, shadows};
+use ui_base::kit::{Button, Entry, Item, Menu, Size, Tip, Variant, menu_trigger, pill_segmented, shadows, veiled};
 use ui_base::store::{server_of_path, servers::split_path};
 use ui_base::{Action, App, ModelPick, Place, Shortcut, dray_core, fade, hint, radius, stand_in, type_};
 use ui_issues::data;
@@ -98,10 +98,9 @@ fn composer(app: &App, issue: &IssueRef) -> El {
     if lift.is_empty() {
         lift = look.shadow("--shadow-surface");
     }
-    let card = shadows(col(), lift)
+    let card = veiled(shadows(col(), lift), c.composer)
         .radius(radius::SHEET)
         .border(1.0, c.edge_surface)
-        .fill(c.composer)
         .padding(1.0)
         .child(field)
         .child(controls(app, issue));

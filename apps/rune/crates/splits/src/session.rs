@@ -125,6 +125,11 @@ pub fn grip(e: El, session: impl Into<String>, title: impl Into<String>) -> El {
         })
 }
 
+/// Whether `session` is the task in hand.
+pub fn is_held(app: &App, session: &str) -> bool {
+    crate::of(app).is_some_and(|s| s.held.as_ref().is_some_and(|h| h.session == session))
+}
+
 /// Whether this open is the click a drag of `session` ended in.
 pub fn swallows(app: &mut App, session: &str) -> bool {
     let dropped = &mut app.part_mut::<Splits>().dropped;

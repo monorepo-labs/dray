@@ -40,7 +40,10 @@ export function useAgentAccounts(cwd: string, server: ServerId) {
   const cacheKey = `${server}\n${cwd}`;
   const [agents, setAgents] = useState<AgentAccounts[] | null>(() => lastRead.get(cacheKey) ?? null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [unread, setUnread] = useState<string | null>(null);
+  // Why the last write was refused, apart from `unread`: every write reads the
+  // rows again after it, and that read landing must not take the reason away.
+  const [refused, setRefused] = useState<string | null>(null);
 
   // Which read owns the rows. `cwd` can move under a mounted tab, and four
   // child processes take long enough that the read it started can land *after*
@@ -65,12 +68,12 @@ export function useAgentAccounts(cwd: string, server: ServerId) {
       // A read that worked describes the page now, so whatever failed before it
       // no longer does — and the sentence is the only thing that would still be
       // claiming otherwise.
-      setError(null);
+      setUnread(null);
     } catch (err) {
       // The list is kept: a failed refresh must not blank rows that were read
       // a moment ago and are still true. Same reading the PR marks cache takes
       // of a failed `gh`.
-      if (mine === generation.current) setError(String(err));
+      if (mine === generation.current) setUnread(String(err));
     } finally {
       if (mine === generation.current) setBusy(false);
     }
@@ -80,8 +83,14 @@ export function useAgentAccounts(cwd: string, server: ServerId) {
   // previous directory's rows under the new one.
   useEffect(() => {
     setAgents(lastRead.get(cacheKey) ?? null);
+    setRefused(null);
     void load();
   }, [cacheKey, load]);
+
+  const refresh = useCallback(() => {
+    setRefused(null);
+    return load();
+  }, [load]);
 
   /// Saves a pasted key into the agent's own store.
   ///
@@ -99,13 +108,13 @@ export function useAgentAccounts(cwd: string, server: ServerId) {
       auth: string,
       key: string | null,
     ): Promise<boolean> => {
-      setError(null);
+      setRefused(null);
       setBusy(true);
       let took = true;
       try {
         await invoke("add_agent_account", { harness, provider, auth, key }, server);
       } catch (err) {
-        setError(String(err));
+        setRefused(String(err));
         took = false;
       } finally {
         setBusy(false);
@@ -120,12 +129,12 @@ export function useAgentAccounts(cwd: string, server: ServerId) {
 
   const signOut = useCallback(
     async (harness: Harness, provider: string | null) => {
-      setError(null);
+      setRefused(null);
       setBusy(true);
       try {
         await invoke("sign_out_agent", { harness, provider }, server);
       } catch (err) {
-        setError(String(err));
+        setRefused(String(err));
       } finally {
         setBusy(false);
       }
@@ -134,7 +143,17 @@ export function useAgentAccounts(cwd: string, server: ServerId) {
     [load, server],
   );
 
-  return { agents, busy, error, refresh: load, addAccount, signOut };
+  return {
+    agents,
+    busy,
+    error: refused ?? unread,
+    refresh,
+    /// The rows again on the window's return, which answers no refusal: the
+    /// reader may have left only to copy the key whole.
+    reread: load,
+    addAccount,
+    signOut,
+  };
 }
 
 /// The ways into one agent, or one of its providers.

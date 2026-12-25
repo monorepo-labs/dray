@@ -550,7 +550,7 @@ export default function AccountsSettings({
   const servers = useServers();
   const [server, setServer] = useState<ServerId>(() => only ?? serverOfPath(cwd));
   const askIn = serverOfPath(cwd) === server ? cwd : "";
-  const { agents, busy: agentsBusy, error, refresh: refreshAgents, addAccount, signOut } = useAgentAccounts(askIn, server);
+  const { agents, busy: agentsBusy, error, refresh: refreshAgents, reread, addAccount, signOut } = useAgentAccounts(askIn, server);
   const github = useGithub(server);
   const refresh = () => Promise.all([refreshAgents(), github.refresh()]);
   const wake = useCloudWake(server, refresh);
@@ -561,8 +561,8 @@ export default function AccountsSettings({
   // is the reader saying it is done.
   const refreshGithub = github.refresh;
   useEffect(
-    () => onFocusChange((focused) => focused && void Promise.all([refreshAgents(), refreshGithub()])),
-    [refreshAgents, refreshGithub],
+    () => onFocusChange((focused) => focused && void Promise.all([reread(), refreshGithub()])),
+    [reread, refreshGithub],
   );
   const [signingIn, setSigningIn] = useState<{
     harness: Harness;

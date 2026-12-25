@@ -43,7 +43,7 @@ export default function MorePanel({
   library?: Omit<LibraryProps, "onOpenDoc">;
   /// A bot chat's routines; absent outside one.
   routines?: Omit<React.ComponentProps<typeof RoutinesSection>, "onOpen"> &
-    Pick<React.ComponentProps<typeof RoutineDetails>, "onSave">;
+    Pick<React.ComponentProps<typeof RoutineDetails>, "onSave"> & { onClearError: () => void };
 }) {
   const [openRoutineId, setOpenRoutineId] = useState<string | null>(null);
   // Keyed by chat too: the pane stays mounted across a switch to another bot.
@@ -63,7 +63,11 @@ export default function MorePanel({
         now={routines.now}
         onSave={routines.onSave}
         error={routines.error}
-        onBack={() => setOpenRoutineId(null)}
+        onBack={() => {
+          routines.onClearError();
+          setOpenRoutineId(null);
+        }}
+        onDiscard={routines.onClearError}
       />
     );
   }
@@ -100,7 +104,16 @@ export default function MorePanel({
         {attachments && <AttachmentList logs={attachments} shown={shown && !openDoc} />}
 
         {/* Under the attachments, so Load more pushes it down; kept below on purpose. */}
-        {routines && routines.routines.length > 0 && <RoutinesSection {...routines} onOpen={setOpenRoutineId} />}
+        {routines && routines.routines.length > 0 && (
+          <RoutinesSection
+            {...routines}
+            onOpen={(id) => {
+              // Why the last switch failed is not this routine's news.
+              routines.onClearError();
+              setOpenRoutineId(id);
+            }}
+          />
+        )}
       </div>
     </>
   );

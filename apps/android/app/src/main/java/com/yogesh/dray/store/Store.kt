@@ -1466,7 +1466,7 @@ class Store(private val context: Context) {
                 dropStalePick(SessionKey(server, item.sessionId), item)
                 move(server) { rows -> rows + (SessionKey(server, item.sessionId) to item) }
                 scope.launch { loadMarks(server, force = false, only = setOf(item.projectPath)) }
-                // `bots_changed` comes from the CLI alone, and a bot the app made is first seen as its chat.
+                // An older server sends `bots_changed` for the CLI alone, so a bot the app made is first seen as its chat.
                 if (name == "session_created" && bots[server].orEmpty().none { it.path == item.cwd }) scope.launch { loadBots(server) }
             }
         }

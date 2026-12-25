@@ -102,6 +102,12 @@ export function serverName(id: ServerId): string {
   return server?.name ?? id;
 }
 
+/// The name a machine is saved under, which is what the app's core writes in an
+/// error: [serverName] shows a task's machine as its provider instead.
+export function savedName(id: ServerId): string {
+  return servers.find((s) => s.id === id)?.name ?? id;
+}
+
 /// A project's name where only text fits, with its machine after it where that
 /// is one remote server. `null` is a project spanning several, which names none.
 export function projectLabel(name: string, server: ServerId | null): string {
@@ -164,10 +170,20 @@ export function offlineLine(id: ServerId): string | null {
 }
 
 /// `prev` with `server`'s share replaced by `next`, which is how a list merged
-/// from several servers takes one server's fresh answer. Local stays first.
-export function mergeFrom<T>(prev: T[], server: ServerId, next: T[], pathOf: (item: T) => string): T[] {
+/// from several servers takes one server's fresh answer. Local stays first and
+/// the rest keep the server list's order, never the order they answered in.
+export function mergeFrom<T>(
+  prev: T[],
+  server: ServerId,
+  next: T[],
+  pathOf: (item: T) => string,
+  order: ServerId[] = servers.map((s) => s.id),
+): T[] {
   const others = prev.filter((item) => serverOfPath(pathOf(item)) !== server);
-  return server === LOCAL ? [...next, ...others] : [...others, ...next];
+  const rank = (id: ServerId) => (id === LOCAL ? -1 : order.includes(id) ? order.indexOf(id) : order.length);
+  const own = rank(server);
+  const after = others.findIndex((item) => rank(serverOfPath(pathOf(item))) > own);
+  return after === -1 ? [...others, ...next] : [...others.slice(0, after), ...next, ...others.slice(after)];
 }
 
 const armed = new Map<string, Set<ServerId>>();

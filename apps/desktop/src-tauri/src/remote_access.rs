@@ -350,7 +350,7 @@ async fn serve_and_tunnel(sink: Sink, tailscale: bool) {
         Some(listening) => tokio::select! {
             served = listening => {
                 let why = served.err().map(|e| format!("{e:#}")).unwrap_or_default();
-                set(&sink, None, Some(format!("This Mac stopped serving: {why}")));
+                set(&sink, None, Some(format!("{} stopped serving: {why}", crate::ssh::HERE)));
             }
             () = tunnel => {}
         },

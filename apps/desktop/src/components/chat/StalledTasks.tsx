@@ -306,8 +306,10 @@ function StalledRow({
                   task whose machine is down has nothing to open. */}
               {!offline && (
                 <span className="flex items-center gap-1 opacity-0 group-focus-within:opacity-50 group-hover:opacity-50">
-                  {/* What the row does with ⌘ held. */}
-                  <KbdGroup>
+                  {/* What the row does with ⌘ held. A narrow chat drops it, then
+                      Open's own words: hidden or not they hold their width,
+                      which left the title none and pushed the time out. */}
+                  <KbdGroup className="@max-[36rem]/transcript:hidden">
                     <Kbd>{IS_MAC ? "⌘" : "Ctrl"}</Kbd>
                     <Kbd>
                       <MousePointerClick />
@@ -322,7 +324,7 @@ function StalledRow({
                       onOpen(id, isModClick(e));
                     }}
                   >
-                    Open task
+                    <span className="@max-[30rem]/transcript:sr-only">Open task</span>
                     <ArrowUpRight data-icon="inline-end" />
                   </Button>
                 </span>

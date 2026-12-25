@@ -119,17 +119,19 @@ impl Paint {
         let tokens = HIGHLIGHTER.with_borrow_mut(|h| h.highlight(lang, code));
         let list = pieces(code, &tokens);
         let matter = front_matter(lang, code);
+        let mut inks: Vec<Option<Ink>> = (0..list.len())
+            .map(|i| {
+                let yaml = matter.contains(&(list[i].start as usize));
+                TABLE.pick(if yaml { "yaml" } else { lang.name() }, &list, i)
+            })
+            .collect();
+        if matches!(lang.name(), "typescript" | "tsx" | "javascript" | "jsx") {
+            settle(code, &list, &mut inks);
+        }
         let mut out: Vec<(Range<u32>, Ink)> = Vec::with_capacity(list.len());
-        for i in 0..list.len() {
-            let Piece { start, end, .. } = list[i];
-            let name = if matter.contains(&(start as usize)) {
-                "yaml"
-            } else {
-                lang.name()
-            };
-            let Some(ink) = TABLE.pick(name, &list, i) else {
-                continue;
-            };
+        for (piece, ink) in list.iter().zip(inks) {
+            let Piece { start, end, .. } = *piece;
+            let Some(ink) = ink else { continue };
             match out.last_mut() {
                 Some((range, last)) if range.end == start && *last == ink => range.end = end,
                 _ => out.push((start..end, ink)),
@@ -160,6 +162,82 @@ impl Paint {
             }
             self.0
                 .retain(|(run, _)| run.end as usize <= range.start || run.start as usize >= range.end);
+        }
+    }
+}
+
+/// Paints the marks of JavaScript and TypeScript that no neighbour tells apart:
+/// the `?` and `:` of a choice, and a `<` or `>`, which is a bracket where it has
+/// a partner round types and an operator where it has none.
+fn settle(code: &str, list: &[Piece], inks: &mut [Option<Ink>]) {
+    let text = |i: usize| &code[list[i].start as usize..list[i].end as usize];
+    let touch = |i: usize| i > 0 && i < list.len() && list[i - 1].end == list[i].start;
+    let after = |i: usize| if touch(i + 1) { text(i + 1) } else { "" };
+    let before = |i: usize| if touch(i) { text(i - 1) } else { "" };
+    let starts_line = |i: usize| i > 0 && code[list[i - 1].end as usize..list[i].start as usize].contains('\n');
+    let word = |s: &str| s.starts_with(|c: char| c.is_alphanumeric() || c == '_' || c == '$');
+    let marks = |s: &str| matches!(s, "<" | ">" | "=");
+    // The `?`s and `<`s with no partner yet, each with how deep in brackets it stands.
+    let (mut asks, mut opens) = (Vec::<(i32, usize)>::new(), Vec::<(i32, usize)>::new());
+    let mut depth = 0;
+    for i in 0..list.len() {
+        if TABLE.tokens[list[i].token.index()].prose {
+            continue;
+        }
+        let operator = list[i].token.name().starts_with("operator");
+        match text(i) {
+            "(" | "[" | "{" => depth += 1,
+            ")" | "]" | "}" => {
+                depth -= 1;
+                asks.retain(|(deep, _)| *deep <= depth);
+                opens.retain(|(deep, _)| *deep <= depth);
+            }
+            ";" => {
+                asks.retain(|(deep, _)| *deep < depth);
+                opens.retain(|(deep, _)| *deep < depth);
+            }
+            // `a?: T` and `a?.b` touch what is before them, or start a line as
+            // `?.b`, and `??` is two.
+            "?" if !touch(i) && !matches!(after(i), "?" | ".") => asks.push((depth, i)),
+            ":" if asks.last().is_some_and(|(deep, _)| *deep == depth) => {
+                let ask = asks.pop().map_or(i, |(_, ask)| ask);
+                // One Light alone paints it another way inside JSX, which the table can tell.
+                if inks[ask] != TABLE.ask_in_jsx {
+                    inks[ask] = TABLE.ask;
+                }
+                inks[i] = inks[ask];
+            }
+            ">" if before(i) == "=" => {}
+            mark @ ("<" | ">") if operator => {
+                if mark == "<" && before(i) != "<" && !matches!(after(i), "<" | "=") && (touch(i) || touch(i + 1)) {
+                    opens.push((depth, i));
+                } else if mark == ">"
+                    && (touch(i) || starts_line(i))
+                    && let Some((_, open)) = opens.pop_if(|(deep, _)| *deep == depth)
+                {
+                    // `f(a<b, c>d)` compares twice, where `(<A>b)` and `A<B>extends` do not.
+                    let on = word(after(i)) && !matches!(after(i), "extends" | "implements");
+                    if !(on && (word(before(open)) || matches!(before(open), ")" | "]"))) {
+                        (inks[open], inks[i]) = (TABLE.angle, TABLE.angle);
+                        continue;
+                    }
+                }
+                // `<=` and the like are painted right already. None is longer than `>>>=`.
+                let left = (0..i).rev().take(3).take_while(|j| touch(j + 1) && marks(text(*j)));
+                let right = (i + 1..list.len()).take(3).take_while(|j| touch(*j) && marks(text(*j)));
+                if left.chain(right).all(|j| text(j) == mark) {
+                    let shifts = before(i) == mark || after(i) == mark;
+                    inks[i] = if shifts { TABLE.shift } else { TABLE.compare };
+                }
+            }
+            // `Array<-1>`.
+            "-" if before(i) == "<" => {}
+            // No type holds one of these, so what stands open before it compared.
+            "+" | "-" | "*" | "/" | "%" | "!" | "^" | "~" if operator => opens.retain(|(deep, _)| *deep < depth),
+            twice @ ("&" | "|" | "=") if operator && (before(i) == twice || after(i) == twice) => {
+                opens.retain(|(deep, _)| *deep < depth);
+            }
+            _ => {}
         }
     }
 }
@@ -284,6 +362,13 @@ struct Table {
     tokens: Vec<TokenFacts>,
     edge: u32,
     same: u32,
+    /// What the `? :` of a choice is painted, a `<` or `>` round types, and one
+    /// between two numbers.
+    ask: Option<Ink>,
+    ask_in_jsx: Option<Ink>,
+    angle: Option<Ink>,
+    compare: Option<Ink>,
+    shift: Option<Ink>,
 }
 
 #[derive(Clone, Copy)]
@@ -349,6 +434,11 @@ impl Table {
             tokens,
             edge,
             same,
+            ask: None,
+            ask_in_jsx: None,
+            angle: None,
+            compare: None,
+            shift: None,
         };
         let (mut lang, mut token) = (0, Token::NONE);
         for line in text.lines() {
@@ -395,6 +485,15 @@ impl Table {
                     .insert(key(lang, token, shape, a, b), Rule { ink: Ink(ink), score });
             }
         }
+        let (opens, asks) = (id(&mut words, "<"), id(&mut words, "?"));
+        let operator = |lang, shape, word| {
+            let at = key(*table.langs.get(lang)?, Token::from_name("operator")?, shape, word, 0);
+            Some(table.rules.get(&at)?.ink)
+        };
+        // The rows closest to what Shiki gives each across this repo's own files.
+        (table.ask, table.ask_in_jsx) = (operator("javascript", b'=', asks), operator("tsx", b'=', asks));
+        (table.angle, table.compare) = (operator("tsx", b'=', opens), operator("javascript", b'=', opens));
+        table.shift = operator("typescript", b'*', 0);
         table.words = words;
         table
     }
@@ -519,6 +618,82 @@ mod tests {
             let least = if text("theme") == "night-owl" { 0.84 } else { 0.94 };
             assert!(share > least, "{} in {}: {share:.3}", text("lang"), text("theme"));
         }
+    }
+
+    #[test]
+    fn marks_no_neighbour_tells_apart_are_painted_by_their_place() {
+        let inks = |tag, code: &str, mark: &str| -> Vec<Option<Ink>> {
+            let paint = Paint::new(tagged(tag), code);
+            code.match_indices(mark)
+                .map(|(at, _)| paint.on(at..at + mark.len()).next().map(|(_, ink)| ink))
+                .collect()
+        };
+        let all = |tag, code: &str, mark: &str, want: Option<Ink>| {
+            let found = inks(tag, code, mark);
+            assert!(
+                want.is_some() && !found.is_empty() && found.iter().all(|ink| *ink == want),
+                "{mark} of {code} in {tag}"
+            );
+        };
+        for tag in ["ts", "tsx"] {
+            for code in [
+                "const a = one === 'x' ? b : (c as D | null) ? 'e' : f;",
+                "const a = here === LOCAL ? b : c;",
+                "const a = b\n  ? c\n  : d;",
+                "type A = T extends U ? X : Y;",
+            ] {
+                let asks = inks(tag, code, "?");
+                assert!([TABLE.ask, TABLE.ask_in_jsx].contains(&asks[0]), "{code} in {tag}");
+                assert_eq!(inks(tag, code, ":"), asks, "{code} in {tag}");
+            }
+            for code in [
+                "const a = { b: 2 };",
+                "type A = { b?: string; c?(d: E): F };",
+                "f(a\n  ?.b, { c: d });",
+            ] {
+                assert!(
+                    inks(tag, code, ":").iter().all(|ink| *ink != TABLE.ask),
+                    "{code} in {tag}"
+                );
+            }
+            let chain = "const a = { b: c\n ? d\n ?.e\n : f,\n g: 3 };";
+            let (asks, colons) = (inks(tag, chain, "?"), inks(tag, chain, ":"));
+            assert_eq!(colons[1], asks[0], "{tag}");
+            assert_eq!(colons[2], colons[0], "a key after an optional call in {tag}");
+
+            for code in [
+                "const m: Map<string, Set<A | null>> = new Map<string, B>();",
+                "const [a, b] = useState<{ c: D; e: F }>(null);",
+                "const g = useRef<\n  A,\n  B\n>(null);",
+                "class A<B>extends C<D>{}",
+                "let a: Array<-1>;",
+            ] {
+                all(tag, code, "<", TABLE.angle);
+                all(tag, code, ">", TABLE.angle);
+            }
+            for code in [
+                "if (a < b && c > d) g();",
+                "for(let i=0;i<n;i++)if(a>b)c=1;",
+                "f(a<b, c>d);",
+                "if (a<b && c>(d)) g();",
+            ] {
+                all(tag, code, "<", TABLE.compare);
+                all(tag, code, ">", TABLE.compare);
+            }
+        }
+        all("ts", "const a = (<any>b).c;", "<", TABLE.angle);
+        all("ts", "const a = (1 << 2) + (b<<c);", "<", TABLE.shift);
+        all("ts", "const a = (b >> 2) + (c >>> 0);", ">", TABLE.shift);
+        // As Shiki has them, where the table's likelier rows are wrong.
+        let night = ThemeAt::named("tokyo-night").unwrap();
+        assert_eq!(night.pigment(TABLE.compare.unwrap()).colour, hex("#bb9af7"));
+        assert_eq!(night.pigment(TABLE.shift.unwrap()).colour, hex("#89ddff"));
+        let light = ThemeAt::named("one-light").unwrap();
+        let jsx = inks("tsx", "const a = <B c={d === e ? 'f' : 'g'} />;", ":")[0];
+        assert_eq!(light.pigment(jsx.unwrap()).colour, None, "the theme's plain ink");
+        let dark = ThemeAt::named("pierre-dark").unwrap();
+        let null = inks("json", "{\"a\": null}", "null")[0].unwrap();
+        assert_eq!(dark.pigment(null).colour, hex("#68cdf2"));
     }
 
     #[test]

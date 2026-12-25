@@ -121,7 +121,7 @@ fn usage(look: &Look, hours: &BotsHours) -> El {
     let c = &look.c;
     let used = rune::TextStyle {
         tracking: -0.02 * 24.0,
-        ..sized(24.0, 32.0, 600.0)
+        ..sized(24.0, type_::XXL_LINE, 600.0)
     };
     let share = (hours.used / hours.included.max(1.0)).clamp(0.0, 1.0) as f32;
     let words = row()

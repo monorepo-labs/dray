@@ -20,11 +20,8 @@ pub fn bot_of<'a>(app: &'a App, session: &str) -> Option<&'a Bot> {
 
 /// The chat's sessions from before `session`, oldest first.
 pub fn earlier_ids(app: &App, session: &str) -> Vec<String> {
-    let Some(bot) = bot_of(app, session) else {
-        return Vec::new();
-    };
-    let ids = app.store.bot_chat(bot).into_iter().map(|s| s.session_id.clone());
-    ids.take_while(|id| id != session).collect()
+    let ids = app.store.earlier_chats(session).into_iter();
+    ids.map(str::to_string).collect()
 }
 
 fn ready(app: &App, id: &str) -> bool {
