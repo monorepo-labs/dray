@@ -411,6 +411,13 @@ export default function ViewTabs({
   // From anywhere, whatever else is open: the chord every browser gives it.
   useHotkey("browser.newTab", newTab);
 
+  const pickPage = (id: number) => {
+    onChange("browser");
+    setPendingTab(browserId, false);
+    // The one already lit too: this is what gives a page the keyboard.
+    void activateTab(browserId, id);
+  };
+
   const present: Item[] = [
     {
       key: "chat",
@@ -448,14 +455,10 @@ export default function ViewTabs({
       overlay: <DrivenBeam tab={page.id} top />,
       fill: pageColour(page, browserId) ?? undefined,
       locked: page.id === recorded,
-      pick: () => {
-        onChange("browser");
-        setPendingTab(browserId, false);
-        // The one already lit too: this is what gives a page the keyboard.
-        void activateTab(browserId, page.id);
-      },
+      pick: () => pickPage(page.id),
       close: () => {
-        void closeTab(browserId, page.id);
+        const lit = own === "browser" && page.active && !pending;
+        void closeTab(browserId, page.id, lit ? () => pickPage(page.id) : undefined);
         moveLastClosed(browserId, sessionId);
       },
       duplicate: page.url

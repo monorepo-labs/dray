@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
+import { popClosedTab } from "@/lib/tabOrder";
+
 const invoke = vi.fn(async () => 51234);
 vi.mock("@/lib/transport", () => ({
   LOCAL: "local",
@@ -8,7 +10,7 @@ vi.mock("@/lib/transport", () => ({
   serverOfSession: (id: string) => (id === "remote" ? "vps" : "local"),
 }));
 
-const { reachableUrl, browserTarget, normalizeUrl, pageColour, stoppedServer, profileOf, usualProfile } = await import("@/lib/browser");
+const { closeTab, tabKept, reachableUrl, browserTarget, normalizeUrl, pageColour, stoppedServer, profileOf, usualProfile } = await import("@/lib/browser");
 
 type Tab = Parameters<typeof stoppedServer>[0];
 const tab = (url: string, error: string | null, loading = false): Tab => ({
@@ -21,6 +23,24 @@ const tab = (url: string, error: string | null, loading = false): Tab => ({
   canGoBack: false,
   canGoForward: false,
   error,
+});
+
+describe("closeTab", () => {
+  it("takes the reader back to a tab kept by Cancel, pressed twice or not", () => {
+    const back = vi.fn();
+    void closeTab("s", 7, back);
+    void closeTab("s", 7);
+    tabKept(7);
+    expect(back).toHaveBeenCalledOnce();
+    expect(popClosedTab("s")).toBeUndefined();
+  });
+
+  it("leaves one entry to reopen, however often it was pressed", () => {
+    void closeTab("s", 8);
+    void closeTab("s", 8);
+    expect(popClosedTab("s")?.key).toBe("page:8");
+    expect(popClosedTab("s")).toBeUndefined();
+  });
 });
 
 describe("browserTarget", () => {
