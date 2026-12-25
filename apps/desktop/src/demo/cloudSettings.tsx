@@ -133,6 +133,7 @@ mockIPC(async (cmd, args) => {
   }
   if (call.cmd.startsWith("list_")) return [];
   if (call.cmd === "transcription_status") return { downloads: [], installed: [], devices: [] };
+  if (call.cmd === "cloud_info") return { on: true, listed: true, error: null };
   if (call.cmd !== "cloud_api") return null;
   const { method, path } = call.args as { method: string; path: string; body: unknown };
   await wait(150);

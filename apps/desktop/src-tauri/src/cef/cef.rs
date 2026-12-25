@@ -101,6 +101,9 @@ static NEXT_TAB: AtomicI32 = AtomicI32::new(1);
 /// on a page failing against a dead server reached 5.7GB in 20h.
 const DISCARD_AFTER: Duration = Duration::from_secs(30 * 60);
 const SWEEP_EVERY: Duration = Duration::from_secs(60);
+/// How long `dray browser` waits to see a tab go. Chromium gives a page that
+/// never answers a second before closing it anyway.
+const CLOSES_WITHIN: Duration = Duration::from_secs(3);
 
 /// The tabs shown most recently, newest first. Their views are parked
 /// off-screen rather than hidden, because a hidden view drops its painted
@@ -173,7 +176,10 @@ struct Tab {
     /// tab is mid-discard or mid-wake has no browser to act on, so the
     /// callbacks read this instead: `on_before_close` drops the entry rather
     /// than keep a ghost, and `on_after_created` closes what it was handed.
+    /// Cleared where its page asks and the reader answers Cancel.
     closing: bool,
+    /// "Leave site?" is up, whether for a navigation or for the close.
+    asking: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -722,6 +728,9 @@ wrap_app! {
             let is_browser = process_type.map(|p| p.to_string().is_empty()).unwrap_or(true);
             let Some(command_line) = command_line.filter(|_| is_browser) else { return };
             command_line.append_switch(Some(&CefString::from("disable-backgrounding-occluded-windows")));
+            // `on_before_popup` blocks them instead: Chromium's own blocker
+            // runs ahead of it and would take a link Dray opens for one.
+            command_line.append_switch(Some(&CefString::from("disable-popup-blocking")));
             #[cfg(target_os = "macos")]
             if cfg!(debug_assertions) {
                 command_line.append_switch(Some(&CefString::from("use-mock-keychain")));
@@ -817,6 +826,7 @@ fn restore(session: &str) {
                     opener: None,
                     waking: false,
                     closing: false,
+                    asking: false,
                 });
                 id
             })
@@ -1298,7 +1308,7 @@ fn sweep() {
     };
     for (id, browser) in browsers {
         eprintln!("cef: discarding tab {id}, unseen for {}m", DISCARD_AFTER.as_secs() / 60);
-        close(&browser);
+        close(&browser, false);
     }
 }
 
@@ -1443,7 +1453,9 @@ wrap_client! {
         fn focus_handler(&self) -> Option<FocusHandler> {
             Some(DrayFocus::new(self.session.clone()))
         }
-        #[cfg(not(target_os = "macos"))]
+        fn request_handler(&self) -> Option<RequestHandler> {
+            Some(DrayRequests::new(self.tab))
+        }
         fn jsdialog_handler(&self) -> Option<JsdialogHandler> {
             Some(DrayDialogs::new())
         }
@@ -1467,9 +1479,64 @@ wrap_focus_handler! {
     }
 }
 
+/// A link each tab is opening in a new one, and whether that goes in front:
+/// what `on_before_popup` is not told.
+static OPENING: Mutex<BTreeMap<i32, (String, bool)>> = Mutex::new(BTreeMap::new());
+
+/// Has a page open one of its links in a new tab, by clicking a copy of it.
+///
+/// The page and not Dray, or the load counts as an address the reader typed:
+/// another site is then sent its `SameSite=Strict` cookies, which a link must
+/// never do, and no site is told where the click came from. The copy keeps the
+/// link's own say on that. CEF names the address and not the link, so where
+/// links to it disagree, or none is found, no site is told. The copy is never
+/// in the page, so none of the page's click handlers see it.
+fn link_opener(url: &str) -> String {
+    let url = serde_json::to_string(url).unwrap_or_default();
+    format!(
+        "(() => {{ const url = {url}; const links = [...document.links].filter((l) => l.href === url); \
+         const says = (l) => l.relList.contains('noreferrer') + l.referrerPolicy; \
+         const link = links.every((l) => says(l) === says(links[0])) && links[0]; \
+         const copy = document.createElement('a'); copy.href = url; copy.target = '_blank'; \
+         copy.rel = link ? link.rel + ' noopener' : 'noreferrer'; \
+         if (link) copy.referrerPolicy = link.referrerPolicy; copy.click(); }})()"
+    )
+}
+
+wrap_request_handler! {
+    struct DrayRequests {
+        tab: i32,
+    }
+
+    impl RequestHandler {
+        /// A link clicked with the middle button, or with Ctrl, ⌘ or Shift
+        /// held. CEF has no tabs to open one in and, left to itself, takes the
+        /// page the reader meant to keep to the link (#2695). It opens behind,
+        /// or in front with Shift, as in Chrome.
+        fn on_open_urlfrom_tab(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            target_url: Option<&CefString>,
+            target_disposition: WindowOpenDisposition,
+            _user_gesture: ::std::os::raw::c_int,
+        ) -> ::std::os::raw::c_int {
+            let front = match target_disposition {
+                WindowOpenDisposition::NEW_BACKGROUND_TAB => false,
+                WindowOpenDisposition::NEW_FOREGROUND_TAB | WindowOpenDisposition::NEW_WINDOW => true,
+                _ => return 0,
+            };
+            let (Some(frame), Some(url)) = (frame, target_url.map(CefString::to_string)) else { return 0 };
+            let script = link_opener(&url);
+            OPENING.lock().unwrap().insert(self.tab, (url, front));
+            frame.execute_java_script(Some(&CefString::from(script.as_str())), None, 0);
+            1
+        }
+    }
+}
+
 // Answering 0 leaves the asking to CEF: all Dray adds there is the owner its
 // window goes without on X11.
-#[cfg(not(target_os = "macos"))]
 wrap_jsdialog_handler! {
     struct DrayDialogs;
 
@@ -1496,7 +1563,7 @@ wrap_jsdialog_handler! {
             _is_reload: ::std::os::raw::c_int,
             callback: Option<&mut JsdialogCallback>,
         ) -> ::std::os::raw::c_int {
-            if browser.is_some_and(|b| DISMISSED.lock().unwrap().contains(&b.identifier())) {
+            if browser.is_some_and(|b| UNASKED.lock().unwrap().contains(&b.identifier())) {
                 if let Some(callback) = callback {
                     callback.cont(1, None);
                     return 1;
@@ -1526,8 +1593,8 @@ wrap_life_span_handler! {
             let id = self.tab;
             let view = browser.host().map(|h| handle_of(&h)).unwrap_or(0);
             let devtools = observe(&browser, id);
-            // Chromium lets `close` answer only a question asked after this.
-            #[cfg(not(target_os = "macos"))]
+            // Chromium lets `close` answer only a question asked after this, and
+            // says how the reader answered only from here on.
             tell(&browser, PAGE_ENABLE, "Page.enable", serde_json::json!({}));
             // A woken tab already has its entry, and keeps its title and
             // favicon until the page says otherwise. Filled in place, never
@@ -1569,6 +1636,7 @@ wrap_life_span_handler! {
                         opener: self.opener,
                         waking: false,
                         closing: false,
+                        asking: false,
                     });
                     None
                 }
@@ -1578,7 +1646,7 @@ wrap_life_span_handler! {
             creation_ended();
             // Closed while it was being woken.
             if let Some(browser) = doomed {
-                close(&browser);
+                close(&browser, false);
                 return;
             }
             if self.activate || active_id(&self.session).is_none() {
@@ -1595,6 +1663,10 @@ wrap_life_span_handler! {
         /// real window with an opener, which OAuth and payment flows post
         /// back through. Making an unrelated tab here instead returned
         /// `null` to the page.
+        ///
+        /// One the reader did nothing to ask for is blocked, as Chromium's
+        /// blocker would. A link Dray has the page open counts as asked for:
+        /// the click was spent telling Dray about it.
         fn on_before_popup(
             &self,
             _browser: Option<&mut Browser>,
@@ -1603,7 +1675,7 @@ wrap_life_span_handler! {
             target_url: Option<&CefString>,
             _target_frame_name: Option<&CefString>,
             _target_disposition: WindowOpenDisposition,
-            _user_gesture: ::std::os::raw::c_int,
+            user_gesture: ::std::os::raw::c_int,
             _popup_features: Option<&PopupFeatures>,
             window_info: Option<&mut WindowInfo>,
             client: Option<&mut Option<Client>>,
@@ -1611,12 +1683,22 @@ wrap_life_span_handler! {
             _extra_info: Option<&mut Option<DictionaryValue>>,
             _no_javascript_access: Option<&mut ::std::os::raw::c_int>,
         ) -> ::std::os::raw::c_int {
+            let url = target_url.map(CefString::to_string).unwrap_or_default();
+            let link = {
+                let mut opening = OPENING.lock().unwrap();
+                let asked = opening.get(&self.tab).is_some_and(|(u, _)| *u == url);
+                asked.then(|| opening.remove(&self.tab)).flatten()
+            };
+            if link.is_none() && user_gesture == 0 {
+                return 1;
+            }
             let (Some(window_info), Some(client)) = (window_info, client) else { return 1 };
             let Ok(info) = child_window_info() else { return 1 };
             *window_info = info;
             let tab = NEXT_TAB.fetch_add(1, Ordering::SeqCst);
-            let url = target_url.map(CefString::to_string).unwrap_or_default();
-            *client = Some(DrayClient::new(self.session.clone(), true, tab, Some(self.tab), url));
+            // A link opened this way has no opener, as in any browser.
+            let (front, opener) = link.map_or((true, Some(self.tab)), |(_, front)| (front, None));
+            *client = Some(DrayClient::new(self.session.clone(), front, tab, opener, url));
             creation_started();
             0
         }
@@ -1656,8 +1738,7 @@ wrap_life_span_handler! {
 
         fn on_before_close(&self, browser: Option<&mut Browser>) {
             let Some(mut closing) = browser.cloned() else { return };
-            #[cfg(not(target_os = "macos"))]
-            DISMISSED.lock().unwrap().remove(&closing.identifier());
+            UNASKED.lock().unwrap().remove(&closing.identifier());
             let id = self.tab;
             // Only the instance on record leaves; a browser closing late must
             // not take its successor's entry. Compared with the lock
@@ -1693,32 +1774,39 @@ wrap_life_span_handler! {
     }
 }
 
-/// Browsers closed with their page's question open, by CEF's id. The close has
-/// the page asked whether it may leave, and that would put up a second one.
-#[cfg(not(target_os = "macos"))]
-static DISMISSED: Mutex<BTreeSet<i32>> = Mutex::new(BTreeSet::new());
+/// Browsers going without their page asked, by CEF's id: Chromium has a page
+/// asked on every close, a forced one too.
+static UNASKED: Mutex<BTreeSet<i32>> = Mutex::new(BTreeSet::new());
 
 /// Ids for what `tell` sends, clear of the ones `automation` counts up.
-#[cfg(not(target_os = "macos"))]
 const PAGE_ENABLE: i32 = i32::MAX;
 #[cfg(not(target_os = "macos"))]
 const DISMISS: i32 = i32::MAX - 1;
 
-/// Closes a browser, its page's question first. Chromium takes a question's
-/// window down in a task of its own, and one still up when its tab went ended
-/// the app (#2685), so the close is queued behind that task. Main thread.
+/// Closes a browser, its page's question first. `ask` lets the page ask the
+/// reader and Cancel keep the tab; a page whose question was already open is
+/// not asked again. Chromium takes a question's window down in a task of its
+/// own, and one still up when its tab went ended the app (#2685), so the close
+/// is queued behind that task. Main thread.
 #[cfg(not(target_os = "macos"))]
-fn close(browser: &Browser) {
+fn close(browser: &Browser, ask: bool) {
+    if !ask {
+        UNASKED.lock().unwrap().insert(browser.identifier());
+    }
     tell(browser, DISMISS, "Page.handleJavaScriptDialog", serde_json::json!({ "accept": false }));
-    post_task(ThreadId::UI, Some(&mut CloseBrowser::new(browser.clone())));
+    post_task(ThreadId::UI, Some(&mut CloseBrowser::new(browser.clone(), ask)));
 }
 
-/// Closes a browser. On the Mac the question is CEF's own alert, which goes
-/// with the browser; answered from here it would stay on screen.
+/// Closes a browser. `ask` lets the page ask the reader and Cancel keep the
+/// tab. On the Mac the question is CEF's own alert, which goes with the
+/// browser; answered from here it would stay on screen.
 #[cfg(target_os = "macos")]
-fn close(browser: &Browser) {
+fn close(browser: &Browser, ask: bool) {
+    if !ask {
+        UNASKED.lock().unwrap().insert(browser.identifier());
+    }
     if let Some(host) = browser.host() {
-        host.close_browser(1);
+        host.close_browser(!ask as _);
     }
 }
 
@@ -1726,12 +1814,13 @@ fn close(browser: &Browser) {
 wrap_task! {
     struct CloseBrowser {
         browser: Browser,
+        ask: bool,
     }
 
     impl Task {
         fn execute(&self) {
             if let Some(host) = self.browser.host() {
-                host.close_browser(1);
+                host.close_browser(!self.ask as _);
             }
         }
     }
@@ -1739,12 +1828,29 @@ wrap_task! {
 
 /// Sends a DevTools command nobody waits on. Main thread, where it has run by
 /// the time this returns.
-#[cfg(not(target_os = "macos"))]
 fn tell(browser: &Browser, id: i32, method: &str, params: serde_json::Value) {
     let message = serde_json::json!({ "id": id, "method": method, "params": params }).to_string();
     if let Some(host) = browser.host() {
         host.send_dev_tools_message(Some(message.as_bytes()));
     }
+}
+
+/// "Leave site?" was answered. Cancel on a tab being closed keeps it, and the
+/// frontend, which has moved on to the tab beside it, is told.
+fn asked(id: i32, leave: bool, unasked: bool) {
+    let kept = {
+        let mut tabs = TABS.lock().unwrap();
+        let Some(t) = tabs.iter_mut().find(|t| t.id == id) else { return };
+        let kept = std::mem::take(&mut t.asking) && t.closing && !leave && !unasked;
+        if kept {
+            t.closing = false;
+        }
+        kept.then(|| t.session.clone())
+    };
+    let Some(session) = kept else { return };
+    automation::kept(id);
+    publish(&session);
+    emit("browser_kept", serde_json::json!({ "sessionId": session, "tab": id }));
 }
 
 /// The native handle of a browser's view: an `NSView` pointer, an X window
@@ -2453,7 +2559,7 @@ wrap_dev_tools_message_observer! {
             // Refused where no question was open.
             #[cfg(not(target_os = "macos"))]
             if let (DISMISS, true, Some(browser)) = (message_id, success != 0, &browser) {
-                DISMISSED.lock().unwrap().insert(browser.identifier());
+                UNASKED.lock().unwrap().insert(browser.identifier());
             }
             #[cfg(target_os = "macos")]
             let _ = browser;
@@ -2470,6 +2576,29 @@ wrap_dev_tools_message_observer! {
                     .to_string())
             };
             automation::answer(self.tab, message_id, reply);
+        }
+
+        fn on_dev_tools_event(
+            &self,
+            browser: Option<&mut Browser>,
+            method: Option<&CefString>,
+            params: Option<&[u8]>,
+        ) {
+            let Some(method) = method.map(CefString::to_string) else { return };
+            if !method.starts_with("Page.javascriptDialog") {
+                return;
+            }
+            let params: serde_json::Value = params.and_then(|p| serde_json::from_slice(p).ok()).unwrap_or_default();
+            if method == "Page.javascriptDialogOpening" {
+                if params["type"] == "beforeunload" {
+                    if let Some(t) = TABS.lock().unwrap().iter_mut().find(|t| t.id == self.tab) {
+                        t.asking = true;
+                    }
+                }
+            } else {
+                let unasked = browser.is_some_and(|b| UNASKED.lock().unwrap().contains(&b.identifier()));
+                asked(self.tab, params["result"] == true, unasked);
+            }
         }
     }
 }
@@ -2537,8 +2666,27 @@ async fn nav(tab: i32, verb: &str) -> Result<(), String> {
     go(Some(tab), verb.to_string())
 }
 
+/// Waited on, since the page may ask the reader first and keep the tab.
 async fn close_tab(session: &str, id: i32) -> Result<(), String> {
-    browser_close(session.to_string(), id)
+    browser_close(session.to_string(), id)?;
+    let until = Instant::now() + CLOSES_WITHIN;
+    let mut closing = false;
+    while Instant::now() < until {
+        let state = TABS.lock().unwrap().iter().find(|t| t.id == id).map(|t| (t.closing, t.asking));
+        match state {
+            None => return Ok(()),
+            Some((true, true)) => {
+                return Err(format!(
+                    "tab {id} is still open: its page is asking the user whether to leave, and may hold unsaved changes. \
+                     It closes if they choose Leave"
+                ))
+            }
+            Some((false, _)) if closing => return Err(format!("tab {id} is still open: the user chose to keep it")),
+            Some((now, _)) => closing = now,
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    Err(format!("tab {id} has not closed yet; `dray browser tab` says whether it has"))
 }
 
 async fn activate_tab(session: &str, id: i32) -> Result<(), String> {
@@ -2843,7 +2991,13 @@ fn move_among<T>(v: &mut Vec<T>, from: usize, to: usize, mine: impl Fn(&T) -> bo
 
 #[cfg(test)]
 mod tests {
-    use super::move_among;
+    use super::{link_opener, move_among};
+
+    #[test]
+    fn a_link_address_cannot_break_out_of_the_script_that_opens_it() {
+        let script = link_opener("https://x.test/?q=\"+alert(1)+\"\\");
+        assert!(script.contains(r#"const url = "https://x.test/?q=\"+alert(1)+\"\\";"#), "{script}");
+    }
 
     #[test]
     fn moves_within_one_session_only() {
@@ -2870,18 +3024,24 @@ pub fn browser_close(session_id: String, id: i32) -> Result<(), String> {
         if session_of(id).as_deref() != Some(session_id.as_str()) {
             return;
         }
-        let (ghost, again) = {
+        let (ghost, asking) = {
             let mut tabs = TABS.lock().unwrap();
             let Some(t) = tabs.iter_mut().find(|t| t.id == id) else { return };
-            let again = std::mem::replace(&mut t.closing, true);
-            (t.discarded && t.browser.is_none(), again)
+            (t.discarded && t.browser.is_none(), t.closing && t.asking)
         };
         if ghost {
             remove_tab(&session_id, id);
-        } else if again {
-            // Its page may be asking the reader about the first close.
-        } else if let Some(browser) = browser_of(id) {
-            close(&browser);
+            return;
+        }
+        if asking {
+            return;
+        }
+        if let Some(browser) = browser_of(id) {
+            close(&browser, true);
+        }
+        // After `close`, or the question it dismisses reads as a Cancel.
+        if let Some(t) = TABS.lock().unwrap().iter_mut().find(|t| t.id == id) {
+            t.closing = true;
         }
     })
 }
@@ -2955,9 +3115,16 @@ fn reprofile(before: &profiles::Profiles, after: &profiles::Profiles) {
         return;
     }
     let _ = on_main(move || {
-        let closing: Vec<_> = {
+        let (asking, closing): (Vec<Browser>, Vec<_>) = {
             let mut tabs = TABS.lock().unwrap();
-            tabs.iter_mut()
+            // Asking about a close: Cancel would keep it on the old profile.
+            let asking = tabs
+                .iter()
+                .filter(|t| moved.contains(&t.session) && !t.discarded && t.closing && t.asking)
+                .filter_map(|t| t.browser.clone())
+                .collect();
+            let closing = tabs
+                .iter_mut()
                 .filter(|t| moved.contains(&t.session) && t.browser.is_some() && !t.discarded && !t.closing)
                 .filter(|t| automation::parked(t.id).is_none())
                 .filter_map(|t| {
@@ -2966,12 +3133,16 @@ fn reprofile(before: &profiles::Profiles, after: &profiles::Profiles) {
                     t.loading = false;
                     Some((t.id, t.browser.take()?, t._devtools.take()))
                 })
-                .collect()
+                .collect();
+            (asking, closing)
         };
         for (id, browser, _devtools) in &closing {
             automation::forget(*id);
             disarm_picker(*id);
-            close(browser);
+            close(browser, false);
+        }
+        for browser in &asking {
+            close(browser, false);
         }
         for session in &moved {
             settle(session);
@@ -3192,7 +3363,7 @@ pub fn close_session(session_id: &str) {
             PURGING.lock().unwrap().insert(session_id.clone());
         }
         for browser in &browsers {
-            close(browser);
+            close(browser, false);
         }
     });
 }

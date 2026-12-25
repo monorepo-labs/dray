@@ -3053,7 +3053,7 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         org_link_cancel() => ok(crate::org_link::cancel(sink).await);
         org_unlink() => crate::org_link::unlink(sink).await;
         // Who the app on this machine is signed in to drayhq.com as.
-        account_state() => ok(crate::dray_account::state(&sink).await);
+        account_state(gate: Option<bool>) => ok(crate::dray_account::state(&sink, gate.unwrap_or(false)).await);
         account_sign_in_start(method: crate::dray_account::SignInMethod) => crate::dray_account::start(sink, method).await;
         account_sign_in_cancel() => ok(crate::dray_account::cancel(sink).await);
         account_reachable() => ok(crate::dray_account::reachable().await);

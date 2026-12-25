@@ -104,7 +104,7 @@ Waits for an element to appear, for a number of milliseconds (up to a minute), f
 | `tab` | Lists the session's tabs with their ids. The active one is marked `*`. |
 | `tab new [url]` | Opens a new tab. |
 | `tab <id>` | Switches to a tab. |
-| `tab close [id]` | Closes a tab, or the active one. |
+| `tab close [id]` | Closes a tab, or the active one. If the page asks whether to leave, the tab stays open until you answer, and the command says so. |
 
 A tab nobody has looked at for a while is put to sleep to save memory. It is listed as `(discarded, reloads when used)` and reloads the next time a verb uses it.
 

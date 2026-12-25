@@ -217,7 +217,11 @@ async fn save(sink: &Sink, held: Held) -> Result<(), String> {
 /// account shows up and a revoked credential (a 401) is forgotten, both
 /// through [`CHANGED`]. An unreachable site leaves what is held as it was, so
 /// a sign-in made before keeps working offline.
-pub async fn state(sink: &Sink) -> DrayAccountState {
+///
+/// `gate` is whether the sign-in gate is on screen. Signed out behind it, the
+/// site is asked nothing once it has said which ways in are open: a reader who
+/// skipped sign-in may read this for months.
+pub async fn state(sink: &Sink, gate: bool) -> DrayAccountState {
     let held = {
         let _file = FILE.lock().await;
         read().await
@@ -229,9 +233,9 @@ pub async fn state(sink: &Sink) -> DrayAccountState {
             tokio::spawn(recheck(sink.clone()));
         }
     } else {
-        // Only the gate draws the methods, and it is up only while signed out.
         let mut email = email();
-        if !email.1.is_some_and(|at| at.elapsed() < RECHECK) {
+        let wanted = gate || email.0.is_none();
+        if wanted && !email.1.is_some_and(|at| at.elapsed() < RECHECK) {
             email.1 = Some(Instant::now());
             tokio::spawn(check_methods(sink.clone()));
         }

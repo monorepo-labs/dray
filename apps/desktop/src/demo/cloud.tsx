@@ -60,7 +60,7 @@ type Machine = {
 };
 
 const machines: Machine[] = [];
-let cloud: CloudInfo = { on: !!query.get("key") || botMachine, error: null };
+let cloud: CloudInfo = { on: !!query.get("key") || botMachine, listed: true, error: null };
 
 /// The site's `GET /api/app/cloud/bots` for a reader on the plan.
 const BOTS = {
@@ -159,7 +159,7 @@ mockIPC(
         return cloud;
       case "set_cloud_key":
         if (a.key === "bad") throw "Dray Cloud didn't accept this key.";
-        cloud = { on: !!a.key, error: null };
+        cloud = { on: !!a.key, listed: true, error: null };
         announceCloud();
         for (const m of machines) setState(m, m.state);
         return null;

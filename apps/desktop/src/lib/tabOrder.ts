@@ -85,6 +85,11 @@ export function popClosedTab(sessionId: string): ClosedTab | undefined {
   return closed.get(sessionId)?.pop();
 }
 
+/// Drops a page that stayed open after all, wherever its close was recorded.
+export function forgetClosedPage(id: number) {
+  for (const [owner, tabs] of closed) closed.set(owner, tabs.filter((t) => t.key !== `page:${id}`));
+}
+
 /// Drops a deleted session's closed tabs, and its own tab wherever a bot's
 /// row closed it, or ⌘⇧T would reopen a task that is gone.
 export function forgetClosedTabs(sessionId: string) {
