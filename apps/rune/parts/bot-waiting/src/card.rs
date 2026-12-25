@@ -506,7 +506,9 @@ fn open_task(app: &App, id: &str) -> El {
         .fill(c.muted)
         .child(icon(&lucide::MOUSE_POINTER_CLICK, 12.0).color(c.muted_foreground));
     let held = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl" };
-    let width = state(app).width.unwrap_or(f32::INFINITY);
+    let width = ui_base::laid_width("waiting")
+        .or(state(app).width)
+        .unwrap_or(f32::INFINITY);
     let button = Button::new(format!("waiting/{id}/open")).name("Open task");
     let button = if width > WORDS_FROM {
         button.label("Open task")

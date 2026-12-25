@@ -84,5 +84,8 @@ ui-vault.workspace = true
 [target.'cfg(windows)'.build-dependencies]
 rune-update = { workspace = true, features = ["win-resources"] }
 
+[dev-dependencies]
+serde_json.workspace = true
+
 [lints]
 workspace = true

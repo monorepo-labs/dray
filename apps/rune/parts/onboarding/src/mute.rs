@@ -58,6 +58,7 @@ pub fn button(app: &App) -> Option<El> {
             .color(Color::WHITE)
             .absolute(0.0, 0.0)
             .a11y_hidden()
+            .animated_changes()
             .opacity(if on { 1.0 } else { 0.0 })
             .opacity_motion(EASE)
             .scale(if on { 1.0 } else { 0.75 })

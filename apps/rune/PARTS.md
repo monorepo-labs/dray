@@ -44,6 +44,17 @@ Both repos are pinned in [Cargo.toml](Cargo.toml) and move together: OpenCode's 
 
 The long versions: [port/terminal-engine.md](port/terminal-engine.md) and [port/browser-engine.md](port/browser-engine.md).
 
+## What moves
+
+Rune eases every change unless told not to, and React's app eases few. So the window lands each change in one frame, and only these move:
+
+- **Kept, as React has them**: menus, dialogs, tooltips, popovers and the picture viewer coming and going; the thumb of a segmented control; switches; the arrow of a fold; hover reveals and colours; send turning into stop; the handoff buttons; reaction badges and the swipe to reply; a chat's end sliding up as it grows; what is dragged (edges, tabs, bots, settings rows) and the sidebar's snap to its rail; notices arriving; the terminal's bar; loops (working, shimmer, faces, downloads); onboarding and the holiday scene.
+- **Gone, which React never had**: fades and springs of everything else, such as chats, strips over the composer, panels, titlebar, lists and the pages of Settings; panes springing open, shut or to another task's width; anything still running as the reader goes elsewhere.
+- **Gone, though React has them**, since going from place to place is to take one frame: the Issues and Pull requests sheet rising (125 and 200 ms), tabs easing to a new width (150 ms), and the end of their row fading in (200 ms).
+- **A frame late before, right in the first now**: what is drawn by its own width (bubbles, the composer's row, issue and pull request rows, tab labels, tables), and the room a scroll bar takes.
+
+`cargo test --workspace switches` goes to every place and page with every part there, and fails if the first frame is not the last.
+
 ## Big files more than one job reads
 
 One job owns the file and its line count. The others take what is named here.
@@ -77,7 +88,7 @@ Palettes, light and dark, type, radii, shadows, glass, zoom. **Done**, bar a loo
 - On glass, lay `Theme::frame_scrim` on the frame's own pieces and never under a sheet. Settings' page does not yet: it fills the whole window with `frame()`.
 - Nothing crossfades when the theme changes: React swaps the page in one paint.
 - Left, on a Mac's glass: the sidebar's rails mix their ink from `Theme::backdrop`, which is see-through there (use `c.background`); `window.rs` pins the window's appearance where React pins the whole app's (`AppHandle::set_color_scheme`).
-- Left everywhere: the system going light or dark fades where React swaps at once; `Theme::element` and `branded_bubble` run the whole cascade on every call, so keep their answer rather than ask once a row; `motion::shimmer` replaces any shimmer of a part's own; the swatches' focus keys are bare palette names.
+- Left everywhere: `Theme::element` and `branded_bubble` run the whole cascade on every call, so keep their answer rather than ask once a row; `motion::shimmer` replaces any shimmer of a part's own; the swatches' focus keys are bare palette names.
 
 Files: `App.css` `hooks/useGlass.ts` `hooks/useTheme.ts` `lib/theme.ts` `lib/zoom.ts`
 

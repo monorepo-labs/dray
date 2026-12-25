@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use rune::{Cursor, El, col, el, icon, memo, row, text};
 use ui_base::icons::{file_icon, lucide};
-use ui_base::kit::{Button, Size, Variant, divider, focus_ring};
+use ui_base::kit::{Button, Size, TRANSITION, Variant, divider, focus_ring};
 use ui_base::{Action, App, PanelTab, View, fade, type_};
 use ui_code::{CODE_THEME_KEY, CodeLook, diff_view};
 use ui_prs::counts;
@@ -271,6 +271,8 @@ fn file_head(app: &App, id: &str, file: &ChangedFile, open: bool) -> El {
         .color(muted)
         .shrink_by(0.0)
         .rotate(if open { FRAC_PI_2 } else { 0.0 })
+        .rotate_motion(TRANSITION)
+        .animated_changes()
         .dim(if file.binary { 0.0 } else { 1.0 });
     // The directory comes first and so is what a narrow panel keeps, as in React.
     let path = inks(

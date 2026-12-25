@@ -11,7 +11,7 @@ use ui_base::dray_core::events::{AgentEvent, AgentEventPayload as P};
 use ui_base::dray_core::store::SessionStatus;
 use ui_base::icons::lucide;
 use ui_base::kit::{Button, SHADOW_SM, Size, Tip, Variant};
-use ui_base::theme::SCROLL_BAR;
+use ui_base::theme::{SCROLL_BAR, too_tall};
 use ui_base::{App, Shortcut, hint, shell::COLUMN};
 use ui_turns::Transcript as Turns;
 
@@ -133,10 +133,12 @@ impl Scrolls {
 
     /// What the bar takes from the chat's pane.
     pub fn gutter(&self, id: &str) -> f32 {
-        if self.of(id).is_some_and(|s| s.fits) {
-            0.0
-        } else {
+        let scroller = key(id);
+        let over = too_tall(&scroller, &format!("{scroller}/rows"), PAD);
+        if over.unwrap_or_else(|| self.of(id).is_none_or(|s| !s.fits)) {
             SCROLL_BAR
+        } else {
+            0.0
         }
     }
 
@@ -154,9 +156,9 @@ impl Scrolls {
         std::mem::replace(&mut own.width, width) != width
     }
 
-    /// The reading column's width in the chat's pane as it is now.
-    pub fn column(&self, id: &str) -> f32 {
-        match self.width(id) {
+    /// The reading column's width in the chat's pane, `laid` wide or as it last was.
+    pub fn column(&self, id: &str, laid: Option<f32>) -> f32 {
+        match laid.unwrap_or_else(|| self.width(id)) {
             w if w > 0.0 => (w - self.gutter(id)).min(COLUMN) - 48.0,
             _ => COLUMN - 48.0,
         }
@@ -166,6 +168,9 @@ impl Scrolls {
 fn of_mut<'a>(app: &'a mut App, id: &str) -> &'a mut Scroll {
     app.part_mut::<State>().scroll.of_mut(id)
 }
+
+/// What a chat leaves over its first row and under its last.
+pub const PAD: f32 = 24.0;
 
 /// The scroller's key.
 pub fn key(id: &str) -> String {
@@ -459,9 +464,9 @@ mod tests {
         assert_eq!(s.of_mut("a").heard(0.0, 0.0, 700.0, false), Moved::Redraw);
         assert_eq!((s.gutter("a"), s.gutter("b")), (0.0, SCROLL_BAR), "its own pane alone");
         assert!(s.laid_out("a", 0.0, 600.0));
-        assert_eq!(s.column("a"), 552.0);
+        assert_eq!(s.column("a", None), 552.0);
         s.of_mut("a").heard(20.0, 20.0, 700.0, false);
-        assert_eq!(s.column("a"), 544.0);
+        assert_eq!(s.column("a", None), 544.0);
         assert_eq!(s.width("b"), 600.0, "till it is laid out itself");
         s.laid_out("b", 0.0, 400.0);
         assert_eq!((s.width("a"), s.width("b")), (600.0, 400.0));

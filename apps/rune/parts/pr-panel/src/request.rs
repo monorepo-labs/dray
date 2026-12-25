@@ -451,4 +451,6 @@ pub(crate) fn chevron(size: f32, ink: rune::Color, open: bool) -> El {
     icon(&lucide::CHEVRON_RIGHT, size)
         .color(ink)
         .rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 })
+        .rotate_motion(kit::TRANSITION)
+        .animated_changes()
 }

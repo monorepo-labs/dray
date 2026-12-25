@@ -705,7 +705,7 @@ fn chat(app: &App, id: &str) -> El {
         .w_full()
         .h_full()
         .min_h(0.0)
-        .py(24.0)
+        .py(scroll::PAD)
         .pr(gutter)
         .child(list)
         .on_mount(move |app: &mut App, tx: &mut Tx| {
@@ -757,7 +757,9 @@ fn root(session: &str) -> Root {
 
 /// The reading column's width in the chat's pane as it is now.
 fn column_width(app: &App, session: &str) -> f32 {
-    app.part::<State>().map_or(COLUMN - 48.0, |s| s.scroll.column(session))
+    let laid = ui_base::laid_width(&format!("pane-{session}"));
+    app.part::<State>()
+        .map_or(COLUMN - 48.0, |s| s.scroll.column(session, laid))
 }
 
 /// One row, centred in the reading column under its gap.

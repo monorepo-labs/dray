@@ -307,12 +307,16 @@ fn worktree_toggle(app: &App) -> El {
         .shrink_by(0.0)
         .radius(6.0)
         .fill(if on { c.primary } else { fade(c.muted_foreground, 0.3) })
+        // React's `transition-colors` and `transition-transform`.
+        .animated_changes()
+        .motion(rune::Spring::new(0.15, 0.0))
         .child(
             el().absolute(1.0, 1.0)
                 .size(10.0, 10.0)
                 .radius(5.0)
                 .fill(c.background)
-                .offset(if on { 8.0 } else { 0.0 }, 0.0),
+                .offset(if on { 8.0 } else { 0.0 }, 0.0)
+                .offset_motion(ui_base::kit::TRANSITION),
         );
     let label = text("Worktree").font(type_::medium(type_::UI)).truncate();
     let label = match on {

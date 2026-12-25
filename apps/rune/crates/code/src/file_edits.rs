@@ -130,6 +130,7 @@ fn named<S: 'static>(look: &Theme, edit: &FileEdit, open: &EditsOpen, toggle: On
         .shrink_by(0.0)
         .color(look.c.muted_foreground)
         .rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 })
+        .animated_changes()
         .rotate_motion(motion::TRANSITION)
         .group_motion(motion::TRANSITION, motion::TRANSITION);
     // One with nothing to open keeps the room, so paths are cut at one place.

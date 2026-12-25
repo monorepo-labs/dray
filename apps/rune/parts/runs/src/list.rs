@@ -256,7 +256,7 @@ fn end(app: &App, run: &Run, at: Option<&str>, opens: bool, open: Option<bool>) 
         } else {
             chevron.group_opacity(0.0, 1.0)
         };
-        out.push(chevron.animated_changes());
+        out.push(chevron.rotate_motion(kit::TRANSITION).animated_changes());
     }
     out
 }

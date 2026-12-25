@@ -265,6 +265,7 @@ impl Dialog {
             // Which is no stop for Tab.
             .focusable(false)
             .transition(Transition::scale(0.95).springs(ANIMATE));
+        let card = crate::moves(card);
         // The scrim is inside the modal: Rune gives nothing outside one its hover.
         let window = col()
             .w_full()

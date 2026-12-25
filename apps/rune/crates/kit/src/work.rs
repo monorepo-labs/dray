@@ -5,7 +5,7 @@ use ui_icons::lucide;
 use ui_theme::{fade, type_};
 use ui_turns::todos::{Status, Todo};
 
-use crate::{Button, Look, Size, Variant};
+use crate::{Button, Look, Size, TRANSITION, Variant};
 
 /// [`crate::shimmer`] that wraps, for a todo longer than its line.
 fn wrapping_shimmer(look: &Look, words: &str, font: TextStyle) -> El {
@@ -118,5 +118,7 @@ pub fn fold_chevron(look: &Look, open: bool) -> El {
         .color(look.c.muted_foreground)
         .animated_changes()
         .rotate(turn)
+        .rotate_motion(TRANSITION)
+        .opacity_motion(TRANSITION)
         .group_opacity(rest, 1.0)
 }
