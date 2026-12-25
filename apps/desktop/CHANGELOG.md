@@ -34,6 +34,61 @@ reads:
   to a line or two. A release with no highlights for an app gets the small
   card there instead, when it carries `notify`.
 
+## 0.52.2 · 2026-12-25
+
+### New
+
+- **Quit with Ctrl+Q on Linux.** It opens the same dialog as the close
+  button, and you can change it in Settings › Shortcuts. In the terminal,
+  Ctrl+Q still goes to your shell.
+
+### Improved
+
+- Very long replies no longer freeze the chat while they stream, even with
+  thousands of lines and no blank line.
+- An agent update still running after 5 minutes is stopped and undone, so
+  the agent keeps working as before.
+- Quitting in the middle of a reply keeps the text written so far, marked
+  as cut off.
+- In Dray's browser, Ctrl+click, ⌘+click or middle-click opens a link in a
+  new tab. Add Shift to go straight to it.
+- Italic text is now slanted, and bold, italic and code inside each other
+  show right in messages you send.
+
+### Fixed
+
+- Scrolled up in a chat, you stay exactly where you are when a reply lands
+  and the work above it folds.
+- Dragging a pane's edge no longer ends in the crash screen.
+- A follow-up sent while its machine is down is kept in that chat's
+  composer, and is never sent twice.
+- A connection that is fine is no longer dropped after your computer
+  freezes for a few seconds.
+- The `@` file menu no longer stays blank on a big project's first scan.
+- Cancel on a page's "Leave site?" keeps the tab and what you typed, and
+  closing a tab while its page asks something no longer quits Dray.
+- A bot's waiting tasks and Tasks tab stay filled while the sidebar shows
+  settled tasks.
+- Closing an agent's sign-in while its code is checked ends that sign-in.
+- Remote access, API keys, sign-outs and model downloads say why when they
+  fail.
+- A pull request says its checks are still running instead of "something
+  is red" or "Ready to merge", and a failed merge keeps its error on
+  screen.
+- The changes panel no longer misses an edit made in the same second a file
+  was staged.
+- A new worktree task no longer starts from an old commit when another one
+  is being made.
+- Text you select in a reply stays selected as the reply grows and lands,
+  and select all in a chat selects only that chat.
+- Clicking a quote of an older message goes to that message.
+- Old terminal output shown again no longer types into your shell.
+- On Linux, an open browser page no longer keeps a CPU core busy, page
+  dropdowns stay open, "Leave site?" stays on top, and typing in the
+  address bar no longer goes to the page.
+- On GNOME, Dray no longer ignores clicks made while another app's window
+  is in use.
+
 ## 0.52.1 · 2026-12-24
 
 ### Improved
