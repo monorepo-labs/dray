@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import DemoThemeBar from "@/demo/ThemeBar";
 import { retireStreamingBlock, startStreamingBlock } from "@/hooks/useStreamingBlock";
+import { provisionalId } from "@/lib/provisional";
 import type { AgentEvent, SessionSnapshot } from "@/types/events";
 import "../App.css";
 
@@ -14,8 +15,8 @@ import "../App.css";
 /// The question: does the line under the reader stay where it is, on every
 /// frame? **Run check** asks it for 2, 5, 7 and 20 rows of work, with the
 /// reader above the work, in it, in the reply and at the end, then scrolled up in
-/// a bot chat, and puts the verdict in the window title so a script can read it out
-/// of Safari too.
+/// a bot chat. Last it sends from up the page, which must end at the end. The
+/// verdict goes in the window title so a script can read it out of Safari too.
 
 const SESSION = "demo-landing-hold";
 const ROWS = [2, 5, 7, 20];
@@ -145,6 +146,19 @@ function Demo() {
     return Math.round(worst * 10) / 10;
   };
 
+  /// The reader sends from up the page. Answers how far short of the end they
+  /// were left.
+  const send = async (turn: number) => {
+    await land(turn, 2, "above");
+    // Between frames, as a key press is: in one, the resize observer pins again
+    // before the scroll event is heard, and hides a send that left them there.
+    await new Promise((r) => setTimeout(r, 5));
+    flushSync(() => setEvents((all) => [...all, { ...prompt("Sent from up the page"), id: provisionalId() }]));
+    await frames(10);
+    const el = scroller();
+    return el.scrollHeight - el.scrollTop - el.clientHeight;
+  };
+
   const runCheck = async () => {
     const results: string[] = [];
     let turn = 1;
@@ -162,6 +176,8 @@ function Demo() {
         }
       }
     }
+    const short = await send(turn);
+    results.push(`send: ${short <= 1 ? "held" : `${short}px short of the end`}`);
     const text = `${results.every((r) => r.endsWith("held")) ? "PASS" : "FAIL"} — ${results.join(", ")}`;
     setVerdict(text);
     document.title = text;

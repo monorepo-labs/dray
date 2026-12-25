@@ -38,13 +38,20 @@ const topOf = (el: Element, id: string | null | undefined) =>
 
 /// What the reader has on screen in `rows`, from the top of the view down to the
 /// first thing that is sure to outlast the turn: work folds away, and the reply
-/// being written is drawn anew as it lands.
-export function takePlace(scroller: Element, rows: Iterable<Element>): HeldPlace {
+/// being written is drawn anew as it lands. Null with no turn at work, or above
+/// it, where nothing it does moves them: this runs on every update, so the turn
+/// is looked for from the end and nothing else is read.
+export function takePlace(scroller: Element, rows: Element[]): HeldPlace | null {
+  let from = rows.length;
+  let work: Element | null = null;
+  while (!work && from > 0) work = rows[--from].querySelector(`[${WORK_ROW}]`);
+  if (!work) return null;
   const view = scroller.getBoundingClientRect().top;
+  if (rows[from].getBoundingClientRect().top > view) return null;
   const seen: Seen[] = [];
-  const work = [...scroller.querySelectorAll(`[${WORK_ROW}]`)].pop();
   let past = false;
-  for (const row of rows) {
+  for (const row of rows.slice(from)) {
+    if (row.getBoundingClientRect().bottom <= view) continue;
     const inside = row.querySelectorAll(`[${WORK_ROW}], [data-event-id], [${PREVIEW}]`);
     for (const el of row.matches("[data-event-id]") ? [row, ...inside] : inside) {
       const writing = el.hasAttribute(PREVIEW);
@@ -53,7 +60,7 @@ export function takePlace(scroller: Element, rows: Iterable<Element>): HeldPlace
       if (!drawn(box) || box.getBoundingClientRect().bottom <= view) continue;
       const id = writing ? null : (el.getAttribute("data-event-id") ?? undefined);
       const works = writing || !!el.closest(`[${WORK_ROW}]`);
-      if (!seen.length) past = works || (!!work && !!(work.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING));
+      if (!seen.length) past = works || !!(work.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
       seen.push({ el: box, id, top: topOf(box, id) - view });
       if (!works) return { seen, past };
     }

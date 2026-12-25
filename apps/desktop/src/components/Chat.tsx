@@ -186,7 +186,8 @@ const spots = new Map<string, Spot>();
 const anchorRows = (content: Element) => [...content.children].filter((n) => !n.hasAttribute("data-bot-passing"));
 
 /// The first row still on screen below the scroller's top edge.
-function topRow(scroller: HTMLElement, rows: Element[]): { row: number; offset: number } | null {
+function topRow(scroller: HTMLElement, content: HTMLElement): { row: number; offset: number } | null {
+  const rows = anchorRows(content);
   const top = scroller.getBoundingClientRect().top;
   let lo = 0;
   let hi = rows.length;
@@ -875,7 +876,7 @@ export default function Chat({
     // hears of a switch or a hidden tab, the rows have moved or gone.
     const content = contentRef.current;
     if (!session || !content) return;
-    const at = followRef.current ? null : topRow(el, anchorRows(content));
+    const at = followRef.current ? null : topRow(el, content);
     if (at) spots.set(session.sessionId, { ...at, from: held, turns: slideTurns, oldest: oldestKey });
     else spots.delete(session.sessionId);
   };
@@ -986,7 +987,7 @@ export default function Chat({
   // Where the reader was as this update began. Good for that update alone: they
   // may scroll before the next.
   const place = useRef<{ sessionId: string | null; lastReply: string | null; at: HeldPlace } | null>(null);
-  const pictureRoot = useMemo<PictureRoot>(
+  const pictureRoot: PictureRoot = useMemo<PictureRoot>(
     () => ({
       scroller: () => scrollRef.current,
       canShift: () => {
@@ -1004,7 +1005,9 @@ export default function Chat({
         const el = scrollRef.current;
         const { sessionId, lastReply, note } = shiftState.current;
         const was = place.current;
-        if (!el || !was || was.sessionId !== sessionId) return;
+        // Asked again here: a send takes the pin after the place was noted, and
+        // the chat drawing again under it put the reader back up the page.
+        if (!el || !was || was.sessionId !== sessionId || !pictureRoot.canShift()) return;
         const delta = placeShift(el, was.at, lastReply === was.lastReply ? null : lastReply);
         if (Math.abs(delta) < 0.01) return;
         // The pad takes the part of a pixel WebKit would not scroll by, or each
@@ -1024,10 +1027,10 @@ export default function Chat({
     // One update can draw the chat twice, the second time already cut short.
     if (place.current) return;
     const el = scrollRef.current;
-    const rows = contentRef.current ? anchorRows(contentRef.current) : [];
-    const top = el && pictureRoot.canShift() ? topRow(el, rows) : null;
-    if (!el || !top) return;
-    place.current = { sessionId, lastReply, at: takePlace(el, rows.slice(top.row)) };
+    const content = contentRef.current;
+    const at = el && content && pictureRoot.canShift() ? takePlace(el, anchorRows(content)) : null;
+    if (!at) return;
+    place.current = { sessionId, lastReply, at };
     // After the update, and whatever it drew again.
     queueMicrotask(() => (place.current = null));
   };

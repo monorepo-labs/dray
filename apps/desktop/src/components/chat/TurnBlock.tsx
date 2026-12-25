@@ -467,7 +467,8 @@ function LiveWork({
     if (arrival.current.key !== last) {
       arrival.current = { key: last, at: arrival.current.key ? now : -Infinity };
       const away = !!chat?.canShift();
-      if (windowed && arrival.current.at === now && (said || away)) {
+      const past = away && !!chat?.past();
+      if (windowed && arrival.current.at === now && (said || past)) {
         // The row was on screen already, being written. Cut to the window's old
         // height it goes, and the chat ends above whoever was reading it.
         const outer = boxRef.current!;
@@ -478,7 +479,7 @@ function LiveWork({
         outer.style.transition = "";
         // Sliding, the window would carry a reader who is in it or below it.
         // One at the end of a long reply is below it too, and sees no slide.
-        if (chat && (away ? chat.past() : reach > chat.scroller()!.clientHeight)) arrival.current.at = -Infinity;
+        if (chat && (away ? past : reach > chat.scroller()!.clientHeight)) arrival.current.at = -Infinity;
       }
     }
     const eases = now - arrival.current.at < SLIDE_MS;
