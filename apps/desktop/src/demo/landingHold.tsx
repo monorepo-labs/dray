@@ -14,13 +14,13 @@ import "../App.css";
 /// The real `Chat` as a long reply lands under some work and the turn folds.
 /// The question: does the line under the reader stay where it is, on every
 /// frame? **Run check** asks it for 2, 5, 7 and 20 rows of work, with the
-/// reader above the work, in it, in the reply and at the end, then scrolled up in
-/// a bot chat. Last it sends from up the page, which must end at the end. The
+/// reader above the work, further above with all of it on screen, in it, in the
+/// reply and at the end, then scrolled up in a bot chat. Last it sends from up the page, which must end at the end. The
 /// verdict goes in the window title so a script can read it out of Safari too.
 
 const SESSION = "demo-landing-hold";
 const ROWS = [2, 5, 7, 20];
-const READERS = ["above", "inside", "reply", "end"] as const;
+const READERS = ["above", "over", "inside", "reply", "end"] as const;
 type Reader = (typeof READERS)[number];
 
 let seq = 0;
@@ -117,6 +117,7 @@ function Demo() {
     // The first of these still drawn is the line that must not move.
     const lines = {
       above: [`Ask ${turn}`],
+      over: [`Ask ${turn}`],
       inside: [`tep-${turn}-${rows - 2}`, `tep ${turn}-${rows - 1}`, `tep ${turn}-${rows - 2}`, `tep-${turn}-${rows - 1}`, `Part ${turn}-0 `],
       reply: [`Part ${turn}-4 `],
       end: [`The end of ${turn}.`],
@@ -125,7 +126,8 @@ function Demo() {
     if (reader !== "end") {
       el.dispatchEvent(new WheelEvent("wheel", { deltaY: -1, bubbles: true }));
       // Above, with the turn before still at the top of the view.
-      el.scrollTop += topOf(first)! - (reader === "above" ? 60 : 8);
+      const down = { above: 60, over: el.clientHeight / 2, inside: 8, reply: 8 }[reader];
+      el.scrollTop += topOf(first)! - down;
       await frames(4);
     }
     const from = new Map(lines.map((line) => [line, topOf(line)]));
