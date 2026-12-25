@@ -22,6 +22,8 @@ pub struct Kept {
     pub lit: HashMap<String, String>,
     /// Holds a file open, as Docs does over unsaved edits.
     pub holds: bool,
+    /// Its pages ask before they go, and stay until told.
+    pub asks: bool,
 }
 
 impl Kept {
@@ -84,6 +86,9 @@ impl Part for Holder {
             }
             TabAct::Close(key) => {
                 let own = has(kept, key)?;
+                if kept.asks && key.starts_with("page:") {
+                    return Some(json!({ "label": own.label }));
+                }
                 let tabs = kept.rows.get_mut(row)?;
                 tabs.retain(|o| o.key != key);
                 let next = tabs.last().map(|o| o.key.clone());

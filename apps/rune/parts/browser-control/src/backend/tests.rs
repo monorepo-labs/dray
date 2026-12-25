@@ -21,6 +21,8 @@ struct Fake {
     size: HashMap<i32, String>,
     /// How big it was last asked to be.
     asked: HashMap<i32, String>,
+    /// Tabs whose page asks before it goes, and whether the reader has kept it by then.
+    guarded: HashMap<i32, bool>,
     /// What befalls a tab at its nth picture from here.
     trouble: HashMap<i32, (u32, Trouble)>,
     next: i32,
@@ -169,6 +171,11 @@ impl Pages for Fake {
     }
 
     fn close(&mut self, id: i32) {
+        if let Some(kept) = self.guarded.get(&id) {
+            let tab = self.tabs.iter_mut().find(|t| t.id == id).unwrap();
+            (tab.closing, tab.asks) = (!kept, !kept);
+            return;
+        }
         self.tabs.retain(|t| t.id != id);
     }
 
@@ -431,6 +438,28 @@ fn a_tab_closing_answers_the_verb_waiting_on_it() {
 }
 
 #[test]
+fn a_close_the_page_asks_about_is_never_called_closed() {
+    let s = session();
+    let close = |id| step(&s, BrowserAction::TabClose { id: Some(id) });
+    let said = |kept: bool| {
+        let id = WORLD.tab(&s, |_| {});
+        WORLD.with(move |fake| fake.guarded.insert(id, kept));
+        let answer = close(id).unwrap_err();
+        assert_eq!(tabs_of(&s).iter().filter(|t| t.id == id).count(), 1);
+        if !kept {
+            assert_eq!(step(&s, BrowserAction::Reload), Err(answer.clone()));
+            let url = "http://localhost/next".to_string();
+            assert_eq!(step(&s, BrowserAction::Open { url }), Err(answer.clone()));
+        }
+        answer
+    };
+    assert!(said(false).contains("is asking the user whether to leave"));
+    assert!(said(true).contains("the user chose to keep it"));
+    let id = WORLD.tab(&s, |_| {});
+    assert_eq!(close(id), Ok(format!("closed tab {id}")));
+}
+
+#[test]
 fn a_verb_wakes_a_discarded_tab_and_its_console_starts_empty() {
     let s = session();
     let id = WORLD.tab(&s, |_| {});
@@ -532,6 +561,7 @@ fn only_a_quiet_tab_long_unseen_is_discarded() {
             ..tab(8)
         },
         tab(9),
+        Tab { asks: true, ..tab(10) },
     ];
     let mut seen: HashMap<i32, Instant> = tabs.iter().map(|t| (t.id, start)).collect();
     seen.insert(9, start + Duration::from_secs(1));

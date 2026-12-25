@@ -1,7 +1,7 @@
 //! The tabs in the row on screen: which there are, in what order, which is lit.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use rune::{Color, El, TextEdit};
@@ -14,7 +14,7 @@ use ui_base::{App, Page, TerminalPlace, Turn, View};
 use crate::drag::Drag;
 use crate::files::FILE;
 use crate::marks::Mark;
-use crate::order::{ClosedTabs, Key, reconcile};
+use crate::order::{Closed, ClosedTabs, Key, reconcile};
 use crate::tasks::{Pick, PickKind, Picks, Strip, TaskTabs, strip_of};
 
 /// `duration-150`, and a frame to land in.
@@ -64,6 +64,16 @@ pub struct Leave {
     pub next: Option<String>,
 }
 
+/// A page that asks whether it may close.
+pub struct Staying {
+    pub row: String,
+    pub closed: Closed,
+    /// The tab closing it left the reader on.
+    pub back: Option<Key>,
+    /// The browser it is a page of, and its number there.
+    pub page: (String, i64),
+}
+
 #[derive(Default)]
 pub struct Rows {
     /// Brought up to date while drawing, as React's own module map is: what a
@@ -71,7 +81,11 @@ pub struct Rows {
     /// tabs in twice changes nothing.
     memory: RefCell<HashMap<String, Memory>>,
     pub closed: ClosedTabs,
-    /// A split's file asked to close, until its unsaved edits let it.
+    /// Pages the reader closed that asked first, and are back until they answer.
+    pub staying: Vec<Staying>,
+    /// Every page asking whether it may close, whoever closed it.
+    pub asking: HashSet<(String, i64)>,
+    /// A split's file or page asked to close, until its unsaved edits let it.
     pub leaving: Option<Leave>,
     pub tasks: TaskTabs,
     /// The bot a task tab was last picked from.
@@ -129,6 +143,8 @@ impl Rows {
     pub fn forget(&mut self, session: &str) {
         self.memory.get_mut().remove(session);
         self.closed.forget(session);
+        self.staying.retain(|s| s.row != session && s.page.0 != session);
+        self.asking.retain(|(browser, _)| browser != session);
         self.seen.remove(session);
     }
 

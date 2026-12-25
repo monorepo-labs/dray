@@ -4,8 +4,9 @@
 
 use rune::{El, Tx};
 use ui_base::kit::Entry;
-use ui_base::{Action, App, Engine, NEW_TASK_ROW as ROW, Page, TabAct, TermAct, TerminalPlace, View};
+use ui_base::{Action, App, Engine, NEW_TASK_ROW as ROW, NewTaskBrowser, Page, TabAct, TermAct, TerminalPlace, View};
 
+use crate::acts::asks;
 use crate::marks::Mark;
 use crate::row::{Item, machines, rows};
 use crate::strip::{float_plus, plus, settled, tabs, terminal_entry};
@@ -70,7 +71,8 @@ pub fn tick(app: &mut App) -> bool {
     gone
 }
 
-fn pick(app: &mut App, key: &str, tx: &mut Tx) {
+/// Puts a tab of the page's row on screen.
+pub fn pick(app: &mut App, key: &str, tx: &mut Tx) {
     let view = items(app).into_iter().find(|i| i.key == key).and_then(|i| i.view);
     show(app, view.unwrap_or(View::Chat), tx);
     if view.is_some() {
@@ -83,6 +85,9 @@ fn close(app: &mut App, key: &str, tx: &mut Tx) {
     let Some(item) = items.iter().find(|i| i.key == key && i.closes) else {
         return;
     };
+    if app.part::<NewTaskBrowser>().is_some_and(|b| asks(app, b.id(), key)) {
+        return pick(app, key, tx);
+    }
     app.tab(ROW, TabAct::Close(key), tx);
     // Closing the lit shell goes back to the page; the browser's own last page is `tick`'s.
     if item.view == Some(View::Terminal) && item.active {

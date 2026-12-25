@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 use tokio::runtime::Runtime;
 use tokio::sync::oneshot;
 
-use ui_base::pages::{Pages, Reply, Size, Tab};
+use ui_base::pages::{Pages, Reply, Size, Tab, asking};
 
 /// Work for the UI thread, handed the browser there. Answers whether the tabs
 /// changed, which is all that needs a redraw: a recording asks 30 times a second.
@@ -70,6 +70,9 @@ const ANSWER: Duration = Duration::from_secs(10);
 /// app: one tab on a page failing against a dead server reached 5.7GB in 20h.
 const DISCARD_AFTER: Duration = Duration::from_secs(30 * 60);
 const SWEEP_EVERY: Duration = Duration::from_secs(60);
+/// How long a verb waits to see a tab go. Chromium gives a page that never
+/// answers a second before closing it anyway.
+const CLOSES_WITHIN: Duration = Duration::from_secs(3);
 
 fn held<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
     lock.lock().unwrap_or_else(|e| e.into_inner())
@@ -218,21 +221,46 @@ async fn awake(id: i32) -> Result<(), String> {
     automation::wait_loaded(id).await
 }
 
+/// Refuses to move a page on from under the question it has up.
+fn unasked(id: i32) -> Result<(), String> {
+    match tab(id) {
+        Some(t) if t.asks => Err(asking(id)),
+        _ => Ok(()),
+    }
+}
+
 async fn open_url(session: &str, url: String, id: Option<i32>) -> Result<(), String> {
+    id.map_or(Ok(()), unasked)?;
     let session = session.to_string();
     ask(move |pages| pages.open(&session, &url, id)).await?
 }
 
 async fn nav(id: i32, verb: &str) -> Result<(), String> {
+    unasked(id)?;
     let verb = verb.to_string();
     ask(move |pages| pages.nav(id, &verb)).await
 }
 
+/// Waited on, since the page may ask the reader first and keep the tab.
 async fn close_tab(session: &str, id: i32) -> Result<(), String> {
     if tab(id).is_none_or(|t| t.session != session) {
         return Ok(());
     }
-    ask(move |pages| pages.close(id)).await
+    ask(move |pages| pages.close(id)).await?;
+    let start = Instant::now();
+    while start.elapsed() < CLOSES_WITHIN {
+        match tab(id).map(|t| (t.closing, t.asks)) {
+            None => return Ok(()),
+            Some((_, true)) => {
+                return Err(asking(id));
+            }
+            Some((false, _)) => return Err(format!("tab {id} is still open: the user chose to keep it")),
+            Some((true, false)) => tokio::time::sleep(Duration::from_millis(25)).await,
+        }
+    }
+    Err(format!(
+        "tab {id} has not closed yet; `dray browser tab` says whether it has"
+    ))
 }
 
 async fn activate_tab(session: &str, id: i32) -> Result<(), String> {
@@ -475,8 +503,8 @@ fn sweep(pages: &mut dyn Pages, now: Instant) {
 }
 
 /// Tabs due a discard by themselves. A failed load is kept: its page costs
-/// little and the reader may be waiting on it. So is either half of a live
-/// pop-up pair, which talk through `window.opener`.
+/// little and the reader may be waiting on it. So is one that asks whether to
+/// leave, and either half of a live pop-up pair, which talk through `window.opener`.
 fn idle<'a>(tabs: &'a [Tab], seen: &HashMap<i32, Instant>, now: Instant) -> impl Iterator<Item = &'a Tab> {
     let ids: HashSet<i32> = tabs.iter().map(|t| t.id).collect();
     let openers: HashSet<i32> = tabs.iter().filter_map(|t| t.opener).collect();
@@ -486,7 +514,7 @@ fn idle<'a>(tabs: &'a [Tab], seen: &HashMap<i32, Instant>, now: Instant) -> impl
     };
     let due: HashSet<i32> = tabs.iter().filter(|t| stale(t)).map(|t| t.id).collect();
     tabs.iter()
-        .filter(|t| !t.discarded && !t.loading && !t.failed && !t.shown)
+        .filter(|t| !t.discarded && !t.loading && !t.failed && !t.shown && !t.asks)
         .filter(move |t| due.contains(&t.id))
         .filter(move |t| t.opener.is_none_or(|o| !ids.contains(&o)) && !openers.contains(&t.id))
 }

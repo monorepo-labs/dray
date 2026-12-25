@@ -28,6 +28,18 @@ pub struct Tab {
     pub failed: bool,
     /// The tab whose `window.open` made this one.
     pub opener: Option<i32>,
+    /// Told to close, which its page may yet refuse.
+    pub closing: bool,
+    /// Its page is asking the reader whether that close may go on.
+    pub asks: bool,
+}
+
+/// What an agent is told of a tab that `asks`.
+pub fn asking(tab: i32) -> String {
+    format!(
+        "tab {tab} is still open: its page is asking the user whether to leave, and may hold unsaved changes. \
+         It closes if they choose Leave"
+    )
 }
 
 /// How big to lay a page out, whatever the pane's size: CSS pixels, and device
@@ -66,6 +78,7 @@ pub trait Pages: Any {
     /// tab for `None`. By the time this returns the tab reads as loading, at `url`.
     fn open(&mut self, session: &str, url: &str, tab: Option<i32>) -> Result<(), String>;
 
+    /// Its page may ask the reader first, and keep the tab: [`Tab::closing`] until it is known.
     fn close(&mut self, tab: i32);
 
     /// Shows `tab` in its session's pane. The keyboard follows only from another

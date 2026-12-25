@@ -126,6 +126,28 @@ impl ClosedTabs {
         self.0.get_mut(row)?.pop_back()
     }
 
+    /// Takes back a tab that stayed open after all.
+    pub fn take(&mut self, row: &str, key: &str) -> Option<Closed> {
+        let tabs = self.0.get_mut(row)?;
+        let at = tabs.iter().rposition(|t| t.key == key)?;
+        tabs.remove(at)
+    }
+
+    /// Drops a page that stayed open after all, whichever row closed it.
+    pub fn forget_page(&mut self, id: i64) {
+        let key = format!("page:{id}");
+        self.0.values_mut().for_each(|tabs| tabs.retain(|t| t.key != key));
+    }
+
+    /// Notes one taken with [`Self::take`] as closed now.
+    pub fn put(&mut self, row: &str, tab: Closed) {
+        let (key, at) = (tab.key.clone(), tab.at);
+        self.push(row, key.clone(), tab.kept);
+        if let Some(at) = at {
+            self.slot(row, &key, at);
+        }
+    }
+
     /// Drops a deleted session's closed tabs, and its own tab wherever a bot's
     /// row closed it, or ⌘⇧T would reopen a task that is gone.
     pub fn forget(&mut self, session: &str) {

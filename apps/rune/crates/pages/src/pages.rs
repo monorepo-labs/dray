@@ -27,10 +27,11 @@ const PLAIN: &str = "dray";
 const POPUP: &str = "dray-popup:";
 
 /// Page calls OpenCode refuses and our engine takes in an envelope instead.
-const PASSED: [&str; 4] = [
+const PASSED: [&str; 5] = [
     "Emulation.setDeviceMetricsOverride",
     "Emulation.clearDeviceMetricsOverride",
     "Input.dispatchKeyEvent",
+    "Page.close",
     "Runtime.evaluate",
 ];
 

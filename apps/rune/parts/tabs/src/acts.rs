@@ -6,15 +6,16 @@ use rune::Tx;
 use ui_base::dray_core::store::SessionIndexItem;
 use ui_base::kit::At;
 use ui_base::store::bots::owner;
-use ui_base::{Action, App, TabAct, TerminalPlace, Turn, Value, View, json, new_id};
+use ui_base::{Action, App, NewTaskBrowser, TabAct, TerminalPlace, Turn, Value, View, json, new_id};
 
 use crate::files::FILE;
 use crate::marks::Mark;
+use crate::new_task;
 use crate::order::{Kept, Key, move_key, moved_to};
 use crate::rename;
 use crate::row::{
-    Item, Leave, Row, Rows, Watched, all_items, bot_tasks, browser_of, hidden_parent, items, keeper, own_view, row,
-    row_of, rows,
+    Item, Leave, Row, Rows, Staying, Watched, all_items, bot_tasks, browser_of, hidden_parent, items, keeper, own_view,
+    row, row_of, rows,
 };
 use crate::tab::ease;
 use crate::tasks::{
@@ -137,6 +138,9 @@ pub fn close(app: &mut App, key: &str, tx: &mut Tx) {
     if item.locked || !item.closes {
         return;
     }
+    if asks(app, browser_of(app, &row.id), key) {
+        return pick(app, &row, item, tx);
+    }
     app.part_mut::<Rows>().leaving = None;
     if item.active && !item.keeps_view {
         let left = at.checked_sub(1).and_then(|i| items.get(i));
@@ -148,6 +152,16 @@ pub fn close(app: &mut App, key: &str, tx: &mut Tx) {
         app.part_mut::<Rows>().closed.push(&row.id, key, kept);
     }
     app.part_mut::<Rows>().closed.slot(&row.id, key, at);
+}
+
+fn page_id(key: &str) -> Option<i64> {
+    key.strip_prefix("page:")?.parse().ok()
+}
+
+/// Whether a page waits on the reader to say if it may close. Closed again, it
+/// is shown instead.
+pub fn asks(app: &App, browser: &str, key: &str) -> bool {
+    page_id(key).is_some_and(|id| rows(app).asking.contains(&(browser.into(), id)))
 }
 
 /// A member closed from its group's tab closes the tab itself. The lead hands
@@ -164,24 +178,40 @@ pub fn close_member(app: &mut App, key: &str, tx: &mut Tx) -> bool {
     if own.is_some_and(|i| i.locked || !i.closes) || (own.is_none() && !key.starts_with("pick:")) {
         return false;
     }
-    let lit = all.iter().any(|i| i.key == group.lead && i.active);
+    let lead = all.iter().find(|i| i.key == group.lead);
+    if asks(app, browser_of(app, &row.id), key) {
+        lead.into_iter().for_each(|lead| pick(app, &row, lead, tx));
+        return true;
+    }
+    let lit = lead.is_some_and(|i| i.active);
     let next = group.keys.iter().find(|k| *k != key);
     let leave = Leave {
         row: row.id.clone(),
         key: key.into(),
         next: next.filter(|_| lit && key == group.lead).cloned(),
     };
-    // A file with unsaved edits asks first, and stays in the split until told.
-    let asks = key.starts_with(FILE);
-    app.part_mut::<Rows>().leaving = asks.then(|| leave.clone());
-    if !asks {
+    // A file or a page with unsaved edits asks first, and stays in the split until told.
+    let page = key.starts_with("page:");
+    let holds = page || key.starts_with(FILE);
+    app.part_mut::<Rows>().leaving = holds.then(|| leave.clone());
+    if !holds {
         leave_split(app, leave, tx);
     }
     let stand_in = Item::new(key, Mark::Folder, "", false);
     if let Some(kept) = take(app, &row, own.unwrap_or(&stand_in), tx) {
         app.part_mut::<Rows>().closed.push(&row.id, key, kept);
     }
+    if page && !all_items(app, &row).iter().any(|i| i.key == key) {
+        page_gone(app, tx);
+    }
     true
+}
+
+/// The page [`Rows::leaving`] names has closed.
+fn page_gone(app: &mut App, tx: &mut Tx) {
+    if let Some(leave) = app.part_mut::<Rows>().leaving.take().filter(|l| still_split(app, l)) {
+        leave_split(app, leave, tx);
+    }
 }
 
 fn still_split(app: &App, leave: &Leave) -> bool {
@@ -327,6 +357,82 @@ pub fn gone(app: &mut App, tabs: &str, key: &str, tx: &mut Tx) {
     };
     let key = format!("pickfile:{id}:{path}");
     app.part_mut::<Rows>().closed.push(&row.id, key, kept);
+}
+
+/// A closing page asks the reader whether to leave. The question is drawn over
+/// the page, so one they closed themselves is back on screen for it.
+pub fn page_asks(app: &mut App, browser: &str, id: i64, tx: &mut Tx) {
+    let key = format!("page:{id}");
+    app.part_mut::<Rows>().asking.insert((browser.into(), id));
+    if new_task::up(app) {
+        if app.part::<NewTaskBrowser>().is_some_and(|b| b.id() == browser) {
+            new_task::pick(app, &key, tx);
+        }
+        return;
+    }
+    let Some(row) = row(app).filter(|r| browser_of(app, &r.id) == browser) else {
+        return;
+    };
+    let Some(closed) = app.part_mut::<Rows>().closed.take(&row.id, &key) else {
+        return;
+    };
+    let groups = ui_splits::of(app).map(|s| s.panes.groups(&row.id).to_vec());
+    let group = groups.into_iter().flatten().find(|g| g.keys.contains(&key));
+    // The one closing it moved them to. One in a split never left it.
+    let lit = |i: &Item| i.active && group.is_none();
+    let back = items(app, &row).into_iter().find(lit).map(|i| i.key);
+    let shown = group.as_ref().map_or(&key, |g| &g.lead);
+    if let Some(item) = all_items(app, &row).into_iter().find(|i| i.key == *shown) {
+        pick(app, &row, &item, tx);
+    }
+    app.part_mut::<Rows>().staying.push(Staying {
+        row: row.id,
+        closed,
+        back,
+        page: (browser.into(), id),
+    });
+}
+
+/// Cancel: the page stays, with nothing for ⌘⇧T to bring back.
+pub fn page_kept(app: &mut App, browser: &str, id: i64) {
+    let of = |s: &(String, i64)| (s.0.as_str(), s.1) == (browser, id);
+    let rows = app.part_mut::<Rows>();
+    rows.staying.retain(|s| !of(&s.page));
+    rows.asking.retain(|p| !of(p));
+    rows.closed.forget_page(id);
+    rows.leaving.take_if(|l| page_id(&l.key) == Some(id));
+}
+
+/// Leave: the pages gone from `browser` are closed as they would have been at
+/// once, `left` being those still there.
+pub fn pages_left(app: &mut App, browser: &str, left: &[i64], tx: &mut Tx) {
+    let rows = app.part_mut::<Rows>();
+    rows.asking.retain(|(of, id)| of != browser || left.contains(id));
+    let went = |l: &&Leave| page_id(&l.key).is_some_and(|id| !left.contains(&id));
+    let split = rows.leaving.as_ref().filter(went).map(|l| l.row.clone());
+    if split.is_some_and(|row| browser_of(app, &row) == browser) {
+        page_gone(app, tx);
+    }
+    let gone: Vec<Staying> = app
+        .part_mut::<Rows>()
+        .staying
+        .extract_if(.., |s| s.page.0 == browser && !left.contains(&s.page.1))
+        .collect();
+    for Staying {
+        row: id, closed, back, ..
+    } in gone
+    {
+        app.part_mut::<Rows>().closed.put(&id, closed);
+        let Some(row) = row(app).filter(|r| r.id == id) else {
+            continue;
+        };
+        if own_view(app, &row) != Some(View::Browser) {
+            continue;
+        }
+        if let Some(near) = items(app, &row).into_iter().find(|i| Some(&i.key) == back.as_ref()) {
+            pick(app, &row, &near, tx);
+        }
+    }
 }
 
 /// Closes the lit tab the way its cross does. False where it cannot be closed.
