@@ -1356,10 +1356,25 @@
       var(--backdrop-top),
       var(--backdrop-bottom)
     );
-    font-synthesis: none;
+    /* Slants are the browser's, off the one upright face loaded. Weight stays
+       out: Geist is variable, so bold always has a real cut. */
+    font-synthesis: style;
     text-rendering: optimizeLegibility;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+  }
+
+  /* Never a made-up slant on code, though many syntax themes ask for one. The
+     last two set a font of their own, and a Mac's diffs can land on Monaco,
+     which has no italic. */
+  code,
+  kbd,
+  pre,
+  samp,
+  .font-mono,
+  diffs-container,
+  .xterm {
+    font-synthesis: none;
   }
 
   /* Every rule from here down lives on `body`, and none of it is style: the
