@@ -1687,12 +1687,18 @@ pub async fn extend_boat(id: String, minutes: u32) -> Result<(), String> {
 pub struct CloudInfo {
     /// Signed in to a Dray account, whose machines these are (#1820).
     pub on: bool,
+    /// The account's machines have been listed since it signed in, so one
+    /// without a row does not exist.
+    pub listed: bool,
     /// Why the last listing failed.
     pub error: Option<String>,
 }
 
 /// The last listing found someone signed in.
 static CLOUD_SIGNED_IN: AtomicBool = AtomicBool::new(false);
+/// A listing has been applied for whoever is signed in. One that fails later
+/// keeps it, its rows being kept too.
+static CLOUD_KNOWN: AtomicBool = AtomicBool::new(false);
 
 static CLOUD_ERROR: Mutex<Option<String>> = Mutex::new(None);
 /// When the control plane was last listed, which paces the listings a failed
@@ -1724,6 +1730,7 @@ const CLOUD_RETRY_GAP: Duration = Duration::from_secs(10);
 pub async fn cloud_info() -> CloudInfo {
     CloudInfo {
         on: CLOUD_SIGNED_IN.load(Ordering::SeqCst),
+        listed: CLOUD_KNOWN.load(Ordering::SeqCst),
         error: CLOUD_ERROR.lock().unwrap_or_else(|e| e.into_inner()).clone(),
     }
 }
@@ -1793,8 +1800,8 @@ async fn sync_cloud() -> Result<(), String> {
         // Signed out is no error, and keeps every row: signing back in finds them.
         let signed_out = listed.as_ref().err().is_some_and(|e| e == cloud::SIGNED_OUT);
         let error = listed.as_ref().err().filter(|_| !signed_out).cloned();
-        // Applied before `cloud_info` says signed in: signed in with no machine row says
-        // there is none, which Settings answers by making one.
+        // Applied before `cloud_info` says listed: a machine with no row then
+        // reads as none, which Settings answers by making one.
         let done = match listed {
             Ok(listing) => {
                 apply_listing(listing).await;
@@ -1803,8 +1810,11 @@ async fn sync_cloud() -> Result<(), String> {
             Err(e) => Err(cloud_sentence(&e)),
         };
         let was_in = CLOUD_SIGNED_IN.swap(!signed_out, Ordering::SeqCst);
+        let was_known = CLOUD_KNOWN.load(Ordering::SeqCst);
+        let known = !signed_out && (was_known || done.is_ok());
+        CLOUD_KNOWN.store(known, Ordering::SeqCst);
         let changed = std::mem::replace(&mut *CLOUD_ERROR.lock().unwrap_or_else(|e| e.into_inner()), error.clone()) != error;
-        if changed || was_in == signed_out {
+        if changed || was_in == signed_out || known != was_known {
             announce_cloud().await;
         }
         return done;

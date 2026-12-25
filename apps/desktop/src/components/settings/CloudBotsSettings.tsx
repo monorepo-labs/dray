@@ -44,7 +44,7 @@ export default function CloudBotsSettings({ onOpenChat }: { onOpenChat: (chat: S
   // Held while Create or Move runs: the bot lands on Cloud before its chat
   // opens, and the steps going first left the page blank-faced for seconds.
   const [adding, setAdding] = useState(false);
-  const { on: listed } = useCloud();
+  const { listed } = useCloud();
   if (error?.includes("signed_out")) return <SignedOut />;
   if (!bots) {
     return error ? (
