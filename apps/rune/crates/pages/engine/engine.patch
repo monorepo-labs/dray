@@ -1,5 +1,5 @@
 diff --git a/packages/desktop/apps/browser-engine/Cargo.lock b/packages/desktop/apps/browser-engine/Cargo.lock
-index 8687a88..45782c3 100644
+index 8687a88f..45782c3d 100644
 --- a/packages/desktop/apps/browser-engine/Cargo.lock
 +++ b/packages/desktop/apps/browser-engine/Cargo.lock
 @@ -827,6 +827,7 @@ name = "opencode-browser-engine"
@@ -11,7 +11,7 @@ index 8687a88..45782c3 100644
   "cef",
   "cef-dll-sys",
 diff --git a/packages/desktop/apps/browser-engine/Cargo.toml b/packages/desktop/apps/browser-engine/Cargo.toml
-index 6807d7f..fd510a5 100644
+index 6807d7f3..fd510a58 100644
 --- a/packages/desktop/apps/browser-engine/Cargo.toml
 +++ b/packages/desktop/apps/browser-engine/Cargo.toml
 @@ -32,6 +32,7 @@ url = "2"
@@ -23,7 +23,7 @@ index 6807d7f..fd510a5 100644
  objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSEvent", "NSResponder"] }
  objc2-foundation = "0.3.2"
 diff --git a/packages/desktop/apps/browser-engine/scripts/install-local.sh b/packages/desktop/apps/browser-engine/scripts/install-local.sh
-index fc5316f..cc84d09 100755
+index fc5316f7..cc84d094 100755
 --- a/packages/desktop/apps/browser-engine/scripts/install-local.sh
 +++ b/packages/desktop/apps/browser-engine/scripts/install-local.sh
 @@ -40,9 +40,9 @@ cat > "$APP/Contents/Info.plist" <<PLIST
@@ -86,7 +86,7 @@ index fc5316f..cc84d09 100755
      <key>MallocNanoZone</key><string>0</string>
    </dict>
 diff --git a/packages/desktop/apps/browser-engine/scripts/package-release.sh b/packages/desktop/apps/browser-engine/scripts/package-release.sh
-index 03048d1..454363a 100755
+index 03048d1e..454363af 100755
 --- a/packages/desktop/apps/browser-engine/scripts/package-release.sh
 +++ b/packages/desktop/apps/browser-engine/scripts/package-release.sh
 @@ -230,9 +230,9 @@ assemble_app() {
@@ -161,7 +161,7 @@ index 03048d1..454363a 100755
  
    sign_macho --entitlements "$ENTITLEMENTS" "$app"
 diff --git a/packages/desktop/apps/browser-engine/src/bin/opencode_browser_engine_helper.rs b/packages/desktop/apps/browser-engine/src/bin/opencode_browser_engine_helper.rs
-index dd30640..c561a2d 100644
+index dd306401..c561a2de 100644
 --- a/packages/desktop/apps/browser-engine/src/bin/opencode_browser_engine_helper.rs
 +++ b/packages/desktop/apps/browser-engine/src/bin/opencode_browser_engine_helper.rs
 @@ -38,6 +38,7 @@ fn main() {
@@ -173,7 +173,7 @@ index dd30640..c561a2d 100644
      };
  
 diff --git a/packages/desktop/apps/browser-engine/src/cdp_ledger/dispatch.rs b/packages/desktop/apps/browser-engine/src/cdp_ledger/dispatch.rs
-index 3390fe3..ec921c4 100644
+index 3390fe39..ec921c4d 100644
 --- a/packages/desktop/apps/browser-engine/src/cdp_ledger/dispatch.rs
 +++ b/packages/desktop/apps/browser-engine/src/cdp_ledger/dispatch.rs
 @@ -41,6 +41,26 @@ fn send_cdp_or_reject(
@@ -204,7 +204,7 @@ index 3390fe3..ec921c4 100644
  /// `Input.*` routes through the serialized per-tab [`crate::input_guard::InputGuard`],
  /// `Page.handleJavaScriptDialog` refuses while a user prompt/leave dialog is active, profiling is
 diff --git a/packages/desktop/apps/browser-engine/src/cdp_ledger/mod.rs b/packages/desktop/apps/browser-engine/src/cdp_ledger/mod.rs
-index c590701..40fb258 100644
+index c590701c..40fb258d 100644
 --- a/packages/desktop/apps/browser-engine/src/cdp_ledger/mod.rs
 +++ b/packages/desktop/apps/browser-engine/src/cdp_ledger/mod.rs
 @@ -16,7 +16,7 @@ use crate::frame_authority::Reach;
@@ -226,7 +226,7 @@ index c590701..40fb258 100644
  }
  
 diff --git a/packages/desktop/apps/browser-engine/src/cef_runtime.rs b/packages/desktop/apps/browser-engine/src/cef_runtime.rs
-index d35ea46..4a0226b 100644
+index d35ea469..4a0226bb 100644
 --- a/packages/desktop/apps/browser-engine/src/cef_runtime.rs
 +++ b/packages/desktop/apps/browser-engine/src/cef_runtime.rs
 @@ -54,8 +54,11 @@ impl CefRuntime {
@@ -288,7 +288,7 @@ index d35ea46..4a0226b 100644
              // signature, `OPENCODE_BROWSER_MOCK_KEYCHAIN=1` runs and a locked or missing keychain,
              // so no run ever prompts; `Profile::open` keeps mock-key runs out of a Keychain profile.
 diff --git a/packages/desktop/apps/browser-engine/src/context/isolated.rs b/packages/desktop/apps/browser-engine/src/context/isolated.rs
-index 63b7c58..68ead36 100644
+index 63b7c58b..68ead364 100644
 --- a/packages/desktop/apps/browser-engine/src/context/isolated.rs
 +++ b/packages/desktop/apps/browser-engine/src/context/isolated.rs
 @@ -81,6 +81,8 @@ pub(super) struct ContextEntry {
@@ -364,7 +364,7 @@ index 63b7c58..68ead36 100644
      })
  }
 diff --git a/packages/desktop/apps/browser-engine/src/context/mod.rs b/packages/desktop/apps/browser-engine/src/context/mod.rs
-index 9c3250e..2f95090 100644
+index 9c3250e0..2f950901 100644
 --- a/packages/desktop/apps/browser-engine/src/context/mod.rs
 +++ b/packages/desktop/apps/browser-engine/src/context/mod.rs
 @@ -215,6 +215,25 @@ impl ContextPool {
@@ -420,7 +420,7 @@ index 9c3250e..2f95090 100644
              ContextKind::Artifact { artifact_id } => Some(ContextKey::Artifact(artifact_id.trim().to_owned())),
              ContextKind::RemoteServer { server_id, .. } => Some(ContextKey::RemoteServer(server_id.trim().to_owned())),
 diff --git a/packages/desktop/apps/browser-engine/src/engine.rs b/packages/desktop/apps/browser-engine/src/engine.rs
-index 0c882b8..ba4f2c0 100644
+index 0c882b81..ba4f2c00 100644
 --- a/packages/desktop/apps/browser-engine/src/engine.rs
 +++ b/packages/desktop/apps/browser-engine/src/engine.rs
 @@ -57,6 +57,8 @@ pub(crate) struct ManagedTab {
@@ -494,7 +494,7 @@ index 0c882b8..ba4f2c0 100644
  mod extensions;
  mod frames;
 diff --git a/packages/desktop/apps/browser-engine/src/engine/dispatch.rs b/packages/desktop/apps/browser-engine/src/engine/dispatch.rs
-index 23ecb43..39bf00d 100644
+index 23ecb43b..39bf00d9 100644
 --- a/packages/desktop/apps/browser-engine/src/engine/dispatch.rs
 +++ b/packages/desktop/apps/browser-engine/src/engine/dispatch.rs
 @@ -63,7 +63,8 @@ impl EngineManager {
@@ -523,7 +523,7 @@ index 23ecb43..39bf00d 100644
                  self.ensure_tab_unfrozen(tab_id);
                  self.set_user_reclaimed(tab_id, false);
 diff --git a/packages/desktop/apps/browser-engine/src/engine/extensions.rs b/packages/desktop/apps/browser-engine/src/engine/extensions.rs
-index 3b6f7f8..3a0df56 100644
+index 3b6f7f8b..3a0df564 100644
 --- a/packages/desktop/apps/browser-engine/src/engine/extensions.rs
 +++ b/packages/desktop/apps/browser-engine/src/engine/extensions.rs
 @@ -564,7 +564,7 @@ impl EngineManager {
@@ -536,7 +536,7 @@ index 3b6f7f8..3a0df56 100644
              u64::MAX,
              prompt_shared.clone(),
 diff --git a/packages/desktop/apps/browser-engine/src/engine/nav.rs b/packages/desktop/apps/browser-engine/src/engine/nav.rs
-index e327908..3cf1132 100644
+index e327908c..3cf11323 100644
 --- a/packages/desktop/apps/browser-engine/src/engine/nav.rs
 +++ b/packages/desktop/apps/browser-engine/src/engine/nav.rs
 @@ -269,10 +269,10 @@ impl EngineManager {
@@ -553,7 +553,7 @@ index e327908..3cf1132 100644
                  tab_id, t.download_gen, id, action, &t.browser, &t.host, &roots, block_downloads, &self.downloads,
              );
 diff --git a/packages/desktop/apps/browser-engine/src/engine/open_tab.rs b/packages/desktop/apps/browser-engine/src/engine/open_tab.rs
-index 2007793..d0d7799 100644
+index 20077936..d0d77998 100644
 --- a/packages/desktop/apps/browser-engine/src/engine/open_tab.rs
 +++ b/packages/desktop/apps/browser-engine/src/engine/open_tab.rs
 @@ -162,8 +162,9 @@ impl EngineManager {
@@ -639,7 +639,7 @@ index 2007793..d0d7799 100644
              self.cookies.flush_on_wake(&self.contexts);
          }
 diff --git a/packages/desktop/apps/browser-engine/src/engine/picks.rs b/packages/desktop/apps/browser-engine/src/engine/picks.rs
-index bd5d0d1..4066474 100644
+index bd5d0d1a..4066474c 100644
 --- a/packages/desktop/apps/browser-engine/src/engine/picks.rs
 +++ b/packages/desktop/apps/browser-engine/src/engine/picks.rs
 @@ -59,6 +59,8 @@ impl EngineManager {
@@ -652,7 +652,7 @@ index bd5d0d1..4066474 100644
          for clear in clears {
              if let Some(tab) = self.tabs.get(&clear.tab_id) {
 diff --git a/packages/desktop/apps/browser-engine/src/handlers/request.rs b/packages/desktop/apps/browser-engine/src/handlers/request.rs
-index a9bb905..907fc59 100644
+index a9bb9058..27f88824 100644
 --- a/packages/desktop/apps/browser-engine/src/handlers/request.rs
 +++ b/packages/desktop/apps/browser-engine/src/handlers/request.rs
 @@ -305,7 +305,8 @@ wrap_request_handler! {
@@ -665,8 +665,32 @@ index a9bb905..907fc59 100644
                  self.refuse_frame_guard(url, is_main, is_agent, user_gesture != 0, why);
                  return 1;
              }
+@@ -329,7 +330,7 @@ wrap_request_handler! {
+         fn on_open_urlfrom_tab(
+             &self,
+             _browser: Option<&mut Browser>,
+-            _frame: Option<&mut Frame>,
++            frame: Option<&mut Frame>,
+             target_url: Option<&CefString>,
+             target_disposition: WindowOpenDisposition,
+             user_gesture: ::std::os::raw::c_int,
+@@ -411,7 +412,13 @@ wrap_request_handler! {
+             }
+             if opens_new_tab {
+                 if user_gesture != 0 && self.prompts.popup_credit.swap(false, Ordering::AcqRel) {
+-                    self.send_popup_open(url, target_disposition);
++                    match frame.filter(|_| crate::dray::is_profile_scope(self.context_scope_id.as_deref())) {
++                        Some(frame) => {
++                            let behind = *target_disposition.as_ref() == D::CEF_WOD_NEW_BACKGROUND_TAB;
++                            crate::dray::open_link(self.tab_id, frame, url, behind);
++                        }
++                        None => self.send_popup_open(url, target_disposition),
++                    }
+                 } else {
+                     // Reject synthetic modifier-click bypasses (e.g. `new MouseEvent('click', { ctrlKey: true })`)
+                     // without a real user gesture by converting to the blocked-popup bar (`review-rd-engine.md`).
 diff --git a/packages/desktop/apps/browser-engine/src/lib.rs b/packages/desktop/apps/browser-engine/src/lib.rs
-index 5aee4d9..1415a82 100644
+index 5aee4d9a..1415a82e 100644
 --- a/packages/desktop/apps/browser-engine/src/lib.rs
 +++ b/packages/desktop/apps/browser-engine/src/lib.rs
 @@ -13,6 +13,7 @@ mod d3d_frames;
@@ -707,7 +731,7 @@ index 5aee4d9..1415a82 100644
                      #[cfg(target_os = "macos")]
                      step_pump_cadence(&mut pump_state, PumpEvent::Activity(Instant::now()));
 diff --git a/packages/desktop/apps/browser-engine/src/mac_app.rs b/packages/desktop/apps/browser-engine/src/mac_app.rs
-index 99d9d01..ad955ff 100644
+index 99d9d01b..ad955ff7 100644
 --- a/packages/desktop/apps/browser-engine/src/mac_app.rs
 +++ b/packages/desktop/apps/browser-engine/src/mac_app.rs
 @@ -3,12 +3,13 @@
@@ -843,7 +867,7 @@ index 99d9d01..ad955ff 100644
  /// longer validates, would make macOS ask the person for their password (`SecurityAgent`) or
  /// re-ACL the item, so they stay on `--use-mock-keychain` (READER-9 #378 should-fix 1).
 diff --git a/packages/desktop/apps/browser-engine/src/main.rs b/packages/desktop/apps/browser-engine/src/main.rs
-index fe6d276..4908dab 100644
+index fe6d276a..4908dabb 100644
 --- a/packages/desktop/apps/browser-engine/src/main.rs
 +++ b/packages/desktop/apps/browser-engine/src/main.rs
 @@ -4,6 +4,8 @@
@@ -856,7 +880,7 @@ index fe6d276..4908dab 100644
      if code != 0 {
          std::process::exit(code);
 diff --git a/packages/desktop/apps/browser-engine/src/menu.rs b/packages/desktop/apps/browser-engine/src/menu.rs
-index 676d2d4..bcd714e 100644
+index 676d2d4f..bcd714e0 100644
 --- a/packages/desktop/apps/browser-engine/src/menu.rs
 +++ b/packages/desktop/apps/browser-engine/src/menu.rs
 @@ -188,6 +188,9 @@ impl TabMenuState {
@@ -887,7 +911,7 @@ index 676d2d4..bcd714e 100644
                  id,
                  x: params.xcoord(),
 diff --git a/packages/desktop/apps/browser-engine/src/permissions.rs b/packages/desktop/apps/browser-engine/src/permissions.rs
-index 6ffc96f..54573ea 100644
+index 6ffc96f4..54573eae 100644
 --- a/packages/desktop/apps/browser-engine/src/permissions.rs
 +++ b/packages/desktop/apps/browser-engine/src/permissions.rs
 @@ -295,7 +295,8 @@ pub fn context_scope_id(kind: &ContextKind, tab_id: u64) -> Option<String> {
@@ -901,7 +925,7 @@ index 6ffc96f..54573ea 100644
          ContextKind::Artifact { artifact_id } => Some(format!("artifact:{}", artifact_id.trim())),
          ContextKind::Private => Some(format!("private:{tab_id}")),
 diff --git a/packages/desktop/apps/browser-engine/src/prompts.rs b/packages/desktop/apps/browser-engine/src/prompts.rs
-index 30a8634..6411b54 100644
+index 30a86347..b7473e4d 100644
 --- a/packages/desktop/apps/browser-engine/src/prompts.rs
 +++ b/packages/desktop/apps/browser-engine/src/prompts.rs
 @@ -15,6 +15,7 @@
@@ -959,7 +983,7 @@ index 30a8634..6411b54 100644
              _settings: Option<&mut BrowserSettings>,
              _extra_info: Option<&mut Option<DictionaryValue>>,
              _no_javascript_access: Option<&mut ::std::os::raw::c_int>,
-@@ -766,7 +774,12 @@ wrap_life_span_handler! {
+@@ -766,7 +774,14 @@ wrap_life_span_handler! {
                  return 1;
              }
              let raw = target_url.map(CefString::to_string).unwrap_or_default();
@@ -967,13 +991,15 @@ index 30a8634..6411b54 100644
 +            // Chromium's own blocker is off (`--disable-popup-blocking`), so a page that opens a tab
 +            // nobody asked for is turned away here. Its click counts for one, and so does the one
 +            // `dray browser click` makes, which `popup_credit` below doesn't.
-+            let ours = self.profile.is_some() && user_gesture != 0;
++            // A link opened for the reader's own click counts too: that click was spent on asking.
++            let link = self.profile.as_ref().and_then(|_| crate::dray::opened_link(self.tab_id, &raw));
++            let ours = self.profile.is_some() && (user_gesture != 0 || link.is_some());
 +            let kept = ours && crate::dray::is_page_blob(&raw);
 +            let url = if raw.len() > MAX_POPUP_URL_BYTES && !ours {
                  let _ = self.out_tx.send(EngineMsg::Refused {
                      tab_id: self.tab_id,
                      reason: browser_policy::Refusal::Web.code().to_owned(),
-@@ -778,7 +791,7 @@ wrap_life_span_handler! {
+@@ -778,7 +793,7 @@ wrap_life_span_handler! {
                  raw
              };
              // Pop-ups are never permitted to open `file://` or non-HTTP(S) schemes (`chromium.ts:448-468`).
@@ -982,12 +1008,15 @@ index 30a8634..6411b54 100644
                  let _ = self.out_tx.send(EngineMsg::Refused {
                      tab_id: self.tab_id,
                      reason: why.code().to_owned(),
-@@ -802,11 +815,17 @@ wrap_life_span_handler! {
+@@ -802,11 +817,20 @@ wrap_life_span_handler! {
                  }
                  return 1;
              }
-+            let background =
-+                *target_disposition.as_ref() == sys::cef_window_open_disposition_t::CEF_WOD_NEW_BACKGROUND_TAB;
++            // A pop-up of the page's own goes in front whatever was held down, and keeps its opener.
++            let background = link.unwrap_or(
++                self.profile.is_none()
++                    && *target_disposition.as_ref() == sys::cef_window_open_disposition_t::CEF_WOD_NEW_BACKGROUND_TAB,
++            );
 +            if let (true, Some(window), Some(client)) = (ours, window_info, client) {
 +                // The app only needs a name for it: the pop-up is on its way to its page already.
 +                let url = if kept || url.len() > MAX_POPUP_URL_BYTES { "about:blank".to_owned() } else { url };
@@ -1002,7 +1031,7 @@ index 30a8634..6411b54 100644
                  let _ = self.out_tx.send(EngineMsg::PopupOpen {
                      tab_id: self.tab_id,
                      url,
-@@ -822,6 +841,12 @@ wrap_life_span_handler! {
+@@ -822,6 +846,12 @@ wrap_life_span_handler! {
              1
          }
  
