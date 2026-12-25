@@ -41,6 +41,21 @@ fn emphasis_leans_and_the_words_round_it_do_not() {
 }
 
 #[test]
+fn code_in_emphasis_stays_upright() {
+    let mut run = Run::default();
+    let mono = true;
+    run.push(
+        "d",
+        &Ink {
+            slant: true,
+            mono,
+            ..ink()
+        },
+    );
+    assert!(run.spans.iter().all(|s| !s.italic));
+}
+
+#[test]
 fn a_marker_takes_no_space_after_it() {
     let mut run = Run::default();
     run.bullet((10.0, 10.0), el());

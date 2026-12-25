@@ -19,6 +19,7 @@ pub struct Ink {
     pub size: f32,
     pub mono: bool,
     /// Leaning letters. Geist has no italic of its own, so its upright ones are slanted.
+    /// Never code.
     pub slant: bool,
     pub struck: bool,
     pub under: bool,
@@ -174,7 +175,7 @@ impl Run {
         if ink.mono {
             span = span.mono();
         }
-        span.italic = ink.slant;
+        span.italic = ink.slant && !ink.mono;
         self.spans.push(span);
         if ink.lift != 0.0 {
             self.lifts.push((range.clone(), ink.lift));
