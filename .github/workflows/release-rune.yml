@@ -22,11 +22,6 @@ on:
   push:
     tags:
       - "rune-v*"
-    # TEMPORARY, out before this reaches main: GitHub starts a workflow by hand
-    # only once main has it. A push that changes .github/rune-try runs what that
-    # file names, and publishes nothing: `publish` wants a tag.
-    branches: [worktree-zesty-peach-ridge-release]
-    paths: [.github/rune-try]
   workflow_dispatch:
     inputs:
       systems:
@@ -90,11 +85,6 @@ jobs:
         run: |
           set -euo pipefail
           : "${DOWNLOADS_URL:?}"
-          # TEMPORARY, with the trigger above.
-          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF_TYPE" = branch ]; then
-            asked() { sed -n "s/^$1=//p" .github/rune-try; }
-            SYSTEMS="$(asked systems)" ENGINE_RUN="$(asked engine_run)" AS="$(asked version)" MAC_ON="$(asked mac_on)" MAC_TRY="$(asked mac_try)"
-          fi
           # These jobs replace the installed Dray and trust certificates. The org's
           # own Mac is someone's, with their Dray on it.
           MAC_ON="${MAC_ON:-macos-latest}"
