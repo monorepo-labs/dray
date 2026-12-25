@@ -410,7 +410,7 @@ Detail per subsystem lives in [apps/desktop/docs/](apps/desktop/docs/). **Read t
 - [settings.md](apps/desktop/docs/settings.md) — Settings page, shortcuts registry, Accounts tab, ⌘W, theme rules.
 - [analytics.md](apps/desktop/docs/analytics.md) — PostHog events, active_day, error reporting, install id, surveys, site analytics.
 - [notifications.md](apps/desktop/docs/notifications.md) — Notice channels, PR-ready cards, rail marks, dock badge, desktop banner.
-- [rendering-code.md](apps/desktop/docs/rendering-code.md) — Shiki/@pierre/diffs, WASM engine, worker pool, transcript backfill and paging.
+- [rendering-code.md](apps/desktop/docs/rendering-code.md) — Shiki/@pierre/diffs, WASM engine, worker pool, transcript backfill and paging, long streaming replies.
 - [composer.md](apps/desktop/docs/composer.md) — Composer: drafts, slash commands per harness, @file index, attachments, contenteditable editor.
 - [harnesses.md](apps/desktop/docs/harnesses.md) — Codex, fx, grok, OpenCode and Antigravity: what runs, wire quirks, MCP, effort ladders, plan mode, todos.
 - [MCP-PLAN.md](apps/desktop/MCP-PLAN.md) — Remote MCP: one address for every server a person has, signing in at drayhq.com by link or by code, permits, the CLI's verbs as tools and which are left out. How it goes live and comes off again is there too.

@@ -127,6 +127,9 @@ fn frame(h: &Host) -> Option<c_ulong> {
             return None;
         }
         xlib::XMapWindow(h.display, frame);
+        // Made by the server before another connection names it.
+        xlib::XSync(h.display, xlib::False);
+        hold_presses(frame);
         FRAME.store(frame, Ordering::Relaxed);
         Some(frame)
     }
@@ -241,36 +244,21 @@ unsafe fn is_within(display: *mut xlib::Display, mut window: xlib::Window, ances
     false
 }
 
-/// Hands focus back to the main window before a tab's window that holds it
-/// is hidden or destroyed. Focus left in an unmapped window reverts to its
-/// parent's parent at best, and at worst to nothing, where no chord reaches
-/// the webview until a click — the same trap `refocus_webview` closes on
-/// the Mac. GTK keeps its own focus widget, the webview, under the toplevel,
-/// so focusing the toplevel is enough.
+/// Hands focus back to the app before a tab's window that holds it is hidden
+/// or destroyed. Focus left in an unmapped window reverts to its parent's
+/// parent at best, and at worst to nothing, where no chord reaches the
+/// webview until a click — the same trap `refocus_webview` closes on the Mac.
 pub(super) fn refocus_webview(view: usize) {
-    if !holds_focus(view) {
-        return;
+    if holds_focus(view) {
+        focus_app();
     }
-    with_display(|h| unsafe {
-        xlib::XSetInputFocus(h.display, h.window, xlib::RevertToParent, xlib::CurrentTime);
-    });
-}
-
-/// Where a mouse button went down, as far as keyboard focus cares.
-pub(super) enum Pressed {
-    /// On the page.
-    Page,
-    /// Somewhere else in the main window.
-    App,
-    /// In another app.
-    Elsewhere,
 }
 
 /// Calls `on_press` on the main thread after every left, middle or right
 /// button press anywhere on the display, with where on the screen the
 /// pointer was *at the press*: read here rather than when the main thread
 /// gets to it, or a click on the composer followed by a quick move onto the
-/// page would hand the page the keyboard. Only the root is asked, which no
+/// page would leave the page the keyboard. Only the root is asked, which no
 /// client can destroy; this connection has no error trap, and a `BadWindow`
 /// on it would end the process. Started once.
 ///
@@ -280,8 +268,8 @@ pub(super) enum Pressed {
 /// Chromium asks it for nothing (watched: no `_NET_ACTIVE_WINDOW` on a
 /// click). Keys then went on landing in the webview, and the reverse held
 /// once the page had them: clicking the composer left them in the page.
-/// CEF's own GTK sample moves focus from the host the same way. Raw XI2
-/// events because they reach every client whoever holds the button's
+/// CEF's own GTK sample moves focus from the host the same way. This is the
+/// app's half, and `hold_presses` the page's. Raw XI2 events because they reach every client whoever holds the button's
 /// selection — Chromium does, and only one client may — and grab nothing,
 /// so a stalled main loop can never freeze the pointer.
 pub(super) fn watch_presses(on_press: fn(i32, i32)) {
@@ -297,7 +285,7 @@ pub(super) fn watch_presses(on_press: fn(i32, i32)) {
             }
             let (mut opcode, mut event, mut error) = (0, 0, 0);
             if xlib::XQueryExtension(display, c"XInputExtension".as_ptr(), &mut opcode, &mut event, &mut error) == 0 {
-                eprintln!("cef: no XInput2, so a click on the page will not take the keyboard");
+                eprintln!("cef: no XInput2, so a click on the app will not take the keyboard back");
                 return;
             }
             let mut bits = [0u8; 4];
@@ -365,37 +353,124 @@ unsafe fn window_at(display: *mut xlib::Display, x: i32, y: i32) -> xlib::Window
     }
 }
 
-/// Where a press at a point on the root landed: the page, elsewhere in the
-/// main window, or another app.
-pub(super) fn classify(x: i32, y: i32) -> Pressed {
+/// Whether a point on the root is in the main window and off the page.
+pub(super) fn on_app(x: i32, y: i32) -> bool {
     with_display(|h| unsafe {
         let frame = FRAME.load(Ordering::Relaxed);
         let leaf = window_at(h.display, x, y);
-        if frame != 0 && is_within(h.display, leaf, frame) {
-            Pressed::Page
-        } else if is_within(h.display, leaf, h.window) {
-            Pressed::App
-        } else {
-            Pressed::Elsewhere
-        }
+        is_within(h.display, leaf, h.window) && (frame == 0 || !is_within(h.display, leaf, frame))
     })
-    .unwrap_or(Pressed::Elsewhere)
+    .unwrap_or(false)
 }
 
-/// Gives X's input focus to a tab's window. CEF reads the `FocusIn` and
-/// passes it to Chromium's own window under it; the host's `set_focus`
-/// alone moves nothing on X11.
-pub(super) fn focus_page(view: usize) {
-    with_display(|h| unsafe {
-        xlib::XSetInputFocus(h.display, view as xlib::Window, xlib::RevertToParent, xlib::CurrentTime);
-    });
+/// Gives the page the keyboard before it sees the press, for every left,
+/// middle or right press on the frame.
+///
+/// **Before, never after.** A page that is moved the keyboard once it has the
+/// press loses focus for a moment, and closes the dropdown that press opened
+/// (#2681). So the press is held by a synchronous grab, as window managers
+/// hold theirs, and let through once focus has moved. openbox focuses the
+/// main window on every click, so this has to run on every press too.
+///
+/// On a thread and connection of its own, which wait on nothing of the app's:
+/// the pointer is frozen while a press is held, and a stalled main loop must
+/// not freeze it.
+fn hold_presses(frame: xlib::Window) {
+    std::thread::Builder::new()
+        .name("cef-x11-focus".into())
+        .spawn(move || unsafe {
+            let display = xlib::XOpenDisplay(std::ptr::null());
+            if display.is_null() {
+                eprintln!("cef: no X display, so a click on the page will not take the keyboard");
+                return;
+            }
+            for button in 1..=3 {
+                xlib::XGrabButton(
+                    display,
+                    button,
+                    xlib::AnyModifier,
+                    frame,
+                    xlib::False,
+                    xlib::ButtonPressMask as c_uint,
+                    xlib::GrabModeSync,
+                    xlib::GrabModeAsync,
+                    0,
+                    0,
+                );
+            }
+            loop {
+                let mut ev: xlib::XEvent = std::mem::zeroed();
+                xlib::XNextEvent(display, &mut ev);
+                if ev.get_type() != xlib::ButtonPress {
+                    continue;
+                }
+                focus_tab(display, frame, ev.button.subwindow);
+                xlib::XAllowEvents(display, xlib::ReplayPointer, ev.button.time);
+                xlib::XFlush(display);
+            }
+        })
+        .expect("cef focus thread");
 }
 
-/// Gives X's input focus to the main window, from wherever it is.
+/// Moves X's input focus to Chromium's window inside `view`, a tab in the
+/// frame. Not to `view` itself: CEF passes focus on from there, after the
+/// press. The server is held throughout, so a closing tab's window cannot go
+/// between the look and the call: this connection has no error trap.
+///
+/// **At least a millisecond after the press, and even where the page already
+/// has focus.** A window manager may ask GTK to take focus for the same press,
+/// and GTK does so late, stamped with the press's own time. X drops a request
+/// older than the last focus change but not one from the same millisecond,
+/// which took the page's focus back one click in twenty.
+unsafe fn focus_tab(display: *mut xlib::Display, frame: xlib::Window, view: xlib::Window) {
+    std::thread::sleep(Duration::from_millis(2));
+    xlib::XGrabServer(display);
+    if children(display, frame).contains(&view) {
+        let page = children(display, view).last().copied().unwrap_or(view);
+        let mut attrs: xlib::XWindowAttributes = std::mem::zeroed();
+        let shown = xlib::XGetWindowAttributes(display, page, &mut attrs) != 0
+            && attrs.map_state == xlib::IsViewable;
+        if shown {
+            xlib::XSetInputFocus(display, page, xlib::RevertToParent, xlib::CurrentTime);
+        }
+    }
+    xlib::XUngrabServer(display);
+}
+
+/// A window's children, bottom to top.
+unsafe fn children(display: *mut xlib::Display, window: xlib::Window) -> Vec<xlib::Window> {
+    let (mut root, mut parent, mut count) = (0, 0, 0);
+    let mut list: *mut xlib::Window = std::ptr::null_mut();
+    if xlib::XQueryTree(display, window, &mut root, &mut parent, &mut list, &mut count) == 0 || list.is_null() {
+        return Vec::new();
+    }
+    let found = std::slice::from_raw_parts(list, count as usize).to_vec();
+    xlib::XFree(list.cast());
+    found
+}
+
+/// Gives the app the keyboard, from wherever it is.
+///
+/// Through GTK's focus window, never the main window itself. X sends keys to
+/// the window under the pointer when that one is inside the focused window,
+/// and the page is inside the main window: typing in the address bar with the
+/// pointer over the page went to the page (#2694).
 pub(super) fn focus_app() {
     with_display(|h| unsafe {
-        xlib::XSetInputFocus(h.display, h.window, xlib::RevertToParent, xlib::CurrentTime);
+        let target = gtk_focus_window(h).unwrap_or(h.window);
+        xlib::XSetInputFocus(h.display, target, xlib::RevertToParent, xlib::CurrentTime);
     });
+}
+
+/// The window GTK takes its keys through: a 1x1 child it keeps just outside
+/// the main window's corner. GDK has no call that names it.
+unsafe fn gtk_focus_window(h: &Host) -> Option<xlib::Window> {
+    children(h.display, h.window).into_iter().find(|&w| {
+        let mut attrs: xlib::XWindowAttributes = std::mem::zeroed();
+        xlib::XGetWindowAttributes(h.display, w, &mut attrs) != 0
+            && (attrs.x, attrs.y, attrs.width, attrs.height) == (-1, -1, 1, 1)
+            && attrs.map_state == xlib::IsViewable
+    })
 }
 
 /// Ties a page's question to the main window and centres it on the page, once

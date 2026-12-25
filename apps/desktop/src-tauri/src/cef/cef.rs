@@ -1381,30 +1381,17 @@ fn reveal(id: i32) {
     view.setHidden(false);
 }
 
-/// Click-to-focus on X11, which nothing else gives an embedded window (see
-/// `x11::watch_presses`): a press on the page hands the shown tab the
-/// keyboard, and one anywhere else in the window takes it back from a tab
-/// holding it. Main thread.
+/// The app's half of click-to-focus on X11: a press on the app's own part of
+/// the window takes the keyboard back from a tab holding it. The page's half
+/// is `x11::hold_presses`. Main thread.
 #[cfg(target_os = "linux")]
 fn pressed(x: i32, y: i32) {
-    match x11::classify(x, y) {
-        x11::Pressed::Page => {
-            let Some(id) = shown_tab() else { return };
-            let view = TABS.lock().unwrap().iter().find(|t| t.id == id).map_or(0, |t| t.view);
-            if view != 0 && !x11::holds_focus(view) {
-                x11::focus_page(view);
-            }
-            if let Some(host) = browser_of(id).and_then(|b| b.host()) {
-                host.set_focus(1);
-            }
-        }
-        x11::Pressed::App => {
-            let views: Vec<usize> = TABS.lock().unwrap().iter().filter(|t| t.view != 0).map(|t| t.view).collect();
-            if views.into_iter().any(x11::holds_focus) {
-                x11::focus_app();
-            }
-        }
-        x11::Pressed::Elsewhere => {}
+    if !x11::on_app(x, y) {
+        return;
+    }
+    let views: Vec<usize> = TABS.lock().unwrap().iter().filter(|t| t.view != 0).map(|t| t.view).collect();
+    if views.into_iter().any(x11::holds_focus) {
+        x11::focus_app();
     }
 }
 
