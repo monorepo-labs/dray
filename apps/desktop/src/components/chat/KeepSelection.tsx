@@ -1,9 +1,6 @@
 import { Component, type ReactNode, type RefObject } from "react";
 
-import { carryOffset } from "@/lib/keepSelection";
-
-/// Marks the reply still streaming, for a selection inside it.
-export const PREVIEW = "data-reply-preview";
+import { carryOffset, PREVIEW } from "@/lib/keepSelection";
 
 /// One end of the selection: where it is, and the text that leads up to it from
 /// the start of `from`, or of its message where that is nearer.
@@ -62,13 +59,6 @@ export default class KeepSelection extends Component<Props, object, Ends | null>
     const from = this.place(root, anchor);
     const to = this.place(root, focus);
     if (!from || !to) return;
-    // A code block just drawn counts as off screen until the next frame. WebKit
-    // never paints a selection put in one before that, and draws the block blank
-    // once the selection goes.
-    for (const { node } of [from, to]) {
-      const block = node.parentElement?.closest<HTMLElement>('[data-streamdown="code-block"]');
-      if (block) block.style.contentVisibility = "visible";
-    }
     selection.setBaseAndExtent(from.node, from.offset, to.node, to.offset);
   }
 

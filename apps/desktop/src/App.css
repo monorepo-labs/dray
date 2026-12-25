@@ -1023,14 +1023,6 @@
   --accent-session: oklch(0.4 0.13 150);
 }
 
-/* A bot chat is a messenger, where a sent picture is shown whole at its own
-   shape. The 80px square crop a session draws left a wide screenshot a sliver.
-   Capped in `cqi`, not `%`: a percentage resolves against a button sized from
-   the picture's own width, which left it full-width and the picture on the left. */
-[data-bot-chat] {
-  container-type: inline-size;
-}
-
 /* A reaction badge's fill and the ring cutting it out of the bubble it sits on:
    the chat pane's own colour, which is the page with the sheet laid over it.
    Opaque, so the bubble never shows through on glass. Only Dray lays a sheet,

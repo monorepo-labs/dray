@@ -12,7 +12,7 @@ import QuestionRequest from "@/components/chat/QuestionRequest";
 import { SecretCard } from "@/components/chat/SecretRequest";
 import VaultUnlockCard from "@/components/chat/VaultUnlock";
 import { ReactionsContext, type Reactions } from "@/components/chat/Reactions";
-import KeepSelection, { PREVIEW } from "@/components/chat/KeepSelection";
+import KeepSelection from "@/components/chat/KeepSelection";
 import { JumpContext, jumpToMessage, ReplyContext } from "@/components/chat/Replies";
 import { focusComposer } from "@/lib/composerFocus";
 import { setReply } from "@/lib/replyTarget";
@@ -42,6 +42,8 @@ import { buildTranscript, drawsTurn, secretCard, type PendingAsk, type Turn } fr
 import { drawnSegments, earlierTurns, lastTurns } from "@/lib/botTranscript";
 import { readerMessagesAfter } from "@/lib/mergeCard";
 import type { Reply } from "@/lib/longReply";
+import { forgetBoxes, noteBox, restoreBoxes } from "@/lib/keepBoxes";
+import { PREVIEW } from "@/lib/keepSelection";
 import { isProvisional, rowId } from "@/lib/provisional";
 import { dropOlder, loadOlder } from "@/lib/olderPages";
 import { PictureRootContext, resyncPictures, type PictureRoot } from "@/lib/pictureRoot";
@@ -194,6 +196,18 @@ function topRow(scroller: HTMLElement, content: HTMLElement): { row: number; off
   }
   return lo < rows.length ? { row: lo, offset: rows[lo].getBoundingClientRect().top - top } : null;
 }
+
+/// Names on the scroller, as `data-under`, the widths it is narrower than: a row
+/// too wide for its gutter draws a sideways scrollbar over the composer.
+function markWidth(scroller: HTMLElement) {
+  if (!scroller.clientWidth) return;
+  const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+  const under = PANE_STEPS.filter((step) => scroller.clientWidth < step * rem).join(" ");
+  if (scroller.dataset.under !== under) scroller.dataset.under = under;
+}
+
+/// In rem.
+const PANE_STEPS = [30, 36, 49.5];
 
 /// The cards to draw: the live set, but one beat behind when it empties.
 ///
@@ -510,6 +524,11 @@ export default function Chat({
     [session?.events],
   );
 
+  useLayoutEffect(() => {
+    if (sessionId) restoreBoxes(sessionId, contentRef.current, lastReply);
+  });
+  useLayoutEffect(() => (sessionId ? () => forgetBoxes(sessionId) : undefined), [sessionId]);
+
   // Puts the reader back on a spot. False where its rows are not drawn, as
   // when the transcript was evicted and read back on its tail alone.
   const placeAt = (el: HTMLElement, content: HTMLElement, at: Spot) => {
@@ -532,6 +551,7 @@ export default function Chat({
   // or the previous session's scroll position would decide whether this one
   // follows. Must run before the pin effect below, which is why it sits first.
   useLayoutEffect(() => {
+    if (scrollRef.current) markWidth(scrollRef.current);
     // Another session's sends are not this one's.
     sentRef.current = sent;
     const at = sessionId ? spots.get(sessionId) : undefined;
@@ -760,6 +780,7 @@ export default function Chat({
     if (!scroller || !content) return;
     hidden.current = scroller.clientHeight === 0;
     const ro = new ResizeObserver(() => {
+      markWidth(scroller);
       // Nothing to read or keep while hidden; the spot taken on the last
       // scroll is where the reader left it.
       if (scroller.clientHeight === 0) {
@@ -1012,16 +1033,17 @@ export default function Chat({
           onScroll={onScroll}
           onWheel={onWheel}
           onDoubleClick={selectInlineCode}
-          // A container so a row can ask how much gutter it has: anything
-          // reaching past it draws a sideways scrollbar over the composer.
-          className="@container/transcript h-full overflow-y-auto"
+          // Never a query container (`@container`), nor anything between here and
+          // the rows: WebKit lays one out once without its new rows, which is
+          // short enough to throw a scrolled-up reader to the top as a reply
+          // lands (webkit.org/b/308027). Rows ask for `data-under` instead.
+          className="h-full overflow-y-auto"
         >
           <div
             ref={contentRef}
             className="mx-auto flex max-w-3xl flex-col gap-4 px-6 pt-[calc(1.5rem+var(--snap,0px))] pb-6"
-            // A bot chat is a messenger: sent pictures show whole — see
-            // `[data-bot-chat]` in App.css.
             data-bot-chat={bot || undefined}
+            onScrollCapture={(e) => noteBox(session.sessionId, e.target)}
           >
             <KeepSelection root={contentRef} landed={lastReply}>
             {bot ? (
@@ -1222,11 +1244,12 @@ export function StreamingPreview({ sessionId }: { sessionId: string }) {
     return block.name ? <StreamingToolCall name={block.name} partialJson={block.text} /> : null;
   }
 
-  return <ReplyPreview reply={block.reply} />;
+  return <ReplyPreview sessionId={sessionId} reply={block.reply} />;
 }
 
-function ReplyPreview({ reply }: { reply: Reply }) {
+function ReplyPreview({ sessionId, reply }: { sessionId: string; reply: Reply }) {
   const root = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => restoreBoxes(sessionId, root.current));
   return (
     <KeepSelection root={root}>
       <div ref={root} className="contents" {...{ [PREVIEW]: "" }}>

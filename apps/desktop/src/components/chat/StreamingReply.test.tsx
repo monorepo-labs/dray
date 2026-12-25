@@ -6,9 +6,9 @@ vi.mock("@/hooks/useCodeTheme", () => ({
   useCodeTheme: () => ({ pair: { light: "pierre-light", dark: "pierre-dark" } }),
 }));
 
-import AssistantMessage from "@/components/chat/AssistantMessage";
+import AssistantMessage, { LAID_OUT } from "@/components/chat/AssistantMessage";
 import { Markdown } from "@/components/chat/Markdown";
-import StreamingReply from "@/components/chat/StreamingReply";
+import StreamingReply, { EDGES, STREAMED } from "@/components/chat/StreamingReply";
 import { hasText } from "@/lib/botTranscript";
 import { landedReply, rememberLanded } from "@/lib/landedReply";
 import { EMPTY, grow, unsettled, written } from "@/lib/longReply";
@@ -18,14 +18,14 @@ import { treeOf } from "@/lib/longTree";
 /// finished block on its own, and all of the rest.
 function uncut(settled: string[], tail: string) {
   return renderToStaticMarkup(
-    <div className="space-y-4">
+    <div className={EDGES}>
       {settled.map((text, i) => (
-        <Markdown key={i} linkFilePaths>
+        <Markdown key={i} linkFilePaths className={STREAMED}>
           {text}
         </Markdown>
       ))}
       {hasText(tail) && (
-        <Markdown streaming linkFilePaths>
+        <Markdown streaming linkFilePaths className={STREAMED}>
           {tail}
         </Markdown>
       )}
@@ -93,9 +93,14 @@ describe("a long reply", { timeout: 30_000 }, () => {
     expect(cuts).toBeGreaterThan(0);
 
     rememberLanded(reply);
-    expect(!!landedReply(text)).toBe(!LANDS_WHOLE.includes(name));
+    expect(!!landedReply(text)?.blocks).toBe(!LANDS_WHOLE.includes(name));
     const landed = seen(renderToStaticMarkup(<AssistantMessage text={text} />));
-    expect(landed).toBe(seen(renderToStaticMarkup(<Markdown linkFilePaths>{text}</Markdown>)));
+    const whole = (
+      <Markdown linkFilePaths className={LAID_OUT}>
+        {text}
+      </Markdown>
+    );
+    expect(landed).toBe(seen(renderToStaticMarkup(whole)));
   });
 
   it.each([
@@ -128,7 +133,16 @@ describe("a long reply", { timeout: 30_000 }, () => {
   it("lands as one message only where it streamed as one", () => {
     const text = many(60, (i) => `- item ${i}`);
     rememberLanded(grow(EMPTY, text));
-    expect(landedReply(text)).not.toBeNull();
+    expect(landedReply(text)?.blocks).toBeTruthy();
     expect(landedReply(`${text}!`)).toBeNull();
+  });
+
+  it("lays out the code of a reply that streamed here at once, and of no other", () => {
+    const text = "Here:\n\n```ts\nconst a = 1;\n```\n";
+    const drawn = () => renderToStaticMarkup(<AssistantMessage text={text} />).includes("content-visibility:visible");
+    expect(drawn()).toBe(false);
+    rememberLanded(grow(EMPTY, text));
+    expect(landedReply(text)).toEqual({ text, blocks: null });
+    expect(drawn()).toBe(true);
   });
 });

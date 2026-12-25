@@ -53,7 +53,7 @@ export function Replyable({ eventId, text, children }: { eventId: string; text: 
           hidden it is overflow, and drew a scrollbar over the composer (#2189). */}
       {reply && (
         <ReplyButton
-          className="absolute top-0 -right-9 @max-[49.5rem]/transcript:-right-6"
+          className="absolute top-0 -right-9 in-[[data-under~='49.5']]:-right-6"
           onClick={() => reply({ eventId, text })}
         />
       )}
