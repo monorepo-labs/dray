@@ -114,8 +114,9 @@ pub fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     Menu::with_items(app, &[&app_menu, &edit_menu, &view_menu, &window_menu])
 }
 
-/// Elsewhere the window's close button is the only route out, and it already
-/// arrives as a preventable event — so the default menu is left alone.
+/// Elsewhere every quit is the window closing — its button, Alt+F4, Linux's
+/// Ctrl+Q (`QuitDialog.tsx`) — and that already arrives as a preventable
+/// event, so the default menu is left alone.
 #[cfg(not(target_os = "macos"))]
 pub fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     Menu::default(app)

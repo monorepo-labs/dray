@@ -158,7 +158,9 @@ browser is on screen there.
 
 **Cmd+W closes the terminal tab on screen**, the New task page's included.
 On Linux and Windows Ctrl+W inside the terminal is the shell's delete-word,
-as in any terminal app, so the chord closes the tab only from outside it.
+as in any terminal app, so the chord closes the tab only from outside it. xterm keeps every plain
+Ctrl+letter that way, Linux's Ctrl+Q for Quit included (#2708): a shell and
+vim both mean something by it. Ctrl+Shift chords do reach Dray.
 
 **Opening one from the + menu keeps focus in it** (`onCloseAutoFocus`). Handed
 back to +, the reader's first space reopened the menu and Enter picked Diff.

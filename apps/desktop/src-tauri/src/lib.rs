@@ -1375,6 +1375,12 @@ pub fn run() {
             let state = tauri_plugin_window_state::Builder::new();
             #[cfg(target_os = "macos")]
             let state = state.skip_initial_state("main");
+            // The window never has the system's bar. A build that still had it
+            // saved the flag, and restoring one draws it, then takes it away.
+            #[cfg(target_os = "linux")]
+            let state = state.with_state_flags(
+                tauri_plugin_window_state::StateFlags::all() - tauri_plugin_window_state::StateFlags::DECORATIONS,
+            );
             state.build()
         })
         .manage(updater::PendingUpdate::default())
@@ -1422,15 +1428,22 @@ pub fn run() {
             // GTK draws the menu as a bar inside the window, over the app's own
             // titlebar strip. The webview answers the edit chords without it.
             // The window manager's bar sat above that strip too, so it goes and
-            // `WindowControls` draws its buttons. tauri.linux.conf.json already
-            // says so; this is for the window-state plugin, which restores a
-            // `decorated` flag saved by a build that still had the bar.
+            // `WindowControls` draws its buttons. The platform's config already
+            // says so; this is for a config that replaces its window, and on
+            // Windows for the window-state plugin, which restores a `decorated`
+            // flag saved by a build that still had the bar.
             #[cfg(any(target_os = "linux", windows))]
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.remove_menu();
                 let _ = window.set_decorations(false);
+                // Made hidden (tauri.linux.conf.json). tao shows a visible one
+                // first and drops its bar after, and Mutter, by then making a
+                // frame for it, never hands it a click again (#2697).
                 #[cfg(target_os = "linux")]
-                platform::report_covered(&window);
+                {
+                    platform::report_covered(&window);
+                    let _ = window.show();
+                }
             }
             // The window opens in full screen on the very first launch (no
             // state file yet) and after quitting in full screen. The plugin

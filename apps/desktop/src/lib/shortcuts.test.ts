@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { IS_MAC } from "./platform";
 import {
@@ -7,6 +7,7 @@ import {
   formatChords,
   isReserved,
   mayShareChord,
+  offered,
   sameChord,
   SHARED_CHORDS,
   SHORTCUTS,
@@ -51,7 +52,7 @@ describe("SHORTCUTS", () => {
   // reader can use and cannot change, with nothing on screen saying why.
   it("ships no default the settings tab would refuse", () => {
     for (const shortcut of SHORTCUTS)
-      if (isReserved(shortcut.chord)) throw new Error(`${shortcut.id} is reserved`);
+      if (offered(shortcut.id) && isReserved(shortcut.chord)) throw new Error(`${shortcut.id} is reserved`);
   });
 });
 
@@ -64,6 +65,35 @@ describe("isReserved", () => {
     // ⌘W is the app's — the menu ships no Close Window item to claim it.
     expect(isReserved({ key: "w", meta: true, shift: false, alt: false })).toBe(false);
     expect(isReserved({ key: "c", meta: true, shift: true, alt: false })).toBe(false);
+  });
+});
+
+describe("quit", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.resetModules();
+  });
+
+  const on = async (platform: string, app = true) => {
+    vi.stubGlobal("navigator", { platform });
+    vi.stubGlobal("window", app ? { __TAURI_INTERNALS__: {} } : {});
+    vi.resetModules();
+    return import("./shortcuts");
+  };
+  const q = { key: "q", meta: true, shift: false, alt: false };
+
+  it("is a row of Linux's app, whose key can be moved", async () => {
+    const linux = await on("Linux x86_64");
+    expect(linux.offered("quit")).toBe(true);
+    expect(linux.isReserved(q)).toBe(false);
+  });
+
+  it("is nobody else's, where Q stays reserved", async () => {
+    for (const [platform, app] of [["MacIntel", true], ["Win32", true], ["Linux x86_64", false]] as const) {
+      const other = await on(platform, app);
+      expect(other.offered("quit")).toBe(false);
+      expect(other.isReserved(q)).toBe(true);
+    }
   });
 });
 

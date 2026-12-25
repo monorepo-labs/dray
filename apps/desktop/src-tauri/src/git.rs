@@ -9,7 +9,11 @@ use std::{
 use anyhow::{bail, Context, Result};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
-use tokio::{fs, io::AsyncWriteExt, process::Command};
+use tokio::{
+    fs,
+    io::{AsyncReadExt, AsyncWriteExt},
+    process::Command,
+};
 use ts_rs::TS;
 use uuid::Uuid;
 
@@ -556,6 +560,51 @@ async fn exec(cwd: &str, envs: &[(&str, &str)], args: &[&str]) -> Result<String>
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// Fetches `refspec` from `remote`, never stopping to ask for a login.
+async fn fetch(cwd: &str, remote: &str, refspec: &str) -> Result<()> {
+    let args = ["fetch", "-q", "--no-tags", remote, refspec];
+    beside_new_trees(cwd, || exec(cwd, &[("GIT_TERMINAL_PROMPT", "0")], &args)).await.map(drop)
+}
+
+/// Runs `fetch`, again where a worktree being made in `cwd`'s repo failed it.
+/// `worktree add` writes the tree's `HEAD` as zeros first, and a fetch ends by
+/// checking its objects against every tree's `HEAD` (#2706). `fetch.hideRefs`
+/// keeps it off them only from git 2.41, and Apple's is 2.39.
+pub(crate) async fn beside_new_trees<T, F: std::future::Future<Output = Result<T>>>(cwd: &str, mut fetch: impl FnMut() -> F) -> Result<T> {
+    let mut left = 5;
+    loop {
+        let err = match fetch().await {
+            Ok(done) => return Ok(done),
+            Err(err) => err,
+        };
+        left -= 1;
+        let said = format!("{err:#}");
+        match half_made_tree(&said) {
+            Some(tree) if left > 0 && tree_made(cwd, tree).await => {}
+            _ => return Err(err),
+        }
+    }
+}
+
+/// The worktree whose `HEAD` a fetch couldn't read, by git's name for it.
+fn half_made_tree(said: &str) -> Option<&str> {
+    said.split_once("bad object worktrees/")?.1.split_once("/HEAD").map(|(tree, _)| tree)
+}
+
+/// Waits for worktree `tree`'s `HEAD` to be written, or to go with a tree given
+/// up on. False where neither comes: one a crash left half made stays so.
+async fn tree_made(cwd: &str, tree: &str) -> bool {
+    let Some(common) = git_line(cwd, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).await else { return false };
+    let head = Path::new(&common).join("worktrees").join(tree).join("HEAD");
+    for _ in 0..40 {
+        match fs::read_to_string(&head).await {
+            Ok(text) if text.trim().bytes().all(|b| b == b'0') => tokio::time::sleep(Duration::from_millis(50)).await,
+            _ => return true,
+        }
+    }
+    false
+}
+
 /// A failed child's own stderr, trimmed, or `fallback` where it said nothing.
 pub(crate) fn stderr_or(out: &std::process::Output, fallback: impl FnOnce() -> String) -> String {
     let err = String::from_utf8_lossy(&out.stderr);
@@ -629,14 +678,14 @@ pub(crate) async fn snapshot(cwd: &str) -> Option<(String, Option<Lesson>)> {
     // A repo that has never been staged has no index file yet; `add` builds one
     // from nothing, so a failed read is not fatal.
     let before = match &repo {
-        Some((index, _)) => fs::read(index).await.ok(),
+        Some((index, _)) => IndexCopy::read(index).await.ok(),
         None => None,
     };
     let repo = repo.map(|(_, root)| root).zip(config);
 
     if let Some((root, config)) = &repo {
         if let Some(checkout) = untracked::known(root, config) {
-            if let Some((tree, after, seeded)) = seeded_snapshot(cwd, root, before.as_deref(), checkout).await {
+            if let Some((tree, after, seeded)) = seeded_snapshot(cwd, root, before.as_ref(), checkout).await {
                 let (root, config) = (root.clone(), config.clone());
                 return Some((tree, Some(Lesson { root, config, before, after, started, seeded: Some(seeded) })));
             }
@@ -644,7 +693,7 @@ pub(crate) async fn snapshot(cwd: &str) -> Option<(String, Option<Lesson>)> {
         }
     }
 
-    let after = TempIndex::holding(before.as_deref()).await.ok()?;
+    let after = TempIndex::holding(before.as_ref()).await.ok()?;
     let tree = write_snapshot(cwd, after.path()).await?;
     let lesson = repo.map(|(root, config)| Lesson { root, config, before, after, started, seeded: None });
     Some((tree, lesson))
@@ -656,7 +705,7 @@ pub(crate) async fn snapshot(cwd: &str) -> Option<(String, Option<Lesson>)> {
 async fn seeded_snapshot(
     cwd: &str,
     root: &Path,
-    before: Option<&[u8]>,
+    before: Option<&IndexCopy>,
     checkout: Arc<untracked::Checkout>,
 ) -> Option<(String, TempIndex, Seeded)> {
     let index = TempIndex::holding(before).await.ok()?;
@@ -668,16 +717,41 @@ async fn seeded_snapshot(
     Some((tree, index, seeded))
 }
 
+/// An index as it was read, with the time it was written. Git compares a file's
+/// times in whole seconds and makes up for it by reading any file as new as the
+/// index: under a later time it takes an edit made in the second the file was
+/// staged, its size unmoved, for the staged version (#2700).
+pub(crate) struct IndexCopy {
+    bytes: Vec<u8>,
+    modified: SystemTime,
+}
+
+impl IndexCopy {
+    /// Both off one handle: git replaces the file whole, so the path could
+    /// answer with the next one's time.
+    pub(crate) async fn read(path: &Path) -> std::io::Result<Self> {
+        let mut file = fs::File::open(path).await?;
+        let modified = file.metadata().await?.modified()?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).await?;
+        Ok(Self { bytes, modified })
+    }
+}
+
 /// An index file of one snapshot's own, so any number can run at once. Gone
 /// with its lock on drop, which a snapshot given up on half way reaches too.
 pub(crate) struct TempIndex(PathBuf);
 
 impl TempIndex {
     /// `None` writes no file, which is how git spells an index with nothing in it.
-    pub(crate) async fn holding(index: Option<&[u8]>) -> std::io::Result<Self> {
+    pub(crate) async fn holding(index: Option<&IndexCopy>) -> std::io::Result<Self> {
         let at = Self(std::env::temp_dir().join(format!("dray-index-{}", Uuid::now_v7())));
         if let Some(index) = index {
-            fs::write(at.path(), index).await?;
+            let mut file = fs::File::create(at.path()).await?;
+            file.write_all(&index.bytes).await?;
+            // Every write lands before the time is set, or it would move it.
+            file.flush().await?;
+            file.into_std().await.set_modified(index.modified)?;
         }
         Ok(at)
     }
@@ -1988,8 +2062,7 @@ pub async fn pushed_branch(cwd: &str, name: &str) -> Result<String> {
     }
     let temp = format!("refs/dray/fetch/{}", Uuid::now_v7());
     let refspec = format!("+{name}:{temp}");
-    let fetched = exec(cwd, &[("GIT_TERMINAL_PROMPT", "0")], &["fetch", "-q", "--no-tags", "origin", &refspec]).await;
-    let commit = match fetched {
+    let commit = match fetch(cwd, "origin", &refspec).await {
         Ok(_) => resolve_commit(cwd, &temp).await,
         Err(e) => return Err(e.context(format!("could not fetch {name} from origin — push it, then try again"))),
     };
@@ -2194,9 +2267,7 @@ pub async fn create_worktree_on_branch(project_path: &str, name: &str, head: &Pr
     // Capped: an SSH remote waiting on a passphrase or a dead host would
     // otherwise hold the send, and the reader's spinner, forever.
     let refspec = format!("+refs/heads/{branch}:refs/remotes/{tracking}");
-    let args = ["fetch", "-q", "--no-tags", &remote, &refspec];
-    let fetch = exec(project_path, &[("GIT_TERMINAL_PROMPT", "0")], &args);
-    match tokio::time::timeout(FETCH_LIMIT, fetch).await {
+    match tokio::time::timeout(FETCH_LIMIT, fetch(project_path, &remote, &refspec)).await {
         Ok(fetched) => fetched.with_context(|| format!("could not fetch {branch} from {remote}"))?,
         Err(_) => bail!("fetching {branch} from {remote} took over {}s; check that remote, then try again", FETCH_LIMIT.as_secs()),
     };
@@ -2359,9 +2430,7 @@ pub async fn fetch_remote_branch(cwd: &str, name: &str) -> bool {
         return false;
     }
     let refspec = format!("+refs/heads/{branch}:refs/remotes/{remote}/{branch}");
-    let args = ["fetch", "-q", "--no-tags", remote, &refspec];
-    let fetch = exec(cwd, &[("GIT_TERMINAL_PROMPT", "0")], &args);
-    match tokio::time::timeout(FETCH_LIMIT, fetch).await {
+    match tokio::time::timeout(FETCH_LIMIT, fetch(cwd, remote, &refspec)).await {
         Ok(Ok(_)) => {}
         Ok(Err(e)) => eprintln!("[fetch] {name} in {cwd}: {e:#}"),
         Err(_) => eprintln!("[fetch] {name} in {cwd} timed out"),
@@ -2469,13 +2538,11 @@ pub async fn fetched_default_base(cwd: &str) -> Option<String> {
     let base = default_base(cwd).await?;
     if let Some(branch) = base.strip_prefix("origin/") {
         let refspec = format!("+refs/heads/{branch}:refs/remotes/origin/{branch}");
-        let args = ["fetch", "-q", "--no-tags", "origin", &refspec];
-        let fetch = || exec(cwd, &[("GIT_TERMINAL_PROMPT", "0")], &args);
         let fetched = async {
-            match fetch().await {
+            match fetch(cwd, "origin", &refspec).await {
                 // Another fetch of it, one ahead of a task beside the task's
                 // own, held the ref for the moment this one wanted it.
-                Err(e) if format!("{e:#}").contains("cannot lock ref") => fetch().await,
+                Err(e) if format!("{e:#}").contains("cannot lock ref") => fetch(cwd, "origin", &refspec).await,
                 answer => answer,
             }
         };
@@ -4630,6 +4697,42 @@ pub(crate) mod tests {
 
         fs::remove_dir_all(&dir).await.ok();
         fs::remove_dir_all(&bare).await.ok();
+    }
+
+    /// What `worktree add` leaves in a tree's `HEAD` for a moment, which the
+    /// fetch beside it may land in.
+    #[tokio::test]
+    async fn a_fetch_goes_through_while_another_tree_is_made() {
+        let dir = scratch_repo().await;
+        let at = dir.to_str().unwrap();
+        let bare = std::env::temp_dir().join(format!("dray-origin-{}", Uuid::now_v7()));
+        fs::create_dir_all(&bare).await.unwrap();
+        run(bare.to_str().unwrap(), &["init", "-q", "--bare", "."]).await.unwrap();
+        run(at, &["remote", "add", "origin", bare.to_str().unwrap()]).await.unwrap();
+        run(at, &["push", "-q", "origin", "HEAD:refs/heads/main"]).await.unwrap();
+        run(at, &["fetch", "-q", "origin"]).await.unwrap();
+        run(at, &["remote", "set-head", "origin", "main"]).await.unwrap();
+        let old = resolve_commit(at, "origin/main").await.unwrap();
+        run(at, &["commit", "-q", "--allow-empty", "-m", "landed"]).await.unwrap();
+        run(at, &["push", "-q", "origin", "HEAD:refs/heads/main"]).await.unwrap();
+        let newer = resolve_commit(at, "HEAD").await.unwrap();
+        run(at, &["update-ref", "refs/remotes/origin/main", &old]).await.unwrap();
+
+        create_worktree(at, "making", &old).await.unwrap();
+        let head = dir.join(".git/worktrees/making/HEAD");
+        let made = fs::read_to_string(&head).await.unwrap();
+        fs::write(&head, "0".repeat(40)).await.unwrap();
+        let making = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            fs::write(head, made).await.unwrap();
+        });
+        fetched_default_base(at).await;
+        assert_eq!(resolve_commit(at, "origin/main").await, Some(newer));
+        making.await.unwrap();
+
+        for gone in [dir, bare] {
+            fs::remove_dir_all(&gone).await.ok();
+        }
     }
 
     /// A tree made beside the fetch ends where one made after it would, and its
