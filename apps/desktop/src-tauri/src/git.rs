@@ -560,16 +560,49 @@ async fn exec(cwd: &str, envs: &[(&str, &str)], args: &[&str]) -> Result<String>
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// Keeps a fetch's closing check of its objects off the other worktrees'
-/// `HEAD`s. `worktree add` writes one as zeros first, and a check reading it
-/// then fails the fetch with "bad object worktrees/<name>/HEAD" (#2706). Read
-/// by git 2.39 and later, though its docs name only the setting's siblings.
-pub(crate) const HIDE_TREES: &str = "fetch.hideRefs=worktrees";
-
 /// Fetches `refspec` from `remote`, never stopping to ask for a login.
 async fn fetch(cwd: &str, remote: &str, refspec: &str) -> Result<()> {
-    let args = ["-c", HIDE_TREES, "fetch", "-q", "--no-tags", remote, refspec];
-    exec(cwd, &[("GIT_TERMINAL_PROMPT", "0")], &args).await.map(drop)
+    let args = ["fetch", "-q", "--no-tags", remote, refspec];
+    beside_new_trees(cwd, || exec(cwd, &[("GIT_TERMINAL_PROMPT", "0")], &args)).await.map(drop)
+}
+
+/// Runs `fetch`, again where a worktree being made in `cwd`'s repo failed it.
+/// `worktree add` writes the tree's `HEAD` as zeros first, and a fetch ends by
+/// checking its objects against every tree's `HEAD` (#2706). `fetch.hideRefs`
+/// keeps it off them only from git 2.41, and Apple's is 2.39.
+pub(crate) async fn beside_new_trees<T, F: std::future::Future<Output = Result<T>>>(cwd: &str, mut fetch: impl FnMut() -> F) -> Result<T> {
+    let mut left = 5;
+    loop {
+        let err = match fetch().await {
+            Ok(done) => return Ok(done),
+            Err(err) => err,
+        };
+        left -= 1;
+        let said = format!("{err:#}");
+        match half_made_tree(&said) {
+            Some(tree) if left > 0 && tree_made(cwd, tree).await => {}
+            _ => return Err(err),
+        }
+    }
+}
+
+/// The worktree whose `HEAD` a fetch couldn't read, by git's name for it.
+fn half_made_tree(said: &str) -> Option<&str> {
+    said.split_once("bad object worktrees/")?.1.split_once("/HEAD").map(|(tree, _)| tree)
+}
+
+/// Waits for worktree `tree`'s `HEAD` to be written, or to go with a tree given
+/// up on. False where neither comes: one a crash left half made stays so.
+async fn tree_made(cwd: &str, tree: &str) -> bool {
+    let Some(common) = git_line(cwd, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).await else { return false };
+    let head = Path::new(&common).join("worktrees").join(tree).join("HEAD");
+    for _ in 0..40 {
+        match fs::read_to_string(&head).await {
+            Ok(text) if text.trim().bytes().all(|b| b == b'0') => tokio::time::sleep(Duration::from_millis(50)).await,
+            _ => return true,
+        }
+    }
+    false
 }
 
 /// A failed child's own stderr, trimmed, or `fallback` where it said nothing.
@@ -4686,9 +4719,16 @@ pub(crate) mod tests {
         run(at, &["update-ref", "refs/remotes/origin/main", &old]).await.unwrap();
 
         create_worktree(at, "making", &old).await.unwrap();
-        fs::write(dir.join(".git/worktrees/making/HEAD"), "0".repeat(40)).await.unwrap();
+        let head = dir.join(".git/worktrees/making/HEAD");
+        let made = fs::read_to_string(&head).await.unwrap();
+        fs::write(&head, "0".repeat(40)).await.unwrap();
+        let making = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            fs::write(head, made).await.unwrap();
+        });
         fetched_default_base(at).await;
         assert_eq!(resolve_commit(at, "origin/main").await, Some(newer));
+        making.await.unwrap();
 
         for gone in [dir, bare] {
             fs::remove_dir_all(&gone).await.ok();

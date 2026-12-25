@@ -877,7 +877,8 @@ async fn restore_repo(repo: &RepoPart, id: &str, bundle: &Path, project: &str, c
         }
         if repo.remote.is_some() {
             // The bundle leaves out what a remote already holds.
-            git(project_dir, &["fetch", "-q", "origin"]).await.context("could not fetch origin")?;
+            let fetch = || git(project_dir, &["fetch", "-q", "origin"]);
+            crate::git::beside_new_trees(project, fetch).await.context("could not fetch origin")?;
         }
     }
 
@@ -885,8 +886,10 @@ async fn restore_repo(repo: &RepoPart, id: &str, bundle: &Path, project: &str, c
         .await
         .context("the archive's branch needs commits this checkout lacks")?;
     let prefix = format!("refs/dray-archive/{id}");
+    let refspec = format!("{prefix}/*:{prefix}/*");
+    let unbundle = ["fetch", "-q", "--no-tags", bundle, &refspec];
     let fetched = async {
-        git(project_dir, &["fetch", "-q", "--no-tags", bundle, &format!("{prefix}/*:{prefix}/*")]).await?;
+        crate::git::beside_new_trees(project, || git(project_dir, &unbundle)).await?;
         place_checkout(repo, project_dir, cwd, undo).await
     }
     .await;
@@ -956,7 +959,7 @@ async fn place_checkout(repo: &RepoPart, project_dir: &Path, cwd: &str, undo: &m
 /// makes, answering trimmed stdout or git's own complaint.
 async fn git(dir: &Path, args: &[&str]) -> Result<String> {
     let out = Command::new("git")
-        .args(["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", crate::git::HIDE_TREES])
+        .args(["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false"])
         .args(args)
         .current_dir(dir)
         .env("GIT_TERMINAL_PROMPT", "0")
