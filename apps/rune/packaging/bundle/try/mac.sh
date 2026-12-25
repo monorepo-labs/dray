@@ -37,6 +37,8 @@ window() { pgrep -fx "$app/Contents/MacOS/dray" | head -1; }
 server() { sed -n 3p ~/.dray/serve-port; }
 serving() { kill -0 "$(server)"; }
 up() { [ -n "$(window)" ] && serving; }
+# The app that swapped the bundle runs on under the same path until it has quit.
+reopened() { up && [ "$(window)" != "$1" ]; }
 quit() { kill "$(window)"; within 15 eval '! window | grep -q .' || fail "the app did not quit"; }
 asked() { grep -c "GET $1 " "$shots/requests.log" || true; }
 place() { stat -f '%d:%i' "$app"; }
@@ -83,11 +85,12 @@ within 60 up || fail "today's app did not open again"
 old=$(server)
 "$work/see" "restart to update" 180 || fail "$stable was not offered $version"
 shot offered-by-stable
+was=$(window)
 "$work/see" "restart to update" 10 click
 
 say "into $version"
 within 90 is "$version" || fail "still $(installed)"
-within 60 up || fail "$version did not open by itself"
+within 60 reopened "$was" || fail "$version did not open by itself"
 sleep 12
 shot updated
 codesign --verify --deep --strict "$app"
@@ -97,6 +100,8 @@ within 60 eval '! kill -0 '"$old" || fail "the old server stayed"
 within 30 serving || fail "no server"
 [ -f ~/.dray/marker ] || fail "~/.dray did not survive"
 jq -e '.["ade.updateChannel"] == "beta"' ~/.dray/rune-ui.json || fail "Beta was not carried over"
+# Beta alone proves nothing: the app picks it by itself where nothing says.
+jq -e '.["ade.zoom"] == 1.1 and .["dray.carried"] == "all"' ~/.dray/rune-ui.json || fail "the settings were not carried over"
 cp ~/.dray/rune-ui.json "$shots/ui-after-update.json"
 
 if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
@@ -114,7 +119,7 @@ if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
   was=$(window)
   "$work/see" "restart to update" 10 click
   within 90 eval '[ "$(place)" != '"$before"' ]' || fail "the app was not replaced"
-  within 60 eval 'up && [ "$(window)" != '"$was"' ]' || fail "it did not open again"
+  within 60 reopened "$was" || fail "it did not open again"
   sleep 8
   shot the-next
   spctl --assess --type exec "$app"
@@ -127,14 +132,16 @@ jq '.["ade.updateChannel"] = "stable"' ~/.dray/rune-ui.json > "$work/ui.json" &&
 open "$app"
 "$work/see" "restart to update" 180 || fail "Stable was not offered"
 shot offered-stable
+was=$(window) old=$(server) beta=$(asked /dray/beta.json)
 "$work/see" "restart to update" 10 click
 within 90 is "$stable" || fail "still $(installed)"
-within 60 up || fail "$stable did not open by itself"
-beta=$(asked /dray/beta.json)
+within 60 reopened "$was" || fail "$stable did not open by itself"
 sleep 40
 shot stable-again
+[ -n "$(window)" ] || fail "$stable did not stay open"
 is "$stable" || fail "it did not stay on $stable"
 [ "$(asked /dray/beta.json)" = "$beta" ] || fail "it asked Beta again"
-within 60 eval 'ps -o command= -p "$(server)" | grep -q -- --serve' || fail "no server of its own"
+! kill -0 "$old" 2>/dev/null || fail "this app's server stayed under $stable"
+serving || fail "$stable has no server"
 [ -f ~/.dray/marker ] || fail "~/.dray did not survive"
 say "all of it passed"
