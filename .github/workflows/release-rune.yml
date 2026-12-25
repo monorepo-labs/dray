@@ -49,6 +49,12 @@ on:
 permissions:
   contents: read
 
+# One release at a time: the second asks what is out only once the first has put
+# it there. Runs by hand don't wait.
+concurrency:
+  group: release-rune-${{ github.ref_type == 'tag' && 'tag' || github.run_id }}
+  cancel-in-progress: false
+
 env:
   CARGO_INCREMENTAL: 0
   CARGO_TERM_COLOR: never
@@ -82,6 +88,7 @@ jobs:
           MAC_ON: ${{ inputs.mac_on }}
           MAC_TRY: ${{ inputs.mac_try }}
           DOWNLOADS_URL: ${{ vars.DOWNLOADS_URL }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           : "${DOWNLOADS_URL:?}"
@@ -94,6 +101,17 @@ jobs:
           if [ "$GITHUB_REF_TYPE" = tag ] && [ "rune-v$version" != "$GITHUB_REF_NAME" ]; then
             echo "tag $GITHUB_REF_NAME does not match apps/rune/VERSION $version" >&2
             exit 1
+          fi
+          # Only what was merged goes out. The second branch is where this app is
+          # until main has it.
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            merged=
+            for branch in main worktree-ivory-topaz-lagoon; do
+              case "$(gh api "repos/$GITHUB_REPOSITORY/compare/$branch...$GITHUB_SHA" --jq .status)" in
+                behind | identical) merged=$branch ;;
+              esac
+            done
+            [ -n "$merged" ] || { echo "$GITHUB_SHA is on neither main nor this app's branch" >&2; exit 1; }
           fi
           .github/scripts/rune-release.sh newer "$version"
           # Its files are kept for a year wherever they were read. Built again,
@@ -217,8 +235,7 @@ jobs:
           retention-days: 14
 
   # One index over every engine, and the rule each app is built to take it by.
-  # The apps wait for it: Linux's and Windows' name one archive by its SHA-256.
-  # The Mac's names our team and could start at once, but would be a second Mac.
+  # The apps wait for it: each names its own archives by their SHA-256.
   engine:
     needs: [plan, engine-mac, engine-linux, engine-windows]
     # Each asked for by name to have passed. A job GitHub found no Mac for reads
@@ -509,6 +526,8 @@ jobs:
         run: |
           set -euo pipefail
           for case in deb appimage; do apps/rune/packaging/linux/smoke.sh "$RUNNER_TEMP/out" "$case"; done
+      # Before the key is in reach of any package's install script.
+      - run: pnpm install --frozen-lockfile --filter dray
       # A signature that names its version, which this app asks for.
       - name: Sign for the updater
         env:
@@ -517,7 +536,6 @@ jobs:
           VERSION: ${{ needs.plan.outputs.version }}
         run: |
           set -euo pipefail
-          pnpm install --frozen-lockfile --filter dray
           mkdir "$RUNNER_TEMP/linux"
           mv "$RUNNER_TEMP"/out/*.deb "$RUNNER_TEMP"/out/*.AppImage "$RUNNER_TEMP/linux/"
           for f in "$RUNNER_TEMP"/linux/*; do
@@ -691,6 +709,17 @@ jobs:
               --cache-control "public, max-age=31536000, immutable"
           }
           cd "$RUNNER_TEMP/made"
+          # Hours after `plan` looked. Apps out there know these archives by sum.
+          if [ "$BUILT" = true ]; then
+            if said="$(aws s3api get-object --bucket "$R2_BUCKET" --key "browser-engine/$ENGINE/index.json" \
+              --endpoint-url "https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com" out.json 2>&1)"; then
+              cmp out.json index/index.json || { echo "another engine $ENGINE is out already: build again to use it" >&2; exit 1; }
+              BUILT=false
+            elif [[ "$said" != *NoSuchKey* ]]; then
+              echo "cannot tell whether engine $ENGINE is out: $said" >&2
+              exit 1
+            fi
+          fi
           if [ "$BUILT" = true ]; then
             for f in engine-*/Dray-Browser-*; do put "$f" "browser-engine/$ENGINE"; done
             # Last: it is what says the engine is out.

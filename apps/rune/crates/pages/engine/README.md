@@ -6,7 +6,7 @@ The program that runs Chromium for `ui-pages`. It is OpenCode's `apps/browser-en
 - `src/`: files of ours, copied in beside theirs.
 - `VERSION`: the engine's number, and the sum of what it was given for.
 
-Nothing is published yet. **A build with no `OPENCODE_BROWSER_ENGINE_SOURCE` has no browser**: `ui-pages` says so and fetches nothing. Without that check the client would fetch OpenCode's engine from opencode.ai.
+**A build with no `OPENCODE_BROWSER_ENGINE_SOURCE` has no browser**: `ui-pages` says so and fetches nothing. Without that check the client would fetch OpenCode's engine from opencode.ai.
 
 ## What we change
 
@@ -39,6 +39,7 @@ cargo run -p ui-pages --example page -- https://example.com
 cargo test -p ui-pages --test engine -- --ignored
 cargo test -p ui-pages --test quiet -- --ignored
 cargo test -p ui-pages --test links -- --ignored
+cargo test -p ui-pages --test last -- --ignored
 ```
 
 These are read at run time by a debug build alone.
@@ -59,7 +60,7 @@ First tried on an M1 on 25 December 2026: ten minutes at low priority, 2 GB of d
 
 **Two apps in one on a Mac.** The client looks for `OpenCode Browser Engine.app/Contents/MacOS/opencode-browser-engine` with Chromium's framework in its `Frameworks`, and macOS shows a person the name of the folder. So that program only becomes `Frameworks/Dray Browser.app`'s, in the same process (`become_dray`), and `live_in_the_outer_bundle` gives the outer path where Chromium asks for the main bundle's: its helpers' sandbox reads nothing outside that.
 
-**After a rebuild under the same number, stop the engine still running and delete the installed one**, or the old one runs on: the client goes by the version. The example keeps its own in `~/.dray-rune/browser`.
+**After a rebuild under the same number, delete the installed one**, or the old one runs on: the client goes by the version. An engine still running is ended by the next app to start (`end_last` in `../src/pages.rs`), so an updated app never joins the one from before. The example keeps its own in `~/.dray-rune/browser`.
 
 ## Its version
 
