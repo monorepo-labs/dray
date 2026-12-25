@@ -329,9 +329,6 @@ function lineEnd(text: string, from: number): number {
 /// run end.
 type Pair = { kind: Segment["kind"]; from: number; to: number; end: number };
 
-/// What seldom starts a mark's text, so the second run in `**"a"**,` closes.
-const ENDS = /[\s.,;:!?)\]}]/;
-
 /// The openers a closing run of each length can take. Never one symbol of a
 /// pair, so `**2*3**` and `**Use *args here**` are bold to their end.
 const TAKES: Record<number, number[]> = { 1: [1, 3], 2: [2, 3], 3: [1, 2, 3] };
@@ -397,7 +394,7 @@ function markPairs(text: string): Map<number, Pair> {
     // can.
     const closes =
       !SPACE.test(previous) &&
-      (!opens || ENDS.test(next) || (!"([".includes(previous) && !WORD.test(next))) &&
+      (!opens || (!"([".includes(previous) && !WORD.test(next))) &&
       !(char === "_" && WORD.test(next));
 
     let matched = false;
@@ -405,7 +402,7 @@ function markPairs(text: string): Map<number, Pair> {
       let takes = TAKES[count];
       if (!takes.some((n) => waiting[char + n] > 0)) {
         // Two singles closed at once, as in `*a *b**`.
-        if (count !== 2 || !(waiting[char + 1] > 1)) break;
+        if (count !== 2 || opens || WORD.test(next) || !(waiting[char + 1] > 1)) break;
         takes = [1];
       }
       matched = true;
