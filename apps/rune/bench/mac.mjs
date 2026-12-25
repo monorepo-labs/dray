@@ -7,16 +7,19 @@
 //   node bench/mac.mjs round <app binary>           open, front, covered, minimised, close
 //   node bench/mac.mjs idle <app binary>            open, a quiet task, close
 //   node bench/mac.mjs feel <app binary>            launch, a long chat and typing, timed off the screen
+//   node bench/mac.mjs scroll <app binary>          250 wheel notches up and down a long chat, and a long diff
 //   node bench/mac.mjs open <app binary>            starts it on the bench home
 //   node bench/mac.mjs cost <label> [--secs 12]     what it spends now
 //   node bench/mac.mjs soak [--minutes 15]          memory a minute, then CPU
 //   node bench/mac.mjs close
 //
-// `--browser` on cost and soak: a page is open, and is counted. Without it a
-// browser in the app is an error, so it can never slip into the numbers.
+// `--browser` on round and idle opens page.html in front, counts it and closes it
+// after; on cost and soak a page is open already. Without it a browser in the app
+// is an error, so it can never slip into the numbers.
 
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 
@@ -146,7 +149,7 @@ async function place(name) {
   helper("click", pid, ...P[name]);
 }
 
-/** Read again, up to three times, where the reader or a build got in the way. */
+/** Read again, up to three times, where a build got in the way. */
 async function clean(label, ready) {
   for (let n = 0; n < 3; n++) {
     await ready();
@@ -155,6 +158,8 @@ async function clean(label, ready) {
     console.log(JSON.stringify(got));
     fs.appendFileSync(path.join(root, "mac.jsonl"), JSON.stringify(got) + "\n");
     if (!got.dropped) return;
+    // Not again: the next try would take the front from whoever is there.
+    if (got.touched) throw new Error("somebody is using the Mac");
   }
 }
 
@@ -164,6 +169,7 @@ async function round() {
   let cover;
   try {
     await place("bot");
+    if (browser) await openPage(pid);
     await sleep(10_000);
     await clean("front", () => forward(pid));
     await clean("covered", async () => {
@@ -180,6 +186,7 @@ async function round() {
       if (JSON.parse(helper("window", pid)).shown) throw new Error("the window is still on screen");
     });
     helper("restore", pid);
+    if (browser) await closePage(pid);
   } finally {
     cover?.kill();
     await verbs.close();
@@ -191,12 +198,40 @@ async function idle() {
   await open();
   try {
     await place("open1");
+    if (browser) await openPage(held().pid);
     await sleep(10_000);
     await clean("idle", () => forward(held().pid));
+    if (browser) await closePage(held().pid);
   } finally {
     await verbs.close();
   }
 }
+
+const PORT = 4199;
+/** `page.html` in a tab of its own, in front. */
+async function openPage(pid) {
+  const html = fs.readFileSync(new URL("./page.html", import.meta.url));
+  const web = http.createServer((_, res) => res.setHeader("content-type", "text/html").end(html)).listen(PORT, "127.0.0.1");
+  await sleep(1500);
+  await forward(pid);
+  await steps([`key ${pid} 17 cmd`, "sleep 2500", `type ${pid} 40 localhost:${PORT}`, `key ${pid} 36`]);
+  await sleep(8000);
+  helper("shot", pid, path.join(root, `${held().name}-page.png`));
+  web.close();
+}
+
+/** A tab outlives the app, and the next run opens its own. */
+async function closePage(pid) {
+  await forward(pid);
+  await steps([`key ${pid} 13 cmd`, "sleep 1500"]);
+}
+
+/** Steps with nothing watched, and this process free to answer meanwhile. */
+const steps = (list) => new Promise((done, failed) => {
+  const child = spawn(path.join(root, "macwin"), ["drive", "0", "0", "20", "20"], { stdio: ["pipe", "ignore", "inherit"] });
+  child.on("exit", (code) => (code ? failed(new Error("a step was refused")) : done()));
+  child.stdin.end(list.join("\n") + "\n");
+});
 
 const P = JSON.parse(fs.readFileSync(new URL("./places.json", import.meta.url), "utf8"));
 let acted = Date.now();
@@ -298,8 +333,52 @@ async function felt(pid, name, start, { at, known, corners, frame }) {
   fs.appendFileSync(path.join(root, "feel.jsonl"), JSON.stringify(row) + "\n");
 }
 
+/** Frames of the watched part while the wheel turns, and what the app spent on them. */
+async function scroll() {
+  await open();
+  try {
+    const { pid } = held();
+    const row = { app: held().name };
+    const pass = async (label, part, at, px) => {
+      await forward(pid);
+      const of = pids(held());
+      const [t, a] = [performance.now(), clocks()];
+      const log = drive([120, 40], part, ["sleep 300", `wheel ${pid} 250 ${px} 16 ${at.join(" ")}`, "sleep 600"]);
+      const [b, took] = [clocks(), (performance.now() - t) / 1000];
+      const ins = log.filter((e) => e.what === "in");
+      const [from, to] = [ins[0].t, ins.at(-1).t];
+      const frames = log.filter((e, i) => e.what === "frame" && e.t >= from && e.t <= to + 50);
+      const seen = frames.filter((e, i) => e.arg !== frames[i - 1]?.arg);
+      const gaps = seen.slice(1).map((e, i) => e.t - seen[i].t).sort((x, y) => x - y);
+      const q = (n) => +gaps[Math.min(gaps.length - 1, Math.floor(n * gaps.length))].toFixed(1);
+      row[label] = {
+        median: q(0.5), p95: q(0.95), worst: q(1), over25: gaps.filter((g) => g > 25).length, frames: seen.length, first: Math.round(seen[0].t - from), over: Math.round(to - from),
+        cpu: +(of.reduce((sum, p) => sum + (b.get(p) ?? 0) - (a.get(p) ?? 0), 0) / took * 100).toFixed(1),
+      };
+    };
+    await place("long");
+    acted = Date.now();
+    await sleep(4000);
+    await pass("chatUp", P.chat, P.middle, 120);
+    await pass("chatDown", P.chat, P.middle, -120);
+    await place("diff");
+    await sleep(2500);
+    await steps([`key ${pid} 14 cmd`, "sleep 2500", ...P.diff_files.flatMap((at) => [`click ${pid} ${at.join(" ")}`, "sleep 800"])]);
+    acted = Date.now();
+    helper("shot", pid, path.join(root, `${held().name}-diff.png`));
+    const diff = [P.diff_middle[0] - 200, 200, 400, 500];
+    await pass("diffDown", diff, P.diff_middle, -120);
+    await pass("diffUp", diff, P.diff_middle, 120);
+    console.log(JSON.stringify(row));
+    fs.appendFileSync(path.join(root, "scroll.jsonl"), JSON.stringify(row) + "\n");
+  } finally {
+    await verbs.close();
+  }
+}
+
 const verbs = {
   open,
+  scroll,
   round,
   idle,
   feel,
