@@ -3,6 +3,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod emulator;
+#[cfg(test)]
+mod once;
 mod parts;
 #[cfg(test)]
 mod switches;

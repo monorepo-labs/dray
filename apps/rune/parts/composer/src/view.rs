@@ -49,7 +49,8 @@ pub fn draw(app: &App, session: Option<&str>) -> El {
             })
             .on_unmount(|app: &mut App, tx: &mut Tx| app.act(Action::Lies(Landmark::Composer, None), tx));
     }
-    if session.is_none() {
+    if new {
+        // Over a chat's composer the window draws them, a bot's first one included.
         // A notice pads itself, as it does over a task's composer.
         let above = app.draw_all(Place::AboveComposer(None));
         form = form.children(above.into_iter().map(|e| col().mx(-16.0).child(e)));
