@@ -5,6 +5,7 @@
 //! than in `tauri.conf.json`, so switching it needs no rebuild — every check
 //! names one, so the config's endpoint is overridden each time.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
@@ -119,6 +120,32 @@ impl InstallError {
             Self::Install { .. } => "install",
             Self::Relaunch { .. } => "relaunch",
         }
+    }
+}
+
+/// Held while an install runs, so a second click finds it taken.
+static INSTALLING: AtomicBool = AtomicBool::new(false);
+
+/// One turn at [`INSTALLING`], given back on drop so a failed or panicked
+/// install can be tried again.
+struct InstallTurn(&'static AtomicBool);
+
+impl InstallTurn {
+    fn take(flag: &'static AtomicBool) -> Option<Self> {
+        // `then`, never `then_some`: that builds a turn even when refusing one,
+        // and dropping it would free the flag under the running install.
+        (!flag.swap(true, Ordering::AcqRel)).then(|| Self(flag))
+    }
+
+    /// Never gives the turn back: the app is quitting onto the new version.
+    fn keep(self) {
+        std::mem::forget(self);
+    }
+}
+
+impl Drop for InstallTurn {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
     }
 }
 
@@ -263,9 +290,19 @@ fn updater_for(app: &AppHandle, channel: UpdateChannel, pending: Option<String>)
 /// that handler ends in `libc::_exit(0)` (see the run loop in `lib.rs`). So the
 /// relaunch was never reached, the app simply quit, and there was nothing left
 /// running to say so. Nothing here may call `restart` again for that reason.
+///
+/// A call while an install runs does nothing. Two at once broke the AppImage:
+/// the plugin writes the new file 0644 and then restores the mode it read off
+/// the old one, so a second install reading in between restored 0644 for good.
 #[tauri::command]
 pub async fn install_update(app: AppHandle) -> Result<(), InstallError> {
+    let Some(turn) = InstallTurn::take(&INSTALLING) else {
+        return Ok(());
+    };
     let outcome = install(app).await;
+    if outcome.is_ok() {
+        turn.keep();
+    }
 
     // One report for four ways to fail, which is why the body is split out. A
     // broken updater is otherwise entirely invisible: the reader stops getting
@@ -423,6 +460,23 @@ fn version_to_beat(running: semver::Version, pending: Option<&str>) -> semver::V
 fn emit_status(app: &AppHandle, status: UpdateStatus) {
     if let Err(e) = app.emit("update_status", &status) {
         eprintln!("[update status emit err] {e}");
+    }
+}
+
+#[cfg(test)]
+mod install_turn_tests {
+    use super::InstallTurn;
+    use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn a_second_install_waits_for_a_failed_first_and_never_follows_a_good_one() {
+        static FLAG: AtomicBool = AtomicBool::new(false);
+        let refused_twice = || InstallTurn::take(&FLAG).is_none() && InstallTurn::take(&FLAG).is_none();
+        let first = InstallTurn::take(&FLAG).expect("free");
+        assert!(refused_twice(), "a refused click must not free the turn");
+        drop(first);
+        InstallTurn::take(&FLAG).expect("a failed install can be tried again").keep();
+        assert!(refused_twice());
     }
 }
 

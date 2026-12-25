@@ -30,20 +30,33 @@ export function useInstallWithServers(channel: UpdateChannel, install: () => Pro
   // away — afterwards its row still offers the update, but not why it failed.
   const [failed, setFailed] = useState<string[]>([]);
   const primary = useRef<HTMLButtonElement>(null);
+  // The backend ignores a second install; this keeps the question from
+  // coming up again over the first.
+  const installing = useRef(false);
+
+  const run = useCallback(() => {
+    if (installing.current) return;
+    installing.current = true;
+    void install().finally(() => {
+      installing.current = false;
+    });
+  }, [install]);
 
   const request = useCallback(() => {
+    if (installing.current) return;
     invoke<string[]>("servers_behind", { beta: channel === "beta" }, LOCAL)
       .then((ids) => {
+        if (installing.current) return;
         setFailed([]);
         if (ids.length) setBehind(ids);
-        else void install();
+        else run();
       })
-      .catch(() => install());
-  }, [channel, install]);
+      .catch(run);
+  }, [channel, run]);
 
   const restart = () => {
     setBehind(null);
-    void install();
+    run();
   };
 
   const both = () => {
