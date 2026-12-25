@@ -507,6 +507,7 @@ fn wordmark(app: &App) -> El {
             .size(SNOW_W as f32, SNOW_H as f32)
             .instant_entrances()
             .opacity(if holiday::mode(app) && logo.up { 1.0 } else { 0.0 })
+            .animated_changes()
             .opacity_motion(change)
             .pixels(&logo.drawn),
     )

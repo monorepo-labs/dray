@@ -66,7 +66,7 @@ pub fn lifted(look: &Look, card: El) -> El {
 pub fn entering(app: &App, card: El, beats: &'static [Beat]) -> El {
     let card = card.transition(Transition::none());
     match app.handle() {
-        Some(_) => card.sequence(Sequence::new(beats)),
+        Some(_) => card.sequence(Sequence::new(beats)).animated_changes(),
         None => card,
     }
 }

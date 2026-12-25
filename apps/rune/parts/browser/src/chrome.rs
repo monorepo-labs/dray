@@ -164,6 +164,7 @@ fn load_bar(w: &Web, pane: &Pane, tab: Option<i64>, loading: bool) -> El {
     let crawl = w.crawls.get(&key).copied().unwrap_or_default();
     let line = el()
         .key("line")
+        .animated_changes()
         .h(2.0)
         .linear_gradient(FRAC_PI_2, [(0.0, Color::srgb(0xa8dde3)), (1.0, Color::srgb(0x4f8fc6))]);
     let line = match (loading, crawl.begun) {

@@ -24,7 +24,7 @@ patches/    our fixes to Rune, applied as it builds
 
 ## Adding a part
 
-Every job already has its crate, registered. To add one more: copy a small part's folder, name it `part-<name>`, add one line each to the root `Cargo.toml`, `app/Cargo.toml` and `PARTS` in `app/src/main.rs`, and a section to PARTS.md.
+Every job already has its crate, registered. To add one more: copy a small part's folder, name it `part-<name>`, add one line each to the root `Cargo.toml`, `app/Cargo.toml` and `PARTS` in `app/src/parts.rs`, and a section to PARTS.md.
 
 Stay in your own folder. If you need a change in a shared crate, keep it small and additive, put it in its own commit and say so in the PR: another agent may be in there too. A new `Place` or `Action` is one variant, added at the end of its group.
 
@@ -106,6 +106,8 @@ The `rune` label keeps Greptile off it; Claude reviews it instead. In the PR, pu
 - **State changes in handlers, never in `draw`.** A handler gets `(&mut App, &mut Tx)`.
 - **A long list** is `virtual_rows` on an element with `.growth(…)`, alone inside a separate `.scroll(…)` parent. Anything else panics.
 - **Costly rows** go behind `rune::memo(key, version, build)`. The version must cover everything the row reads, `look.version()` included.
+- **Nothing moves unless you say so.** Rune eases every change by default; the window lands them all at once, and going to another task, tab, page or project ends what still runs. For something React does animate, say `.animated_changes()` and give it React's own curve, or wrap what moves whole (a menu, a dialog) in `ui_kit::moves`. `app/src/switches.rs` holds every switch to one frame.
+- **A size that decides what is drawn** is read with `ui_base::laid_width(key)` as you draw, so the first frame is right. Kept from `on_layout`, it is a frame late. In a list's rows, read it only where it counts: each row that comes in view draws the window again.
 - **Sibling keys must differ**, or Rune renames one and its state moves.
 - **Rune's pins move together**, `rune-markdown`'s included, by one person, in a PR of its own. Never bump one for your job. Our fix to Rune goes with them: [patches/rune-window](patches/rune-window/README.md) says how.
 - **What must happen as the app ends** goes in `Part::quit`. Never `on_quit` in `Part::window`: Rune keeps only one, and yours would take every other part's away.

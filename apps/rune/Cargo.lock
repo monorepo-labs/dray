@@ -1076,10 +1076,12 @@ dependencies = [
  "part-tools",
  "part-tracker-settings",
  "part-transcript",
+ "part-updater",
  "part-updates",
  "part-vault-settings",
  "rune",
  "rune-update",
+ "serde_json",
  "ui-base",
  "ui-carry",
  "ui-dictation",
@@ -2481,6 +2483,12 @@ name = "minimal-lexical"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
+
+[[package]]
+name = "minisign-verify"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "beec7eed7f5c4e28fcd0d431e33deda1cc005573e05cf652d00039e7a8877075"
 
 [[package]]
 name = "miniz_oxide"
@@ -3913,6 +3921,24 @@ dependencies = [
  "ui-talk",
  "ui-text",
  "ui-turns",
+]
+
+[[package]]
+name = "part-updater"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "libc",
+ "log",
+ "minisign-verify",
+ "part-desktop",
+ "semver",
+ "serde",
+ "serde_json",
+ "tokio",
+ "ui-base",
+ "ui-carry",
+ "ui-updates",
 ]
 
 [[package]]
@@ -5507,6 +5533,10 @@ name = "semver"
 version = "1.0.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
+dependencies = [
+ "serde",
+ "serde_core",
+]
 
 [[package]]
 name = "serde"

@@ -2,15 +2,18 @@
 //! place of a reader who left it, and reads further back as they near the top.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use rune::{El, ScrollAnchor, ScrollPos, ScrollSource, Transition, Tx, row};
 use ui_base::dray_core::events::{AgentEvent, AgentEventPayload as P};
 use ui_base::dray_core::store::SessionStatus;
 use ui_base::icons::lucide;
 use ui_base::kit::{Button, SHADOW_SM, Size, Tip, Variant};
-use ui_base::theme::SCROLL_BAR;
+use ui_base::theme::{SCROLL_BAR, too_tall};
 use ui_base::{App, Shortcut, hint, shell::COLUMN};
+use ui_turns::Transcript as Turns;
 
 use crate::State;
 
@@ -52,6 +55,8 @@ pub struct Scroll {
     sent: String,
     /// A glide of ours runs till then, and its frames are not the reader's.
     gliding: f64,
+    /// When the reader last moved it in a turn's work, and that turn as they saw it.
+    moving: Option<(f64, Rc<Turns>)>,
 }
 
 impl Scrolls {
@@ -89,6 +94,26 @@ impl Scrolls {
         (next.strip_suffix("/live") == Some(fold)).then_some(fold)
     }
 
+    /// The turn as it was drawn, for a reader whose scroll in its work has not come to rest.
+    pub fn moving(&self, id: &str, now: f64) -> Option<Rc<Turns>> {
+        let (at, turns) = self.of(id)?.moving.as_ref()?;
+        (now - at < STILL).then(|| turns.clone())
+    }
+
+    /// Lets go of the turns whose chats came to rest: they may be long gone from the store.
+    pub fn forget_rested(&mut self, now: f64) {
+        for scroll in self.chats.values_mut() {
+            scroll.moving.take_if(|(at, _)| now - *at >= STILL);
+        }
+    }
+
+    /// The turn whose work the reader scrolls in went on, and is drawn so.
+    pub fn went_on(&mut self, id: &str, turns: &Rc<Turns>) {
+        if let Some((_, drawn)) = self.chats.get_mut(id).and_then(|s| s.moving.as_mut()) {
+            *drawn = turns.clone();
+        }
+    }
+
     /// Whether the reader sees nothing under the window `window`.
     pub fn fills(&self, id: &str, window: &str) -> bool {
         let last = self.of(id).and_then(|s| s.seen.last());
@@ -108,10 +133,12 @@ impl Scrolls {
 
     /// What the bar takes from the chat's pane.
     pub fn gutter(&self, id: &str) -> f32 {
-        if self.of(id).is_some_and(|s| s.fits) {
-            0.0
-        } else {
+        let scroller = key(id);
+        let over = too_tall(&scroller, &format!("{scroller}/rows"), PAD);
+        if over.unwrap_or_else(|| self.of(id).is_none_or(|s| !s.fits)) {
             SCROLL_BAR
+        } else {
+            0.0
         }
     }
 
@@ -129,9 +156,9 @@ impl Scrolls {
         std::mem::replace(&mut own.width, width) != width
     }
 
-    /// The reading column's width in the chat's pane as it is now.
-    pub fn column(&self, id: &str) -> f32 {
-        match self.width(id) {
+    /// The reading column's width in the chat's pane, `laid` wide or as it last was.
+    pub fn column(&self, id: &str, laid: Option<f32>) -> f32 {
+        match laid.unwrap_or_else(|| self.width(id)) {
             w if w > 0.0 => (w - self.gutter(id)).min(COLUMN) - 48.0,
             _ => COLUMN - 48.0,
         }
@@ -141,6 +168,9 @@ impl Scrolls {
 fn of_mut<'a>(app: &'a mut App, id: &str) -> &'a mut Scroll {
     app.part_mut::<State>().scroll.of_mut(id)
 }
+
+/// What a chat leaves over its first row and under its last.
+pub const PAD: f32 = 24.0;
 
 /// The scroller's key.
 pub fn key(id: &str) -> String {
@@ -156,6 +186,9 @@ pub fn shown(app: &mut App, id: &str, tx: &mut Tx) {
         tx.scroll_key_to(row.clone(), *at);
     }
 }
+
+/// A chat not heard moving for this long stands still.
+const STILL: f64 = 0.08;
 
 /// The longest a glide is taken to last.
 const GLIDE: f64 = 1.5;
@@ -178,6 +211,12 @@ enum Moved {
 }
 
 impl Scroll {
+    /// Whether it holds on to a turn, as only one still moving should.
+    #[cfg(test)]
+    pub fn keeps_a_turn(&self) -> bool {
+        self.moving.is_some()
+    }
+
     /// The view stands `at` of `max`, in a pane this high.
     fn heard(&mut self, at: f32, max: f32, height: f32, by_hand: bool) -> Moved {
         let resized = self.range != [max, height];
@@ -210,6 +249,8 @@ pub fn moved(app: &mut App, id: &str, pos: ScrollPos, tx: &mut Tx) {
     if by_hand {
         scroll.gliding = 0.0;
     }
+    move_on(app, id, by_hand, tx);
+    let scroll = of_mut(app, id);
     match scroll.heard(at, max, height, by_hand || tx.clock() < scroll.gliding) {
         Moved::Pin => return tx.scroll_to_bottom_instant(key(id)),
         Moved::Redraw => {}
@@ -240,6 +281,33 @@ pub fn moved(app: &mut App, id: &str, pos: ScrollPos, tx: &mut Tx) {
     }
     if at < height {
         app.read_older(id);
+    }
+}
+
+/// Notes that the reader turns the wheel over the chat. It moves a frame or so later, and what is
+/// put back in between would stop it.
+pub fn wheeled(app: &mut App, id: &str, tx: &mut Tx) {
+    move_on(app, id, true, tx);
+    tx.live_only();
+}
+
+/// Notes that the chat moves, where the reader is in a turn's work.
+fn move_on(app: &mut App, id: &str, by_hand: bool, tx: &mut Tx) {
+    let now = tx.clock();
+    let state = app.part::<State>().expect("made in init");
+    let held = state.still.contains_key(id);
+    let within = by_hand && !held && state.scroll.window(id, now).is_some();
+    let turns = within.then(|| app.transcript(id)).flatten();
+    let moving = &mut of_mut(app, id).moving;
+    if by_hand && !held {
+        *moving = turns.map(|turns| (now, turns));
+        if moving.is_some() {
+            // No frame comes by itself to let go of it.
+            tx.wake_after(Duration::from_secs_f64(STILL + 0.02));
+        }
+    } else if held && let Some((at, _)) = moving {
+        // Not by hand alone: a glide to the end would stop too, put back as the work folds.
+        *at = now;
     }
 }
 
@@ -396,9 +464,9 @@ mod tests {
         assert_eq!(s.of_mut("a").heard(0.0, 0.0, 700.0, false), Moved::Redraw);
         assert_eq!((s.gutter("a"), s.gutter("b")), (0.0, SCROLL_BAR), "its own pane alone");
         assert!(s.laid_out("a", 0.0, 600.0));
-        assert_eq!(s.column("a"), 552.0);
+        assert_eq!(s.column("a", None), 552.0);
         s.of_mut("a").heard(20.0, 20.0, 700.0, false);
-        assert_eq!(s.column("a"), 544.0);
+        assert_eq!(s.column("a", None), 544.0);
         assert_eq!(s.width("b"), 600.0, "till it is laid out itself");
         s.laid_out("b", 0.0, 400.0);
         assert_eq!((s.width("a"), s.width("b")), (600.0, 400.0));

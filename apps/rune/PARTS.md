@@ -44,6 +44,17 @@ Both repos are pinned in [Cargo.toml](Cargo.toml) and move together: OpenCode's 
 
 The long versions: [port/terminal-engine.md](port/terminal-engine.md) and [port/browser-engine.md](port/browser-engine.md).
 
+## What moves
+
+Rune eases every change unless told not to, and React's app eases few. So the window lands each change in one frame, and only these move:
+
+- **Kept, as React has them**: menus, dialogs, tooltips, popovers and the picture viewer coming and going; the thumb of a segmented control; switches; the arrow of a fold; hover reveals and colours; send turning into stop; the handoff buttons; reaction badges and the swipe to reply; a chat's end sliding up as it grows; what is dragged (edges, tabs, bots, settings rows) and the sidebar's snap to its rail; notices arriving; the terminal's bar; loops (working, shimmer, faces, downloads); onboarding and the holiday scene.
+- **Gone, which React never had**: fades and springs of everything else, such as chats, strips over the composer, panels, titlebar, lists and the pages of Settings; panes springing open, shut or to another task's width; anything still running as the reader goes elsewhere.
+- **Gone, though React has them**, since going from place to place is to take one frame: the Issues and Pull requests sheet rising (125 and 200 ms), tabs easing to a new width (150 ms), and the end of their row fading in (200 ms).
+- **A frame late before, right in the first now**: what is drawn by its own width (bubbles, the composer's row, issue and pull request rows, tab labels, tables), and the room a scroll bar takes.
+
+`cargo test --workspace switches` goes to every place and page with every part there, and fails if the first frame is not the last.
+
 ## Big files more than one job reads
 
 One job owns the file and its line count. The others take what is named here.
@@ -77,7 +88,7 @@ Palettes, light and dark, type, radii, shadows, glass, zoom. **Done**, bar a loo
 - On glass, lay `Theme::frame_scrim` on the frame's own pieces and never under a sheet. Settings' page does not yet: it fills the whole window with `frame()`.
 - Nothing crossfades when the theme changes: React swaps the page in one paint.
 - Left, on a Mac's glass: the sidebar's rails mix their ink from `Theme::backdrop`, which is see-through there (use `c.background`); `window.rs` pins the window's appearance where React pins the whole app's (`AppHandle::set_color_scheme`).
-- Left everywhere: the system going light or dark fades where React swaps at once; `Theme::element` and `branded_bubble` run the whole cascade on every call, so keep their answer rather than ask once a row; `motion::shimmer` replaces any shimmer of a part's own; the swatches' focus keys are bare palette names.
+- Left everywhere: `Theme::element` and `branded_bubble` run the whole cascade on every call, so keep their answer rather than ask once a row; `motion::shimmer` replaces any shimmer of a part's own; the swatches' focus keys are bare palette names.
 
 Files: `App.css` `hooks/useGlass.ts` `hooks/useTheme.ts` `lib/theme.ts` `lib/zoom.ts`
 
@@ -457,7 +468,7 @@ One turn: prompt, reply, thinking, the live window with its 300ms slide, footers
 
 A reply the reader selected in while it was written, or is scrolled up in, stays a row of its own, under the name it had, until the event after they let go of it (`ui_talk::Landing`, a bot's chat too): Rune drops a selection whose texts are renamed, and a list's place with the row it stood at. One in a message already in the live window still goes as the turn ends.
 
-**Nothing moves under the reader as a turn's work goes on or folds** (React's `heldPlace.ts`). The list keeps the row at the top of the view by itself. A running turn's window is one row to it, so `State::stay` (`live.rs`) puts back the first of its rows still drawn as the window moves on, and `stay` in `lib.rs` as it folds: where all that was on screen went, what follows comes a third of the way down. The fold's line over that window is no place of the reader's, so with it at the top the same holds. A reply landing at the end is drawn as high as it is, then in a window of that height, and only then slides (`Landing`), so its last words are never cut off. Rune lays out a row where it is without its `offset`, which both count in. Two differences: a wheel still easing in that very window stops as its rows move, where React's goes on, since Rune has no way to shift a scroll under way; and a jump to a message is left alone.
+**Nothing moves under the reader as a turn's work goes on or folds** (React's `heldPlace.ts`). The list keeps the row at the top of the view by itself. A running turn's window is one row to it, so `State::stay` (`live.rs`) puts back the first of its rows still drawn as the window moves on, and `stay` in `lib.rs` as it folds: where all that was on screen went, what follows comes a third of the way down. The fold's line over that window is no place of the reader's, so with it at the top the same holds. A reply landing at the end is drawn as high as it is, then in a window of that height, and only then slides (`Landing`), so its last words are never cut off. Rune lays out a row where it is without its `offset`, which both count in. A scroll still under way goes on: rows that stay in the window are held with `keep_on_screen`, which a wheel's easing survives, and work that folds is drawn as it was till the scroll comes to rest (`come_to_rest`, 80ms after the wheel last turned or the chat last moved), since Rune ends one to put a row that is drawn elsewhere. Only where the one row filling the view leaves the window does it stop, as the view then jumps to what follows. A jump to a message is left alone.
 
 A message is replied to from beside it or with a swipe, and a prompt that answers one carries its quote, all `ui-talk`'s. Reactions are a bot's chat's alone.
 
@@ -786,9 +797,9 @@ Files: `lib/botMove.ts` `components/NewBotDialog.tsx`
 
 The app's and servers' updates, What's New, the star card, the quit dialog. `crates/updates` holds what other screens read or drive: the updater's state and channel, the changelog, servers behind on theirs. The part draws, and takes `Action::Quit`, `CheckForUpdates`, `CheckUpdates`, `InstallUpdate` and `Merged`. `desktop` does the quitting: the dialog answers it with `confirm_quit` or `dismiss_quit`.
 
-Installing has no answer yet. [packaging](packaging/README.md#what-updates-needs) names each file and how it is swapped in, on the feed today's app reads. `rune-update` reads its own signed feed (an Ed25519 manifest over `.tar.zst` bundles) instead, which would need a pipeline and a key of Dray's. Until then a check compares version numbers, and one that finds a newer release says "Couldn't check for updates".
+Fetching and installing are `part-updater`'s, in [packaging](packaging/README.md#updates), which answers `check_update` and `install_update` and reports through `updater::report`.
 
-Left: `updater::blocked` repeats `turn_running` in `parts/settings/src/about.rs`; `crates/updates/src/star.rs` repeats the core's `star.rs`, which is behind `desktop`, on the same file; a check whose manifest fails asks GitHub's API with the reader's `gh` token, where React's never does; a card's link in What's New shows no keyboard focus.
+Left: `updater::blocked` repeats `turn_running` in `parts/settings/src/about.rs`; `crates/updates/src/star.rs` repeats the core's `star.rs`, which is behind `desktop`, on the same file; a card's link in What's New shows no keyboard focus.
 
 Files: `components/UpdateRow.tsx` `components/ServerUpdateDialog.tsx` `components/WhatsNewCard.tsx` `components/WhatsNewPage.tsx` `components/BotFacesArt.tsx` `components/Stripes.tsx` `components/QuitDialog.tsx` `components/StarCard.tsx` `components/changelogText.tsx` `hooks/useUpdater.ts` `hooks/useQuitAtOnce.ts` `hooks/useStarPrompt.ts` `lib/changelog.ts`
 
@@ -1099,13 +1110,13 @@ A reader who moves from today's app finds their settings as they left them. **Do
 
 ### packaging
 
-`packaging/server` · needs `desktop` `updates` · [cases](port/packaging.md) · 0 lines
+`packaging/server` `packaging/updater` · needs `desktop` `updates` `carry-settings` · [cases](port/packaging.md) · 0 lines
 
-The app as something to install: a `.deb` and an AppImage, a Mac `.app` and `.dmg`, Windows' installers, and `part-server`, which keeps a server running for an installed app. All of it is in [packaging/](packaging/README.md), which also says how each is signed, how an update is swapped in and how a reader's Tauri install becomes this one. **Works on Linux x86_64**, where both packages are installed and opened by `packaging/linux/smoke.sh`. The Mac and Windows ones are written and were never run, nor was arm64.
+The app as something to install: a `.deb` and an AppImage, a Mac `.app` and `.dmg`, Windows' installers, `part-server`, which keeps a server running for an installed app, and `part-updater`, which finds, checks and installs an update, back to the Tauri app included. All of it is in [packaging/](packaging/README.md), which also says how each is signed, how an update is swapped in and how a reader's Tauri install becomes this one. **Works on Linux x86_64**, where both packages are installed and opened by `packaging/linux/smoke.sh`. The Mac and Windows ones are written and were never run, nor was arm64.
 
 A release build alone starts a server; a debug one attaches to whatever serves its `DRAY_HOME`, as before.
 
-Left: publishing, which nothing here does, and `updates` installing one. Its server still takes itself for a remote one in some things: [What it can't do yet](packaging/README.md#what-it-cant-do-yet).
+Left: publishing, which nothing here does. Its server still takes itself for a remote one in some things: [What it can't do yet](packaging/README.md#what-it-cant-do-yet).
 
 ## Not needed
 

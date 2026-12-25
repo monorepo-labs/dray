@@ -30,6 +30,8 @@ pub fn segmented(
                 .h_full()
                 .radius(PILL)
                 .fill(c.thumb)
+                .animated_changes()
+                .instant_entrances()
                 .matched(format!("{key}/thumb"))
                 .matched_in_place()
                 .matched_motion(SLIDE)

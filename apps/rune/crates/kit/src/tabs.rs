@@ -81,6 +81,8 @@ pub fn segmented(
         .key(format!("{key}/thumb"))
         .radius(PILL)
         .fill(c.thumb)
+        .animated_changes()
+        .instant_entrances()
         .matched(format!("{key}/thumb"))
         .matched_in_place()
         .matched_motion(Curve::tween(0.2, Easing::cubic(0.0, 0.0, 0.2, 1.0)));

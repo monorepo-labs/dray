@@ -110,6 +110,7 @@ pub fn swipe_reply(app: &App, id: &str, scroller: &str, e: El, reply: OnSwipe) -
     let tall = rune::memo::layout_with(id, |r| r[3]).unwrap_or(2.0 * HALF);
     let glyph = row()
         .key("swipe")
+        .animated_changes()
         .transition(Transition::none())
         .absolute(0.0, s.y.clamp(HALF, (tall - HALF).max(HALF)) - HALF)
         .size(2.0 * HALF, 2.0 * HALF)
@@ -127,7 +128,8 @@ pub fn swipe_reply(app: &App, id: &str, scroller: &str, e: El, reply: OnSwipe) -
         .layer_opacity(shown)
         .opacity_motion(fades)
         .child(icon(&lucide::REPLY, 16.0).color(look.c.muted_foreground));
-    e.offset(s.x, 0.0).offset_motion(slide).child(glyph)
+    let e = e.offset(s.x, 0.0).offset_motion(slide).child(glyph);
+    if s.back { ui_base::kit::moves(e) } else { e }
 }
 
 #[cfg(test)]

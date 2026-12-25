@@ -5,9 +5,9 @@
 //! React measures the drawn text after each commit. Here the draft's own width
 //! says it before anything is drawn, so no keystroke is a frame late.
 
-use ui_base::{App, type_};
+use ui_base::{App, laid_width, type_};
 
-use crate::state::{self, State, of};
+use crate::state::{self, Shown, State, of};
 
 /// The gap beside the text, and the text's own padding on both sides.
 const BESIDE: f32 = 12.0;
@@ -15,17 +15,24 @@ const BESIDE: f32 = 12.0;
 /// draft at the boundary would trade the two layouts for ever.
 const BACK: f32 = 16.0;
 
+/// What the text and the controls are laid out in, by key.
+pub const ROW: &str = "composer/line";
+pub const CONTROLS: &str = "composer/controls";
+
 pub fn again(app: &mut App) {
     let new = is_new(app);
     let State {
         shown, row, controls, ..
     } = state::state(app);
-    let Some(shown) = shown.as_mut().filter(|_| *row > 0.0) else {
-        return;
-    };
+    if let Some(shown) = shown.as_mut().filter(|_| *row > 0.0) {
+        shown.stacked = stacks(shown, new, *row, *controls);
+    }
+}
+
+fn stacks(shown: &Shown, new: bool, row: f32, controls: f32) -> bool {
     let value = shown.editor.value();
-    shown.stacked = !value.is_empty() && {
-        let room = *row - *controls;
+    !value.is_empty() && {
+        let room = row - controls;
         let limit = match (shown.stacked, new) {
             (true, _) => room - BACK,
             (false, false) => room - BESIDE,
@@ -33,7 +40,7 @@ pub fn again(app: &mut App) {
             (false, true) => room - 4.0,
         };
         value.contains('\n') || shown.editor.width(type_::PROMPT) > limit
-    };
+    }
 }
 
 /// Where the room for them changed: the window, the panel, the microphone.
@@ -44,8 +51,16 @@ pub fn measured(app: &mut App, row: Option<f32>, controls: Option<f32>) {
     again(app);
 }
 
+/// In the room there is now, not what [`measured`] last heard: a panel that opens
+/// would wrap the text a frame after the rest.
 pub fn stacked(app: &App) -> bool {
-    of(app).and_then(|s| s.shown.as_ref()).is_some_and(|s| s.stacked)
+    let Some(shown) = of(app).and_then(|s| s.shown.as_ref()) else {
+        return false;
+    };
+    match (laid_width(ROW), laid_width(CONTROLS)) {
+        (Some(row), Some(controls)) if row > 0.0 => stacks(shown, is_new(app), row, controls),
+        _ => shown.stacked,
+    }
 }
 
 /// The new task's own layout, which a bot with something to say opens without.

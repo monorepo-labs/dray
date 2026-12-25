@@ -128,6 +128,7 @@ impl Part for Rest {
                 // Something only the rail shows, which fades as the sidebar turns into it.
                 let foot = el().key("rail/foot").size(24.0, 24.0).fill(app.look().c.foreground);
                 let foot = foot.animated_changes().opacity(if app.rail() { 1.0 } else { 0.0 });
+                let foot = foot.opacity_motion(rune::Curve::ease_in_out(0.15));
                 return Some(col().w_full().instant_changes().child(field).child(foot));
             }
             _ => return None,
@@ -364,9 +365,9 @@ fn a_task_come_back_to_has_its_own_panel_width_at_once() {
         frames(&mut rt, away);
         assert_eq!(frames(&mut rt, Page::Task), [460.0; 4], "from {away:?}");
     }
-    // The issues page keeps a panel of its own, so its width runs to the task's.
+    // The issues page keeps a panel of its own, whose width ends with it.
     frames(&mut rt, Page::Issues);
-    assert!(frames(&mut rt, Page::Task)[0] > 460.0);
+    assert_eq!(frames(&mut rt, Page::Task), [460.0; 4]);
 }
 
 #[test]

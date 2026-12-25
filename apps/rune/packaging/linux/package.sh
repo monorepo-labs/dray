@@ -43,13 +43,16 @@ pkg=$work/deb
 cp -a "$root" "$pkg"
 mkdir "$pkg/DEBIAN"
 # What the app opens itself first, then what the browser's engine needs once it
-# is fetched, which no package brings in. GStreamer plays videos.
+# is fetched, which no package brings in. GStreamer plays videos. The last line
+# is the stable app's: a reader who leaves Beta gets it by `dpkg -i`, which
+# fetches nothing, so what it needs must still be there.
 depends="libc6 (>= 2.35), ca-certificates, fontconfig, libasound2t64 | libasound2,
  libfreetype6, libvulkan1, libwayland-client0, libx11-6, libxkbcommon0, libxkbcommon-x11-0,
  gstreamer1.0-plugins-base, gstreamer1.0-plugins-good,
  libnspr4, libnss3, libatk1.0-0t64 | libatk1.0-0, libatk-bridge2.0-0t64 | libatk-bridge2.0-0,
  libatspi2.0-0t64 | libatspi2.0-0, libcairo2, libcups2t64 | libcups2, libgbm1,
- libpango-1.0-0, libxcomposite1, libxdamage1, libxfixes3, libxrandr2"
+ libpango-1.0-0, libxcomposite1, libxdamage1, libxfixes3, libxrandr2,
+ libwebkit2gtk-4.1-0, libgtk-3-0t64 | libgtk-3-0"
 cat > "$pkg/DEBIAN/control" <<EOF
 Package: dray
 Version: $VERSION

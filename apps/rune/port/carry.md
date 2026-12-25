@@ -18,7 +18,8 @@ Everything in `~/.dray` (dictation, sign-ins, trackers, the vault, machines, bot
 
 - Once, before anything reads a preference. `dray.carried` in `rune-ui.json` says how far it got: `all`, `settings` (all but the work in hand, below), `none` or `missed`. A store that could not be read, or was not where that app should have left it, is `none` and tried on one more launch, then `missed` for good. A version that finds the right place can look for `missed`. By then this app has stars and a window of its own, and those stand.
 - A release build does this whatever `DRAY_HOME` says: today's app keeps one store for them all.
-- The store is copied and the copy read, so nothing is written to and the other app may be running.
+- The store is copied and the copy read, so nothing is written to and the other app may be running. One word is, and only as the reader leaves Beta and that app takes this one's place: `ade.updateChannel` becomes `stable` there (`back.rs`), as [packaging](../packaging/README.md#leaving-beta) says. Not while that app is open.
+- `ade.updateChannel` comes over as `beta` alone. `stable` is what no word means there, and here it would hand a reader who installed a beta by hand straight back.
 - What this app already holds stands. Onboarding marks, stars and sandbox picks each go together or not at all.
 - A value that says nothing here is skipped. In a list, only the odd entry is.
 - A reader with settings is no newcomer, so What's New tells them of what came since.

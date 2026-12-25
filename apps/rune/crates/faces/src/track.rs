@@ -24,7 +24,10 @@ pub fn dot_track(look: &Theme, count: usize, active: usize) -> El {
         // One colour over the other, since a fill has no curve of its own here.
         let ink = |key: &'static str, ink: Color, on: bool| {
             let dot = el().key(key).absolute(0.0, 0.0).size(DOT, DOT).radius(DOT / 2.0);
-            dot.fill(ink).opacity(f32::from(u8::from(on))).opacity_motion(COLOURS)
+            dot.fill(ink)
+                .opacity(f32::from(u8::from(on)))
+                .opacity_motion(COLOURS)
+                .animated_changes()
         };
         el().key(format!("dot/{i}"))
             .size(DOT, DOT)
@@ -37,7 +40,8 @@ pub fn dot_track(look: &Theme, count: usize, active: usize) -> El {
         .items_center()
         .children(dots)
         .offset((WIDTH - DOT) / 2.0 - active as f32 * PITCH, 0.0)
-        .offset_motion(SLIDE);
+        .offset_motion(SLIDE)
+        .animated_changes();
     // Not `mask_fade_x`, which draws nothing faded the first time it comes up.
     let ends = WIDTH * 0.3;
     track.w(WIDTH).child(

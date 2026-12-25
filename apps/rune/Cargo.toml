@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["app", "crates/*", "packaging/server", "parts/*", "patches/*"]
+members = ["app", "crates/*", "packaging/server", "packaging/updater", "parts/*", "patches/*"]
 
 [workspace.package]
 version = "0.1.0"
@@ -108,6 +108,7 @@ part-media = { path = "parts/media" }
 part-cards = { path = "parts/cards" }
 part-secrets = { path = "parts/secrets" }
 part-server = { path = "packaging/server" }
+part-updater = { path = "packaging/updater" }
 part-bot-chat = { path = "parts/bot-chat" }
 part-composer = { path = "parts/composer" }
 part-pickers = { path = "parts/pickers" }

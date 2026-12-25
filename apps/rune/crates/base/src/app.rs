@@ -102,6 +102,14 @@ struct Turned {
     menu: Option<String>,
 }
 
+/// Everything that says what is on screen. A change of any of it is a new place.
+#[derive(Clone, PartialEq)]
+struct Whereabouts {
+    nav: Nav,
+    /// The sidebar shut, the panel's side, and the project and space it lists.
+    prefs: [Option<Value>; 4],
+}
+
 /// An issue a chat's card opened. It joins the session's links in the Issue
 /// tab, and is not one of them.
 #[derive(Clone, Debug, PartialEq)]
@@ -196,6 +204,7 @@ pub struct App {
     /// The selection the parts were last told of.
     told: Option<String>,
     turned: Turned,
+    landed: Option<Whereabouts>,
     /// Counts the reader's moves to a task or a new one, notices included, so
     /// one still being looked up gives way to whatever came after it.
     pub(crate) moves: u64,
@@ -280,6 +289,7 @@ impl App {
             jump: Jump::default(),
             told: None,
             turned: Turned::default(),
+            landed: None,
             moves: 0,
             life: 0,
             crashed: false,
@@ -1023,7 +1033,35 @@ impl App {
             let parts = self.parts;
             parts.iter().for_each(|p| p.moved(self, tx));
         }
-        self.frame(clock, tx) | self.poll(clock, tx) | numbered | moved | turned
+        let drawn = self.frame(clock, tx) | self.poll(clock, tx) | numbered | moved | turned;
+        self.arrive(tx);
+        drawn
+    }
+
+    /// Has the first frame of a new place be its last one: nothing in it moves from
+    /// where the place before left off, and nothing still running is carried over.
+    fn arrive(&mut self, tx: &mut Tx) {
+        const PREFS: [&str; 4] = [
+            "ade.sidebarCollapsed",
+            "ade.panelSide",
+            "ade.projectFilter",
+            "ade.space",
+        ];
+        let mut nav = self.nav.clone();
+        // A dialog over the page it was asked from, and it zooms in as one.
+        nav.page = nav.main();
+        // The dots' own room, measured once they are drawn.
+        nav.panel_foot = 0.0;
+        let here = Whereabouts {
+            nav,
+            prefs: PREFS.map(|key| self.prefs.get(key).cloned()),
+        };
+        if self.landed.as_ref() == Some(&here) {
+            return;
+        }
+        if self.landed.replace(here).is_some() {
+            tx.settle_keep_scroll();
+        }
     }
 
     /// Shuts a menu whose page has gone, whatever changed the page. One opened
@@ -1211,9 +1249,20 @@ impl App {
     /// Every part's turn before a frame. True where one changed what is drawn.
     pub(crate) fn frame(&mut self, clock: f64, tx: &mut Tx) -> bool {
         self.nav.under = self.nav.main();
-        let parts = self.parts;
+        let split = self.split();
         // Not `any`: every part's clock runs, whichever asks for a redraw.
+        let redraw = self.frame_parts(clock, tx);
+        // The shell sizes the panes by the split on screen, which its own part finds out after it.
+        redraw | (self.split() != split && self.frame_parts(clock, tx))
+    }
+
+    fn frame_parts(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        let parts = self.parts;
         parts.iter().fold(false, |redraw, p| p.frame(clock, self, tx) | redraw)
+    }
+
+    fn split(&self) -> (Option<String>, f32, (f32, f32)) {
+        (self.nav.group.clone(), self.panes.chat_floor, self.panes.share)
     }
 
     pub(crate) fn opened(&mut self) {

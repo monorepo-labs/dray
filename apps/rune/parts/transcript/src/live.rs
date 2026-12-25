@@ -280,10 +280,12 @@ impl State {
             .iter()
             .filter_map(|i| Some((i.key(), self.stood(&of.session, &of.key, i.key())?)));
         let [_, height] = self.scroll.pane(&of.session);
-        if let Some((row, y)) = seen.next() {
-            let to = if y < height { y } else { height / 3.0 };
+        match seen.next() {
+            // Unlike a scroll, it lets a wheel's easing go on.
+            Some((row, y)) if y < height => tx.keep_on_screen(row),
             // Rune puts it there by its layout too.
-            tx.scroll_key_to(row, to + offset);
+            Some((row, _)) => tx.scroll_key_to(row, height / 3.0 + offset),
+            None => {}
         }
     }
 

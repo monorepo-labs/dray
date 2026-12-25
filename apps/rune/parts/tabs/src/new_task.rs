@@ -8,7 +8,7 @@ use ui_base::{Action, App, Engine, NEW_TASK_ROW as ROW, NewTaskBrowser, Page, Ta
 
 use crate::acts::asks;
 use crate::marks::Mark;
-use crate::row::{Item, machines, rows};
+use crate::row::{Item, machines};
 use crate::strip::{float_plus, plus, settled, tabs, terminal_entry};
 use crate::tab::Wiring;
 use crate::terminals;
@@ -51,10 +51,7 @@ pub fn strip(app: &App) -> El {
         arranged: false,
     };
     let items = items(app);
-    let lit = items.iter().find(|i| i.active).map(|i| i.key.clone());
-    rows(app).remember(ROW, |m| m.saw(&lit));
-    let eases = rows(app).easing(ROW);
-    tabs(app, ROW, items, wiring, eases).child(settled(plus(app), eases))
+    tabs(app, ROW, items, wiring).child(settled(plus(app)))
 }
 
 /// The last page closed takes the browser off screen, back to the page. An empty
