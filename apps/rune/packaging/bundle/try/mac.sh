@@ -40,7 +40,6 @@ up() { [ -n "$(window)" ] && serving; }
 # The app that swapped the bundle runs on under the same path until it has quit.
 reopened() { up && [ "$(window)" != "$1" ]; }
 quit() { kill "$(window)"; within 15 eval '! window | grep -q .' || fail "the app did not quit"; }
-asked() { grep -c "GET $1 " "$shots/requests.log" || true; }
 place() { stat -f '%d:%i' "$app"; }
 
 say "a feed of our own"
@@ -132,7 +131,7 @@ jq '.["ade.updateChannel"] = "stable"' ~/.dray/rune-ui.json > "$work/ui.json" &&
 open "$app"
 "$work/see" "restart to update" 180 || fail "Stable was not offered"
 shot offered-stable
-was=$(window) old=$(server) beta=$(asked /dray/beta.json)
+was=$(window) old=$(server)
 "$work/see" "restart to update" 10 click
 within 90 is "$stable" || fail "still $(installed)"
 within 60 reopened "$was" || fail "$stable did not open by itself"
@@ -140,7 +139,9 @@ sleep 40
 shot stable-again
 [ -n "$(window)" ] || fail "$stable did not stay open"
 is "$stable" || fail "it did not stay on $stable"
-[ "$(asked /dray/beta.json)" = "$beta" ] || fail "it asked Beta again"
+# Not by what it asked for: it reads every feed, for the servers it lists.
+[ "$(python3 "$here/seed.py" "$store" | grep -c "'ade.updateChannel': '\"stable\"'")" = 1 ] || fail "it was not told it is on Stable"
+! "$work/see" "restart to update" 5 || fail "it was offered Beta again"
 ! kill -0 "$old" 2>/dev/null || fail "this app's server stayed under $stable"
 serving || fail "$stable has no server"
 [ -f ~/.dray/marker ] || fail "~/.dray did not survive"
