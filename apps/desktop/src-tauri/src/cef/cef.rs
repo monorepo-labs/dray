@@ -1443,6 +1443,9 @@ wrap_client! {
         fn focus_handler(&self) -> Option<FocusHandler> {
             Some(DrayFocus::new(self.session.clone()))
         }
+        fn request_handler(&self) -> Option<RequestHandler> {
+            Some(DrayRequests::new(self.session.clone()))
+        }
         #[cfg(not(target_os = "macos"))]
         fn jsdialog_handler(&self) -> Option<JsdialogHandler> {
             Some(DrayDialogs::new())
@@ -1463,6 +1466,38 @@ wrap_focus_handler! {
         /// (measured: a link click and `back` never reach here).
         fn on_set_focus(&self, _browser: Option<&mut Browser>, source: FocusSource) -> ::std::os::raw::c_int {
             (source == FocusSource::NAVIGATION && automation::driving(&self.session)) as ::std::os::raw::c_int
+        }
+    }
+}
+
+wrap_request_handler! {
+    struct DrayRequests {
+        session: String,
+    }
+
+    impl RequestHandler {
+        /// A link clicked with the middle button, or with Ctrl or ⌘ held. CEF
+        /// has no tabs to open one in and, left to itself, takes the page the
+        /// reader meant to keep to the link (#2695). A tab opened behind stays
+        /// behind, and Shift brings it forward, as in Chrome.
+        fn on_open_urlfrom_tab(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            target_url: Option<&CefString>,
+            target_disposition: WindowOpenDisposition,
+            _user_gesture: ::std::os::raw::c_int,
+        ) -> ::std::os::raw::c_int {
+            let front = match target_disposition {
+                WindowOpenDisposition::NEW_BACKGROUND_TAB => false,
+                WindowOpenDisposition::NEW_FOREGROUND_TAB | WindowOpenDisposition::NEW_WINDOW => true,
+                _ => return 0,
+            };
+            let Some(url) = target_url.map(CefString::to_string).filter(|u| !u.is_empty()) else { return 0 };
+            if let Err(e) = create_tab(&self.session, &url, front, None) {
+                eprintln!("cef: could not open a link in a new tab: {e}");
+            }
+            1
         }
     }
 }
