@@ -2,7 +2,7 @@
 
 The Rune app as something a reader installs, on each system the Tauri app ships to: a `.deb` and an AppImage for Linux (x86_64, arm64), a universal `.app` in a `.dmg`, and an NSIS installer and an MSI for Windows (x86_64).
 
-It takes the place of the Tauri app and does not sit beside it: the same name, id (`com.yogesh.dray`), file names and binary names, all read from `apps/desktop/src-tauri/tauri.conf.json` or copied from it. Its [version](#versions) is its own. **Nothing here publishes.** No workflow calls it, and nothing uploads.
+It takes the place of the Tauri app and does not sit beside it: the same name, id (`com.yogesh.dray`), file names and binary names, all read from `apps/desktop/src-tauri/tauri.conf.json` or copied from it. Its [version](#versions) is its own. **Nothing here publishes.** [release-rune.yml](../../../.github/workflows/release-rune.yml) builds with it, and only [its tag](#a-release) puts anything out.
 
 | | |
 |---|---|
@@ -106,15 +106,21 @@ gh workflow run release-rune.yml --ref <branch> -f systems=mac
 
 `mac_try=<run id>` takes that run's Mac app and, on one of GitHub's Macs, has the shipped Tauri app update into it, it into the version after, and that back to Stable ([mac.sh](bundle/try/mac.sh)).
 
-**To publish one**, raise `VERSION` and push the tag `rune-v<version>`. Never a `v*` tag, which releases the Tauri app. Once every system has passed, and not before:
+**To publish one**, raise `VERSION` and push the tag `rune-v<version>`, on a commit `main` or this app's branch has: any other is refused. Never a `v*` tag, which releases the Tauri app. A second tag waits for the first. Once every system has passed, and not before:
 
-1. The engine goes to `browser-engine/<its version>/` on R2, unless that number is out already. Nothing there is ever replaced: an app knows its engine by its sum.
+1. The engine goes to `browser-engine/<its version>/` on R2, unless that number is out already. Nothing there is ever replaced, and a different engine under that number stops the release: an app knows its engine by its sum.
 2. The app goes to `rune-v<version>/`, and to a GitHub prerelease.
 3. `beta.json` offers it. `stable.json` is never written here.
 
 A stable release of the Tauri app tries to put itself in `beta.json` too, but only moves it forward, and `1.0.0-beta.N` is ahead. So from the first release here, **Beta readers get no more Tauri betas**, and no stable fixes either until this app has them.
 
 If `publish` fails, run that job again by itself. Running everything again is refused: the files are cached for a year, and new ones would not match their signatures.
+
+**To withdraw a bad one**, revert its commit on the `updates` branch, `release rune-v<version>`. `beta.json` then offers what it did before, within minutes, and nobody else is offered the bad one.
+
+- Whoever already runs it stays on it: no app goes back to a lower version by itself. Publish a fixed one under the next number, or have them turn Beta updates off, which brings the stable app back.
+- Whoever fetched it and has not restarted can still install it.
+- Leave its files, its tag and its number alone. The files are cached for a year, so a number is never used twice.
 
 ## Updates
 
