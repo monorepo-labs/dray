@@ -151,6 +151,8 @@ impl Part for Browser {
                 web(app).profiles = Deserialize::deserialize(payload).ok();
             }
             "chromium_status" => {
+                // Rune lands what no input caused, and the download's bar slides.
+                tx.animated();
                 Engine::told(app, payload);
                 // A read that failed as the engine started is asked again.
                 if let Some(browser) = calls::row_browser(app) {

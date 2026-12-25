@@ -88,6 +88,8 @@ pub struct Draw<'a> {
     pub widest: Cell<f32>,
     /// A picture in a line has to be told the room it has.
     pub fits: Cell<bool>,
+    /// The most room the message may take, however wide it is laid out.
+    pub given: f32,
     pub place: Cell<Place>,
     /// Everything shown here that has to be read.
     pub asks: RefCell<Vec<Ask>>,
@@ -262,9 +264,9 @@ impl<'a> Draw<'a> {
         if !self.fits.get() {
             return message;
         }
-        let key = self.key.to_string();
+        let (key, given) = (self.key.to_string(), self.given);
         message.on_layout_tx(move |app: &mut App, [_, _, width, _], tx: &mut Tx| {
-            if !app.part_mut::<Reading>().laid_out(&key, width) {
+            if !app.part_mut::<Reading>().laid_out(&key, width, given) {
                 tx.live_only();
             }
         })

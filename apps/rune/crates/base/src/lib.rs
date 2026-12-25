@@ -77,7 +77,7 @@ pub use start::{DraftRow, Start, draft_key};
 pub use tab::{NEW_TASK_ROW, Tab, TabAct, TerminalPlace, Turn};
 pub use taggable::taggable;
 pub use updater::{ManualCheck, UpdateStatus, Updater};
-pub use window::{home, offscreen, run, run_with};
+pub use window::{home, laid_width, offscreen, run, run_with};
 pub use window_controls::window_controls;
 
 /// What a part not written yet draws: its name, quietly, in the middle of its place.

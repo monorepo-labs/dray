@@ -135,7 +135,12 @@ fn chromium(look: &Theme, column: El, status: &Chromium, room: f32) -> El {
             .fill(fade(look.c.foreground, 0.2))
             .on_layout(|app: &mut App, [_, _, width, _]: [f32; 4]| web(app).download = width)
             // Up only once its room is known, so it doesn't grow from nothing.
-            .children((room > 0.0).then(|| el().h(4.0).animated_width(room * share, ease).fill(look.c.primary)))
+            .children((room > 0.0).then(|| {
+                el().h(4.0)
+                    .animated_width(room * share, ease)
+                    .animated_changes()
+                    .fill(look.c.primary)
+            }))
     });
     let label = match status {
         Chromium::Failed { .. } => "Retry",
@@ -484,6 +489,7 @@ fn share(look: &Theme, w: &Web, browser: &str, owner: &Owner, port: u16) -> El {
         .child(
             row()
                 .key("label")
+                .animated_changes()
                 .clip_x()
                 .animated_width(if out { width } else { 0.0 }, slide)
                 .opacity(if out { 1.0 } else { 0.0 })

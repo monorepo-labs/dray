@@ -335,6 +335,11 @@ impl Resizable {
         self.spring.is_some()
     }
 
+    /// Where it is going, at once.
+    fn land(&mut self) {
+        (self.last, self.spring) = (None, None);
+    }
+
     /// Off the screen for good: what it draws next starts where it is, with no spring.
     fn unmount(&mut self) {
         (self.last, self.spring, self.press, self.drag) = (None, None, None, None);
@@ -477,6 +482,9 @@ pub struct Panes {
     /// crew's width where it stands beside the chat, and nothing for the chat's
     /// share in a split, whose panes are small on purpose.
     pub chat_floor: f32,
+    /// What was on screen last, and what the chat kept: a pane that opens, shuts or
+    /// is another task's lands beside the rest, where a drag springs.
+    laid: Option<(bool, Option<(String, bool)>, f32)>,
     /// The main card's share of the width among split cards, and its floor there.
     pub share: (f32, f32),
 }
@@ -488,6 +496,7 @@ impl Default for Panes {
             sidebar: Resizable::new("Resize the sidebar", Edge::Right, SIDEBAR_DEFAULT, SIDEBAR_MIN).rail(SIDEBAR_RAIL),
             panel: Resizable::new("Resize the panel", Edge::Left, PANEL_DEFAULT, PANEL_MIN),
             chat_floor: CHAT_MIN,
+            laid: None,
             share: (1.0, 0.0),
         }
     }
@@ -509,6 +518,9 @@ impl Panes {
         tx: &mut Tx,
     ) -> bool {
         let was = (self.sidebar.shown(), self.panel.shown());
+        let laid = (sidebar.1, panel.map(|(key, on)| (key.to_string(), on)), self.chat_floor);
+        let relaid = self.laid.as_ref() != Some(&laid);
+        self.laid = Some(laid);
         let mut widths = [None, None];
         let mut moving = false;
         for (at, (pane, state)) in [(&mut self.sidebar, Some(sidebar)), (&mut self.panel, panel)]
@@ -521,6 +533,9 @@ impl Panes {
             };
             pane.read(prefs, key);
             pane.bound(facts.size.0, taken_by(&widths, Some(at)), self.chat_floor);
+            if relaid {
+                pane.land();
+            }
             moving |= pane.tick(now, facts.reduced_motion);
             widths[at] = on_screen.then(|| pane.shown());
         }

@@ -1080,6 +1080,7 @@ dependencies = [
  "part-vault-settings",
  "rune",
  "rune-update",
+ "serde_json",
  "ui-base",
  "ui-carry",
  "ui-dictation",

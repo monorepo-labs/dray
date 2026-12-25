@@ -5,6 +5,7 @@
 #   ./snap sidebar menu            one
 #   ./snap sidebar menu --script clicks.json --at 0.5   any of Rune's own flags
 #   ./snap base                    a shared crate with scenes of its own
+#   ./snap app                     the whole window, every part in it
 #
 # DRAY_UI_MODE=light, DRAY_UI_THEME=gruvbox and DRAY_UI_GLASS=1 draw another look, into
 # out/sidebar/light/ and so on.
@@ -17,9 +18,12 @@ shift
 # where a part has the name (its example is then snap-ui-issues).
 crate=part-$part
 [ -d "parts/$part" ] || crate=ui-${part#ui-}
-# base's scenes are the whole window.
+# base's scenes are the whole window, and app's have every part in it.
 crop="--crop stage"
-[ "$part" = base ] && crop=
+case "$part" in
+  base) crop= ;;
+  app) crop= crate=dray-rune ;;
+esac
 cargo build -q -p "$crate" --example "snap-$part"
 target=$(cargo metadata -q --format-version 1 --no-deps | sed 's/.*"target_directory":"\([^"]*\)".*/\1/')
 bin="$target/debug/examples/snap-$part"
