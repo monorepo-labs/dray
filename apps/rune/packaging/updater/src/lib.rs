@@ -5,6 +5,7 @@
 //! the same feed, the same signing key and the same files, so either app can
 //! update into the other: Beta offers this one, and Stable goes back to that.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, PoisonError};
 use std::time::Duration;
 
@@ -32,6 +33,9 @@ static UPDATER: LazyLock<Result<Updater, String>> = LazyLock::new(|| {
     let kind = Kind::here()?;
     Ok(Updater::new(feed::base(), kind, ui_base::home().join("updates")))
 });
+
+/// Whether an install is under way, or done with this app about to end.
+static INSTALLING: AtomicBool = AtomicBool::new(false);
 
 /// Which channel a reader who never said is on. A beta build is on Beta, or a
 /// reader who installed one by hand would be handed the stable app at once.
@@ -66,8 +70,13 @@ impl Part for SelfUpdate {
                 Ok(Value::Null)
             }),
             "install_update" => Box::new(move || {
+                // Pressed twice: the first says how it went.
+                if INSTALLING.swap(true, Ordering::SeqCst) {
+                    return Ok(Value::Null);
+                }
                 let left = || left_beta(&handle);
                 install(channel, left).map_err(|e| {
+                    INSTALLING.store(false, Ordering::SeqCst);
                     log::warn!("could not update: {e}");
                     let _in = rt().enter();
                     // The stage alone: the message may name a path of the reader's.
@@ -112,7 +121,12 @@ fn install(channel: Channel, left: impl Fn()) -> Result<(), Failed> {
         if back {
             left();
         }
-        updater.kind.relaunch()
+        updater.kind.relaunch()?;
+        // Windows' installer runs from there, after this app.
+        if back && !cfg!(windows) {
+            updater.clear();
+        }
+        Ok(())
     });
     if done.is_err() {
         part_desktop::server::resume();
@@ -123,11 +137,16 @@ fn install(channel: Channel, left: impl Fn()) -> Result<(), Failed> {
 /// Once the stable app is in place. The channel is forgotten, or a reader who
 /// comes back to Beta is offered Stable again. And that app takes a server of
 /// this one's for a `dray-serve`, and would leave it running: so it is asked to
-/// end itself once no turn runs, since one may have started meanwhile.
+/// end itself once no turn runs, since one may have started meanwhile. On
+/// Windows it was stopped before the installer ran.
 fn left_beta(handle: &ui_base::rune::AppHandle<App>) {
     let (say, heard) = std::sync::mpsc::channel();
     handle.update(move |app, _| {
         app.prefs.set(shown::CHANNEL, Value::Null);
+        if cfg!(windows) {
+            let _ = say.send(true);
+            return;
+        }
         app.call("restart_when_idle", json!({}), move |_, reply, _| {
             let _ = say.send(reply.is_ok());
         });

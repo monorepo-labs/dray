@@ -1,7 +1,7 @@
 //! From a feed to a checked file on disk.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, Once, PoisonError};
 use std::time::Duration;
 
 use semver::Version;
@@ -26,6 +26,7 @@ pub struct Updater {
     /// One check at a time, since two would write the same file. The window's own
     /// count of them starts over when it is reloaded, and a download does not.
     checking: tokio::sync::Mutex<()>,
+    tidied: Once,
     feeds: String,
     key: String,
     /// Where a fetched release waits. It outlives the app, so a reader who quits
@@ -49,6 +50,7 @@ impl Updater {
             kind,
             pending: Mutex::new(None),
             checking: Default::default(),
+            tidied: Once::new(),
             feeds,
             key: sign::key(),
             spool,
@@ -63,6 +65,10 @@ impl Updater {
     /// nothing at all where there is nothing new.
     pub async fn check(&self, channel: Channel, told: impl Fn(UpdateStatus)) -> Result<(), String> {
         let _alone = self.checking.lock().await;
+        // Never by a debug build, whose home may be a release's.
+        if !cfg!(debug_assertions) {
+            self.tidied.call_once(|| self.tidy(channel));
+        }
         // What the other channel offered is no longer what the reader asked for,
         // and a file gone from the disk is one to fetch again.
         let kept = self.held().clone();
@@ -96,6 +102,7 @@ impl Updater {
             version: version.clone(),
             signature: file.signature.clone(),
         };
+        sign::names(&pending.signature, &version)?;
         if self.verify(&pending).is_err() {
             // One already on offer keeps its button: a bar in its place would be
             // stranded there by a download that fails.
@@ -139,6 +146,27 @@ impl Updater {
             let _ = std::fs::remove_file(&pending.file);
         }
         done
+    }
+
+    /// Clears away what this app has no more use for, the release it was itself
+    /// installed from above all. For a run's first check, before it fetches: a
+    /// window reloaded later may find a download under way.
+    fn tidy(&self, channel: Channel) {
+        for file in std::fs::read_dir(&self.spool).into_iter().flatten().flatten() {
+            let name = file.file_name();
+            let version = name.to_str().and_then(|name| {
+                let version = name.strip_prefix("Dray-")?.strip_suffix(self.kind.ending())?;
+                Version::parse(version.strip_suffix('.')?).ok()
+            });
+            if !version.is_some_and(|version| wanted(&version, &self.running, None, channel)) {
+                let _ = std::fs::remove_file(file.path());
+            }
+        }
+    }
+
+    /// Leaves nothing behind, for an app that is about to be another.
+    pub fn clear(&self) {
+        let _ = std::fs::remove_dir_all(&self.spool);
     }
 
     /// Clears away every release but `kept`. Windows holds on to an installer
@@ -343,12 +371,38 @@ mod tests {
             site.offers(Channel::Beta, "1.0.0-beta.2", signed_as);
             assert!(check(&updater, Channel::Beta).0.is_err(), "{signed_as}");
         }
+        assert_eq!(site.fetched(), 0, "nor is it fetched to find that out");
         site.offers(Channel::Beta, "1.0.0-beta.2", "1.0.0-beta.2");
         site.serve("/file", b"\x7fELF someone else's\n");
         assert!(check(&updater, Channel::Beta).0.is_err());
         assert_eq!(pending(&updater), None);
         assert_eq!(std::fs::read_dir(&spool).unwrap().count(), 0, "and none of it is kept");
         std::fs::remove_dir_all(spool).unwrap();
+    }
+
+    #[test]
+    fn what_was_installed_is_cleared_away_and_what_waits_is_not() {
+        let (site, spool) = world();
+        let updater = updater(&site, &spool);
+        folder(&spool).unwrap();
+        let left = |channel| {
+            for version in ["0.52.1", "1.0.0-beta.1", "1.0.0-beta.2"] {
+                std::fs::write(spool.join(format!("Dray-{version}.AppImage")), FILE).unwrap();
+            }
+            std::fs::write(spool.join("Dray-1.0.0-beta.2.part"), FILE).unwrap();
+            updater.tidy(channel);
+            let mut left: Vec<_> = std::fs::read_dir(&spool)
+                .unwrap()
+                .map(|f| f.unwrap().file_name().into_string().unwrap())
+                .collect();
+            left.sort();
+            left
+        };
+        assert_eq!(left(Channel::Beta), ["Dray-1.0.0-beta.2.AppImage"]);
+        let kept = ["Dray-0.52.1.AppImage", "Dray-1.0.0-beta.2.AppImage"];
+        assert_eq!(left(Channel::Stable), kept, "the way back waits through a restart too");
+        updater.clear();
+        assert!(!spool.exists());
     }
 
     #[test]
