@@ -4,7 +4,7 @@
 //! It draws what it is given and knows nothing of the app, so Settings can be
 //! the same frame round another list.
 
-use rune::{Anim, Color, Curve, Easing, El, LineCap, Live, Path, Shadow, Shape, ShapeGradient, col, el, row};
+use rune::{Anim, Color, El, LineCap, Live, Path, Shadow, Shape, ShapeGradient, col, el, row};
 use ui_theme::radius::SHEET;
 use ui_theme::shell::{EDGE, GAP, TITLEBAR};
 
@@ -33,17 +33,6 @@ thread_local! {
 /// in window points: what a tab let go over them is measured against.
 pub fn split_host() -> [f32; 4] {
     SPLIT_HOST.with(Live::get)
-}
-
-/// Rising to a page is quick; settling into a task is a little slower.
-/// Tailwind's own `ease-in` and `ease-out`.
-fn glide(tall: bool) -> Anim {
-    let (secs, easing) = if tall {
-        (0.125, Easing::cubic(0.4, 0.0, 1.0, 1.0))
-    } else {
-        (0.2, Easing::cubic(0.0, 0.0, 0.2, 1.0))
-    };
-    Curve::tween(secs, easing).into()
 }
 
 /// A tab lit as a piece of the sheet under it: its fill, a hairline over the top
@@ -240,7 +229,8 @@ impl Sheet {
             .child(
                 el().key("rise")
                     .w_full()
-                    .animated_height(if self.tall { RISE } else { 0.0 }, glide(self.tall)),
+                    // React glides both of these. Here a page comes up whole.
+                    .h(if self.tall { RISE } else { 0.0 }),
             )
             .child(row().key("contents").w_full().grow(1.0).min_h(0.0).child(self.content));
         col()
@@ -554,11 +544,7 @@ impl AppShell {
                                     .h(EDGE)
                                     .frame_motion(Anim::INSTANT),
                             )
-                            .child(
-                                scrim("strip")
-                                    .w_full()
-                                    .animated_height(if tall { EDGE } else { TITLEBAR }, glide(tall)),
-                            )
+                            .child(scrim("strip").w_full().h(if tall { EDGE } else { TITLEBAR }))
                             .child(panes.key("panes")),
                     )
                     .child(el().w(EDGE)),

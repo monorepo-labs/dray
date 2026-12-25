@@ -4,14 +4,15 @@ repo=$(cd "$here/../../.." && pwd)
 rune=$repo/apps/rune
 tauri=$repo/apps/desktop/src-tauri
 
-# The shipped app's own name, id and version, read from where Dray keeps them:
-# a package under another id would sit beside a reader's Dray, not replace it.
+# The shipped app's own name and id, read from where Dray keeps them: a package
+# under another id would sit beside a reader's Dray, not replace it.
 read_conf() { sed -n "s/^  \"$1\": \"\(.*\)\",*$/\1/p" "$tauri/tauri.conf.json" | head -1; }
 NAME=$(read_conf productName)
 ID=$(read_conf identifier)
-VERSION=$(read_conf version)
+# This app's own, which sorts above every version of that one (README.md).
+VERSION=$(cat "$rune/VERSION")
 SUMMARY="Desktop app for coding agents"
-[ -n "$NAME" ] && [ -n "$ID" ] && [ -n "$VERSION" ] || { echo "no name, id or version in tauri.conf.json" >&2; exit 1; }
+[ -n "$NAME" ] && [ -n "$ID" ] && [ -n "$VERSION" ] || { echo "no name or id in tauri.conf.json, or no version in VERSION" >&2; exit 1; }
 
 # `target_flags <triple>`: dictation's engine is linked in and picks its CPU at
 # build time. Unset, it tunes itself to the machine building it and links that

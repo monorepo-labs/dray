@@ -679,7 +679,7 @@ pub(crate) fn float(surface: El, side: Side, align: Align, place: impl FnOnce(El
     };
     let zoom = Transition::scale_anchor(0.95, origin);
     let (enter, exit) = (Curve::tween(0.1, Easing::EASE), Curve::tween(0.1, Easing::EASE));
-    place(surface)
+    crate::moves(place(surface))
         .anchored_margin(0.0)
         .anchored_flip_align(false)
         .transition(Transition::asymmetric(

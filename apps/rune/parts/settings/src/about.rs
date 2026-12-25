@@ -1,13 +1,11 @@
-use std::sync::OnceLock;
-
 use rune::{Cursor, El, Icon, Pixels, Side, SurfaceFit, Tx, el, image, row, text};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 use ui_base::dray_core::store::SessionStatus;
 use ui_base::icons::{dray, lucide};
 use ui_base::kit::{Button, Look, Size, Variant, spinner, switch};
 use ui_base::store::LOCAL;
-use ui_base::{Action, App, ManualCheck, UpdateStatus, Updater, error_text, radius, type_};
+use ui_base::{Action, App, ManualCheck, UpdateStatus, Updater, VERSION, error_text, radius, type_};
 use ui_settings_rows::{CancelOrConfirm, IconTile, LinkRow, Section, SettingRow, card, note, notes};
 
 use crate::composer::unread;
@@ -32,16 +30,6 @@ pub fn avatar() -> Option<Pixels> {
         .inspect_err(|e| log::warn!("the supporter's picture: {e}"))
         .ok()?;
     Some(Pixels::from_rgba(width, height, rgba))
-}
-
-/// Dray's own version, read where the React app reads it.
-fn version() -> &'static str {
-    static VERSION: OnceLock<String> = OnceLock::new();
-    VERSION.get_or_init(|| {
-        let conf = include_str!("../../../../desktop/src-tauri/tauri.conf.json");
-        let conf: Value = serde_json::from_str(conf).unwrap_or_default();
-        conf["version"].as_str().unwrap_or_default().to_owned()
-    })
 }
 
 pub fn cards(app: &App) -> Vec<El> {
@@ -138,7 +126,7 @@ fn updates_row(app: &App) -> El {
     };
     let row = SettingRow::new("settings/updates/label", "Updates")
         .icon(&dray::REFRESH)
-        .description(updater.manual.failure().unwrap_or(version()));
+        .description(updater.manual.failure().unwrap_or(VERSION));
     let row = if still { row } else { row.on_label(press) };
     row.child(button.on_press(press)).build(look)
 }
@@ -370,10 +358,5 @@ mod tests {
         ] {
             assert_eq!(label(None, rest), "Check for updates");
         }
-    }
-
-    #[test]
-    fn the_version_is_the_apps() {
-        assert_eq!(version().split('.').count(), 3, "{}", version());
     }
 }

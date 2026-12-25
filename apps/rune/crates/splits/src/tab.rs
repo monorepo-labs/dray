@@ -97,7 +97,8 @@ pub fn members(app: &App, of: &str, lead: &str, members: Vec<Tab>, look: Look, c
     let held = reorder.dragging();
     line.children(members.into_iter().enumerate().map(|(i, m)| {
         let key = m.key.clone();
-        let width = drags.widths.get(&format!("{group}/{key}")).copied();
+        let id = format!("{group}/{key}");
+        let width = ui_base::laid_width(&id).or_else(|| drags.widths.get(&id).copied());
         let e = member(app, &group, m, &look, width, held == Some(i), close);
         let e = match &grips {
             Some(grips) => grips.grip(i, e),

@@ -463,6 +463,11 @@ fn list(app: &App, page: &Page) -> El {
     app.look().scroll_box("issues/list", list)
 }
 
+/// How wide the list is.
+pub fn list_width(app: &App) -> f32 {
+    ui_base::laid_width("issues/list").unwrap_or_else(|| state(app).list_width)
+}
+
 fn line(app: &App, query: &IssueQuery, line: &Line) -> El {
     let look = app.look();
     let note = |said: &str, py: f32| col().w_full().px(12.0).py(py).child(empty(look, said));

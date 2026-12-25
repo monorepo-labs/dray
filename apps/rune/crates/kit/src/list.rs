@@ -60,7 +60,8 @@ fn header(look: &Look, key: &str, name: &str, mark: Option<El>, count: Option<us
         .child(
             quiet(icon(&lucide::CHEVRON_RIGHT, 14.0))
                 .rotate(if open { FRAC_PI_2 } else { 0.0 })
-                .rotate_motion(css_transition()),
+                .rotate_motion(css_transition())
+                .animated_changes(),
         )
         .children(mark)
         .child(text(name).font(type_::medium(type_::UI)).color(c.foreground))
@@ -194,7 +195,12 @@ pub fn fold_heading<S: 'static>(
         .role("button")
         .label(format!("{} {of}", if open { "Hide" } else { "Show" }))
         .expanded(open)
-        .child(lit(icon(&lucide::CHEVRON_RIGHT, 14.0)).rotate(turned));
+        .child(
+            lit(icon(&lucide::CHEVRON_RIGHT, 14.0))
+                .rotate(turned)
+                .rotate_motion(css_transition())
+                .animated_changes(),
+        );
     let press = toggle.clone();
     let chevron = focus_ring(look, chevron.radius(radius::SM)).on_press(move |s: &mut S| press(s));
     heading(title, count, lit, Some(chevron))

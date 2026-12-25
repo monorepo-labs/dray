@@ -86,10 +86,15 @@ pub fn agent_beam(look: &Look, key: &str, active: bool, top: bool) -> El {
         return host;
     }
     let lit = beam(look, shape, |u| u.vec4([1.0, 1.0, 1.0, 1.0]));
-    host.child(lit.key("lit").transition(Transition::opacity()).transition_motion(
-        rune::Curve::tween(0.6, Easing::EASE),
-        rune::Curve::tween(0.5, Easing::EASE),
-    ))
+    host.child(
+        lit.key("lit")
+            .animated_changes()
+            .transition(Transition::opacity())
+            .transition_motion(
+                rune::Curve::tween(0.6, Easing::EASE),
+                rune::Curve::tween(0.5, Easing::EASE),
+            ),
+    )
 }
 
 /// The composer's, still at the centre and driven by `voice`. Draw it only while

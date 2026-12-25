@@ -186,10 +186,8 @@ pub fn tab(app: &App, row_id: &str, item: Item, wiring: Wiring, pose: Pose) -> E
     let id = format!("tab/{row_id}/{key}");
     let ink = ink(look, item.fill.filter(|_| item.active));
     // Only a tab the row sizes answers to its own width.
-    let width = rows(app)
-        .widths
-        .get(&key)
-        .copied()
+    let width = ui_base::laid_width(&id)
+        .or_else(|| rows(app).widths.get(&key).copied())
         .filter(|_| item.closes && !item.fixed);
     let rest = if item.active { ink.text } else { look.c.muted_foreground };
 
@@ -262,7 +260,6 @@ pub fn tab(app: &App, row_id: &str, item: Item, wiring: Wiring, pose: Pose) -> E
         .pb(3.0)
         .hover_group_pointer()
         .hover_motion(ease(), ease())
-        .frame_motion(ease())
         .paint_order(i16::from(item.active) * 10);
     if !item.fixed {
         e = e

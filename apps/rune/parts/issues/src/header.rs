@@ -137,7 +137,7 @@ fn new_button(app: &App) -> El {
         .name("New issue")
         .icon(&lucide::PLUS)
         .size(Size::Sm);
-    if state(app).header_width >= LG {
+    if ui_base::laid_width("issues/header").map_or_else(|| state(app).header_width, |w| w - 24.0) >= LG {
         button = button.trailing(word);
     }
     button.build(look).on_press(|app: &mut App, tx: &mut rune::Tx| {

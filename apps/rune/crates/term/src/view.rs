@@ -413,6 +413,7 @@ impl Engine {
             .absolute(0.0, 0.0)
             .size(SCROLLBAR, height)
             .sequence(Sequence::new(frames))
+            .animated_changes()
             .child(thumb);
         Some(
             el().key("bar")

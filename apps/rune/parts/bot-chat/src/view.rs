@@ -88,7 +88,7 @@ pub fn view(app: &App, id: &str) -> El {
                 } else {
                     gap
                 };
-                let drawn = tail::draw(app, &of, tail, width(app), &near);
+                let drawn = tail::draw(app, &of, tail, width(app, &of), &near);
                 let drawn = drawn.map_or_else(el, |e| column(gap, e, None));
                 return match tail {
                     Tail::Time(_) => drawn.no_scroll_anchor(),
@@ -115,14 +115,14 @@ pub fn view(app: &App, id: &str) -> El {
         },
     );
     let (mounted, moved) = (id.to_string(), id.to_string());
-    let gutter = app.part::<State>().map_or(0.0, |s| s.scroll.gutter());
+    let gutter = app.part::<State>().map_or(0.0, |s| s.scroll.gutter(id));
     let scroller = col()
         .key(scroll::key(id))
         .scroll(ScrollSpec::stick_bottom())
         .w_full()
         .h_full()
         .min_h(0.0)
-        .py(24.0)
+        .py(scroll::PAD)
         .pr(gutter)
         .child(list)
         .on_mount(move |app: &mut App, tx: &mut Tx| {
@@ -165,8 +165,9 @@ fn named<'a>(app: &'a App, event: &str) -> Option<&'a str> {
 }
 
 /// The reading column's width in the pane as it is now.
-fn width(app: &App) -> f32 {
-    app.part::<State>().map_or(COLUMN - 48.0, |s| s.scroll.column())
+fn width(app: &App, id: &str) -> f32 {
+    let laid = ui_base::laid_width(&scroll::key(id));
+    app.part::<State>().map_or(COLUMN - 48.0, |s| s.scroll.column(id, laid))
 }
 
 /// One line, centred in the reading column under its gap, over its `band`.
@@ -190,6 +191,7 @@ fn lit(app: &App, top: f32, first: bool, last: bool, going: bool) -> El {
     let (above, below) = (corner(first), corner(last));
     let fades = Curve::tween(FADE, Easing::cubic(0.4, 0.0, 0.2, 1.0));
     el().key("lit")
+        .animated_changes()
         .pin(Some(-across), Some(top), Some(-across), Some(bottom))
         .corners([above, above, below, below])
         .fill(fade(app.look().var("--accent-command"), 0.12))
@@ -244,7 +246,7 @@ fn draw(app: &App, session: &str, chat: &Chat, line: &Line, root: &Root) -> El {
         Row::Talk { key, items } => return talk::talk(app, key, items),
         Row::One(item) => item,
     };
-    let column = width(app);
+    let column = width(app, session);
     let jump: Jump = {
         let of = session.to_string();
         Rc::new(move |app: &mut App, to: &str, tx: &mut Tx| {

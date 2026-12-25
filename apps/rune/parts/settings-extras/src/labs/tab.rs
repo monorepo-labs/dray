@@ -122,6 +122,7 @@ fn progress(look: &Look, model: Model) -> Option<El> {
                 .w_frac((percent / 100.0) as f32)
                 .radius(3.0)
                 .fill(c.foreground)
+                .animated_changes()
                 .frame_motion(Curve::tween(0.7, Easing::cubic(0.4, 0.0, 0.2, 1.0)));
             let bar = el()
                 .w_full()

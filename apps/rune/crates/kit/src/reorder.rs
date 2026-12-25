@@ -210,7 +210,7 @@ impl Reorder {
         match self.dragging() {
             None => e.offset_motion(Anim::INSTANT),
             Some(from) if from == i => e.offset_motion(Anim::INSTANT).paint_order(10),
-            Some(_) => e.offset_motion(Curve::tween(0.15, Easing::cubic(0.0, 0.0, 0.2, 1.0))),
+            Some(_) => crate::moves(e).offset_motion(Curve::tween(0.15, Easing::cubic(0.0, 0.0, 0.2, 1.0))),
         }
     }
 

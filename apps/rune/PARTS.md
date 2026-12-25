@@ -13,10 +13,10 @@ Every screen and behaviour of the React app (`apps/desktop/src`), cut into jobs 
 
 | | Jobs | React lines |
 |---|---|---|
-| Wave 1 | 26 | 44,729 |
-| Wave 2 | 38 | 50,502 |
-| Wave 3 | 24 | 22,296 |
-| All | 88 | 117,977 in 555 files |
+| Wave 1 | 26 | 44,865 |
+| Wave 2 | 38 | 50,796 |
+| Wave 3 | 24 | 22,299 |
+| All | 88 | 118,410 in 558 files |
 
 <!-- /totals -->
 
@@ -44,6 +44,17 @@ Both repos are pinned in [Cargo.toml](Cargo.toml) and move together: OpenCode's 
 
 The long versions: [port/terminal-engine.md](port/terminal-engine.md) and [port/browser-engine.md](port/browser-engine.md).
 
+## What moves
+
+Rune eases every change unless told not to, and React's app eases few. So the window lands each change in one frame, and only these move:
+
+- **Kept, as React has them**: menus, dialogs, tooltips, popovers and the picture viewer coming and going; the thumb of a segmented control; switches; the arrow of a fold; hover reveals and colours; send turning into stop; the handoff buttons; reaction badges and the swipe to reply; a chat's end sliding up as it grows; what is dragged (edges, tabs, bots, settings rows) and the sidebar's snap to its rail; notices arriving; the terminal's bar; loops (working, shimmer, faces, downloads); onboarding and the holiday scene.
+- **Gone, which React never had**: fades and springs of everything else, such as chats, strips over the composer, panels, titlebar, lists and the pages of Settings; panes springing open, shut or to another task's width; anything still running as the reader goes elsewhere.
+- **Gone, though React has them**, since going from place to place is to take one frame: the Issues and Pull requests sheet rising (125 and 200 ms), tabs easing to a new width (150 ms), and the end of their row fading in (200 ms).
+- **A frame late before, right in the first now**: what is drawn by its own width (bubbles, the composer's row, issue and pull request rows, tab labels, tables), and the room a scroll bar takes.
+
+`cargo test --workspace switches` goes to every place and page with every part there, and fails if the first frame is not the last.
+
 ## Big files more than one job reads
 
 One job owns the file and its line count. The others take what is named here.
@@ -67,7 +78,7 @@ Shared crates first. A screen that needs one can start beside it against a stand
 
 ### theme
 
-`crates/theme` · needs nothing · [cases](port/theme.md) · 2,477 lines
+`crates/theme` · needs nothing · [cases](port/theme.md) · 2,492 lines
 
 Palettes, light and dark, type, radii, shadows, glass, zoom. **Done**, bar a look at glass on a real Mac.
 
@@ -77,13 +88,13 @@ Palettes, light and dark, type, radii, shadows, glass, zoom. **Done**, bar a loo
 - On glass, lay `Theme::frame_scrim` on the frame's own pieces and never under a sheet. Settings' page does not yet: it fills the whole window with `frame()`.
 - Nothing crossfades when the theme changes: React swaps the page in one paint.
 - Left, on a Mac's glass: the sidebar's rails mix their ink from `Theme::backdrop`, which is see-through there (use `c.background`); `window.rs` pins the window's appearance where React pins the whole app's (`AppHandle::set_color_scheme`).
-- Left everywhere: the system going light or dark fades where React swaps at once; `Theme::element` and `branded_bubble` run the whole cascade on every call, so keep their answer rather than ask once a row; `motion::shimmer` replaces any shimmer of a part's own; the swatches' focus keys are bare palette names.
+- Left everywhere: `Theme::element` and `branded_bubble` run the whole cascade on every call, so keep their answer rather than ask once a row; `motion::shimmer` replaces any shimmer of a part's own; the swatches' focus keys are bare palette names.
 
 Files: `App.css` `hooks/useGlass.ts` `hooks/useTheme.ts` `lib/theme.ts` `lib/zoom.ts`
 
 ### base
 
-`crates/base` · needs `wire` `store-index` `store-chats` `theme` `kit-controls` · [cases](port/base.md) · 6,978 lines
+`crates/base` · needs `wire` `store-index` `store-chats` `theme` `kit-controls` · [cases](port/base.md) · 6,983 lines
 
 The registry, the root and what `App.tsx` decides. **Done**: shortcuts and their rebinding, digit rows, jump badges, opening from a notice, the crash screen, formatters. `App.tsx`'s own jobs are split among the parts by the table in the notes; each owner takes its rows.
 
@@ -176,7 +187,7 @@ Files: `lib/transcript.ts` `lib/turnWindow.ts` `lib/queueRows.ts` `lib/relay.ts`
 
 ### text
 
-`crates/text` · needs nothing · [cases](port/markdown.md) · 2,152 lines
+`crates/text` · needs nothing · [cases](port/markdown.md) · 2,232 lines
 
 Pure rules over text: what in a prompt or reply is a file, a session, an issue, a PR, a link. With their tests. **Done.** A prompt goes through `highlight::highlight_segments`, a parsed reply through `marks::mark`, or its single rules (`file_link`, `code_path`, `web_link`…) where the parser has hooks of its own. Offsets are bytes. What React keeps in a module (known bots, installed trackers, commands) is passed in `Known`.
 
@@ -186,7 +197,7 @@ Files: `lib/filePath.ts` `lib/highlight.ts` `lib/markdown.ts` `lib/markdownPlugi
 
 ### markdown
 
-`crates/markdown` · needs `text` `code` `pictures` · [cases](port/markdown.md) · 2,465 lines
+`crates/markdown` · needs `text` `code` `pictures` · [cases](port/markdown.md) · 2,467 lines
 
 Replies and documents. **Done.** `Markdown::new(key, source)` with `.streaming`, `.paths`, `.session` and `.width`, then `.render(app)`; `markdown_doc` for a document, `file_link` for a path in a row, `link_dialog` for the overlay. It keeps its own drawing: a `memo` round it hides its folds, copies and pictures. `reply` is for a caller with no app: nothing in it folds, copies or opens.
 
@@ -285,7 +296,7 @@ Files: `components/composer/RichInput.tsx` `lib/richDom.ts` `lib/richText.ts` `l
 
 ### pictures
 
-`crates/pictures` · needs `wire` `kit-controls` · [cases](port/media.md) · 2,087 lines
+`crates/pictures` · needs `wire` `kit-controls` · [cases](port/media.md) · 2,092 lines
 
 Loading, caching and sizing pictures from any server, and the rows that show them. **Done.** Rows: `image_row`, `media_row`, `gallery`, `proof_image`. A small list's thumbnail is `small_thumb`; any other picture is `Picture::file` or `Picture::url`. A caller that draws one its own way reads `shown` and keeps it read with `watch`. A row in a chat gives them `Root::chat(session)`, or every picture counts as on screen, and puts `version(app)` in its `memo` version. See them with `./snap pictures`. Waiting on `wire`: a file on another machine comes through `read_file`, which stops at 5MB and gives no video. Read it over `/file` in `source.rs` instead.
 
@@ -343,7 +354,7 @@ Files: `components/chat/VaultUnlock.tsx` `lib/serverSecrets.ts` `lib/serverVault
 
 ### cloud
 
-`crates/cloud` · needs `wire` · [cases](port/sandboxes.md) · 1,837 lines
+`crates/cloud` · needs `wire` · [cases](port/sandboxes.md) · 1,866 lines
 
 Which machine a task runs on: Dray Cloud, Boat and the other providers. Data only. **Done**, as `app.cloud`: a view reads it, a handler asks it, `app.wait(…)` hands back what a call answers.
 
@@ -439,7 +450,7 @@ Files: `lib/swipe.ts`
 
 ### transcript
 
-`parts/transcript` (`lib`) · needs `turns` `markdown` · [cases](port/transcript.md) · 1,490 lines
+`parts/transcript` (`lib`) · needs `turns` `markdown` · [cases](port/transcript.md) · 1,653 lines
 
 The scroller: following the end, jump to it, spots kept per chat, older pages, the skeleton. **Done**, but for what waits on other jobs:
 
@@ -451,7 +462,7 @@ Files: `components/Chat.tsx` `components/chat/TranscriptSkeleton.tsx` `component
 
 ### turn-rows
 
-`parts/transcript` (`rows` `live` `note` `said`) · needs `turns` `markdown` `code` · [cases](port/transcript.md) · 2,069 lines
+`parts/transcript` (`rows` `live` `note` `said`) · needs `turns` `markdown` `code` · [cases](port/transcript.md) · 2,107 lines
 
 One turn: prompt, reply, thinking, the live window with its 300ms slide, footers, queued prompts, the indicators. **Done.** Secret lines draw their own (`secrets`). `body.rs` colours what a prompt names and says what each opens; a bot's tag is pressed in a bot's own chat alone.
 
@@ -573,7 +584,7 @@ Files: `components/composer/AcpSignInNotice.tsx` `components/composer/AgentMissi
 
 ### tabs
 
-`parts/tabs` · needs `kit-controls` `icons` · [cases](port/tabs.md) · 1,989 lines
+`parts/tabs` · needs `kit-controls` `icons` · [cases](port/tabs.md) · 1,997 lines
 
 The titlebar row: a task's views, subagent and bot-task tabs, breadcrumbs, ⌘W. **Done**, bar what others bring:
 
@@ -668,7 +679,7 @@ Files: `components/TerminalPane.tsx` `lib/terminal.ts`
 
 ### browser
 
-`parts/browser` · needs `pages` · [cases](port/browser.md) · 3,442 lines
+`parts/browser` · needs `pages` · [cases](port/browser.md) · 3,459 lines
 
 The browser's own chrome: tabs, address bar, start page, device bar, Settings' tab, and what a page asks of the reader. **Done**, on the engine of `pages`. A build with no engine has no browser: `chromium_status` stays unanswered, so `ui_base::Engine::here` is false, ⌘T, both + menus and Settings' tab leave it out, and a link goes to the system browser.
 
@@ -782,19 +793,19 @@ Files: `lib/botMove.ts` `components/NewBotDialog.tsx`
 
 ### updates
 
-`parts/updates` `crates/updates` · needs `kit-controls` `markdown` `cloud` `faces` `pictures` · [cases](port/updates.md) · 1,484 lines
+`parts/updates` `crates/updates` · needs `kit-controls` `markdown` `cloud` `faces` `pictures` · [cases](port/updates.md) · 1,524 lines
 
 The app's and servers' updates, What's New, the star card, the quit dialog. `crates/updates` holds what other screens read or drive: the updater's state and channel, the changelog, servers behind on theirs. The part draws, and takes `Action::Quit`, `CheckForUpdates`, `CheckUpdates`, `InstallUpdate` and `Merged`. `desktop` does the quitting: the dialog answers it with `confirm_quit` or `dismiss_quit`.
 
-Installing has no answer yet. [packaging](packaging/README.md#what-updates-needs) names each file and how it is swapped in, on the feed today's app reads. `rune-update` reads its own signed feed (an Ed25519 manifest over `.tar.zst` bundles) instead, which would need a pipeline and a key of Dray's. Until then a check compares version numbers, and one that finds a newer release says "Couldn't check for updates".
+Fetching and installing are `part-updater`'s, in [packaging](packaging/README.md#updates), which answers `check_update` and `install_update` and reports through `updater::report`.
 
-Left: `updater::blocked` repeats `turn_running` in `parts/settings/src/about.rs`; `crates/updates/src/star.rs` repeats the core's `star.rs`, which is behind `desktop`, on the same file; a check whose manifest fails asks GitHub's API with the reader's `gh` token, where React's never does; a card's link in What's New shows no keyboard focus.
+Left: `updater::blocked` repeats `turn_running` in `parts/settings/src/about.rs`; `crates/updates/src/star.rs` repeats the core's `star.rs`, which is behind `desktop`, on the same file; a card's link in What's New shows no keyboard focus.
 
 Files: `components/UpdateRow.tsx` `components/ServerUpdateDialog.tsx` `components/WhatsNewCard.tsx` `components/WhatsNewPage.tsx` `components/BotFacesArt.tsx` `components/Stripes.tsx` `components/QuitDialog.tsx` `components/StarCard.tsx` `components/changelogText.tsx` `hooks/useUpdater.ts` `hooks/useQuitAtOnce.ts` `hooks/useStarPrompt.ts` `lib/changelog.ts`
 
 ### dictation
 
-`parts/dictation` · needs `composer` · [cases](port/dictation.md) · 1,074 lines
+`parts/dictation` · needs `composer` · [cases](port/dictation.md) · 1,081 lines
 
 The microphone button, its beam, dictating into the composer. The engine is Rust in `src-tauri`, app-only.
 
@@ -806,7 +817,7 @@ Files: `components/composer/DictateControl.tsx` `components/browser/AgentBeam.ts
 
 ### sign-in
 
-`parts/sign-in` · needs `kit-controls` `wire` · [cases](port/onboarding.md) · 750 lines
+`parts/sign-in` · needs `kit-controls` `wire` · [cases](port/onboarding.md) · 755 lines
 
 The account gate and its nudge. **Done.** It takes the window through `Part::cover`, over the app or instead of it; onboarding, drawn above it, does the same and sends `Action::Uncovered` when it ends. Ask for the gate with `Action::SignIn`, say a sign-out is the reader's own with `Action::SignedOut`; it hears of a task's merged PR through `Part::pulls_read`. A debug build has no gate unless `VITE_DRAY_SIGN_IN=1`. Left to onboarding: the mute button (`Place::MuteButton`).
 
@@ -814,7 +825,7 @@ Files: `components/AccountGate.tsx` `components/SignInGate.tsx` `lib/signInGate.
 
 ### holiday
 
-`parts/holiday` · needs `theme` · [cases](port/holiday.md) · 2,637 lines
+`parts/holiday` · needs `theme` · [cases](port/holiday.md) · 2,644 lines
 
 The Christmas scene. **Done.** The frame draws its scene, and `new-task` its foot. The days and the pref are `ui_base::holiday`, which `Holiday mode` in Settings sets. It waits on `composer`: draw `Place::OnWordmark` over the 120×40 wordmark, and send `Action::Lies` with where the whole form (wordmark, toolbar and box) and its open list lie, `None` once gone.
 
@@ -836,7 +847,7 @@ Files: `components/BreakOverlay.tsx` `components/breakScenes.tsx` `lib/breaks.ts
 
 ### telemetry
 
-`parts/telemetry` · needs `base` · [cases](port/desktop.md) · 327 lines
+`parts/telemetry` · needs `base` · [cases](port/desktop.md) · 336 lines
 
 Analytics and error reports. **Works**, and draws nothing. Count something with `App::report` (`crates/base/src/report.rs`), never by calling the server: that would go round `DRAY_NO_ANALYTICS`. It covers `trackFeature`, `trackSignInGate` and `trackOnboarding`; the part that owns the moment asks. Failed calls and a day of use are heard here on their own. `trackRenderError` and the script errors are one panic hook, the core's.
 
@@ -1050,7 +1061,7 @@ Files: `components/settings/CloudSettings.tsx`
 
 ### cloud-bots
 
-`parts/cloud-bots` · needs `settings-rows` `cloud` `signin` · [cases](port/sandboxes.md) · 795 lines
+`parts/cloud-bots` · needs `settings-rows` `cloud` `signin` · [cases](port/sandboxes.md) · 798 lines
 
 Settings' Dray Cloud tab: bots that live there. **Done**, on `app.cloud`. Nobody has tried a real checkout from here.
 
@@ -1099,13 +1110,13 @@ A reader who moves from today's app finds their settings as they left them. **Do
 
 ### packaging
 
-`packaging/server` · needs `desktop` `updates` · [cases](port/packaging.md) · 0 lines
+`packaging/server` `packaging/updater` · needs `desktop` `updates` `carry-settings` · [cases](port/packaging.md) · 0 lines
 
-The app as something to install: a `.deb` and an AppImage, a Mac `.app` and `.dmg`, Windows' installers, and `part-server`, which keeps a server running for an installed app. All of it is in [packaging/](packaging/README.md), which also says how each is signed, how an update is swapped in and how a reader's Tauri install becomes this one. **Works on Linux x86_64**, where both packages are installed and opened by `packaging/linux/smoke.sh`. The Mac and Windows ones are written and were never run, nor was arm64.
+The app as something to install: a `.deb` and an AppImage, a Mac `.app` and `.dmg`, Windows' installers, `part-server`, which keeps a server running for an installed app, and `part-updater`, which finds, checks and installs an update, back to the Tauri app included. All of it is in [packaging/](packaging/README.md), which also says how each is signed, how an update is swapped in and how a reader's Tauri install becomes this one. **Works on Linux x86_64**, where both packages are installed and opened by `packaging/linux/smoke.sh`. The Mac and Windows ones are written and were never run, nor was arm64.
 
 A release build alone starts a server; a debug one attaches to whatever serves its `DRAY_HOME`, as before.
 
-Left: publishing, which nothing here does, and `updates` installing one. Its server still takes itself for a remote one in some things: [What it can't do yet](packaging/README.md#what-it-cant-do-yet).
+Left: publishing, which nothing here does. Its server still takes itself for a remote one in some things: [What it can't do yet](packaging/README.md#what-it-cant-do-yet).
 
 ## Not needed
 

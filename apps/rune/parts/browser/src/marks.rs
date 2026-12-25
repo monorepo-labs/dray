@@ -59,6 +59,7 @@ pub fn beam(look: &Theme) -> El {
     });
     let ease = |secs| Anim::from(Curve::tween(secs, Easing::cubic(0.25, 0.1, 0.25, 1.0)));
     el().key("beam")
+        .animated_changes()
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()

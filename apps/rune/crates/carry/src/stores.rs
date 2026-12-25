@@ -59,9 +59,21 @@ impl Places {
 
 /// Everything the other app's page kept, or `None` where it never ran.
 pub fn read(places: &Places) -> Result<Option<Kept>, Error> {
+    let store = place(places);
+    let reads = |store: &Path| {
+        if cfg!(windows) {
+            chromium(store, WINDOWS_ORIGIN)
+        } else {
+            webkit(store)
+        }
+    };
+    store.map_or(Ok(None), |store| again(&store, reads))
+}
+
+/// The store that app's page is kept in, where it has one.
+pub fn place(places: &Places) -> Option<PathBuf> {
     if cfg!(windows) {
-        let store = places.data.join("EBWebView/Default/Local Storage/leveldb");
-        return again(&store, |store| chromium(store, WINDOWS_ORIGIN));
+        return Some(places.data.join("EBWebView/Default/Local Storage/leveldb"));
     }
     let folder = if cfg!(target_os = "macos") {
         "WebsiteData"
@@ -70,8 +82,7 @@ pub fn read(places: &Places) -> Result<Option<Kept>, Error> {
     };
     // An upgraded Mac may hold both, and the newer one is the one still written.
     let stores = webkit_stores(&places.data.join(folder), 5);
-    let newest = stores.into_iter().max_by_key(|store| touched(store));
-    newest.map_or(Ok(None), |store| again(&store, webkit))
+    stores.into_iter().max_by_key(|store| touched(store))
 }
 
 /// Reads `store`, where there is one. That app may be running, and rewrite it as

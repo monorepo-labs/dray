@@ -49,7 +49,8 @@ pub fn draw(app: &App, session: Option<&str>) -> El {
             })
             .on_unmount(|app: &mut App, tx: &mut Tx| app.act(Action::Lies(Landmark::Composer, None), tx));
     }
-    if session.is_none() {
+    if new {
+        // Over a chat's composer the window draws them, a bot's first one included.
         // A notice pads itself, as it does over a task's composer.
         let above = app.draw_all(Place::AboveComposer(None));
         form = form.children(above.into_iter().map(|e| col().mx(-16.0).child(e)));
@@ -162,7 +163,7 @@ fn line(app: &App, session: Option<&str>, key: &Key, new: bool) -> El {
     let stacked = fit::stacked(app);
     let mut words = col().key("words").min_w(0.0).child(field(app, key, new));
     let mut both = row()
-        .key("line")
+        .key(fit::ROW)
         .w_full()
         .items_end()
         .justify_end()
@@ -175,7 +176,7 @@ fn line(app: &App, session: Option<&str>, key: &Key, new: bool) -> El {
         words = words.grow(1.0);
     }
     let mut controls = row()
-        .key("controls")
+        .key(fit::CONTROLS)
         .shrink_by(0.0)
         .items_center()
         .gap(4.0)
@@ -279,7 +280,8 @@ fn send_button(app: &App, session: Option<&str>, key: &Key) -> El {
     };
     let glyph = |shown: bool, turn: f32, e: El| {
         let turned = if shown { 0.0 } else { turn };
-        e.opacity(if shown { 1.0 } else { 0.0 })
+        e.animated_changes()
+            .opacity(if shown { 1.0 } else { 0.0 })
             .opacity_motion(SWAP)
             .scale(if shown { 1.0 } else { 0.5 })
             .scale_motion(SWAP)
