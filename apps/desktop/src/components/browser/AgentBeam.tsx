@@ -5,6 +5,13 @@ import { useTheme } from "@/hooks/useTheme";
 import { useDriven } from "@/lib/browser";
 import { voiceLevel } from "@/lib/voiceLevel";
 
+/// The box the package lights, one element for good. Its effects run again on
+/// new children and set state each time, and the composer keeps a beam mounted,
+/// so a `<span />` written in place gave every render of the app an update to
+/// follow it. React counts those, and a pane dragged on a slow machine reached
+/// its limit of 50 and took the app down (#2715).
+const HELD = <span />;
+
 /// The glow along a tab's edge while the agent drives it, beside the orb its
 /// favicon turns into.
 export function DrivenBeam({ tab, top = false }: { tab: number; top?: boolean }) {
@@ -63,7 +70,7 @@ export default function AgentBeam({
         animationDirection: "alternate",
       }}
     >
-      <span />
+      {HELD}
     </BorderBeam>
   );
 }
@@ -167,7 +174,7 @@ function VoiceBeam({ active, level, mode }: { active: boolean; level: number; mo
           animation: "none",
         }}
       >
-        <span />
+        {HELD}
       </BorderBeam>
     </div>
   );
