@@ -110,10 +110,10 @@ impl Lab {
         serde_json::from_str::<Value>(&text).unwrap()[0].clone()
     }
 
-    /// What `sandbox-notes.json` holds: each thing asked of a provider that no
-    /// other file names yet.
-    fn noted(&self) -> Vec<Value> {
-        std::fs::read_to_string(self.home.join("sandbox-notes.json")).map_or(Vec::new(), |text| serde_json::from_str(&text).unwrap())
+    /// Whether `sandbox-notes.json`, which every test here shares, still names
+    /// `sandbox`: whatever made it would delete it if cut off now.
+    fn noted(&self, sandbox: &str) -> bool {
+        std::fs::read_to_string(self.home.join("sandbox-notes.json")).is_ok_and(|text| text.contains(sandbox))
     }
 
     /// A sandbox with an agent's login on it, and omp, which a base job
@@ -250,7 +250,7 @@ fn a_cancel_whose_delete_is_refused_deletes_it_later() {
         byo_boat::boat_base_build(REPO.into(), false, None).await.unwrap();
         // Its row names one a moment before the build lets go of its own delete,
         // which would be the one refused (#2699).
-        let named = until(15, async || lab.row(Provider::Boat)["sandbox"].is_string() && lab.noted().is_empty()).await;
+        let named = until(15, async || lab.row(Provider::Boat)["sandbox"].as_str().is_some_and(|id| !lab.noted(id))).await;
         assert!(named, "the build never made one");
         let sandbox = lab.row(Provider::Boat)["sandbox"].as_str().unwrap().to_string();
         lab.fake.fault("DELETE", &sandbox, Fault::Refused);
