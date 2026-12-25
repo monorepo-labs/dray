@@ -123,12 +123,38 @@ pub fn profile_folder(profile: &str, own: bool) -> String {
     }
 }
 
+/// Where this build's engine is, and which one it takes. Named to rustc, so a change builds again.
+const SOURCE: &str = match option_env!("OPENCODE_BROWSER_ENGINE_SOURCE") {
+    Some(source) => source,
+    None => "",
+};
+const TRUST: &str = match option_env!("OPENCODE_BROWSER_ENGINE_TRUST") {
+    Some(trust) => trust,
+    None => "",
+};
+
+/// Whether an app built with these two may leave the machine it was built on. With an address and no
+/// rule the client takes OpenCode's word for an engine. And only a sum ties an app to the engine it
+/// was tried with: by its signer alone, any of ours would do, one that answers other calls included.
+const fn fit(source: &str, trust: &str, release: bool) -> bool {
+    source.is_empty() || !trust.is_empty() && (!release || is_sum(trust))
+}
+
+const fn is_sum(trust: &str) -> bool {
+    matches!(trust.as_bytes(), [b's', b'h', b'a', b'2', b'5', b'6', b':', _, ..])
+}
+
+const _: () = assert!(
+    fit(SOURCE, TRUST, !cfg!(debug_assertions)),
+    "OPENCODE_BROWSER_ENGINE_SOURCE wants OPENCODE_BROWSER_ENGINE_TRUST beside it, and a release build a sha256: one"
+);
+
 /// Whether this build, or a debug run's environment, names an engine of its own. Unset, the client
 /// would fetch OpenCode's from opencode.ai: a program that isn't ours, from a server that isn't.
 pub fn has_source() -> bool {
-    const VAR: &str = "OPENCODE_BROWSER_ENGINE_SOURCE";
-    option_env!("OPENCODE_BROWSER_ENGINE_SOURCE").is_some_and(|s| !s.is_empty())
-        || cfg!(debug_assertions) && std::env::var_os(VAR).is_some()
+    let set = |name| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+    !SOURCE.is_empty()
+        || cfg!(debug_assertions) && set("OPENCODE_BROWSER_ENGINE_SOURCE") && set("OPENCODE_BROWSER_ENGINE_TRUST")
 }
 
 fn is_folder(name: &str) -> bool {
@@ -1101,6 +1127,18 @@ mod tests {
         }
         assert!(kept.exists());
         assert_eq!(discard(&dir).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn an_app_leaves_only_with_the_engine_it_was_tried_with() {
+        let (source, sum) = ("https://x/index.json", "sha256:00");
+        assert!(fit("", "", true), "with no browser at all");
+        assert!(fit(source, sum, true));
+        assert!(fit(source, "local", false));
+        for trust in ["", "local", "sha256:", "publisher:7WYP3LRDL8"] {
+            assert!(!fit(source, trust, true), "{trust}");
+        }
+        assert!(!fit(source, "", false), "which would be OpenCode's");
     }
 
     #[test]

@@ -40,7 +40,9 @@ within() {
   local n=$(($1 * 2)); shift
   while ! "$@" >/dev/null 2>&1; do n=$((n - 1)); [ "$n" -gt 0 ] || return 1; sleep 0.5; done
 }
-window() { xwininfo -root -tree | grep -q '"Dray"'; }
+# Not `grep -q`: it leaves at the first match, and pipefail then reads xwininfo's
+# broken pipe as no window.
+window() { xwininfo -root -tree | grep '"Dray"'; }
 server() { sed -n 3p "$home/serve-port" 2>/dev/null; }
 serving() { [ -n "$(server)" ] && kill -0 "$(server)"; }
 another() { serving && [ "$(server)" != "$1" ]; }
@@ -54,7 +56,7 @@ opens() {
   local name=$1; shift
   "$@" >"/shots/$name.log" 2>&1 &
   app=$!
-  within 60 window || fail "$name drew no window"
+  within 60 window || { import -window root "/shots/$name.png" || true; fail "$name drew no window"; }
   within 20 serving || fail "$name started no server"
   sleep 6
   import -window root "/shots/$name.png"
