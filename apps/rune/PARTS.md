@@ -13,10 +13,10 @@ Every screen and behaviour of the React app (`apps/desktop/src`), cut into jobs 
 
 | | Jobs | React lines |
 |---|---|---|
-| Wave 1 | 26 | 43,111 |
+| Wave 1 | 26 | 43,186 |
 | Wave 2 | 38 | 50,402 |
 | Wave 3 | 24 | 22,269 |
-| All | 88 | 116,232 in 544 files |
+| All | 88 | 116,307 in 546 files |
 
 <!-- /totals -->
 
@@ -83,7 +83,7 @@ Files: `App.css` `hooks/useGlass.ts` `hooks/useTheme.ts` `lib/theme.ts` `lib/zoo
 
 ### base
 
-`crates/base` · needs `wire` `store-index` `store-chats` `theme` `kit-controls` · [cases](port/base.md) · 6,981 lines
+`crates/base` · needs `wire` `store-index` `store-chats` `theme` `kit-controls` · [cases](port/base.md) · 6,978 lines
 
 The registry, the root and what `App.tsx` decides. **Done**: shortcuts and their rebinding, digit rows, jump badges, opening from a notice, the crash screen, formatters. `App.tsx`'s own jobs are split among the parts by the table in the notes; each owner takes its rows.
 
@@ -213,7 +213,7 @@ Files: `components/chat/CodeView.tsx` `components/chat/DiffView.tsx` `components
 
 ### store-index
 
-`crates/store` (`acts` `bots` `crew` `order` `place` `project` `project_acts` `space` `split` `tick`) · needs `wire` · [cases](port/store.md) · 1,067 lines
+`crates/store` (`acts` `bots` `crew` `order` `place` `project` `project_acts` `space` `split` `tick`) · needs `wire` · [cases](port/store.md) · 1,129 lines
 
 Sessions, projects, bots, spaces, crews: the lists and their order. Also the index half of `useSessions.ts`: flags, rename, delete, settle, hand over, projects. **Done.**
 
@@ -232,11 +232,11 @@ Can wait:
 
 For the shortcuts: `order::units` is the order ⌘⇧↑/↓ walks, one run to a step.
 
-Files: `hooks/useReachableSessions.ts` `lib/projectGroups.ts` `lib/groups.ts` `lib/space.ts` `lib/bots.ts` `lib/crew.ts`
+Files: `hooks/useReachableSessions.ts` `lib/projectGroups.ts` `lib/groups.ts` `lib/space.ts` `lib/bots.ts` `lib/crew.ts` `lib/activeSide.ts` `hooks/useActiveSide.ts`
 
 ### store-chats
 
-`crates/store` (`chat` `load` `send` `lost` `picks` `seen` `events` `older` `keep` `cloud`), `crates/base` (`chats` `hover`) · needs `wire` · [cases](port/store.md) · 5,742 lines
+`crates/store` (`chat` `load` `send` `lost` `picks` `seen` `events` `older` `keep` `cloud`), `crates/base` (`chats` `hover`) · needs `wire` · [cases](port/store.md) · 5,758 lines
 
 Transcripts: load, page, stream, evict, send, queue, fork, reconnect and read marks. **Done** for the server on this machine.
 

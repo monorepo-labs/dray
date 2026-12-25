@@ -123,6 +123,21 @@ fn reads_back_from_the_oldest_session_drawn() {
     assert_eq!(read_further(&mut app, "new", None), Further::Done);
 }
 
+/// Drawn under the one that followed it, it read as that one's own history.
+#[test]
+fn a_settled_chat_draws_alone() {
+    let mut app = two([None, None]);
+    let at = |day| format!("2026-01-0{day}T00:00:00Z");
+    let own = |id: &str, day, settled: bool| {
+        session_json(id, id, &at(day), json!({ "cwd": "/bots/dev", "archived": settled }))
+    };
+    app.store
+        .land_sessions(json!([own("old", 1, false), own("new", 2, false)]));
+    app.store.land_settled(json!([own("over", 3, true)]));
+    assert_eq!(earlier_ids(&app, "new"), ["old"]);
+    assert!(earlier_ids(&app, "over").is_empty());
+}
+
 /// One that can't be read was asked for on every frame, and a hunt went on
 /// waiting for it.
 #[test]

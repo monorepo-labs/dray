@@ -180,6 +180,16 @@ impl Store {
         chat(&self.sessions.iter().collect::<Vec<_>>(), bot)
     }
 
+    /// The sessions the chat draws above `id`, oldest first. One not listed yet was
+    /// just started, so all come before it; a settled chat is over and draws alone.
+    pub fn earlier_chats(&self, id: &str) -> Vec<&str> {
+        let own = self.session(id).filter(|i| !i.archived);
+        let bot = own.and_then(|i| self.bot_at(&i.cwd));
+        let chat = bot.map_or_else(Vec::new, |b| self.bot_chat(b));
+        let ids = chat.into_iter().map(|i| i.session_id.as_str());
+        ids.take_while(|i| *i != id).collect()
+    }
+
     /// Whether bot `id` has a turn running, its chat's or a run of one of its
     /// routines', so it stays on the server it is on.
     pub fn bot_working(&self, id: &str) -> bool {
