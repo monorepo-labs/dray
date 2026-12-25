@@ -202,6 +202,22 @@ fn held(mods: &str) -> rune::Mods {
     }
 }
 
+/// As with the caret in a field or the focus on a button, where the window hears
+/// the key ahead of the tooltip itself.
+#[test]
+fn an_escape_is_spent_on_an_open_tooltip_before_any_part_has_it() {
+    let mut rt = start(Set {
+        claims: true,
+        ..Set::default()
+    });
+    rt.state.tips.hover("back", true, None);
+    let escape = |app: &mut App| app.key(&Key::Escape.into(), &mut Tx::default());
+    assert!(escape(&mut rt.state) && !rt.state.tips.is_open("back"));
+    assert!(said(&mut rt).is_empty());
+    assert!(escape(&mut rt.state));
+    assert_eq!(said(&mut rt), ["key Escape"]);
+}
+
 fn press(rt: &mut Runtime<App>, mods: &str, key: &str, code: Code) {
     let mods = held(mods);
     let key = match key.chars().next() {

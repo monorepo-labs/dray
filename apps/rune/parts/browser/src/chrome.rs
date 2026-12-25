@@ -8,7 +8,7 @@ use std::f32::consts::FRAC_PI_2;
 
 use rune::{Align, AnimExt, Color, Curve, Easing, El, Icon, Key, Side, TextEdit, col, el, row, text, text_input};
 use ui_base::icons::lucide;
-use ui_base::kit::{At, Button, Entry, Item, Menu, SHADOW_MD, Size, Variant, shadows};
+use ui_base::kit::{At, Button, Entry, Item, Menu, SHADOW_MD, Size, Variant, popover_surface, shadows};
 use ui_base::theme::Theme;
 use ui_base::{Action, App, fade, radius, type_};
 
@@ -378,20 +378,15 @@ fn suggestions(app: &App, look: &Theme, pane: &Pane, list: &[Visit], lit: Option
             .press_on_down()
             .on_press(move |app: &mut App, tx: &mut rune::Tx| go(app, &pick, &url, tx))
     });
-    let fill = look.c.popover;
-    let mut list = shadows(col(), SHADOW_MD)
+    let list = popover_surface(look, shadows(col(), SHADOW_MD))
         .key(format!("{}/suggestions", pane.key()))
         .role("listbox")
         .w(width)
         .padding(4.0)
         .radius(radius::LG)
-        .fill(fill)
         .border(1.0, fade(look.c.foreground, 0.1))
         .children(rows)
         .anchored(format!("{}/field", pane.key()), Side::Bottom, Align::Start, 4.0);
-    if fill.a < 1.0 {
-        list = list.backdrop_blur(24.0);
-    }
     app.float(|layer| layer.push(list));
 }
 

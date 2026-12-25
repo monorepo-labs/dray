@@ -13,10 +13,10 @@ Every screen and behaviour of the React app (`apps/desktop/src`), cut into jobs 
 
 | | Jobs | React lines |
 |---|---|---|
-| Wave 1 | 26 | 43,186 |
-| Wave 2 | 38 | 50,402 |
+| Wave 1 | 26 | 44,671 |
+| Wave 2 | 38 | 50,461 |
 | Wave 3 | 24 | 22,269 |
-| All | 88 | 116,307 in 546 files |
+| All | 88 | 117,851 in 554 files |
 
 <!-- /totals -->
 
@@ -76,7 +76,7 @@ Palettes, light and dark, type, radii, shadows, glass, zoom. **Done**, bar a loo
 - `motion` has the shimmer and the other animations, `Theme::scroll_bar` and `scroll_bar_overlay` the two scroll bars. `Theme::scroll_box(key, viewport)` puts the first beside a box that fills its place, taking its 8px only while there is more to see, as CSS does.
 - On glass, lay `Theme::frame_scrim` on the frame's own pieces and never under a sheet. Settings' page does not yet: it fills the whole window with `frame()`.
 - Nothing crossfades when the theme changes: React swaps the page in one paint.
-- Left, on a Mac's glass: tooltips, the composer card and toasts have no blur behind their see-through fill, so they need an opaque one or a material; the sidebar's rails mix their ink from `Theme::backdrop`, which is see-through there (use `c.background`); `window.rs` pins the window's appearance where React pins the whole app's (`AppHandle::set_color_scheme`).
+- Left, on a Mac's glass: the sidebar's rails mix their ink from `Theme::backdrop`, which is see-through there (use `c.background`); `window.rs` pins the window's appearance where React pins the whole app's (`AppHandle::set_color_scheme`).
 - Left everywhere: the system going light or dark fades where React swaps at once; `Theme::element` and `branded_bubble` run the whole cascade on every call, so keep their answer rather than ask once a row; `motion::shimmer` replaces any shimmer of a part's own; the swatches' focus keys are bare palette names.
 
 Files: `App.css` `hooks/useGlass.ts` `hooks/useTheme.ts` `lib/theme.ts` `lib/zoom.ts`
@@ -185,13 +185,13 @@ Files: `lib/filePath.ts` `lib/highlight.ts` `lib/markdown.ts` `lib/markdownPlugi
 
 ### markdown
 
-`crates/markdown` · needs `text` `code` `pictures` · [cases](port/markdown.md) · 889 lines
+`crates/markdown` · needs `text` `code` `pictures` · [cases](port/markdown.md) · 2,399 lines
 
 Replies and documents. **Done.** `Markdown::new(key, source)` with `.streaming`, `.paths`, `.session` and `.width`, then `.render(app)`; `markdown_doc` for a document, `file_link` for a path in a row, `link_dialog` for the overlay. It keeps its own drawing: a `memo` round it hides its folds, copies and pictures. `reply` is for a caller with no app: nothing in it folds, copies or opens.
 
 It reads Rune's Markdown parser and builds the same tree of elements React's plugins do, raw HTML included, then draws that itself. `rune-kit-core::markdown` is not used: it has no HTML, no picture inside a link and no cap on a column. Goldens in `fixtures/` come from React's own plugins. Pictures come from `ui-pictures`: `shown` to draw one its own way, `watch` to have it read while the message is on screen. A message that names a video is drawn afresh each frame, since its player is `media`'s.
 
-`pieces` cuts what is very long and has no blank line, so a reply streaming in draws its end anew and not the whole: a paragraph over 5,000 letters where its lines break, a list or a table every 32 rows. Each text has a name of its own, which holds what the reader selected in it as more comes. **A list of messages goes through `copies_whole`**, or what is copied from a cut paragraph has a break in it; such a copy is plain text alone. `long-reply`, in `parts/transcript/examples`, times it. Left: a giant paragraph in a list or a cell is drawn whole, and a triple click takes one piece. A bot's bubble narrows as it lands, for its buttons, so a paragraph that long is cut anew there and a selection far down it may go.
+`pieces` cuts what is very long and has no blank line, so a reply streaming in draws its end anew and not the whole: a paragraph over 5,000 letters where its lines break, a list or a table every 32 rows. Each text has a name of its own, which holds what the reader selected in it as more comes. **A list of messages goes through `copies_whole`**, or what is copied from a cut paragraph has a break in it; such a copy is plain text alone. `long-reply`, in `parts/transcript/examples`, times it. React's own cut (`longReply.ts` and the seven files beside it) is there for WebKit's costs and draws what it did before, so none of it is ported. Left: a giant paragraph in a list or a cell is drawn whole, and a triple click takes one piece. A bot's bubble narrows as it lands, for its buttons, so a paragraph that long is cut anew there and a selection far down it may go.
 
 Later: `<picture>` ignores `<source srcset>`, so a badge with a dark version shows its light one; hundreds of pictures in a message are checked against each other on every draw; widths and film state are never let go.
 
@@ -201,7 +201,7 @@ From `text`: over one run, `find_bare_urls` comes before `find_agent_paths`, as 
 
 From `issue-panel`: measured in React, blocks stand 16px apart with nothing above the first (`paragraph_margin(0, 16)`), a list's numbers sit in the text at its left edge in the text's colour, each item is 32.75px, and inline code is padded 6px and 22px tall. Rune reads `\[…\]` as math, which React does not. Any image with `.images()` set is never memoised. None of that is `ui-markdown`'s, which descriptions now use.
 
-Files: `components/chat/Markdown.tsx` `components/chat/MarkdownTable.tsx` `components/chat/LinkDialog.tsx` `components/chat/InlineMark.tsx` `components/chat/FileLink.tsx` `components/MarkdownDoc.tsx`
+Files: `components/chat/Markdown.tsx` `components/chat/MarkdownTable.tsx` `components/chat/LinkDialog.tsx` `components/chat/InlineMark.tsx` `components/chat/FileLink.tsx` `components/MarkdownDoc.tsx` `components/chat/StreamingReply.tsx` `components/chat/LongMarkdown.tsx` `components/chat/LiveCode.tsx` `lib/longReply.ts` `lib/longTree.ts` `lib/lineRuns.ts` `lib/landedReply.ts` `lib/codeTint.ts`
 
 ### code
 
@@ -236,7 +236,7 @@ Files: `hooks/useReachableSessions.ts` `lib/projectGroups.ts` `lib/groups.ts` `l
 
 ### store-chats
 
-`crates/store` (`chat` `load` `send` `lost` `picks` `seen` `events` `older` `keep` `cloud`), `crates/base` (`chats` `hover`) · needs `wire` · [cases](port/store.md) · 5,758 lines
+`crates/store` (`chat` `load` `send` `lost` `picks` `seen` `events` `older` `keep` `cloud`), `crates/base` (`chats` `hover`) · needs `wire` · [cases](port/store.md) · 5,733 lines
 
 Transcripts: load, page, stream, evict, send, queue, fork, reconnect and read marks. **Done** for the server on this machine.
 
@@ -436,7 +436,7 @@ Files: `lib/swipe.ts`
 
 ### transcript
 
-`parts/transcript` (`lib`) · needs `turns` `markdown` · [cases](port/transcript.md) · 1,406 lines
+`parts/transcript` (`lib`) · needs `turns` `markdown` · [cases](port/transcript.md) · 1,467 lines
 
 The scroller: following the end, jump to it, spots kept per chat, older pages, the skeleton. **Done**, but for what waits on other jobs:
 
@@ -448,7 +448,7 @@ Files: `components/Chat.tsx` `components/chat/TranscriptSkeleton.tsx` `component
 
 ### turn-rows
 
-`parts/transcript` (`rows` `live` `note` `said`) · needs `turns` `markdown` `code` · [cases](port/transcript.md) · 2,053 lines
+`parts/transcript` (`rows` `live` `note` `said`) · needs `turns` `markdown` `code` · [cases](port/transcript.md) · 2,051 lines
 
 One turn: prompt, reply, thinking, the live window with its 300ms slide, footers, queued prompts, the indicators. **Done.** Secret lines draw their own (`secrets`). `body.rs` colours what a prompt names and says what each opens; a bot's tag is pressed in a bot's own chat alone.
 

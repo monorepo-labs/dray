@@ -121,6 +121,8 @@ impl Draw<'_> {
         };
         el().key(format!("{id}/copying"))
             .pin(None, Some(17.0), Some(9.0), None)
+            .radius(radius::MD)
+            .backdrop_blur(8.0)
             .group_opacity(0.0, 1.0)
             .group_motion(Curve::ease_in_out(0.15), Curve::ease_in_out(0.15))
             .child(button)

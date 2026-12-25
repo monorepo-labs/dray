@@ -20,7 +20,7 @@ use std::time::Instant;
 
 use rune::{Anim, Color, El, Key, KeyEvent, Mods, Side, TextEdit, Tx, col, icon, row as hrow, text};
 use ui_base::icons::dray;
-use ui_base::kit::{Look, Tip, grow, kbd, list_row};
+use ui_base::kit::{Look, TRANSITION, Tip, grow, kbd, list_row};
 use ui_base::shell::{SIDEBAR_DEFAULT, SIDEBAR_RAIL};
 use ui_base::store::Read;
 use ui_base::{
@@ -334,6 +334,13 @@ fn way_in(app: &App, name: &'static str, glyph: &'static rune::Icon, shortcut: O
         // The filled icons sit at 80% beside a label and at full strength alone.
         .child(icon(glyph, 16.0).color(ink).dim(0.8 + 0.2 * near))
         .on_press(move |app: &mut App, tx: &mut Tx| app.act(Action::Go(page), tx));
+    // React's dark hover outranks the lit fill, so the row dims under the pointer.
+    let e = if on && look.dark {
+        e.hover_fill(fade(look.sidebar_selected(), 0.5))
+            .hover_motion(TRANSITION, TRANSITION)
+    } else {
+        e
+    };
     if app.rail() {
         let caps = shortcut.map(|s| hint(app, &[s])).unwrap_or_default();
         let tip = Tip::new(name).keys(caps).side(Side::Right);

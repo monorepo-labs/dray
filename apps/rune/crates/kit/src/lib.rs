@@ -71,7 +71,7 @@ pub use work::{fold_chevron, refresh_button, todo_list};
 use list::TABULAR;
 use rune::{Anim, Color, Cursor, Curve, Easing, El, HelpLook, Side, Spring, SpringPair, Transition, el};
 pub use rune_kit_core::headless;
-use ui_theme::{Theme, fade, radius, type_};
+use ui_theme::{Theme, fade, over, radius, type_};
 
 /// Floating things over the page, in the order they stack.
 pub type Layer = Vec<El>;
@@ -84,7 +84,12 @@ const POPOVER_BLUR: f32 = 24.0;
 
 /// A popover's surface: the fill, and the blur its veil needs to be read over.
 pub fn popover_surface(look: &Look, surface: El) -> El {
-    let fill = look.c.popover;
+    veiled(surface, look.c.popover)
+}
+
+/// A surface filled `fill`, which on glass lets some of what it lies on through,
+/// blurred.
+pub fn veiled(surface: El, fill: Color) -> El {
     let surface = surface.fill(fill);
     // Flat palettes fill it solid, where a blur would cost a pass and show nothing.
     if fill.a < 1.0 {
@@ -130,7 +135,8 @@ pub fn outline(look: &Look, e: El) -> El {
 /// its row cut short. One with keycaps is a [`Tip`], whose padding differs.
 pub fn help_look(look: &Look) -> HelpLook {
     HelpLook::system(look.dark)
-        .fill(look.c.popover)
+        // Rune blurs nothing behind these, so on glass the veil is laid on the sheet.
+        .fill(over(look.c.popover, look.tab()))
         .ink(look.var("--popover-foreground"))
         .ring(1.0, look.c.border)
         .radius(radius::MD)
@@ -140,6 +146,7 @@ pub fn help_look(look: &Look) -> HelpLook {
         // The words' width, not the box's.
         .max_width(Some(320.0 - 26.0))
         .gap(6.0)
+        .margin(0.0)
         .delay(0.0)
         .on_focus(true)
         .shadows(SHADOW_XS)

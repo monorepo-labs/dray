@@ -60,6 +60,8 @@ pub struct Facts {
     kids: bool,
     active: bool,
     menu: bool,
+    /// Dragged, wherever the pointer has taken it.
+    held: bool,
     /// Under the pointer, or holding the keyboard: its buttons are up.
     reached: bool,
     /// Why its machine can't be asked anything.
@@ -122,6 +124,7 @@ pub fn facts(app: &App, r: &Row, working: &HashSet<String>, spot: Spot) -> Facts
         // Not for a task open as a tab in its bot's row, where the bot is lit.
         active: app.nav.main() == Page::Task && is(&app.nav.session) && is(&app.row_owner()),
         menu: app.menu(&menu::id(id)).is_some(),
+        held: ui_splits::session::is_held(app, id),
         reached: is(&state.hovered) || is(&state.focused),
         // Nothing refreshes a settled row's mark, and a spinner would claim something did.
         checks: !spot.settled && pr.is_some_and(running),
@@ -200,7 +203,7 @@ fn draw(look: &Look, f: Facts) -> El {
         .child(trail(look, &f, lit, live))
         .child(buttons(look, &f, lit, live));
     let name = f.said(mark.map(|(_, name)| name));
-    let e = surface(look, row_key(&f.id), &name, f.active, f.menu)
+    let e = surface(look, row_key(&f.id), &name, f.active, f.menu || f.held)
         .pr(0.0)
         .opacity(if lit { 1.0 } else { rest })
         .opacity_motion(ease())

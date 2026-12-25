@@ -1254,6 +1254,9 @@ impl App {
             // veil has the window's keyboard, so what reaches here is the system's.
             return top.key(key, self, tx) || self.cover() == Some(Cover::Over) || systems(tx);
         }
+        if self.tip_escaped(key, tx) {
+            return true;
+        }
         let press = Press::of(key, tx);
         if !self.is_chord(&press) && self.offer_key(key, tx) {
             return true;

@@ -7,7 +7,7 @@ use ui_base::dray_core::bots::Bot;
 use ui_base::dray_core::models::Model;
 use ui_base::dray_core::store::SessionIndexItem;
 use ui_base::icons::lucide;
-use ui_base::kit::{At, Entry, Item, Menu, grow, pill_segmented, shadows};
+use ui_base::kit::{At, Entry, Item, Menu, grow, pill_segmented, shadows, veiled};
 use ui_base::new_task::{last_task_picks, usable_pick};
 use ui_base::store::time::now_millis;
 use ui_base::store::{LOCAL, server_of_path, unreached};
@@ -518,13 +518,12 @@ pub fn start_box(app: &App, row_: &InboxRow) -> El {
     if lift.is_empty() {
         lift = look.shadow("--shadow-surface");
     }
-    shadows(col(), lift)
+    veiled(shadows(col(), lift), c.composer)
         .key("pulls/start")
         .w_full()
         .radius(radius::SHEET)
         .border(1.0, c.edge_surface)
         .padding(1.0)
-        .fill(c.composer)
         .child(words(app, &row_.mark.url))
         .child(foot)
 }
