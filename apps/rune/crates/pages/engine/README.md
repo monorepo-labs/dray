@@ -4,6 +4,7 @@ The program that runs Chromium for `ui-pages`. It is OpenCode's `apps/browser-en
 
 - `engine.patch`: edits to their files.
 - `src/`: files of ours, copied in beside theirs.
+- `VERSION`: the engine's number, and the sum of what it was given for.
 
 Nothing is published yet. **A build with no `OPENCODE_BROWSER_ENGINE_SOURCE` has no browser**: `ui-pages` says so and fetches nothing. Without that check the client would fetch OpenCode's engine from opencode.ai.
 
@@ -42,7 +43,7 @@ cargo test -p ui-pages --test links -- --ignored
 
 These are read at run time by a debug build alone.
 
-**On a Mac** `build.sh` leaves the app itself, in `<out-dir>/dray-browser-engine`, and no index. Run it in place, with any source set, since a build with none has no browser:
+**On a Mac** with no certificate named, `build.sh` leaves the app itself, in `<out-dir>/dray-browser-engine`, and no index. Run it in place, with any source set, since a build with none has no browser:
 
 ```bash
 export OPENCODE_BROWSER_ENGINE_SOURCE=file://$HOME/dray-engine/index.json
@@ -57,19 +58,32 @@ First tried on an M1 on 25 December 2026: ten minutes at low priority, 2 GB of d
 
 **Two apps in one on a Mac.** The client looks for `OpenCode Browser Engine.app/Contents/MacOS/opencode-browser-engine` with Chromium's framework in its `Frameworks`, and macOS shows a person the name of the folder. So that program only becomes `Frameworks/Dray Browser.app`'s, in the same process (`become_dray`), and `live_in_the_outer_bundle` gives the outer path where Chromium asks for the main bundle's: its helpers' sandbox reads nothing outside that.
 
-**After a rebuild, stop the engine still running and delete the installed one**, or the old one runs on: the client goes by the version, and `<Chromium>.<revision>` stays the same. The example keeps its own in `~/.dray-rune/browser`.
+**After a rebuild under the same number, stop the engine still running and delete the installed one**, or the old one runs on: the client goes by the version. The example keeps its own in `~/.dray-rune/browser`.
+
+## Its version
+
+The client takes only revision 76, its own last one, and compares Chromium's three numbers. So ours goes in the third, in thousands under Chromium's: **`158.0.7001.76`** is our first engine over 158.0.7. Settings shows Chromium's own (`chromium_version` in `../src/pages.rs`).
+
+**After any change here, run `./version.sh --raise`.** It moves the number and keeps the sum of the patch, the sources and the pin. `cargo test` fails until it is run, and `build.sh` refuses. Once a number is out, raise it for good: two engines under one number are one engine to whoever has the first.
 
 ## Publishing
 
-What it needs, none of it done:
+`build.sh` makes one archive, `Dray-Browser-<version>-<target>`, on the system it is for:
 
-1. **A place for the archives and one `index.json` per channel**, over https. 128 to 142 MB per platform. R2 beside the app's own would do. The index names each archive with its size and SHA-256; `package-linux.sh` writes one for its own platform, so the six want merging.
-2. **Three variables in every build of the app**: `OPENCODE_BROWSER_ENGINE_SOURCE` (the index), `OPENCODE_BROWSER_ENGINE_TRUST` and `OPENCODE_BROWSER_CEF_TRUST`. A release build ignores them at run time.
-3. **Signing.** The Mac and Windows trust is `publisher:<id>`, so archives signed with our own certificates and our ids there. Linux has no signature: it takes `sha256:<hash>`, so **each new Linux engine needs a new app build**.
-4. **A signed run on the Mac.** The ids are ours (`src/mac_app.rs`, `src/cef_runtime.rs`, both Mac scripts), but only an ad-hoc signed build was run, which never uses the Keychain. The outer folder and the program in it keep OpenCode's names until the client's change.
-5. **A version that moves with our changes.** The client takes only revision 76, so a changed engine on the same pin looks the same as the last and is not offered. Either ship changes with a pin, or let the client's version carry a number of ours.
-6. **Chromium with codecs** comes from `github.com/anomalyco/cef-builds`, checked by SHA-256 at build. Copy those archives, or build 158.0.7 in `dray-cef`.
+| Target | Where | What it wants |
+|---|---|---|
+| `linux-x64`, `linux-arm64` | Ubuntu 22.04 of that arch, or the engine asks for a newer glibc than the app | `cmake`, `ninja`, `jq`, `zstd` |
+| `macos-arm64`, `macos-x64` | either Mac | `cmake`, `ninja`, `jq`; `MAC_APP_SIGN`, `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID` |
+| `windows-x64` | Windows, in Git Bash | Visual Studio's C++ tools, `cmake`, `ninja`, `jq`, PowerShell 7 |
+
+Then `index.sh <dir>`, with all five in one folder, writes the one `index.json`, and `trust`, the rule each system's app is built with.
+
+- **Two variables in every build of the app**: `OPENCODE_BROWSER_ENGINE_SOURCE`, where the index is, and `OPENCODE_BROWSER_ENGINE_TRUST`, that system's line of `trust`. A release build ignores both at run time. `OPENCODE_BROWSER_CEF_TRUST` is for a download in two halves, which ours is not.
+- **An index stays where it was put, in a folder named by its version**, and the app names that very one. Linux's and Windows' archives are signed by nobody, so an app takes only the one it was built with (`sha256:`), and one index that moved on would leave every older app without a browser. A new engine reaches readers with a new app.
+- **The Mac's trust is our team** (`publisher:7WYP3LRDL8`), which the engine's own check names too.
+- **Chromium with codecs** comes from `github.com/anomalyco/cef-builds` and is checked by SHA-256 at build. No reader's machine fetches it from there: it is in our archive. If those are ever taken down, `CEF_DIST_BASE_URL` names another place to build from.
+- **It wants macOS 13**, where the app opens on 11. The outer folder and the program in it keep OpenCode's names until the client's change; macOS shows a person ours.
 
 ## Moving the pin
 
-`build.sh` reads the new commit by itself. If `engine.patch` no longer applies: apply it with `git apply --3way` in the checkout, fix, then write it again with `git diff <pin> -- packages/desktop`, leaving our own files out. Run the live test after.
+`build.sh` reads the new commit by itself. If `engine.patch` no longer applies: apply it with `git apply --3way` in the checkout, fix, then write it again with `git diff <pin> -- packages/desktop`, leaving our own files out. Set the first line of `VERSION` to the new Chromium's number and the client's new revision (`158.1.2000.77` for 158.1.2 and 77), run `./version.sh --raise`, and the live test after.

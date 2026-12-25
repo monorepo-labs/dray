@@ -38,7 +38,7 @@ target_flags() {
 # A build with none of these is whole but silent: no analytics, no browser.
 say_missing_keys() {
   local k
-  for k in POSTHOG_KEY POSTHOG_HOST OPENCODE_BROWSER_ENGINE_SOURCE OPENCODE_BROWSER_ENGINE_TRUST OPENCODE_BROWSER_CEF_TRUST; do
+  for k in POSTHOG_KEY POSTHOG_HOST OPENCODE_BROWSER_ENGINE_SOURCE OPENCODE_BROWSER_ENGINE_TRUST; do
     [ -n "${!k:-}" ] || echo "note: $k is unset, so this build goes without it" >&2
   done
 }

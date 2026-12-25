@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
 # Builds Dray's browser engine for this machine: OpenCode's, at the commit Cargo.toml pins, with
-# our changes. On Linux it leaves an archive and its index.json in <out-dir>; on a Mac the app
-# itself, in <out-dir>/dray-browser-engine.
+# our changes. It leaves Dray-Browser-<version>-<target>.<ext> and an index.json in <out-dir>.
 #
 #   build.sh <out-dir>
+#
+# On a Mac that takes a certificate: MAC_APP_SIGN names a Developer ID Application identity in the
+# keychain, and APPLE_ID, APPLE_PASSWORD and APPLE_TEAM_ID have Apple notarize it. Both archs are
+# built, or those ENGINE_ARCHS names. With no identity it leaves the app itself, signed for this Mac
+# alone, in <out-dir>/dray-browser-engine. On Windows it runs under Git Bash.
 #
 # The source and Chromium land in DRAY_ENGINE_WORK (~/.cache/dray-engine), 3 GB with the build.
 set -euo pipefail
@@ -13,6 +17,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$1"
 out=$(cd "$1" && pwd)
 work=${DRAY_ENGINE_WORK:-$HOME/.cache/dray-engine}
+version=$("$here/version.sh")
 
 pin=$(sed -n 's/^browser-pane = .*rev = "\([0-9a-f]*\)".*/\1/p' "$here/../../../Cargo.toml")
 [ -n "$pin" ] || { echo "no browser-pane pin in Cargo.toml" >&2; exit 1; }
@@ -21,6 +26,9 @@ src=$work/$pin
 if [ ! -d "$src/.git" ]; then
   git init -q "$src"
   git -C "$src" remote add origin https://github.com/anomalyco/opencode
+  # Git for Windows would turn line ends, and the patch would not apply.
+  git -C "$src" config core.autocrlf false
+  git -C "$src" config core.longpaths true
 fi
 git -C "$src" cat-file -e "$pin^{commit}" 2>/dev/null || git -C "$src" fetch -q --depth 1 origin "$pin"
 # A tree of our own making, so an earlier run's changes go first.
@@ -30,20 +38,88 @@ engine=$src/packages/desktop/apps/browser-engine
 git -C "$src" apply "$here/engine.patch"
 cp -R "$here/src/." "$engine/src/"
 
+# VERSION's third number is Chromium's own and ours. The others are the pin's.
+cef=$(grep -A1 '^name = "cef-dll-sys"$' "$engine/Cargo.lock" | sed -n 's/^version = ".*+\(.*\)"$/\1/p')
+revision=$(sed -n 's/^pub const ENGINE_REVISION: u32 = \([0-9]*\);.*/\1/p' "$src/packages/desktop/crates/browser-pane/src/installer.rs")
+IFS=. read -r a b c r <<< "$version"
+[ "$a.$b.$((c / 1000)).$r" = "$cef.$revision" ] || {
+  echo "VERSION says $version, and the pin is Chromium $cef, revision $revision" >&2
+  exit 1
+}
+
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$work/target} CEF_PATH=${CEF_PATH:-$work/cef}
+made=$work/made
+rm -rf "$made"
+mkdir -p "$made"
+named() { chmod 644 "$1" && mv -f "$1" "$out/Dray-Browser-$version-$2"; }
+
+# Signed by the time it is here: Apple's word on it is put in the app itself, so it opens offline.
+notarize() { # <zip>
+  local dir=$made/notarize app
+  rm -rf "$dir" && mkdir "$dir"
+  xcrun notarytool submit "$1" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" \
+    --wait --timeout 40m --output-format json | tee "$dir/said.json"
+  if ! grep -Eq '"status" *: *"Accepted"' "$dir/said.json"; then
+    xcrun notarytool log "$(sed -n 's/.*"id" *: *"\([^"]*\)".*/\1/p' "$dir/said.json" | head -1)" \
+      --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" >&2 || true
+    echo "Apple did not take $1" >&2
+    return 1
+  fi
+  ditto -x -k "$1" "$dir"
+  app="$dir/OpenCode Browser Engine.app"
+  xcrun stapler staple "$app"
+  spctl -a -vv -t exec "$app"
+  rm "$1"
+  ditto -c -k --norsrc --keepParent "$app" "$1"
+}
+
+# Rust goes by the folder it is run in, and theirs names the one they build with.
+cd "$engine"
 case "$(uname -s)" in
-  Linux) bash "$engine/scripts/package-linux.sh" "$out" ;;
-  # Ad-hoc signed: for this Mac only. A release is package-release.sh's, with our certificate.
-  Darwin)
-    # install-local.sh deletes the folder it is given, and the ones it names `.old` and `.staging`.
-    app=$out/dray-browser-engine
-    for dir in "$app" "$app.old"; do
-      if [ -e "$dir" ] && [ ! -d "$dir/OpenCode Browser Engine.app" ]; then
-        echo "$dir is no engine of an earlier run: move it away first" >&2
-        exit 1
-      fi
-    done
-    bash "$engine/scripts/install-local.sh" "$app"
+  Linux)
+    # Said again, as this app's own Linux packages ask for no newer.
+    OPENCODE_RUNE_MAX_GLIBC=${OPENCODE_RUNE_MAX_GLIBC:-2.35} bash "$engine/scripts/package-linux.sh" "$made"
+    case "$(uname -m)" in x86_64) target=linux-x64 ;; *) target=linux-arm64 ;; esac
+    named "$made"/*.tar.zst "$target.tar.zst"
     ;;
-  *) echo "On Windows, run scripts/package-windows.ps1 in $engine" >&2; exit 1 ;;
+  Darwin)
+    # Both Mac scripts put it in the app's Info.plist.
+    for script in package-release.sh install-local.sh; do
+      sed -i '' "s/^ENGINE_VERSION=.*/ENGINE_VERSION=$version/" "$engine/scripts/$script"
+      grep -qx "ENGINE_VERSION=$version" "$engine/scripts/$script"
+    done
+    if [ -n "${MAC_APP_SIGN:-}" ]; then
+      for arch in ${ENGINE_ARCHS:-arm64 x64}; do
+        [ "$arch" = arm64 ] || rustup target add x86_64-apple-darwin
+        # It notarizes with a key of App Store Connect's. We have none, so it is told so and only signs.
+        NOTARY_KEY_ID=none NOTARY_ISSUER=none NOTARY_KEY=/nonexistent \
+          bash "$engine/scripts/package-release.sh" --arch "$arch" "$made/$arch"
+        zip=$(echo "$made/$arch"/*.zip)
+        if [ -n "${APPLE_ID:-}" ]; then notarize "$zip"; else echo "note: APPLE_ID is unset, so this is not notarized" >&2; fi
+        named "$zip" "macos-$arch.zip"
+      done
+    else
+      # install-local.sh deletes the folder it is given, and the ones it names `.old` and `.staging`.
+      app=$out/dray-browser-engine
+      for dir in "$app" "$app.old"; do
+        if [ -e "$dir" ] && [ ! -d "$dir/OpenCode Browser Engine.app" ]; then
+          echo "$dir is no engine of an earlier run: move it away first" >&2
+          exit 1
+        fi
+      done
+      # It takes the Chromium it finds, and this puts the one with codecs there.
+      case "$(uname -m)" in arm64) arch=arm64 ;; *) arch=x64 ;; esac
+      bash "$engine/scripts/package-release.sh" --arch "$arch" --component cef --assemble-only "$made/cef.zip"
+      bash "$engine/scripts/install-local.sh" "$app"
+      exit 0
+    fi
+    ;;
+  MINGW* | MSYS*)
+    # Paths there are short of 260 characters, and Chromium's build comes close.
+    pwsh -NoProfile -File "$(cygpath -w "$engine/scripts/package-windows.ps1")" -Arch x64 \
+      -Out "$(cygpath -w "$made")" -TargetDir "$(cygpath -w "$CARGO_TARGET_DIR")"
+    named "$made"/*.tar.zst windows-x64.tar.zst
+    ;;
+  *) echo "no engine for $(uname -s)" >&2; exit 1 ;;
 esac
+"$here/index.sh" "$out"
