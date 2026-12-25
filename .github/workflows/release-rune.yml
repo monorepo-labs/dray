@@ -32,10 +32,14 @@ on:
       systems:
         description: What to build
         type: choice
-        options: [all, mac, linux, windows]
+        options: [all, mac, linux, windows, none]
         default: all
       engine_run:
         description: The id of an earlier run whose browser engines to use
+        type: string
+        default: ""
+      mac_try:
+        description: The id of an earlier run whose Mac app to try updating into and out of
         type: string
         default: ""
       mac_on:
@@ -69,6 +73,8 @@ jobs:
       engine_run: ${{ steps.plan.outputs.engine_run }}
       mac: ${{ steps.plan.outputs.mac }}
       mac_on: ${{ steps.plan.outputs.mac_on }}
+      mac_try: ${{ steps.plan.outputs.mac_try }}
+      any: ${{ steps.plan.outputs.any }}
       linux: ${{ steps.plan.outputs.linux }}
       windows: ${{ steps.plan.outputs.windows }}
     steps:
@@ -79,6 +85,7 @@ jobs:
           ENGINE_RUN: ${{ inputs.engine_run }}
           AS: ${{ inputs.version }}
           MAC_ON: ${{ inputs.mac_on }}
+          MAC_TRY: ${{ inputs.mac_try }}
           DOWNLOADS_URL: ${{ vars.DOWNLOADS_URL }}
         run: |
           set -euo pipefail
@@ -86,7 +93,7 @@ jobs:
           # TEMPORARY, with the trigger above.
           if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF_TYPE" = branch ]; then
             asked() { sed -n "s/^$1=//p" .github/rune-try; }
-            SYSTEMS="$(asked systems)" ENGINE_RUN="$(asked engine_run)" AS="$(asked version)" MAC_ON="$(asked mac_on)"
+            SYSTEMS="$(asked systems)" ENGINE_RUN="$(asked engine_run)" AS="$(asked version)" MAC_ON="$(asked mac_on)" MAC_TRY="$(asked mac_try)"
           fi
           echo "systems: $SYSTEMS, engine of run: ${ENGINE_RUN:-none}, version: ${AS:-as in VERSION}"
           version="${AS:-$(cat apps/rune/VERSION)}"
@@ -121,8 +128,10 @@ jobs:
           for os in mac linux windows; do
             case " $SYSTEMS " in *" all "* | *" $os "*) on=true ;; *) on=false ;; esac
             echo "$os=$on" >> "$GITHUB_OUTPUT"
+            [ "$on" = false ] || any=true
           done
-          { echo "version=$version"; echo "engine=$engine"; echo "build_engine=$build"; echo "engine_run=$ENGINE_RUN"; echo "mac_on=${MAC_ON:-macos-latest}"; } >> "$GITHUB_OUTPUT"
+          echo "any=${any:-false}" >> "$GITHUB_OUTPUT"
+          { echo "version=$version"; echo "engine=$engine"; echo "build_engine=$build"; echo "engine_run=$ENGINE_RUN"; echo "mac_on=${MAC_ON:-macos-latest}"; echo "mac_try=$MAC_TRY"; } >> "$GITHUB_OUTPUT"
 
   engine-mac:
     needs: plan
@@ -214,7 +223,7 @@ jobs:
   # The Mac's names our team and could start at once, but would be a second Mac.
   engine:
     needs: [plan, engine-mac, engine-linux, engine-windows]
-    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.plan.result == 'success' }}
+    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.plan.result == 'success' && needs.plan.outputs.any == 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -415,6 +424,43 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  # Today's shipped Dray into this app, this app into the next, and back to
+  # Stable, clicked through on a Mac, over a feed of the machine's own.
+  mac-try:
+    needs: plan
+    if: needs.plan.outputs.mac_try != ''
+    runs-on: ${{ needs.plan.outputs.mac_on }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: "{app-mac,feed}"
+          path: ${{ runner.temp }}/made
+          run-id: ${{ needs.plan.outputs.mac_try }}
+          github-token: ${{ github.token }}
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - run: pnpm install --frozen-lockfile --filter dray
+      - env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: apps/rune/packaging/bundle/try/mac.sh "$RUNNER_TEMP/made/app-mac" "$RUNNER_TEMP/made/feed/beta.json" "$RUNNER_TEMP/shots"
+      - if: always()
+        run: cp -R ~/.dray/*.log ~/Library/Logs/DiagnosticReports "$RUNNER_TEMP/shots/" 2>/dev/null || true
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: try-mac
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: ignore
+          retention-days: 14
+
   linux:
     needs: [plan, engine]
     if: ${{ !cancelled() && needs.engine.result == 'success' && needs.plan.outputs.linux == 'true' }}
@@ -560,7 +606,7 @@ jobs:
   # against its file as an installed Dray checks it.
   feed:
     needs: [plan, mac, linux, windows]
-    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.plan.result == 'success' }}
+    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.plan.result == 'success' && needs.plan.outputs.any == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
