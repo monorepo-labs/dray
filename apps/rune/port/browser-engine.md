@@ -70,7 +70,7 @@ All set at build time, in `OC/crates/browser-pane/src/source.rs`:
 - Archive addresses come from the index, so the archive host is whatever the index names. A remote index cannot point at `file:` or loopback.
 - The index lists targets as `<os>-<arch>` (whole), `-cef` and `-wrapper`, for Windows, macOS and Linux on x64 and arm64. Each has a URL, size and SHA-256.
 - Debug builds can override at run time: `OPENCODE_BROWSER_ENGINE_BIN`, `_APP`, `_SOURCE`, `_TRUST`, `OPENCODE_BROWSER_SOCKET`. Release builds ignore them.
-- So yes, we can point it at our own build with no code change. It is three build variables plus an index we host.
+- So yes, we can point it at our own build with no code change: [the engine's own README](../crates/pages/engine/README.md#publishing) says how.
 
 ### Trust rule
 

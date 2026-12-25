@@ -16,7 +16,7 @@ docker build -q -t dray-rune-linux "$here/linux" >/dev/null
 docker run --rm --user "$(id -u):$(id -g)" \
   -e HOME=/tmp -e XDG_CACHE_HOME="$out/cache" -e CARGO_HOME="$out/cargo" -e CARGO_TARGET_DIR="$out/target" \
   -e CARGO_BUILD_JOBS -e POSTHOG_KEY -e POSTHOG_HOST \
-  -e OPENCODE_BROWSER_ENGINE_SOURCE -e OPENCODE_BROWSER_ENGINE_TRUST -e OPENCODE_BROWSER_CEF_TRUST \
+  -e OPENCODE_BROWSER_ENGINE_SOURCE -e OPENCODE_BROWSER_ENGINE_TRUST \
   -v "$repo:$repo" -v "$out:$out" \
   -v "$HOME/.cargo/registry:$out/cargo/registry" -v "$HOME/.cargo/git:$out/cargo/git" \
   dray-rune-linux bash -c '"$0/linux/compile.sh" "$1/bin" && "$0/linux/package.sh" "$1/bin" "$1"' "$here" "$out"
