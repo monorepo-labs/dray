@@ -1785,6 +1785,7 @@ fn asked(id: i32, leave: bool, unasked: bool) {
         kept.then(|| t.session.clone())
     };
     let Some(session) = kept else { return };
+    automation::kept(id);
     publish(&session);
     emit("browser_kept", serde_json::json!({ "sessionId": session, "tab": id }));
 }
@@ -2606,20 +2607,23 @@ async fn nav(tab: i32, verb: &str) -> Result<(), String> {
 async fn close_tab(session: &str, id: i32) -> Result<(), String> {
     browser_close(session.to_string(), id)?;
     let until = Instant::now() + CLOSES_WITHIN;
+    let mut closing = false;
     while Instant::now() < until {
-        let asking = TABS.lock().unwrap().iter().find(|t| t.id == id).map(|t| t.closing && t.asking);
-        match asking {
+        let state = TABS.lock().unwrap().iter().find(|t| t.id == id).map(|t| (t.closing, t.asking));
+        match state {
             None => return Ok(()),
-            Some(true) => {
+            Some((true, true)) => {
                 return Err(format!(
                     "tab {id} is still open: its page is asking the user whether to leave, and may hold unsaved changes. \
                      It closes if they choose Leave"
                 ))
             }
-            Some(false) => tokio::time::sleep(Duration::from_millis(25)).await,
+            Some((false, _)) if closing => return Err(format!("tab {id} is still open: the user chose to keep it")),
+            Some((now, _)) => closing = now,
         }
+        tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    Ok(())
+    Err(format!("tab {id} has not closed yet; `dray browser tab` says whether it has"))
 }
 
 async fn activate_tab(session: &str, id: i32) -> Result<(), String> {
