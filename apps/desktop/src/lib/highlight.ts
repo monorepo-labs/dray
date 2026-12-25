@@ -391,10 +391,11 @@ function markPairs(text: string): Map<number, Pair> {
     const next = text[j + 1] ?? " ";
     const opens = startsWord && !SPACE.test(next);
     // After a quote or another symbol a run can do either, and closes where it
-    // can.
+    // can. After a bracket it opens a word, even one behind a symbol: `(**!a**)`.
+    const startsText = WORD.test(next) || ("([".includes(previous) && WORD.test(text[j + 2] ?? ""));
     const closes =
       !SPACE.test(previous) &&
-      (!opens || (!"([".includes(previous) && !WORD.test(next))) &&
+      !(opens && startsText) &&
       !(char === "_" && WORD.test(next));
 
     let matched = false;

@@ -51,6 +51,7 @@ describe("marks inside marks", () => {
     ["**2*3**", "<strong>2*3</strong>"],
     ["*a**b*", "<em>a**b</em>"],
     ["*a *b**c* d*", "<em>a <em>b**c</em> d</em>"],
+    ["Press **[**.", "Press <strong>[</strong>."],
     ["*a **b*", "<em>a **b</em>"],
     ["***args** x", "*<strong>args</strong> x"],
     ["**!important** and **...**", "<strong>!important</strong> and <strong>...</strong>"],
