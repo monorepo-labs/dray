@@ -24,17 +24,22 @@ const POLL: Duration = Duration::from_millis(20);
 const LOCK_START: libc::off_t = 0x4000_0000;
 const LOCK_LEN: libc::off_t = 512;
 
+/// The release app's own database, named for its `tauri://localhost` origin. A
+/// dev build keeps its `http://localhost:<port>` one in the same folder and may
+/// be running, so the rest of that folder says nothing about the last run.
+const DATABASE: &str = "localstorage/tauri_localhost_0.localstorage";
+
 /// Added after single-instance, whose second launch has to be sent away rather
 /// than wait on the running app. Plugins start before any window exists.
 ///
-/// A dev build skips it: worktree builds share one identifier, so another one
-/// running would hold every launch for the whole wait.
+/// A dev build skips it, since a running release app would hold it for the
+/// whole wait.
 pub fn plugin<R: Runtime>() -> TauriPlugin<R> {
     tauri::plugin::Builder::new("web-storage")
         .setup(|app, _| {
             if !crate::is_dev() {
                 if let Ok(dir) = app.path().app_local_data_dir() {
-                    wait_until_free(&dir.join("localstorage"), MAX_WAIT);
+                    wait_until_free(&dir.join(DATABASE), MAX_WAIT);
                 }
             }
             Ok(())
@@ -42,10 +47,10 @@ pub fn plugin<R: Runtime>() -> TauriPlugin<R> {
         .build()
 }
 
-/// Waits for every localStorage database in `dir` to be let go, or for `max`.
-fn wait_until_free(dir: &Path, max: Duration) {
+/// Waits for `db` to be let go, or for `max`.
+fn wait_until_free(db: &Path, max: Duration) {
     let started = Instant::now();
-    while in_use(dir) {
+    while in_use(db) {
         if started.elapsed() >= max {
             eprintln!("[web storage] still held after {max:?}, opening anyway");
             return;
@@ -54,15 +59,9 @@ fn wait_until_free(dir: &Path, max: Duration) {
     }
 }
 
-fn in_use(dir: &Path) -> bool {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return false;
-    };
-    entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|e| e == "localstorage"))
-        .any(|p| File::open(p).is_ok_and(|f| locked(&f)))
+/// A missing file is a first launch, with nothing to wait for.
+fn in_use(db: &Path) -> bool {
+    File::open(db).is_ok_and(|f| locked(&f))
 }
 
 /// Whether another process holds any of SQLite's locks on `db`. Only asks, so
@@ -109,28 +108,26 @@ mod tests {
 
     #[test]
     fn waits_for_the_last_run_to_let_go_and_never_past_the_cap() {
-        let dir = std::env::temp_dir().join(format!("dray-web-storage-{}", uuid::Uuid::new_v4().simple()));
-        assert!(!in_use(&dir), "a first launch has no folder yet");
-        std::fs::create_dir_all(&dir).unwrap();
+        let db = std::env::temp_dir().join(format!("dray-web-storage-{}", uuid::Uuid::new_v4().simple()));
+        assert!(!in_use(&db), "a first launch has no database yet");
+        std::fs::write(&db, "").unwrap();
         let waited = |max| {
             let t = Instant::now();
-            wait_until_free(&dir, max);
+            wait_until_free(&db, max);
             t.elapsed()
         };
-        let db = dir.join("tauri_localhost_0.localstorage");
-        std::fs::write(&db, "").unwrap();
         assert!(waited(Duration::from_secs(5)) < Duration::from_secs(1), "waited on a free one");
 
         // A byte of the shared range: what an open, idle connection holds.
         let pid = hold(&db, LOCK_START + 2, 1500);
-        while !in_use(&dir) {
+        while !in_use(&db) {
             std::thread::sleep(Duration::from_millis(1));
         }
         assert!(waited(Duration::from_millis(100)) < Duration::from_secs(1), "waited past the cap");
         assert!(waited(Duration::from_secs(20)) < Duration::from_secs(10));
-        assert!(!in_use(&dir));
+        assert!(!in_use(&db));
         // SAFETY: our own child, with no status wanted.
         unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) };
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_file(&db);
     }
 }
