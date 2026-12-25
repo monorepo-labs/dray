@@ -728,6 +728,9 @@ wrap_app! {
             let is_browser = process_type.map(|p| p.to_string().is_empty()).unwrap_or(true);
             let Some(command_line) = command_line.filter(|_| is_browser) else { return };
             command_line.append_switch(Some(&CefString::from("disable-backgrounding-occluded-windows")));
+            // `on_before_popup` blocks them instead: Chromium's own blocker
+            // runs ahead of it and would take a link Dray opens for one.
+            command_line.append_switch(Some(&CefString::from("disable-popup-blocking")));
             #[cfg(target_os = "macos")]
             if cfg!(debug_assertions) {
                 command_line.append_switch(Some(&CefString::from("use-mock-keychain")));
@@ -1450,6 +1453,9 @@ wrap_client! {
         fn focus_handler(&self) -> Option<FocusHandler> {
             Some(DrayFocus::new(self.session.clone()))
         }
+        fn request_handler(&self) -> Option<RequestHandler> {
+            Some(DrayRequests::new(self.tab))
+        }
         fn jsdialog_handler(&self) -> Option<JsdialogHandler> {
             Some(DrayDialogs::new())
         }
@@ -1469,6 +1475,62 @@ wrap_focus_handler! {
         /// (measured: a link click and `back` never reach here).
         fn on_set_focus(&self, _browser: Option<&mut Browser>, source: FocusSource) -> ::std::os::raw::c_int {
             (source == FocusSource::NAVIGATION && automation::driving(&self.session)) as ::std::os::raw::c_int
+        }
+    }
+}
+
+/// A link each tab is opening in a new one, and whether that goes in front:
+/// what `on_before_popup` is not told.
+static OPENING: Mutex<BTreeMap<i32, (String, bool)>> = Mutex::new(BTreeMap::new());
+
+/// Has a page open one of its links in a new tab, by clicking a copy of it.
+///
+/// The page and not Dray, or the load counts as an address the reader typed:
+/// another site is then sent its `SameSite=Strict` cookies, which a link must
+/// never do, and no site is told where the click came from. The copy keeps the
+/// link's own say on that. CEF names the address and not the link, so where
+/// links to it disagree, or none is found, no site is told. The copy is never
+/// in the page, so none of the page's click handlers see it.
+fn link_opener(url: &str) -> String {
+    let url = serde_json::to_string(url).unwrap_or_default();
+    format!(
+        "(() => {{ const url = {url}; const links = [...document.links].filter((l) => l.href === url); \
+         const says = (l) => l.relList.contains('noreferrer') + l.referrerPolicy; \
+         const link = links.every((l) => says(l) === says(links[0])) && links[0]; \
+         const copy = document.createElement('a'); copy.href = url; copy.target = '_blank'; \
+         copy.rel = link ? link.rel + ' noopener' : 'noreferrer'; \
+         if (link) copy.referrerPolicy = link.referrerPolicy; copy.click(); }})()"
+    )
+}
+
+wrap_request_handler! {
+    struct DrayRequests {
+        tab: i32,
+    }
+
+    impl RequestHandler {
+        /// A link clicked with the middle button, or with Ctrl, ⌘ or Shift
+        /// held. CEF has no tabs to open one in and, left to itself, takes the
+        /// page the reader meant to keep to the link (#2695). It opens behind,
+        /// or in front with Shift, as in Chrome.
+        fn on_open_urlfrom_tab(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            target_url: Option<&CefString>,
+            target_disposition: WindowOpenDisposition,
+            _user_gesture: ::std::os::raw::c_int,
+        ) -> ::std::os::raw::c_int {
+            let front = match target_disposition {
+                WindowOpenDisposition::NEW_BACKGROUND_TAB => false,
+                WindowOpenDisposition::NEW_FOREGROUND_TAB | WindowOpenDisposition::NEW_WINDOW => true,
+                _ => return 0,
+            };
+            let (Some(frame), Some(url)) = (frame, target_url.map(CefString::to_string)) else { return 0 };
+            let script = link_opener(&url);
+            OPENING.lock().unwrap().insert(self.tab, (url, front));
+            frame.execute_java_script(Some(&CefString::from(script.as_str())), None, 0);
+            1
         }
     }
 }
@@ -1601,6 +1663,10 @@ wrap_life_span_handler! {
         /// real window with an opener, which OAuth and payment flows post
         /// back through. Making an unrelated tab here instead returned
         /// `null` to the page.
+        ///
+        /// One the reader did nothing to ask for is blocked, as Chromium's
+        /// blocker would. A link Dray has the page open counts as asked for:
+        /// the click was spent telling Dray about it.
         fn on_before_popup(
             &self,
             _browser: Option<&mut Browser>,
@@ -1609,7 +1675,7 @@ wrap_life_span_handler! {
             target_url: Option<&CefString>,
             _target_frame_name: Option<&CefString>,
             _target_disposition: WindowOpenDisposition,
-            _user_gesture: ::std::os::raw::c_int,
+            user_gesture: ::std::os::raw::c_int,
             _popup_features: Option<&PopupFeatures>,
             window_info: Option<&mut WindowInfo>,
             client: Option<&mut Option<Client>>,
@@ -1617,12 +1683,22 @@ wrap_life_span_handler! {
             _extra_info: Option<&mut Option<DictionaryValue>>,
             _no_javascript_access: Option<&mut ::std::os::raw::c_int>,
         ) -> ::std::os::raw::c_int {
+            let url = target_url.map(CefString::to_string).unwrap_or_default();
+            let link = {
+                let mut opening = OPENING.lock().unwrap();
+                let asked = opening.get(&self.tab).is_some_and(|(u, _)| *u == url);
+                asked.then(|| opening.remove(&self.tab)).flatten()
+            };
+            if link.is_none() && user_gesture == 0 {
+                return 1;
+            }
             let (Some(window_info), Some(client)) = (window_info, client) else { return 1 };
             let Ok(info) = child_window_info() else { return 1 };
             *window_info = info;
             let tab = NEXT_TAB.fetch_add(1, Ordering::SeqCst);
-            let url = target_url.map(CefString::to_string).unwrap_or_default();
-            *client = Some(DrayClient::new(self.session.clone(), true, tab, Some(self.tab), url));
+            // A link opened this way has no opener, as in any browser.
+            let (front, opener) = link.map_or((true, Some(self.tab)), |(_, front)| (front, None));
+            *client = Some(DrayClient::new(self.session.clone(), front, tab, opener, url));
             creation_started();
             0
         }
@@ -2915,7 +2991,13 @@ fn move_among<T>(v: &mut Vec<T>, from: usize, to: usize, mine: impl Fn(&T) -> bo
 
 #[cfg(test)]
 mod tests {
-    use super::move_among;
+    use super::{link_opener, move_among};
+
+    #[test]
+    fn a_link_address_cannot_break_out_of_the_script_that_opens_it() {
+        let script = link_opener("https://x.test/?q=\"+alert(1)+\"\\");
+        assert!(script.contains(r#"const url = "https://x.test/?q=\"+alert(1)+\"\\";"#), "{script}");
+    }
 
     #[test]
     fn moves_within_one_session_only() {
