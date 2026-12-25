@@ -177,7 +177,7 @@ function Page() {
     setSaid((s) => [
       ...s,
       `${kind}: ${alone ? "not compared" : off.length ? off.slice(0, 2).join(", ") : "the same at every step"}; elements replaced ${moved.whole} and ${moved.cut}; ` +
-        `slowest update ${took.whole.toFixed(0)}ms whole, ${took.cut.toFixed(0)}ms cut (last ten ${each.slice(-10).join(" ")}, of it layout ${laid.slice(-10).join(" ")})${landedReply(text) ? "" : "; landed uncut"}`,
+        `slowest update ${took.whole.toFixed(0)}ms whole, ${took.cut.toFixed(0)}ms cut (last ten ${each.slice(-10).join(" ")}, of it layout ${laid.slice(-10).join(" ")})${landedReply(text)?.blocks ? "" : "; landed uncut"}`,
     ]);
   };
 

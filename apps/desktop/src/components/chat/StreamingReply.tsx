@@ -1,10 +1,19 @@
 import { memo, useMemo } from "react";
 
-import AssistantMessage from "@/components/chat/AssistantMessage";
+import AssistantMessage, { LAID_OUT } from "@/components/chat/AssistantMessage";
 import { CutMarkdown } from "@/components/chat/Markdown";
 import { hasText } from "@/lib/botTranscript";
 import { drawnBlocks, plainBlocks, written, type Reply, type Seg } from "@/lib/longReply";
 import { treeOf } from "@/lib/longTree";
+
+/// Spaces blocks drawn in roots of their own as the landed message's one root
+/// does, or all below a heading moves as the reply lands. A root takes its
+/// outer margins off; `none` is no margin at all to a browser, so these undo
+/// that and leave each block the one it has.
+const SPACED = "[&>*:first-child]:mt-[none] [&>*:last-child]:mb-[none] [:where(&>*)]:mb-4";
+export const STREAMED = `${SPACED} ${LAID_OUT}`;
+/// The reply's own first and last block sit flush, as its message's do.
+export const EDGES = "[&>*:first-child>*:first-child]:mt-0 [&>*:last-child>*:last-child]:mb-0";
 
 /// A reply still being written.
 export default function StreamingReply({ reply }: { reply: Reply }) {
@@ -16,11 +25,11 @@ export default function StreamingReply({ reply }: { reply: Reply }) {
     return { ...shown, first: settled.length, streaming: true };
   }, [reply, settled]);
   return (
-    <div className="space-y-4">
+    <div className={EDGES}>
       {Array.from({ length: Math.ceil(settled.length / GROUP) }, (_, g) => (
         <SettledBlocks key={g} blocks={settled} from={g * GROUP} to={Math.min(settled.length, (g + 1) * GROUP)} />
       ))}
-      {shown && <CutMarkdown shown={shown} />}
+      {shown && <CutMarkdown shown={shown} className={STREAMED} />}
     </div>
   );
 }
@@ -42,5 +51,9 @@ const SettledBlock = memo(function SettledBlock({ seg }: { seg: Seg }) {
     const block = { long: seg.long, text: seg.raw };
     return treeOf(block, true) && { blocks: [block], joined: false, first: 0, streaming: false };
   }, [seg]);
-  return shown ? <CutMarkdown shown={shown} /> : <AssistantMessage text={written(seg)} />;
+  return shown ? (
+    <CutMarkdown shown={shown} className={STREAMED} />
+  ) : (
+    <AssistantMessage text={written(seg)} className={STREAMED} />
+  );
 });

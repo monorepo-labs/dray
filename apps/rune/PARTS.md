@@ -13,10 +13,10 @@ Every screen and behaviour of the React app (`apps/desktop/src`), cut into jobs 
 
 | | Jobs | React lines |
 |---|---|---|
-| Wave 1 | 26 | 44,671 |
-| Wave 2 | 38 | 50,461 |
-| Wave 3 | 24 | 22,269 |
-| All | 88 | 117,851 in 554 files |
+| Wave 1 | 26 | 44,729 |
+| Wave 2 | 38 | 50,502 |
+| Wave 3 | 24 | 22,296 |
+| All | 88 | 117,977 in 555 files |
 
 <!-- /totals -->
 
@@ -67,7 +67,7 @@ Shared crates first. A screen that needs one can start beside it against a stand
 
 ### theme
 
-`crates/theme` · needs nothing · [cases](port/theme.md) · 2,485 lines
+`crates/theme` · needs nothing · [cases](port/theme.md) · 2,477 lines
 
 Palettes, light and dark, type, radii, shadows, glass, zoom. **Done**, bar a look at glass on a real Mac.
 
@@ -185,7 +185,7 @@ Files: `lib/filePath.ts` `lib/highlight.ts` `lib/markdown.ts` `lib/markdownPlugi
 
 ### markdown
 
-`crates/markdown` · needs `text` `code` `pictures` · [cases](port/markdown.md) · 2,399 lines
+`crates/markdown` · needs `text` `code` `pictures` · [cases](port/markdown.md) · 2,465 lines
 
 Replies and documents. **Done.** `Markdown::new(key, source)` with `.streaming`, `.paths`, `.session` and `.width`, then `.render(app)`; `markdown_doc` for a document, `file_link` for a path in a row, `link_dialog` for the overlay. It keeps its own drawing: a `memo` round it hides its folds, copies and pictures. `reply` is for a caller with no app: nothing in it folds, copies or opens.
 
@@ -201,7 +201,7 @@ From `text`: over one run, `find_bare_urls` comes before `find_agent_paths`, as 
 
 From `issue-panel`: measured in React, blocks stand 16px apart with nothing above the first (`paragraph_margin(0, 16)`), a list's numbers sit in the text at its left edge in the text's colour, each item is 32.75px, and inline code is padded 6px and 22px tall. Rune reads `\[…\]` as math, which React does not. Any image with `.images()` set is never memoised. None of that is `ui-markdown`'s, which descriptions now use.
 
-Files: `components/chat/Markdown.tsx` `components/chat/MarkdownTable.tsx` `components/chat/LinkDialog.tsx` `components/chat/InlineMark.tsx` `components/chat/FileLink.tsx` `components/MarkdownDoc.tsx` `components/chat/StreamingReply.tsx` `components/chat/LongMarkdown.tsx` `components/chat/LiveCode.tsx` `lib/longReply.ts` `lib/longTree.ts` `lib/lineRuns.ts` `lib/landedReply.ts` `lib/codeTint.ts`
+Files: `components/chat/Markdown.tsx` `components/chat/MarkdownTable.tsx` `components/chat/LinkDialog.tsx` `components/chat/InlineMark.tsx` `components/chat/FileLink.tsx` `components/MarkdownDoc.tsx` `components/chat/StreamingReply.tsx` `components/chat/LongMarkdown.tsx` `components/chat/LiveCode.tsx` `lib/longReply.ts` `lib/longTree.ts` `lib/lineRuns.ts` `lib/landedReply.ts` `lib/codeTint.ts` `lib/keepBoxes.ts`
 
 ### code
 
@@ -436,7 +436,7 @@ Files: `lib/swipe.ts`
 
 ### transcript
 
-`parts/transcript` (`lib`) · needs `turns` `markdown` · [cases](port/transcript.md) · 1,467 lines
+`parts/transcript` (`lib`) · needs `turns` `markdown` · [cases](port/transcript.md) · 1,490 lines
 
 The scroller: following the end, jump to it, spots kept per chat, older pages, the skeleton. **Done**, but for what waits on other jobs:
 
@@ -448,7 +448,7 @@ Files: `components/Chat.tsx` `components/chat/TranscriptSkeleton.tsx` `component
 
 ### turn-rows
 
-`parts/transcript` (`rows` `live` `note` `said`) · needs `turns` `markdown` `code` · [cases](port/transcript.md) · 2,051 lines
+`parts/transcript` (`rows` `live` `note` `said`) · needs `turns` `markdown` `code` · [cases](port/transcript.md) · 2,069 lines
 
 One turn: prompt, reply, thinking, the live window with its 300ms slide, footers, queued prompts, the indicators. **Done.** Secret lines draw their own (`secrets`). `body.rs` colours what a prompt names and says what each opens; a bot's tag is pressed in a bot's own chat alone.
 
@@ -870,7 +870,7 @@ Files: `components/composer/HandoffRow.tsx` `components/composer/handoffIcons.ts
 
 ### bot-chat
 
-`parts/bot-chat`, `crates/talk` · needs `transcript` `turn-rows` `faces` · [cases](port/bot-chat.md) · 1,887 lines
+`parts/bot-chat`, `crates/talk` · needs `transcript` `turn-rows` `faces` · [cases](port/bot-chat.md) · 1,914 lines
 
 A bot's chat, as a messenger: bubbles over every session the chat has been held in, reactions, replies, the lines naming who was messaged, what the bot learned, and its welcome. **Done.** It takes `Place::View(View::Chat, …)` for a bot's session, and leaves one its server never answered for to the transcript's skeleton.
 
