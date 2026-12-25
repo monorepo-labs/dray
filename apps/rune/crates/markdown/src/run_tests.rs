@@ -41,6 +41,30 @@ fn emphasis_leans_and_the_words_round_it_do_not() {
 }
 
 #[test]
+fn a_mark_inside_a_mark_is_both() {
+    let mut run = Run::default();
+    let look = Theme::new(Palette::Default, true, false);
+    for segment in highlight_segments("[**a ~~*b* `c`~~**](https://a.com)", &Known::default()) {
+        assert!(inline_mark(&mut run, &segment, &ink(), &look));
+    }
+    let said = |s: &rune::Span| (s.weight, s.italic, s.color.map(|c| c.a));
+    let spans: Vec<_> = run.spans.iter().map(said).collect();
+    assert_eq!(run.text, "a b c");
+    let faint = Some(0.6);
+    let heavy = Some(600.0);
+    assert_eq!(
+        spans,
+        [
+            (heavy, false, Some(1.0)),
+            (heavy, true, faint),
+            (heavy, false, faint),
+            (heavy, false, faint)
+        ]
+    );
+    assert_eq!((run.links.len(), run.boxes.len()), (1, 1));
+}
+
+#[test]
 fn code_in_emphasis_stays_upright() {
     let mut run = Run::default();
     let mono = true;

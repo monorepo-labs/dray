@@ -6,13 +6,14 @@
 //! coloured in one and plain in the other. Block markup stays the text it was
 //! typed as: a prompt is a sentence, not a document.
 
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 
 use crate::borrowed::{OPENERS, parse_identifier, parse_slash_command};
 use crate::file_path::find_prompt_paths;
 use crate::mention::{mention_path, quoted_mention_at};
 use crate::session_tag::{Tag, parse_bot_tag, parse_session_tag};
-use crate::space::{char_at, char_before, is_space, space_at, space_before, word_end};
+use crate::space::{char_at, char_before, is_space, space_before, word_end};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
@@ -373,16 +374,6 @@ pub fn with_paths(segments: Vec<Segment>) -> Vec<Segment> {
     out
 }
 
-/// Emphasis delimiters, longest first so `**` reads as bold rather than as two
-/// empty italics.
-const MARKS: [(&str, Kind); 5] = [
-    ("**", Kind::Strong),
-    ("__", Kind::Strong),
-    ("~~", Kind::Strike),
-    ("*", Kind::Em),
-    ("_", Kind::Em),
-];
-
 /// What a scan has already proved absent, by the delimiter it looked for, and
 /// how far that search reached. An opener before that point can't do better, and
 /// without this a run of unpaired ones is quadratic on every keystroke.
@@ -392,39 +383,183 @@ fn line_end(text: &str, from: usize) -> usize {
     text[from..].find('\n').map_or(text.len(), |n| from + n)
 }
 
-/// Where `mark` closes the run opened at `from`: never after a space, since
-/// `a * b * c` is arithmetic, and never past the line.
-fn close_index(text: &str, mark: &str, from: usize) -> Option<usize> {
-    let bytes = text.as_bytes();
-    for at in from + 1..bytes.len() {
-        if bytes[at] == b'\n' {
-            return None;
-        }
-        if !bytes[at..].starts_with(mark.as_bytes()) || space_before(text, at) {
-            continue;
-        }
-        // A one-character delimiter must not close on half of a doubled one, or
-        // `*args, **kwargs` reads as an italic.
-        let half =
-            mark.len() == 1 && (bytes[at - 1] == mark.as_bytes()[0] || bytes.get(at + 1) == mark.as_bytes().first());
-        if !half {
-            return Some(at);
-        }
-    }
-    None
+/// One matched mark: where its text starts, and where that text and the whole run end.
+struct Pair {
+    kind: Kind,
+    from: usize,
+    to: usize,
+    end: usize,
 }
 
-/// The inline mark opening at byte `at`, which must open a word: `snake_case`
-/// and `2 * 3 * 4` are ordinary things to type.
+/// A run of one symbol still to be closed.
+struct Open {
+    symbol: usize,
+    at: usize,
+    count: usize,
+}
+
+const SYMBOLS: [char; 3] = ['*', '_', '~'];
+
+/// The openers a closing run of each length can take. Never one symbol of a pair,
+/// so `**2*3**` and `**Use *args here**` are bold to their end.
+fn takes(count: usize) -> &'static [usize] {
+    match count {
+        1 => &[1, 3],
+        2 => &[2, 3],
+        _ => &[1, 2, 3],
+    }
+}
+
+/// Every bold, italic and strikethrough in `text`, keyed by where each starts.
+///
+/// One pass, each closer taking the nearest opener of its own symbol, which is
+/// markdown's own rule and what puts a mark inside another of its kind:
+/// `**a **b** c**`. Whatever opened in between and never closed stays text.
+///
+/// Written to under-match. A closer cannot follow a space, since `a * b * c` is
+/// arithmetic, and an opener has to start a word, or `snake_case_name` is an
+/// italic. A mark cannot cross a line: an unpaired `*` would otherwise reach
+/// down the message and emphasize half of it.
+fn mark_pairs(text: &str) -> HashMap<usize, Pair> {
+    let bytes = text.as_bytes();
+    let mut pairs = HashMap::new();
+    let mut links = Exhausted::new();
+    let mut open: Vec<Open> = Vec::new();
+    // How many runs of each symbol and length are open, so a closer with none to
+    // take looks no further.
+    let mut waiting = [[0usize; 4]; 3];
+    let mut next_tick = 0;
+    let mut stop = 0;
+    // Whether nothing but quotes and symbols stand between here and the space or
+    // bracket before the word, so a run here is at its start and not its end.
+    let mut fresh = true;
+
+    let mut at = 0;
+    while let Some(c) = char_at(text, at) {
+        let start = at;
+        at += c.len_utf8();
+        if c == '\n' {
+            open.clear();
+            waiting = Default::default();
+            fresh = true;
+            continue;
+        }
+        let symbol = SYMBOLS.iter().position(|s| *s == c);
+        if symbol.is_none() && !matches!(c, '`' | '[') {
+            if is_space(c) || c == '(' {
+                fresh = true;
+            } else if !matches!(c, '"' | '\'') {
+                fresh = false;
+            }
+            continue;
+        }
+        let before = char_before(text, start).unwrap_or(' ');
+        let starts_word = is_space(before) || OPENERS.contains(&before) || SYMBOLS.contains(&before);
+
+        // Nothing inside a code span or a link closes a mark around it.
+        let Some(symbol) = symbol else {
+            if c == '[' {
+                let link = if starts_word {
+                    link_at(text, start, &mut links)
+                } else {
+                    None
+                };
+                fresh = link.is_none();
+                at = link.map_or(at, |link| start + link.text.len());
+                continue;
+            }
+            fresh = false;
+            if starts_word {
+                if next_tick <= start {
+                    next_tick = text[at..].find('`').map_or(text.len(), |n| at + n);
+                }
+                if stop <= start {
+                    stop = line_end(text, start);
+                }
+                if next_tick > at && next_tick < stop {
+                    at = next_tick + 1;
+                }
+            }
+            continue;
+        };
+
+        while bytes.get(at) == Some(&(c as u8)) {
+            at += 1;
+        }
+        let mut count = at - start;
+        if if c == '~' { count != 2 } else { count > 3 } {
+            continue;
+        }
+        let next = char_at(text, at).unwrap_or(' ');
+        let opens = starts_word && !is_space(next);
+        // At a word's start a run only opens, unless no word follows: `**use [**.`
+        // Bounded, so text without a space is not read again at every run.
+        let word = fresh && opens && {
+            let mut ahead = text[at..].chars().take(39).take_while(|c| !is_space(*c));
+            ahead.any(|c| c.is_alphanumeric() || SYMBOLS.contains(&c))
+        };
+        let closes = !is_space(before) && !word && !(c == '_' && next.is_alphanumeric());
+
+        let mut matched = false;
+        while closes && count > 0 {
+            let mut takes = takes(count);
+            if !takes.iter().any(|n| waiting[symbol][*n] > 0) {
+                // Two singles closed at once, as in `*a *b**`.
+                if count != 2 || opens || next.is_alphanumeric() || waiting[symbol][1] < 2 {
+                    break;
+                }
+                takes = &[1];
+            }
+            let opener = loop {
+                let Some(top) = open.pop() else { return pairs };
+                waiting[top.symbol][top.count] -= 1;
+                if top.symbol == symbol && takes.contains(&top.count) {
+                    break top;
+                }
+            };
+            matched = true;
+            let used = opener.count.min(count).min(2);
+            let left = opener.count - used;
+            let to = at - count;
+            pairs.insert(
+                opener.at + left,
+                Pair {
+                    kind: match (c, used) {
+                        ('~', _) => Kind::Strike,
+                        (_, 2) => Kind::Strong,
+                        _ => Kind::Em,
+                    },
+                    from: opener.at + left + used,
+                    to,
+                    end: to + used,
+                },
+            );
+            count -= used;
+            if left > 0 {
+                waiting[symbol][left] += 1;
+                open.push(Open { count: left, ..opener });
+            }
+        }
+        if opens && !matched {
+            waiting[symbol][count] += 1;
+            open.push(Open {
+                symbol,
+                at: start,
+                count,
+            });
+        }
+    }
+    pairs
+}
+
+/// The code or link opening at byte `at`, which must open a word.
 fn inline_at(text: &str, at: usize, exhausted: &mut Exhausted) -> Option<Segment> {
     if !char_before(text, at).is_none_or(|c| is_space(c) || OPENERS.contains(&c)) {
         return None;
     }
-    let spent = |exhausted: &Exhausted, mark: &str| exhausted.get(mark).is_some_and(|reached| at < *reached);
-
     match text.as_bytes()[at] {
         b'`' => {
-            if spent(exhausted, "`") {
+            if exhausted.get("`").is_some_and(|reached| at < *reached) {
                 return None;
             }
             // A fence stays literal: its ``` closes on its own second backtick
@@ -436,28 +571,10 @@ fn inline_at(text: &str, at: usize, exhausted: &mut Exhausted) -> Option<Segment
             if inner.is_empty() || inner.contains('\n') {
                 return None;
             }
-            return Some(Segment::new(Kind::Code, &text[at..at + inner.len() + 2]).inner(inner));
+            Some(Segment::new(Kind::Code, &text[at..at + inner.len() + 2]).inner(inner))
         }
-        b'[' => return link_at(text, at, exhausted),
-        _ => {}
+        _ => link_at(text, at, exhausted),
     }
-
-    for (mark, kind) in MARKS {
-        if !text[at..].starts_with(mark) || spent(exhausted, mark) {
-            continue;
-        }
-        let from = at + mark.len();
-        // Straight into the content, or a list bullet opens an italic.
-        if from >= text.len() || space_at(text, from) {
-            continue;
-        }
-        let Some(close) = close_index(text, mark, from) else {
-            exhausted.insert(mark, line_end(text, from));
-            continue;
-        };
-        return Some(Segment::new(kind, &text[at..close + mark.len()]).inner(&text[from..close]));
-    }
-    None
 }
 
 /// The `[label](href)` opening at byte `at`, over `http(s)` only and on one line.
@@ -513,6 +630,7 @@ fn href_end(href: &str) -> Option<usize> {
 pub fn highlight_segments(text: &str, known: &Known) -> Vec<Segment> {
     let mut segments = Vec::new();
     let mut exhausted = Exhausted::new();
+    let pairs = OnceCell::new();
     let mut plain_from = 0;
     let mut at = 0;
 
@@ -528,7 +646,7 @@ pub fn highlight_segments(text: &str, known: &Known) -> Vec<Segment> {
     }
 
     while at < text.len() {
-        let Some(run) = run_at(text, at, known, &mut exhausted) else {
+        let Some(run) = run_at(text, at, known, &mut exhausted, &pairs) else {
             at += char_at(text, at).map_or(1, char::len_utf8);
             continue;
         };
@@ -546,7 +664,13 @@ pub fn highlight_segments(text: &str, known: &Known) -> Vec<Segment> {
 }
 
 /// The coloured run starting at byte `at`, or `None` where it is prose.
-fn run_at(text: &str, at: usize, known: &Known, exhausted: &mut Exhausted) -> Option<Segment> {
+fn run_at(
+    text: &str,
+    at: usize,
+    known: &Known,
+    exhausted: &mut Exhausted,
+    pairs: &OnceCell<HashMap<usize, Pair>>,
+) -> Option<Segment> {
     // A claim made before an edit no longer fits, and its words are prose again.
     let holds = |run: &str| !run.is_empty() && text[at..].starts_with(run);
     if let Some(claim) = known
@@ -569,7 +693,11 @@ fn run_at(text: &str, at: usize, known: &Known, exhausted: &mut Exhausted) -> Op
             let installed = known.commands?.contains(&text[at + 1..end]);
             installed.then(|| Segment::new(Kind::Command, &text[at..end]))
         }
-        b'*' | b'_' | b'~' | b'`' | b'[' => inline_at(text, at, exhausted),
+        b'*' | b'_' | b'~' => {
+            let pair = pairs.get_or_init(|| mark_pairs(text)).get(&at)?;
+            Some(Segment::new(pair.kind, &text[at..pair.end]).inner(&text[pair.from..pair.to]))
+        }
+        b'`' | b'[' => inline_at(text, at, exhausted),
         b'&' if opens_word => parse_session_tag(text, at).map(|tag| Segment::tag(Kind::Session, tag)),
         b'@' if opens_word => {
             if let Some(tag) = parse_bot_tag(text, at).filter(|tag| (known.bot)(tag.id)) {

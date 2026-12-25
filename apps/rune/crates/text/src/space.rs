@@ -10,11 +10,6 @@ pub fn is_space(c: char) -> bool {
     }
 }
 
-/// Whether the character at byte `at` is whitespace. False past the end.
-pub(crate) fn space_at(text: &str, at: usize) -> bool {
-    char_at(text, at).is_some_and(is_space)
-}
-
 /// Whether the character ending at byte `at` is whitespace. False at the start.
 pub(crate) fn space_before(text: &str, at: usize) -> bool {
     char_before(text, at).is_some_and(is_space)
