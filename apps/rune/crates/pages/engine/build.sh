@@ -3,6 +3,8 @@
 # our changes. It leaves Dray-Browser-<version>-<target>.<ext> and an index.json in <out-dir>.
 #
 #   build.sh <out-dir>
+#   build.sh --compile <out-dir>   on a Mac, all but the signing, which wants no key
+#   build.sh --sign <out-dir>      the rest, from what that left
 #
 # On a Mac that takes a certificate: MAC_APP_SIGN names a Developer ID Application identity in the
 # keychain, and APPLE_ID, APPLE_PASSWORD and APPLE_TEAM_ID have Apple notarize it. Both archs are
@@ -13,7 +15,10 @@
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
-[ $# -eq 1 ] || { echo "usage: build.sh <out-dir>" >&2; exit 1; }
+half=
+case "${1:-}" in --compile | --sign) half=$1; shift ;; esac
+[ $# -eq 1 ] || { echo "usage: build.sh [--compile | --sign] <out-dir>" >&2; exit 1; }
+[ -z "$half" ] || [ "$(uname -s)" = Darwin ] || { echo "only a Mac build comes in halves" >&2; exit 1; }
 mkdir -p "$1"
 out=$(cd "$1" && pwd)
 work=${DRAY_ENGINE_WORK:-$HOME/.cache/dray-engine}
@@ -88,16 +93,23 @@ case "$(uname -s)" in
       sed -i '' "s/^ENGINE_VERSION=.*/ENGINE_VERSION=$version/" "$engine/scripts/$script"
       grep -qx "ENGINE_VERSION=$version" "$engine/scripts/$script"
     done
-    if [ -n "${MAC_APP_SIGN:-}" ]; then
+    if [ -n "$half${MAC_APP_SIGN:-}" ]; then
       for arch in ${ENGINE_ARCHS:-arm64 x64}; do
-        [ "$arch" = arm64 ] || rustup target add x86_64-apple-darwin
+        unsigned=$out/unsigned-$arch.zip
+        if [ "$half" != --sign ]; then
+          [ "$arch" = arm64 ] || rustup target add x86_64-apple-darwin
+          bash "$engine/scripts/package-release.sh" --arch "$arch" --assemble-only "$unsigned"
+        fi
+        [ "$half" != --compile ] || continue
         # It notarizes with a key of App Store Connect's. We have none, so it is told so and only signs.
         NOTARY_KEY_ID=none NOTARY_ISSUER=none NOTARY_KEY=/nonexistent \
-          bash "$engine/scripts/package-release.sh" --arch "$arch" "$made/$arch"
+          bash "$engine/scripts/package-release.sh" --arch "$arch" --sign-zip "$unsigned" "$made/$arch"
+        rm "$unsigned"
         zip=$(echo "$made/$arch"/*.zip)
         if [ -n "${APPLE_ID:-}" ]; then notarize "$zip"; else echo "note: APPLE_ID is unset, so this is not notarized" >&2; fi
         named "$zip" "macos-$arch.zip"
       done
+      [ "$half" != --compile ] || exit 0
     else
       # install-local.sh deletes the folder it is given, and the ones it names `.old` and `.staging`.
       app=$out/dray-browser-engine

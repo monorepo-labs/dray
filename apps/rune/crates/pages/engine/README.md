@@ -64,7 +64,7 @@ First tried on an M1 on 25 December 2026: ten minutes at low priority, 2 GB of d
 
 The client takes only revision 76, its own last one, and compares Chromium's three numbers. So ours goes in the third, in thousands under Chromium's: **`158.0.7001.76`** is our first engine over 158.0.7. Settings shows Chromium's own (`chromium_version` in `../src/pages.rs`).
 
-**After any change here, run `./version.sh --raise`.** It moves the number and keeps the sum of the patch, the sources and the pin. `cargo test` fails until it is run, and `build.sh` refuses. Once a number is out, raise it for good: two engines under one number are one engine to whoever has the first.
+**After any change here, run `./version.sh --raise`.** It moves the number and keeps the sum of the patch, the sources and the pin. A change to how it is built is not in that sum: raise it by hand, or a release finds the number out already and ships the old one. `cargo test` fails until it is run, and `build.sh` refuses. Once a number is out, raise it for good: two engines under one number are one engine to whoever has the first.
 
 ## Publishing
 
