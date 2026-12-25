@@ -560,6 +560,18 @@ async fn exec(cwd: &str, envs: &[(&str, &str)], args: &[&str]) -> Result<String>
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// Keeps a fetch's closing check of its objects off the other worktrees'
+/// `HEAD`s. `worktree add` writes one as zeros first, and a check reading it
+/// then fails the fetch with "bad object worktrees/<name>/HEAD" (#2706). Read
+/// by git 2.39 and later, though its docs name only the setting's siblings.
+pub(crate) const HIDE_TREES: &str = "fetch.hideRefs=worktrees";
+
+/// Fetches `refspec` from `remote`, never stopping to ask for a login.
+async fn fetch(cwd: &str, remote: &str, refspec: &str) -> Result<()> {
+    let args = ["-c", HIDE_TREES, "fetch", "-q", "--no-tags", remote, refspec];
+    exec(cwd, &[("GIT_TERMINAL_PROMPT", "0")], &args).await.map(drop)
+}
+
 /// A failed child's own stderr, trimmed, or `fallback` where it said nothing.
 pub(crate) fn stderr_or(out: &std::process::Output, fallback: impl FnOnce() -> String) -> String {
     let err = String::from_utf8_lossy(&out.stderr);
@@ -2017,8 +2029,7 @@ pub async fn pushed_branch(cwd: &str, name: &str) -> Result<String> {
     }
     let temp = format!("refs/dray/fetch/{}", Uuid::now_v7());
     let refspec = format!("+{name}:{temp}");
-    let fetched = exec(cwd, &[("GIT_TERMINAL_PROMPT", "0")], &["fetch", "-q", "--no-tags", "origin", &refspec]).await;
-    let commit = match fetched {
+    let commit = match fetch(cwd, "origin", &refspec).await {
         Ok(_) => resolve_commit(cwd, &temp).await,
         Err(e) => return Err(e.context(format!("could not fetch {name} from origin — push it, then try again"))),
     };
@@ -2223,9 +2234,7 @@ pub async fn create_worktree_on_branch(project_path: &str, name: &str, head: &Pr
     // Capped: an SSH remote waiting on a passphrase or a dead host would
     // otherwise hold the send, and the reader's spinner, forever.
     let refspec = format!("+refs/heads/{branch}:refs/remotes/{tracking}");
-    let args = ["fetch", "-q", "--no-tags", &remote, &refspec];
-    let fetch = exec(project_path, &[("GIT_TERMINAL_PROMPT", "0")], &args);
-    match tokio::time::timeout(FETCH_LIMIT, fetch).await {
+    match tokio::time::timeout(FETCH_LIMIT, fetch(project_path, &remote, &refspec)).await {
         Ok(fetched) => fetched.with_context(|| format!("could not fetch {branch} from {remote}"))?,
         Err(_) => bail!("fetching {branch} from {remote} took over {}s; check that remote, then try again", FETCH_LIMIT.as_secs()),
     };
@@ -2388,9 +2397,7 @@ pub async fn fetch_remote_branch(cwd: &str, name: &str) -> bool {
         return false;
     }
     let refspec = format!("+refs/heads/{branch}:refs/remotes/{remote}/{branch}");
-    let args = ["fetch", "-q", "--no-tags", remote, &refspec];
-    let fetch = exec(cwd, &[("GIT_TERMINAL_PROMPT", "0")], &args);
-    match tokio::time::timeout(FETCH_LIMIT, fetch).await {
+    match tokio::time::timeout(FETCH_LIMIT, fetch(cwd, remote, &refspec)).await {
         Ok(Ok(_)) => {}
         Ok(Err(e)) => eprintln!("[fetch] {name} in {cwd}: {e:#}"),
         Err(_) => eprintln!("[fetch] {name} in {cwd} timed out"),
@@ -2498,13 +2505,11 @@ pub async fn fetched_default_base(cwd: &str) -> Option<String> {
     let base = default_base(cwd).await?;
     if let Some(branch) = base.strip_prefix("origin/") {
         let refspec = format!("+refs/heads/{branch}:refs/remotes/origin/{branch}");
-        let args = ["fetch", "-q", "--no-tags", "origin", &refspec];
-        let fetch = || exec(cwd, &[("GIT_TERMINAL_PROMPT", "0")], &args);
         let fetched = async {
-            match fetch().await {
+            match fetch(cwd, "origin", &refspec).await {
                 // Another fetch of it, one ahead of a task beside the task's
                 // own, held the ref for the moment this one wanted it.
-                Err(e) if format!("{e:#}").contains("cannot lock ref") => fetch().await,
+                Err(e) if format!("{e:#}").contains("cannot lock ref") => fetch(cwd, "origin", &refspec).await,
                 answer => answer,
             }
         };
@@ -4659,6 +4664,35 @@ pub(crate) mod tests {
 
         fs::remove_dir_all(&dir).await.ok();
         fs::remove_dir_all(&bare).await.ok();
+    }
+
+    /// What `worktree add` leaves in a tree's `HEAD` for a moment, which the
+    /// fetch beside it may land in.
+    #[tokio::test]
+    async fn a_fetch_goes_through_while_another_tree_is_made() {
+        let dir = scratch_repo().await;
+        let at = dir.to_str().unwrap();
+        let bare = std::env::temp_dir().join(format!("dray-origin-{}", Uuid::now_v7()));
+        fs::create_dir_all(&bare).await.unwrap();
+        run(bare.to_str().unwrap(), &["init", "-q", "--bare", "."]).await.unwrap();
+        run(at, &["remote", "add", "origin", bare.to_str().unwrap()]).await.unwrap();
+        run(at, &["push", "-q", "origin", "HEAD:refs/heads/main"]).await.unwrap();
+        run(at, &["fetch", "-q", "origin"]).await.unwrap();
+        run(at, &["remote", "set-head", "origin", "main"]).await.unwrap();
+        let old = resolve_commit(at, "origin/main").await.unwrap();
+        run(at, &["commit", "-q", "--allow-empty", "-m", "landed"]).await.unwrap();
+        run(at, &["push", "-q", "origin", "HEAD:refs/heads/main"]).await.unwrap();
+        let newer = resolve_commit(at, "HEAD").await.unwrap();
+        run(at, &["update-ref", "refs/remotes/origin/main", &old]).await.unwrap();
+
+        create_worktree(at, "making", &old).await.unwrap();
+        fs::write(dir.join(".git/worktrees/making/HEAD"), "0".repeat(40)).await.unwrap();
+        fetched_default_base(at).await;
+        assert_eq!(resolve_commit(at, "origin/main").await, Some(newer));
+
+        for gone in [dir, bare] {
+            fs::remove_dir_all(&gone).await.ok();
+        }
     }
 
     /// A tree made beside the fetch ends where one made after it would, and its

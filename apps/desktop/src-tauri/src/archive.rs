@@ -956,7 +956,7 @@ async fn place_checkout(repo: &RepoPart, project_dir: &Path, cwd: &str, undo: &m
 /// makes, answering trimmed stdout or git's own complaint.
 async fn git(dir: &Path, args: &[&str]) -> Result<String> {
     let out = Command::new("git")
-        .args(["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false"])
+        .args(["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", crate::git::HIDE_TREES])
         .args(args)
         .current_dir(dir)
         .env("GIT_TERMINAL_PROMPT", "0")
