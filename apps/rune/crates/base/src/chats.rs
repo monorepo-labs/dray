@@ -11,7 +11,7 @@ use ui_store::servers::LOCAL;
 use ui_store::{Effect, Looking, Read, Store, Then, time};
 use ui_wire::{Cancel, Reply, error_text};
 
-use crate::{Action, App, Cover, Notice, NoticeKind, Page};
+use crate::{Action, App, Cover, Notice, NoticeKind, Page, heap};
 
 const WAKE: WakeKey = WakeKey::new(0x6368_6174);
 
@@ -126,6 +126,21 @@ impl App {
                     }
                 }
                 Effect::Later(wait, tick) => self.later(wait, move |app| app.chats(tick)),
+                Effect::Aside(work) => match self.handle() {
+                    Some(handle) => {
+                        let life = self.life;
+                        std::thread::spawn(move || {
+                            let job = heap::job();
+                            let then = work();
+                            handle.update(move |app, _| app.of(life, |app| app.chats(then)));
+                            job.done();
+                        });
+                    }
+                    None => {
+                        let then = work();
+                        self.chats(then);
+                    }
+                },
                 Effect::Remember(key, value) => self.prefs.set(key, value),
                 Effect::Cancel(ticket) => {
                     if let Some(call) = self.reads.remove(&ticket) {

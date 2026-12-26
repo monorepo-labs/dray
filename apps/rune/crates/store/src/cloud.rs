@@ -57,7 +57,10 @@ impl Store {
         if !self.servers.is_cloud(&server) || self.status_of(id) == SessionStatus::InProgress || !self.loaded(id) {
             return;
         }
-        let Some(chat) = self.chats.get(id) else { return };
+        // One opened from a copy with its tool bodies cut is being read whole.
+        let Some(chat) = self.chats.get(id).filter(|c| !c.lite) else {
+            return;
+        };
         let last = chat.events.last().map_or("", |e| &e.id);
         let title = chat.item.as_ref().map_or("", |i| &i.title);
         let mark = format!("{}:{last}:{title}", chat.events.len());

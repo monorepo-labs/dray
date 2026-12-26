@@ -59,13 +59,25 @@ pub struct Asked {
 
 #[cfg(test)]
 impl Asked {
+    pub(crate) fn made(cmd: &'static str, args: Value, land: crate::effect::Land) -> Asked {
+        Asked { cmd, args, land }
+    }
+
     /// The calls made since the last look, everything else asked for let go.
     pub fn all(store: &mut crate::Store) -> Vec<Asked> {
-        let calls = store.take_effects().into_iter().filter_map(|effect| match effect {
-            crate::effect::Effect::Call { cmd, args, land, .. } => Some(Asked { cmd, args, land }),
-            _ => None,
-        });
-        calls.collect()
+        let mut calls = Vec::new();
+        let mut effects = store.take_effects();
+        while !effects.is_empty() {
+            for effect in effects {
+                match effect {
+                    crate::effect::Effect::Call { cmd, args, land, .. } => calls.push(Asked { cmd, args, land }),
+                    crate::effect::Effect::Aside(work) => work()(store),
+                    _ => {}
+                }
+            }
+            effects = store.take_effects();
+        }
+        calls
     }
 
     /// The only call made.
@@ -157,6 +169,7 @@ pub fn run(
                 land(store, reply);
             }
             Effect::Later(_, tick) => tick(store),
+            Effect::Aside(work) => work()(store),
             Effect::Select(to) => told.push(format!("select {}", to.as_deref().unwrap_or("nothing"))),
             Effect::Remember(key, value) => told.push(format!("remember {key} {value}")),
             Effect::Done(_, went) => told.push(format!("done {went}")),

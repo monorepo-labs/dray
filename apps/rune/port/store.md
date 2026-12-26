@@ -29,7 +29,11 @@ What the React app does here. Paths are under `apps/desktop/src` unless they say
 - Selecting claims the selection synchronously. A missing id rolls back and shows "Session not found." Offline-server errors are not shown.
 - One transcript read per session, shared by hover and click. Hover prefetch after 100ms, 2 in flight, 3000ms grace once pressed.
 - Stepping with ⌘⇧↑/↓ warms neighbours, skipping `in_progress` ones.
-- Eviction: idle 10 min, cap 8 loaded, sweep every 60s. Never the selected, on-screen, running or card-holding one. An evicted remote transcript is kept as JSON (32MiB LRU, no provisional rows).
+- Eviction: idle 10 min, cap 8 loaded, sweep every 60s. Never the selected, on-screen, running or card-holding one. An evicted remote transcript becomes a held copy.
+- **Held copies, which React does not have beyond the evicted ones**: each remote server's active sessions are read `lite` once its list lands, running and unread first, then newest, 3 at a time, 40 at most, never while the reader waits on a read there. Held deflated, tool bodies cut, a bot's `dray … new|send` calls whole. Then, where that is fewer than 3 turns, the turns above, so little lands over them in view. 8MiB in all, no more read ahead past 6. No provisional rows.
+- A copy takes in every logged event. Past 64KB it is read again as its next turn opens.
+- A link that drops leaves a copy *behind*. Back up, it is current if the session was idle and its `modified` is unmoved. Otherwise a long turn asks for what it missed where that is less than the turn itself (about 400 bytes a second), and any other is read again. A click on one still behind waits for that and never draws it as it was; with the machine out of reach it is drawn, under the composer's own notice.
+- A cloud machine's copy is drawn while the whole transcript is read behind it, and is never saved to disk.
 - A remote transcript already loaded is caught up when selected or brought on screen.
 - Older pages: 16 turns, 3 retries (1s, doubling), prepended in log order. Older-writes lookback: up to 16 pages.
 - `get_session_calls` is batched over 16ms. A `_cut` body asks for its call when needed.

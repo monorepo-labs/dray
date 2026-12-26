@@ -22,7 +22,7 @@ const HOVER_READS: usize = 2;
 /// How long asks for whole tool calls gather before they go out as one read.
 const CALLS_GATHER_MS: u64 = 16;
 /// Ids a catch-up names. The last few held can be ones no log has.
-const SINCE_IDS: usize = 64;
+pub(crate) const SINCE_IDS: usize = 64;
 /// How long a transcript may sit unviewed before it is let go.
 const IDLE_MS: i64 = 10 * 60 * 1000;
 /// How many stay however recently they were viewed.
@@ -39,7 +39,7 @@ struct TailRead {
 }
 
 /// The events a transcript held when a catch-up set out.
-struct Held {
+pub(crate) struct Held {
     ids: HashSet<String>,
     newest: Vec<String>,
 }
@@ -69,6 +69,13 @@ pub(crate) struct Loads {
 
 pub(crate) fn parse<T: DeserializeOwned>(reply: Reply) -> Result<T, String> {
     serde_json::from_value(reply?).map_err(|e| e.to_string())
+}
+
+impl Loads {
+    /// Whether a transcript `ours` names is being read for the reader.
+    pub(crate) fn reading_on(&self, ours: impl Fn(&str) -> bool) -> bool {
+        self.reads.keys().any(|id| ours(id))
+    }
 }
 
 impl Store {
@@ -139,17 +146,8 @@ impl Store {
             read.kept |= !hover;
             return;
         }
-        // An evicted transcript from another machine draws now, and asks only
-        // for what is new.
-        if let Some(mut copy) = self.kept.take(id) {
-            if let Some(item) = self.session(id) {
-                copy.index_item = item.clone();
-            }
-            let held = Held::of(copy.events.iter().map(|e| e.id.as_str()));
-            self.touch(id, touch);
-            self.upsert(copy);
-            self.catch_up(id, Some(held), true, true);
-            return self.evict(None);
+        if self.open_copy(id, touch) {
+            return;
         }
         let item = self.session(id).cloned();
         let server = item.as_ref().map_or_else(|| self.servers.of(id), |i| server_of(&i.cwd));
@@ -183,17 +181,24 @@ impl Store {
     /// asks for its call. A cloud machine is asked whole: its answer is saved as
     /// the copy the task opens from once the machine is gone.
     pub(crate) fn read_as(&self, server: &str, cwd: Option<&str>, args: &mut Value) {
-        if cwd.is_some_and(|cwd| self.bot_at(cwd).is_some()) {
-            args["bot"] = true.into();
-        } else if server != LOCAL && !self.servers.is_cloud(server) {
-            args["lite"] = true.into();
+        let bot = cwd.is_some_and(|cwd| self.bot_at(cwd).is_some());
+        if bot || server != LOCAL && !self.servers.is_cloud(server) {
+            self.read_cut(cwd, args);
         }
+    }
+
+    /// Asks for no more than a collapsed chat draws.
+    pub(crate) fn read_cut(&self, cwd: Option<&str>, args: &mut Value) {
+        let bot = cwd.is_some_and(|cwd| self.bot_at(cwd).is_some());
+        args[if bot { "bot" } else { "lite" }] = true.into();
     }
 
     fn land_tail(&mut self, id: &str, ticket: u64, touch: bool, at: u64, reply: Reply) {
         self.fold_tail(id, ticket, touch, at, reply);
+        let server = self.servers.of(id).to_string();
+        self.warm(&server);
         self.ask(crate::Effect::Landed {
-            from: self.servers.of(id).into(),
+            from: server,
             read: crate::Read::Transcript(id.into()),
             ok: true,
         });
@@ -261,7 +266,7 @@ impl Store {
         self.ask(crate::Effect::Select(to));
     }
 
-    fn touch(&mut self, id: &str, touch: bool) {
+    pub(crate) fn touch(&mut self, id: &str, touch: bool) {
         if touch {
             self.loads.viewed.insert(id.into(), self.now);
         }
@@ -298,7 +303,7 @@ impl Store {
 
     /// Whether a read of `id`'s transcript is on its way.
     pub fn reading(&self, id: &str) -> bool {
-        self.loads.reads.contains_key(id)
+        self.loads.reads.contains_key(id) || self.takes_ahead(id)
     }
 
     /// Loads a transcript without selecting it: a pane beside the chat, or a
@@ -476,7 +481,7 @@ impl Store {
     /// `queue_known`: the server already said what is still queued, so a missed
     /// delivery must not take a row by its place. `drops`: a session the server
     /// no longer has leaves the screen.
-    fn catch_up(&mut self, id: &str, given: Option<Arc<Held>>, queue_known: bool, drops: bool) {
+    pub(crate) fn catch_up(&mut self, id: &str, given: Option<Arc<Held>>, queue_known: bool, drops: bool) {
         let started = self.loads.catching.get(id).cloned();
         let held = started.or(given).unwrap_or_else(|| {
             let events = self.chats.get(id).map_or(&[][..], |c| &c.events);
@@ -504,8 +509,10 @@ impl Store {
     }
 
     fn missed_from_tail(&mut self, catching: Catching) {
-        let args = json!({ "sessionId": catching.id, "turns": FIRST_TURNS });
         let id = catching.id.clone();
+        let mut args = json!({ "sessionId": id, "turns": FIRST_TURNS });
+        let cwd = self.session(&id).map(|i| i.cwd.clone());
+        self.read_as(self.servers.of(&id), cwd.as_deref(), &mut args);
         self.call(&id, "get_session_by_id", args, move |store, reply| {
             match parse::<Option<SessionSnapshot>>(reply) {
                 Ok(Some(tail)) => store.missed_above(catching, shared(tail.events), tail.older_before),
@@ -522,8 +529,10 @@ impl Store {
             // Nothing held was ever logged, so the whole log is news.
             (None, None) => self.caught_up(catching, Some(fetched)),
             (None, Some(before)) => {
-                let args = json!({ "sessionId": catching.id, "before": before, "turns": PAGE_TURNS });
                 let id = catching.id.clone();
+                let mut args = json!({ "sessionId": id, "before": before, "turns": PAGE_TURNS });
+                let cwd = self.session(&id).map(|i| i.cwd.clone());
+                self.read_as(self.servers.of(&id), cwd.as_deref(), &mut args);
                 self.call(&id, "get_session_page", args, move |store, reply| {
                     match parse::<SessionPage>(reply) {
                         Ok(page) => {
@@ -636,7 +645,7 @@ impl Store {
         for id in drop {
             let Some(chat) = self.chats.remove(&id) else { continue };
             if settled != Some(id.as_str()) && self.servers.of(&id) != LOCAL {
-                self.kept.keep_chat(chat);
+                self.keep_chat(&id, chat);
             }
         }
     }
@@ -656,7 +665,7 @@ struct Catching {
 }
 
 impl Held {
-    fn of<'a>(ids: impl Iterator<Item = &'a str>) -> Arc<Held> {
+    pub(crate) fn of<'a>(ids: impl Iterator<Item = &'a str>) -> Arc<Held> {
         let all: Vec<String> = ids.map(str::to_string).collect();
         Arc::new(Held {
             newest: all[all.len().saturating_sub(SINCE_IDS)..].to_vec(),
@@ -1072,9 +1081,10 @@ mod tests {
         store.now = 11 * MINUTE;
         store.sweep();
         assert_eq!(held(&store), "");
+        // At once: it is still being packed, and the click takes it from there.
         store.ensure_loaded("far", true);
-        assert_eq!(ids(&store, "far"), "a");
         let since = Asked::next(&mut store);
+        assert_eq!(ids(&store, "far"), "a");
         assert_eq!((since.cmd, &since.args["after"]), ("get_session_since", &json!(["a"])));
         store.event("agent_event", &said("far", "c", 3));
         since.answers(&mut store, json!([said("far", "b", 2), said("far", "c", 3)]));

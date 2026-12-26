@@ -312,9 +312,11 @@ fn create_makes_the_bot_and_its_chat_on_the_agent_signed_in() {
             "m1:list_session_index_items",
             "m1:list_models",
             "m1:start_bot",
+            // Ahead as it is listed, then whole as it opens, for the copy on disk.
+            "m1:get_session_by_id",
+            "m1:get_session_by_id",
             // The chat opened, for its composer's picker.
             "m1:list_models",
-            "m1:get_session_by_id",
             "m1:set_open_chats"
         ]
     );

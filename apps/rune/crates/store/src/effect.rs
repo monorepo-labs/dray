@@ -15,7 +15,7 @@ use crate::servers::ServerId;
 pub type Reply = Result<Value, String>;
 
 pub(crate) type Land = Box<dyn FnOnce(&mut Store, Reply) + Send>;
-type Tick = Box<dyn FnOnce(&mut Store) + Send>;
+pub(crate) type Tick = Box<dyn FnOnce(&mut Store) + Send>;
 
 /// Hears once whether an action landed, after everything it led to has.
 pub type Then = Box<dyn FnOnce(&mut Store, bool) + Send>;
@@ -46,6 +46,9 @@ pub enum Effect {
     Cancel(u64),
     /// Come back to the store after a while.
     Later(Duration, Tick),
+    /// Work that is slow to do and changes nothing, away from the window's
+    /// thread. What it answers with is then done here.
+    Aside(Box<dyn FnOnce() -> Tick + Send>),
     /// Put this session on screen, or the new-task composer for `None`.
     Select(Option<String>),
     /// Keep a value between launches, under React's `localStorage` key.

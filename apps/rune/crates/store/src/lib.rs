@@ -35,6 +35,7 @@ pub mod split;
 pub mod terminals;
 pub mod tick;
 pub mod time;
+mod warm;
 pub mod worktree;
 
 use std::collections::{HashMap, HashSet};
@@ -190,6 +191,7 @@ pub struct Store {
     pub(crate) seen: seen::Seen,
     pub(crate) early: early::Early,
     pub(crate) kept: keep::Kept,
+    pub(crate) warm: warm::Warm,
     pub(crate) cloud: cloud::Cloud,
     pub(crate) writes: older::Writes,
     /// Chats opened so far.
@@ -463,6 +465,9 @@ impl Store {
         }
         self.list_version += 1;
         self.sync_waits();
+        if !settled {
+            self.copies_listed(server);
+        }
         self.keep_cloud_chats();
     }
 
@@ -615,6 +620,9 @@ impl Store {
         self.sync_wait(&id);
         if settled {
             self.evict(Some(&id));
+        } else {
+            let server = self.servers.of(&id).to_string();
+            self.warm(&server);
         }
     }
 

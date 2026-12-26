@@ -250,7 +250,7 @@ Files: `hooks/useReachableSessions.ts` `lib/projectGroups.ts` `lib/groups.ts` `l
 
 ### store-chats
 
-`crates/store` (`chat` `load` `send` `lost` `picks` `seen` `events` `older` `keep` `cloud`), `crates/base` (`chats` `hover`) · needs `wire` · [cases](port/store.md) · 5,733 lines
+`crates/store` (`chat` `load` `send` `lost` `picks` `seen` `events` `older` `keep` `warm` `cloud`), `crates/base` (`chats` `hover`) · needs `wire` · [cases](port/store.md) · 5,733 lines
 
 Transcripts: load, page, stream, evict, send, queue, fork, reconnect and read marks. **Done** for the server on this machine.
 
@@ -258,6 +258,7 @@ Transcripts: load, page, stream, evict, send, queue, fork, reconnect and read ma
 - `load_older` and `drop_older` page a transcript, `load_older_media` its gallery, `respond_permission`, `answer_questions` and `interrupt` are for cards, `send`, `cancel_queued` and `fork` for the composer, `set_model` and its kin for the pickers, `restore_draft` and `new_bot_chat` for the new task.
 - **What is on screen goes to each server** (`set_open_chats`, `apps/desktop/SERVE-PLAN.md`), on every connect and change, so it sends no words of the rest. A server is one `live_state` came from.
 - Wrap a session's row in `ui_base::prefetches`, which reads it after a 100ms rest.
+- **Another machine's chats are read before the click** (`warm`), up to 40 a server, and held deflated with their tool bodies cut (`keep`, 8 MB between them). Every logged event is taken into its copy too, so a click draws the chat as it is now. Work too slow for the window's thread is an `Effect::Aside`, and `base`'s `heap` gives back the memory it used.
 - A new task is `Action::Go(Page::NewTask)`, which clears the last one's error and controls. Go there before `new_bot_chat`, not after.
 - Parts hear `Action::GiveBack` and `PromptSent` (composer). What a task says without being asked is `notices`'. `store.error` goes over the composer.
 - `note_acp_agents` is fed by each `agent_availability` answer the store reads, so an added agent gets its own stances.

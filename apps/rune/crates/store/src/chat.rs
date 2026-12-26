@@ -90,6 +90,14 @@ impl Chat {
     /// older pages keeps them, so the log starts where the earlier of the two did.
     pub fn land(&mut self, snapshot: SessionSnapshot) {
         let loaded = self.load == Load::Ready;
+        // Cut bodies are no part of a transcript read whole: it stands on its own.
+        if self.lite && !snapshot.lite {
+            let read: HashSet<&str> = snapshot.events.iter().map(|e| e.id.as_str()).collect();
+            if let Some(at) = self.events.iter().position(|e| read.contains(e.id.as_str())) {
+                self.events.drain(..at);
+                self.older_before = snapshot.older_before;
+            }
+        }
         self.older_before = match (self.older_before, snapshot.older_before) {
             (held, read) if loaded => held.zip(read).map(|(held, read)| held.min(read)),
             (_, read) => read,
