@@ -3,7 +3,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use dray_core::events::ImageRef;
@@ -211,7 +211,7 @@ fn within(path: &str, folders: &[PathBuf]) -> Option<PathBuf> {
 
 /// The bytes of one of Dray's own files, this machine's or, over its server's
 /// `/file`, another's, waited for while `wanted`. `None` where it is not one.
-pub(crate) fn read_own(wire: &Wire, path: &str, wanted: impl Fn() -> bool) -> Option<Arc<[u8]>> {
+pub(crate) fn read_own(wire: &Wire, path: &str, wanted: impl Fn() -> bool + Send + 'static) -> Option<Arc<[u8]>> {
     if is_far(path) {
         return wire.file_now(path, None, wanted).ok().map(|file| file.body);
     }
@@ -232,12 +232,15 @@ fn upright(bytes: &[u8]) -> Option<Size> {
 /// `None` where it is not one, so a refusal; `Some(None)` where it says none.
 pub(crate) fn own_size(wire: &Wire, path: &str) -> Option<Option<Size>> {
     if is_far(path) {
-        let head = wire.file_now(path, Some((0, Some(HEAD as u64 - 1))), || true).ok()?;
-        if let Some(size) = upright(&head.body) {
-            return Some(Some(size));
-        }
-        let bytes = read_own(wire, path, || true)?;
-        return Some(upright(&bytes).or_else(|| header_size(&bytes)));
+        // One picture is asked at a time, so a server that never answers is
+        // let go. That says nothing of whether the picture is Dray's own.
+        let until = Instant::now() + PATIENCE;
+        let wanted = move || Instant::now() < until;
+        return match read_own(wire, path, wanted) {
+            Some(bytes) => Some(upright(&bytes).or_else(|| header_size(&bytes))),
+            None if wanted() => None,
+            None => Some(None),
+        };
     }
     let mut file = std::fs::File::open(own_file(path)?).ok()?;
     let mut bytes = Vec::new();

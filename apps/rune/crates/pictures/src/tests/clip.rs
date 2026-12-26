@@ -138,9 +138,6 @@ fn a_clip_on_another_machine_is_asked_for_with_its_token_out_of_the_address() {
     };
     assert!(url.ends_with("/file?path=%2Fown%2Flate.mp4"), "{url}");
     assert_eq!(token, "Bearer t");
-    // One over SSH is given another port whenever it reconnects.
-    assert!(!moved(&app, "dray://box/own/late.mp4", &url));
-    assert!(moved(&app, "dray://box/own/late.mp4", "http://127.0.0.1:1/file"));
 }
 
 #[test]

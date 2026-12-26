@@ -158,7 +158,8 @@ fn make(app: &mut App, name: String) {
     let mine = dropped.clone();
     let work = move || {
         let until = Instant::now() + GIVE_UP;
-        let wanted = || !dropped.load(Ordering::Relaxed) && (alone || Instant::now() < until);
+        let held_by = dropped.clone();
+        let wanted = move || !held_by.load(Ordering::Relaxed) && (alone || Instant::now() < until);
         // True once `ready`, false on giving up or being let go.
         let wait = |ready: &dyn Fn() -> bool| {
             while !ready() {
@@ -169,11 +170,11 @@ fn make(app: &mut App, name: String) {
             }
             true
         };
-        match &media {
+        let still = || match &media {
             Media::Picture(picture) => {
                 let read = || match &picture.url {
                     Some(url) => source::read_url(url, GIVE_UP, || dropped.load(Ordering::Relaxed)).map(Into::into),
-                    None => source::read_own(&wire, &picture.key, wanted),
+                    None => source::read_own(&wire, &picture.key, wanted.clone()),
                 };
                 let bytes = held.or_else(read)?;
                 let image = if source::moves(&bytes) {
@@ -186,9 +187,9 @@ fn make(app: &mut App, name: String) {
             Media::Video(path) => {
                 if cfg!(target_os = "linux") {
                     // It opens its file only once it is drawn.
-                    return Some(Still::Paused(clip_now(&wire, path, wanted).ok()?.silent()));
+                    return Some(Still::Paused(clip_now(&wire, path, wanted.clone()).ok()?.silent()));
                 }
-                let file = source_now(&wire, path, wanted).ok()?;
+                let file = source_now(&wire, path, wanted.clone()).ok()?;
                 let ends = MediaInfo::probe(file.clone()).ok().and_then(|info| info.duration);
                 let at = ends.map_or(FIRST_FRAME, |end| FIRST_FRAME.min(end / 2.0));
                 // The short side has to reach the box, and `max_size` caps the long one.
@@ -198,14 +199,16 @@ fn make(app: &mut App, name: String) {
                 let frame = frames.frame(0).filter(|f| drawn && f.error().is_none())?;
                 Some(Still::Frame(frame.pixels().clone()))
             }
-        }
+        };
+        (still(), wanted())
     };
-    background(app, work, move |app, still, _| {
+    background(app, work, move |app, (still, wanted), _| {
         let pictures = app.part_mut::<Pictures>();
         if !alone {
             pictures.thumbs.making = false;
         }
-        if let Some(path) = elsewhere.filter(|_| still.is_none()) {
+        // Given up is no refusal, and asking again would only bring it twice.
+        if let Some(path) = elsewhere.filter(|_| still.is_none() && wanted) {
             read_file(app, name, path, mine);
             return make_next(app);
         }

@@ -33,14 +33,6 @@ impl Clip {
         }
     }
 
-    /// The address it plays from, where that is all it has.
-    pub fn address(&self) -> Option<&str> {
-        match self {
-            Clip::Source(_) => None,
-            Clip::Request(url, _) => Some(url),
-        }
-    }
-
     /// A player of its picture alone.
     pub(crate) fn silent(self) -> Player {
         match self {
@@ -64,15 +56,8 @@ pub fn clip(app: &mut App, path: &str, then: impl FnOnce(&mut App, Result<Clip, 
     );
 }
 
-/// Whether the machine with `path` is reached somewhere other than `address`
-/// now, as one over SSH is after every reconnect. A player made of the old
-/// address has nothing more to read, and has to be made again.
-pub fn moved(app: &App, path: &str, address: &str) -> bool {
-    app.wire().file_at(path).is_ok_and(|(now, _)| now != address)
-}
-
 /// [`clip`], waited for. Never on the UI's thread for another machine's.
-pub(crate) fn clip_now(wire: &Wire, path: &str, wanted: impl Fn() -> bool) -> Result<Clip, String> {
+pub(crate) fn clip_now(wire: &Wire, path: &str, wanted: impl Fn() -> bool + Send + 'static) -> Result<Clip, String> {
     if is_far(path) && cfg!(target_os = "linux") {
         let (url, token) = wire.file_at(path)?;
         return Ok(Clip::Request(url, token));
@@ -81,7 +66,11 @@ pub(crate) fn clip_now(wire: &Wire, path: &str, wanted: impl Fn() -> bool) -> Re
 }
 
 /// The clip at `path` for what reads stills off one, waited for. Never on the UI's thread.
-pub(crate) fn source_now(wire: &Wire, path: &str, wanted: impl Fn() -> bool) -> Result<MediaSource, String> {
+pub(crate) fn source_now(
+    wire: &Wire,
+    path: &str,
+    wanted: impl Fn() -> bool + Send + 'static,
+) -> Result<MediaSource, String> {
     if !is_far(path) {
         return Ok(here(path));
     }
