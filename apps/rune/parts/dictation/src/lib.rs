@@ -8,7 +8,7 @@ mod control;
 use rune::{Chord, El, KeyEvent, Tx};
 use serde_json::Value;
 use ui_base::kit::voice_beam;
-use ui_base::{Action, App, Page, Part, Place, Shortcut, View, Work, pressed};
+use ui_base::{Action, App, HostCall, Page, Part, Place, Shortcut, View, Work, pressed};
 use ui_dictation::engine;
 use ui_dictation::recorder::{self, Recorder};
 
@@ -32,6 +32,19 @@ impl Part for Dictation {
         // A snapshot or a test touches nothing of this machine's.
         app.handle()?;
         engine::work(cmd, args)
+    }
+
+    /// Dray Island dictates through this app, which holds the microphone.
+    fn host(&self, call: HostCall, app: &mut App, _: &mut Tx) -> Option<HostCall> {
+        if app.handle().is_none() || !engine::HOSTED.contains(&call.cmd.as_str()) {
+            return Some(call);
+        }
+        engine::spawn(async move {
+            if let Some(reply) = engine::answer_host(&call.cmd, &call.args).await {
+                call.answer(reply);
+            }
+        });
+        None
     }
 
     fn draw(&self, place: Place, app: &App) -> Option<El> {
