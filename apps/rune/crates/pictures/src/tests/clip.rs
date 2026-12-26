@@ -146,7 +146,7 @@ fn a_read_nobody_waits_for_any_more_is_given_up() {
     let mut app = App::bare();
     reach_at(&mut app, silent.local_addr().unwrap());
     let since = std::time::Instant::now();
-    let wanted = || since.elapsed() < std::time::Duration::from_millis(100);
+    let wanted = move || since.elapsed() < std::time::Duration::from_millis(100);
     assert!(source_now(app.wire(), "dray://box/own/late.mp4", wanted).is_err());
 }
 
