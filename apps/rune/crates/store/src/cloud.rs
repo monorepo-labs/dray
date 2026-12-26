@@ -12,8 +12,9 @@ use serde_json::{Value, json};
 use ui_turns::thin;
 
 use crate::load::{SINCE_IDS, parse};
+use crate::provisional::is_provisional;
 use crate::servers::{LOCAL, server_of};
-use crate::{FIRST_TURNS, Store};
+use crate::{Effect, FIRST_TURNS, Store};
 
 const PAGE_TURNS: u32 = 64;
 /// The same with its tool bodies whole, which can be a megabyte of them.
@@ -40,6 +41,8 @@ struct Save {
     /// How its pages are asked for: a bot's chat as the conversation alone, or
     /// its copy would carry every tool call its chat never draws.
     bot: bool,
+    /// A copy that reaches the first turn is on disk already, which only another may replace.
+    over: bool,
 }
 
 /// `loaded` with what `kept`, the copy on disk, has above it. `None` where that
@@ -69,9 +72,9 @@ fn is_cut(event: &AgentEvent) -> bool {
 }
 
 impl Cloud {
-    /// Whether one of these sessions' copies is still being made.
-    pub(crate) fn keeping(&self, on: impl Fn(&str) -> bool) -> bool {
-        self.due.keys().chain(self.saving.keys()).any(|id| on(id))
+    #[cfg(test)]
+    pub(crate) fn is_kept(&self, session: &str) -> bool {
+        self.due.contains_key(session) || self.saving.contains_key(session)
     }
 
     pub(crate) fn forget(&mut self, session: &str) {
@@ -84,6 +87,10 @@ impl Store {
     pub(crate) fn keep_cloud(&mut self, id: &str) {
         let server = self.servers.of(id).to_string();
         if !self.servers.is_cloud(&server) || self.status_of(id) == SessionStatus::InProgress || !self.loaded(id) {
+            return;
+        }
+        // It may lack something in its middle until then, and is asked about again.
+        if self.catching_up(id) {
             return;
         }
         let Some(chat) = self.chats.get(id) else { return };
@@ -99,7 +106,12 @@ impl Store {
         let snapshot = whole.then(|| chat.clone().into_snapshot()).flatten();
         self.cloud.written.insert(id.into(), mark);
         match snapshot {
-            Some(snapshot) => self.save_cloud(Save { server, snapshot, bot }),
+            Some(snapshot) => self.save_cloud(Save {
+                server,
+                snapshot,
+                bot,
+                over: false,
+            }),
             None if self.cloud.due.insert(id.into(), item).is_none() => self.whole_later(id),
             None => {}
         }
@@ -127,24 +139,27 @@ impl Store {
         let unsettled = self.status(&item) == SessionStatus::InProgress || self.loaded(id) && self.catching_up(id);
         if unsettled || !self.servers.reaches(&server) {
             self.cloud.written.remove(id);
-            return self.kept_whole(&server);
+            return;
         }
         self.cloud.saving.insert(id.into(), None);
         let args = json!({ "server": server, "sessionId": id });
         self.call_server(LOCAL.into(), "cloud_transcript", args, move |store, reply| {
-            let kept = parse::<Option<SessionSnapshot>>(reply).ok().flatten();
-            match kept.filter(|kept| kept.older_before.is_none() && !kept.events.is_empty()) {
-                Some(mut kept) => {
-                    kept.index_item = item;
-                    let save = Save {
-                        server,
-                        snapshot: kept,
-                        bot: false,
-                    };
-                    store.add_missing(save);
-                }
-                None => store.read_whole(server, item),
-            }
+            store.ask(Effect::Aside(Box::new(move || {
+                let kept = parse::<Option<SessionSnapshot>>(reply).ok().flatten();
+                let whole = kept.filter(|kept| kept.older_before.is_none() && !kept.events.is_empty());
+                Box::new(move |store: &mut Store| match whole {
+                    Some(mut snapshot) => {
+                        snapshot.index_item = item;
+                        store.add_missing(Save {
+                            server,
+                            snapshot,
+                            bot: false,
+                            over: true,
+                        });
+                    }
+                    None => store.read_whole(server, item, false),
+                })
+            })));
         });
     }
 
@@ -175,22 +190,23 @@ impl Store {
                     store.write_cloud(save);
                 }
                 // Its log has none of these, or the server is older than the question.
-                _ => store.read_whole(save.server, save.snapshot.index_item),
+                _ => store.read_whole(save.server, save.snapshot.index_item, true),
             }
         });
     }
 
     /// Reads a session whole, from its newest turns back to its first. Those
-    /// that are open and came uncut are not read again.
-    fn read_whole(&mut self, server: String, item: SessionIndexItem) {
+    /// that are open and came uncut are not read again. `over`: see [`Save`].
+    fn read_whole(&mut self, server: String, item: SessionIndexItem, over: bool) {
         let id = item.session_id;
         let uncut = self.chat(&id).filter(|c| !c.events.iter().any(|e| is_cut(e)));
-        if let Some(snapshot) = uncut.and_then(|c| c.clone().into_snapshot()) {
-            let (events, before) = (snapshot.events.clone(), snapshot.older_before);
+        if let Some(mut snapshot) = uncut.and_then(|c| c.clone().into_snapshot()) {
+            let (events, before) = (std::mem::take(&mut snapshot.events), snapshot.older_before);
             let save = Save {
                 server,
                 snapshot,
                 bot: false,
+                over,
             };
             return self.page_cloud(save, events, before);
         }
@@ -206,23 +222,22 @@ impl Store {
                         server,
                         snapshot,
                         bot: false,
+                        over,
                     };
                     store.page_cloud(save, events, before);
                 }
                 _ => {
                     store.cloud.written.remove(&id);
-                    store.saved(&id, &server);
+                    store.saved(&id);
                 }
             },
         );
     }
 
-    /// One save is over: the next copy of the same session goes, or whatever
-    /// waited for this one.
-    fn saved(&mut self, id: &str, server: &str) {
-        match self.cloud.saving.remove(id).flatten() {
-            Some(next) => self.save_cloud(next),
-            None => self.kept_whole(server),
+    /// One save is over, and the next copy of the same session goes.
+    fn saved(&mut self, id: &str) {
+        if let Some(next) = self.cloud.saving.remove(id).flatten() {
+            self.save_cloud(next);
         }
     }
 
@@ -252,6 +267,7 @@ impl Store {
                         server,
                         snapshot,
                         bot: true,
+                        over: false,
                     }),
                     Ok(None) => {}
                     Err(_) => drop(store.cloud.chats.remove(&id)),
@@ -283,7 +299,7 @@ impl Store {
                     store.write_cloud(save);
                 }
                 None => {
-                    let (events, before) = (save.snapshot.events.clone(), save.snapshot.older_before);
+                    let (events, before) = (std::mem::take(&mut save.snapshot.events), save.snapshot.older_before);
                     store.page_cloud(save, events, before);
                 }
             }
@@ -309,25 +325,36 @@ impl Store {
                     all.extend(events);
                     store.page_cloud(save, all, page.older_before);
                 }
-                // The machine may be gone by now, and what was loaded is still
-                // worth keeping.
-                Err(_) => store.write_cloud(save),
+                // The next look asks for the rest.
+                Err(_) => {
+                    let id = save.snapshot.index_item.session_id.clone();
+                    store.cloud.written.remove(&id);
+                    if save.over {
+                        return store.saved(&id);
+                    }
+                    // What was read is still worth keeping.
+                    (save.snapshot.events, save.snapshot.older_before) = (events, Some(before));
+                    store.write_cloud(save);
+                }
             }
         });
     }
 
     fn write_cloud(&mut self, mut save: Save) {
-        save.snapshot.events.retain(|e| !unkept(e));
         let id = save.snapshot.index_item.session_id.clone();
-        let server = save.server.clone();
-        let args = json!({ "server": save.server, "sessionId": id, "snapshot": save.snapshot });
-        self.call_server(LOCAL.into(), "save_cloud_transcript", args, move |store, reply| {
-            if let Err(e) = reply {
-                log::warn!("could not keep a copy of {id}: {e}");
-                store.cloud.written.remove(&id);
-            }
-            store.saved(&id, &server);
-        });
+        self.ask(Effect::Aside(Box::new(move || {
+            save.snapshot.events.retain(|e| !unkept(e) && !is_provisional(e));
+            let args = json!({ "server": save.server, "sessionId": id, "snapshot": save.snapshot });
+            Box::new(move |store: &mut Store| {
+                store.call_server(LOCAL.into(), "save_cloud_transcript", args, move |store, reply| {
+                    if let Err(e) = reply {
+                        log::warn!("could not keep a copy of {id}: {e}");
+                        store.cloud.written.remove(&id);
+                    }
+                    store.saved(&id);
+                });
+            })
+        })));
     }
 
     /// The copy kept of a task whose machine is stopped, `Null` where there is none.
@@ -530,20 +557,53 @@ mod tests {
     }
 
     #[test]
-    fn a_machine_is_not_deleted_while_its_tasks_copy_is_being_made() {
-        let (mut store, asked) = opened(snap(&["c"], Some(8)));
-        let gone = |store: &mut Store| Asked::all(store).iter().any(|a| a.cmd == "list_session_index_items");
+    fn a_settle_waits_for_no_copy_since_they_go_with_the_machine() {
+        let (mut store, _saving) = opened(snap(&["c"], Some(8)));
         let mut row = session_json("s", "s", "2026-01-01T00:00:00Z", json!({ "cwd": "dray://box/repo" }));
         row["archived"] = true.into();
         store.event_from("box", "session_changed", &row);
-        assert!(!gone(&mut store));
-        // Settled, it is no longer open, so the machine is asked for the rest.
-        asked.answers(&mut store, snap(&["a", "b", "c"], None));
-        Asked::next(&mut store).answers(&mut store, json!([ev("d")]));
-        let asked = Asked::next(&mut store);
-        assert_eq!(saved(&asked), "abcd");
+        let asked = Asked::all(&mut store);
+        assert!(asked.iter().any(|a| a.cmd == "list_session_index_items"));
+    }
+
+    #[test]
+    fn a_read_that_breaks_off_keeps_what_it_has_and_never_over_a_whole_copy() {
+        let mut tail = snap(&["c", "d"], Some(8));
+        tail["events"][1] = cut("d");
+        // Nothing on disk: what came is kept, with where the rest begins.
+        let (mut store, asked) = opened(tail.clone());
         asked.answers(&mut store, Value::Null);
-        assert!(gone(&mut store), "it asks whether anything live is left on it");
+        Asked::next(&mut store).answers(&mut store, snap(&["c", "d"], Some(8)));
+        Asked::next(&mut store).fails(&mut store, "lost the connection to box");
+        let copy = &Asked::next(&mut store).args["snapshot"];
+        assert_eq!(copy["events"].as_array().unwrap().len(), 2);
+        assert_eq!(copy["olderBefore"], 8);
+
+        // A whole copy that shares nothing with the log, as after a reset.
+        let (mut store, asked) = opened(tail);
+        asked.answers(&mut store, snap(&["a", "b"], None));
+        Asked::next(&mut store).answers(&mut store, Value::Null);
+        Asked::next(&mut store).answers(&mut store, snap(&["c", "d"], Some(8)));
+        Asked::next(&mut store).fails(&mut store, "lost the connection to box");
+        assert!(Asked::all(&mut store).is_empty(), "it stays as it is");
+        store.keep_cloud("s");
+        assert_eq!(in_time(&mut store).cmd, "cloud_transcript", "and is asked about again");
+    }
+
+    #[test]
+    fn a_hover_that_left_a_stopped_machines_task_leaves_the_held_copy() {
+        let (mut store, _) = opened(snap(&["b", "c"], Some(8)));
+        let chat = store.chats.remove("s").unwrap();
+        store.kept.expect("s");
+        store.kept.keep(crate::keep::Packed::chat(chat).unwrap());
+        store.servers.remotes.get_mut("box").unwrap().connected = false;
+        let ticket = store.hover("s").unwrap();
+        store.unhover("s", ticket);
+        in_time(&mut store).answers(&mut store, snap(&["a", "b"], None));
+        assert!(store.kept.follows("s") && !store.catching_up("s"));
+        store.ensure_loaded("s", true);
+        in_time(&mut store).answers(&mut store, snap(&["a", "b"], None));
+        assert_eq!(crate::fixture::ids(&store, "s"), "a b c");
     }
 
     #[test]

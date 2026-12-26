@@ -18,7 +18,6 @@ mod digits;
 mod field_menu;
 pub mod fixture;
 pub mod format;
-mod heap;
 mod held;
 pub mod holiday;
 mod host;

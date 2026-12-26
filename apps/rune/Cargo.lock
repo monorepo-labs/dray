@@ -6387,7 +6387,6 @@ dependencies = [
  "dray-proto",
  "env_logger",
  "futures",
- "libc",
  "log",
  "rune",
  "serde",

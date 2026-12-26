@@ -169,6 +169,10 @@ impl Store {
             // Its machine is stopped, and looking at a task never wakes one.
             let session = id.to_string();
             self.kept_cloud(&server.clone(), id, move |store, disk| {
+                // The hover that asked is over: the copy held is for the next.
+                if store.loads.reads.get(&session).is_none_or(|r| r.ticket != ticket) {
+                    return;
+                }
                 let held = store.take_copy(&session).map(|(copy, sure)| {
                     // Asked from there once its machine is back.
                     store.loads.catching.insert(session.clone(), sure);
