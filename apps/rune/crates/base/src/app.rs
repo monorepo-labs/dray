@@ -360,6 +360,7 @@ impl App {
         app.cloud = Reach::cloud(&app.wire, app.handle.clone(), Runner::live(), &app.prefs);
         ui_icons::on_picture(move || pictures.update(|_, _| {}));
         app.start_machines();
+        app.host(false);
         app.init_parts();
         crate::holiday::check(&mut app);
         app

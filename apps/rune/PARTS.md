@@ -404,7 +404,7 @@ Files: `lib/chromium.ts`
 
 What only the OS does: the native menu, single instance, deep links, dock badge, banners, idle, window place, quitting, telling the server which chat is on screen. **Works.** The notes list all 111 app-only commands with their owners. It hears the window through `Part::window` and answers its commands through `Part::answer`; copy that for yours.
 
-It only stops the server, for *Quit and stop sessions*; `packaging` starts it. Left: the server's calls back into the app (`show_session`, `app_selection`), which need the wire to say it is a host. A window place carried over from today's Mac app is read at the scale of the display it was on; that wants a look on a Mac with two.
+It only stops the server, for *Quit and stop sessions*; `packaging` starts it. The server's calls back into the app (`show_session`, `selected_session`) are `App::asked`'s. A window place carried over from today's Mac app is read at the scale of the display it was on; that wants a look on a Mac with two.
 
 To settle before Rune ships: a `dray-serve` built by `release-cli.yml` has no analytics key, so what `telemetry` sends through one is lost. The app's own server has it.
 
@@ -715,13 +715,13 @@ Files: `components/browser/*` `components/settings/BrowserSettings.tsx` `lib/bro
 
 What agents drive: the `dray browser` verbs, screenshots, recording. **Done**, on the tabs `browser` lends. The verbs are the Tauri app's own `automation.rs`, compiled in by path and never copied, over [`Pages`](crates/base/src/pages.rs): what it asks of the browser, in 13 calls.
 
-- **`browser` lends its tabs** with `app.lend_browser` at launch, which offers the server our browser. A build with no engine offers to host without one, and the server runs headless Chromium. A server that has a host asks it more than that, and what no part keeps is an error rather than the server's own answer. `App::asked` answers those about servers, `show_session` and `selected_session`. Still nobody's: dictation's. Only `dray --serve` asks its app: a `dray-serve`, which `./scratch` runs, ignores the offer and uses headless Chromium.
+- **`browser` lends its tabs** with `app.lend_browser` at launch, which offers the server our browser. In a build with no engine the server runs headless Chromium. A server that has a host asks it more than that, and what no part keeps is an error rather than the server's own answer. `App::asked` answers those about servers, `show_session` and `selected_session`. Still nobody's: dictation's. Only `dray --serve` asks its app: a `dray-serve`, which `./scratch` runs, ignores the offer and uses headless Chromium.
 - **What the engine did by itself** goes to `app.browser_said`: a tab changed, a new document, a console line. The verbs wait on these.
 - **The pane listens for** `browser_driven`, `browser_shooting` and `browser_recording` in `Part::event`, shaped as React's are. A shot asks `Pages` to hold the frame on screen, so there is no still to draw and nothing to acknowledge.
 - **It discards idle tabs too**, since only it knows which are driven or filmed. The pane must not.
 - **Try it on a real page** with [`examples/drive.rs`](parts/browser-control/examples/drive.rs), a small `Pages` over OpenCode's engine.
 - Left: in `screenshot --full`, an open `<dialog>` or popover hangs off the screen and not the page, so it shows in every screenful. No test runs the capture's JavaScript; `drive.rs` does, by hand.
-- **Only `browser` offers to host**, as it starts: `App::host` counts once a run, so a part that offers first keeps the browser from ever being offered. A part with questions of its own needs no offer: it answers them in `Part::host`.
+- **The app offers to host from launch**, without the browser. `lend_browser` offers again with it, which says hello anew once neither side owes the other an answer.
 
 Files: none
 

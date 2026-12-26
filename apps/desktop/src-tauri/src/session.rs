@@ -3464,7 +3464,7 @@ impl SessionManager {
         }
         // The app's own server: the tabs are the app's, if it is open.
         #[cfg(any(feature = "serve", feature = "desktop"))]
-        if crate::is_server() {
+        if crate::is_server() && crate::serve::beside_app() {
             let args = serde_json::json!({ "sessionId": session_id });
             tokio::spawn(async move { crate::serve::host_call("close_session", args).await });
         }
