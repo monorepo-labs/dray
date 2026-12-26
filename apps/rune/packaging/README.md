@@ -38,7 +38,8 @@ There are no file associations: today's app has none. What today's bundle has an
 **The browser's sandbox on Ubuntu 23.10 and later** takes an AppArmor profile, `dray-browser`, which the `.deb` alone brings ([linux/deb](linux/deb)). It goes by the path the app puts the engine at, under `~/.dray/pages/`. An engine anywhere else, as under another `DRAY_HOME`, runs without the sandbox, as it does from the AppImage.
 
 - The package holds it in `/usr/share/dray`, and `postinst` copies it to `/etc/apparmor.d` only where AppArmor is on and can read it. Ubuntu 22.04's can't, and needs none. A trigger runs it again when 22.04 is upgraded to 24.04.
-- `postrm` takes it away with the package, and when the stable app goes over this one. A newer version replaces it in place, so a running engine keeps it.
+- `postrm` takes it away with the package, and when the stable app (0.x) goes over this one. Any other version replaces it in place, so a running engine keeps it.
+- That path is in the reader's own home, where the profiles Chrome and VS Code bring name one only root can write. So a program already running as the reader could put itself there and get the namespaces Ubuntu keeps back. It gains no root and no files by it. The other ways are an engine installed by root, or Chromium with no sandbox.
 - `engine-stderr.log` in the engine's own folder says `sandbox: on (userns)`.
 - [smoke.sh](linux/smoke.sh) runs on a container, which has no AppArmor of its own. Check a change to these on a 24.04 machine.
 

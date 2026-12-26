@@ -70,7 +70,6 @@ EOF
 install -Dm644 "$here/linux/deb/apparmor-profile" "$pkg/usr/share/dray/apparmor-profile"
 install -m755 "$here/linux/deb/postinst" "$here/linux/deb/postrm" "$pkg/DEBIAN/"
 install -m644 "$here/linux/deb/triggers" "$pkg/DEBIAN/"
-sed -i "s/@VERSION@/$VERSION/" "$pkg/DEBIAN/postrm"
 (cd "$pkg" && find usr -type f -print0 | sort -z | xargs -0 md5sum > DEBIAN/md5sums)
 dpkg-deb --root-owner-group -Zxz --build "$pkg" "$out/${NAME}_${VERSION}_$deb.deb"
 

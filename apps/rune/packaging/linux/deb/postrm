@@ -3,12 +3,13 @@
 set -e
 case "$1" in
   remove | purge) ;;
-  # The stable app is this package at a lower version, and has no profile. A
-  # higher one replaces it, so an engine that is running never goes without.
-  upgrade) dpkg --compare-versions "$2" lt "@VERSION@" || exit 0 ;;
+  # The stable app is this package at 0.x, and has no profile. Any other version
+  # replaces it, so an engine that is running never goes without. Not measured
+  # against this version: to dpkg, 1.0.0 is older than 1.0.0-beta.3.
+  upgrade) dpkg --compare-versions "$2" lt 1 || exit 0 ;;
   *) exit 0 ;;
 esac
 dst=/etc/apparmor.d/dray-browser
 [ -f "$dst" ] || exit 0
 ischroot || apparmor_parser --remove "$dst" >/dev/null 2>&1 || true
-rm -f "$dst" /var/cache/apparmor/*/dray-browser
+rm -f "$dst" /var/cache/apparmor/*/dray-browser || true

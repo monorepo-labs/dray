@@ -1,6 +1,7 @@
 # Names the browser's engine to AppArmor, which on Ubuntu 23.10 and later lets
 # only a named program make the namespaces Chromium's sandbox is built from. It
-# holds the engine to nothing else.
+# holds the engine to nothing else. Every update writes this file again: changes
+# of your own go in local/dray-browser.
 abi <abi/4.0>,
 include <tunables/global>
 
