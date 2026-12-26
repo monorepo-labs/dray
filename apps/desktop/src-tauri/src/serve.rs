@@ -201,6 +201,9 @@ pub fn beside_app() -> bool {
     cfg!(feature = "desktop") || BESIDE_APP.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// The listener that takes hosts, in [`run_beside_app`] alone.
+static HOSTS_ON: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
+
 /// Runs the server until the process ends.
 pub async fn run(port: u16) -> Result<()> {
     run_as(port, false).await
@@ -254,8 +257,11 @@ async fn run_as(port: u16, beside_app: bool) -> Result<()> {
     // Remote access fronts this listener rather than binding one of its own,
     // unless it takes hosts: a client from outside could then say it is the
     // island, and be given other machines' tokens.
-    if !beside_app {
-        crate::remote_access::fronts(listener.local_addr()?.port());
+    let port = listener.local_addr()?.port();
+    if beside_app {
+        let _ = HOSTS_ON.set(port);
+    } else {
+        crate::remote_access::fronts(port);
     }
     tokio::spawn(crate::remote_access::start(sink.clone()));
     tokio::spawn(crate::share::warm());
@@ -676,8 +682,9 @@ fn restart_now() {
 /// the session map alone, whose locks a stuck send can hold forever.
 async fn shut_down(code: i32) -> ! {
     crate::session::hold_sends();
-    #[cfg(feature = "desktop")]
-    crate::remote_access::stop_on_exit();
+    if beside_app() {
+        crate::remote_access::stop_on_exit();
+    }
     let me = std::process::id();
     let walk = move || tokio::task::spawn_blocking(move || crate::local_servers::descendants(me));
     let mut tree = walk().await.unwrap_or_default();
@@ -2094,6 +2101,13 @@ async fn connection(
         return relay(write, read, relayed).await;
     }
     if let Some(port) = serde_json::from_str::<Hello>(&hello).ok().and_then(|h| h.forward) {
+        // The app's listener takes no forwarded client.
+        if !hosts && HOSTS_ON.get() == Some(&port) {
+            let refusal = format!("port {port} is Dray's own");
+            write.send(Message::text(json!({ "err": refusal }).to_string())).await.ok();
+            write.close().await.ok();
+            return Ok(());
+        }
         // `localhost` rather than 127.0.0.1: every address it resolves to is
         // tried, and Vite binds `::1` alone on some machines. Any port is
         // allowed, since this token already runs shells here.
@@ -3412,6 +3426,10 @@ mod tests {
         next(&mut posing, "v").await;
         assert_eq!(asks_for_links(&mut posing).await["err"], "unknown command island_links");
         assert!(host_list().current().is_none(), "it hosts nothing");
+
+        HOSTS_ON.set(local).unwrap();
+        let mut forwarded = says(outside, json!({ "forward": local })).await;
+        assert_eq!(next(&mut forwarded, "err").await["err"], format!("port {local} is Dray's own"));
 
         let mut app = says(local, json!({ "host": { "browser": false }, "client": "desktop" })).await;
         assert_eq!(next(&mut app, "call").await["cmd"], "reload_servers");

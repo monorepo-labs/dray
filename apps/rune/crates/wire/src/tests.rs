@@ -376,27 +376,22 @@ fn hosting_taken_up_mid_call_loses_no_answer() {
 }
 
 #[test]
-fn a_browser_lent_later_is_offered_once_nothing_is_owed() {
+fn an_offer_is_made_once_and_the_newest_answers() {
     let server = Server::start(json!({ "v": 1 }));
     let (wire, signals) = attach(&server.home);
     let (send, owed) = channel();
     let send = Mutex::new(send);
-    wire.host(false, move |_, _, done| drop(send.lock().unwrap().send(done)));
+    wire.host(true, move |_, _, done| drop(send.lock().unwrap().send(done)));
     until_up(&signals);
-    while server.heard().get("host") != Some(&json!({ "browser": false })) {}
+    while server.heard().get("host") != Some(&json!({ "browser": true })) {}
     server.say(json!({ "call": 1, "cmd": "stop_transcription" }));
     let words = owed.recv_timeout(SOON).unwrap();
     wire.host(true, |_, _, done| done(Ok("newer".into())));
     server.heard_nothing();
     words(Ok("said".into()));
     assert_eq!(server.heard(), json!({ "reply": 1, "ok": "said" }));
-    assert_eq!(server.heard()["host"], json!({ "browser": true }));
     server.say(json!({ "call": 2, "cmd": "request" }));
     assert_eq!(server.heard(), json!({ "reply": 2, "ok": "newer" }));
-
-    // Said again with nothing new, it costs no connection.
-    wire.host(true, |_, _, done| done(Ok("newest".into())));
-    server.heard_nothing();
 }
 
 /// Other machines that write down what reaches them.

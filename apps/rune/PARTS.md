@@ -13,10 +13,10 @@ Every screen and behaviour of the React app (`apps/desktop/src`), cut into jobs 
 
 | | Jobs | React lines |
 |---|---|---|
-| Wave 1 | 26 | 44,865 |
-| Wave 2 | 38 | 50,796 |
-| Wave 3 | 24 | 22,299 |
-| All | 88 | 118,410 in 558 files |
+| Wave 1 | 26 | 44,903 |
+| Wave 2 | 38 | 50,818 |
+| Wave 3 | 24 | 22,304 |
+| All | 88 | 118,475 in 558 files |
 
 <!-- /totals -->
 
@@ -334,7 +334,7 @@ Files: `components/settings/SettingRow.tsx` `components/settings/SettingsCard.ts
 
 ### signin
 
-`crates/signin` · needs `kit-controls` `wire` `term` · [cases](port/accounts.md) · 761 lines
+`crates/signin` · needs `kit-controls` `wire` `term` · [cases](port/accounts.md) · 789 lines
 
 Signing an agent in: the dialog, the method picker, the account list behind it. Five screens open it. **Done.** A screen calls `dialog::open` from a handler and `dialog::float` while drawing. It runs on whichever machine it is opened for, through `Machines`, whose default is the app's own list; a test puts its own there. `ServerUpdateLine.tsx`'s lines are here too (`failure`), since a part can't draw another's.
 
@@ -356,7 +356,7 @@ Files: `components/chat/VaultUnlock.tsx` `lib/serverSecrets.ts` `lib/serverVault
 
 ### cloud
 
-`crates/cloud` · needs `wire` · [cases](port/sandboxes.md) · 1,866 lines
+`crates/cloud` · needs `wire` · [cases](port/sandboxes.md) · 1,876 lines
 
 Which machine a task runs on: Dray Cloud, Boat and the other providers. Data only. **Done**, as `app.cloud`: a view reads it, a handler asks it, `app.wait(…)` hands back what a call answers.
 
@@ -798,7 +798,7 @@ Files: `lib/botMove.ts` `components/NewBotDialog.tsx`
 
 ### updates
 
-`parts/updates` `crates/updates` · needs `kit-controls` `markdown` `cloud` `faces` `pictures` · [cases](port/updates.md) · 1,524 lines
+`parts/updates` `crates/updates` · needs `kit-controls` `markdown` `cloud` `faces` `pictures` · [cases](port/updates.md) · 1,537 lines
 
 The app's and servers' updates, What's New, the star card, the quit dialog. `crates/updates` holds what other screens read or drive: the updater's state and channel, the changelog, servers behind on theirs. The part draws, and takes `Action::Quit`, `CheckForUpdates`, `CheckUpdates`, `InstallUpdate` and `Merged`. `desktop` does the quitting: the dialog answers it with `confirm_quit` or `dismiss_quit`.
 
@@ -852,7 +852,7 @@ Files: `components/BreakOverlay.tsx` `components/breakScenes.tsx` `lib/breaks.ts
 
 ### telemetry
 
-`parts/telemetry` · needs `base` · [cases](port/desktop.md) · 336 lines
+`parts/telemetry` · needs `base` · [cases](port/desktop.md) · 345 lines
 
 Analytics and error reports. **Works**, and draws nothing. Count something with `App::report` (`crates/base/src/report.rs`), never by calling the server: that would go round `DRAY_NO_ANALYTICS`. It covers `trackFeature`, `trackSignInGate` and `trackOnboarding`; the part that owns the moment asks. Failed calls and a day of use are heard here on their own. `trackRenderError` and the script errors are one panic hook, the core's.
 
@@ -1086,7 +1086,7 @@ Files: `components/settings/PluginMarket.tsx` `components/InstallCount.tsx` `lib
 
 ### onboarding
 
-`parts/onboarding` · needs `sign-in` `signin` · [cases](port/onboarding.md) · 1,382 lines
+`parts/onboarding` · needs `sign-in` `signin` · [cases](port/onboarding.md) · 1,387 lines
 
 First launch: the welcome, agents, tools, a project. **Done**: the welcome, setup's cards, the music and its mute button (`Place::MuteButton`). `./snap onboarding` draws them.
 
