@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use ui_base::App;
 use ui_base::pages::Size;
 
-use super::{Engine, engine, find, find_mut, refused};
+use super::{Engine, engine, find, find_mut, refused, tell_tier};
 use crate::calls::web;
 
 const KEY: &str = "web-page";
@@ -53,6 +53,8 @@ pub fn view(app: &App, session: &str, tab: i64) -> Option<El> {
     let engine_ = find(app)?;
     let tab = engine_.tabs.get(id).filter(|t| t.session == session)?;
     let held = engine_.held.get(&id);
+    // Again here: `frame` knew only how the frame before this one was drawn.
+    tell_tier(engine_, app.window.get());
     // Drawn, the page would take this pane's size from the agent that set another.
     let waits = held.is_some_and(|h| h.asked.is_some()) && engine_.laid.contains_key(&id);
     let covered = held.filter(|h| h.asked.is_none());

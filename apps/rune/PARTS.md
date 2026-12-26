@@ -698,13 +698,14 @@ The browser's own chrome: tabs, address bar, start page, device bar, Settings' t
 - `src/engine/purge.rs` deletes the folders of sessions: 5 seconds after a settle, and at launch those of no active session, once `store.lists_read` has every server. `machines` must fill `servers.remotes` before the first list lands, or a task on a machine nobody named yet loses its own profile.
 - The engine opens http(s) without a password in the address, and `about:blank`. `refused` in `engine.rs` says so for the rest, ahead of the client, which would only drop them.
 - **While a page keeps painting, `Part::frame` asks for the next frame at once** (`Pages::painting`): the window's clock otherwise stops after each picture and starts again a frame late, so a film lost one picture in three. A caret, a still page, a tab off screen or a covered window lets it stop.
+- **`tell_tier` tells the engine how the window is drawn**, before each frame and again as a page is drawn. On a machine with no graphics driver a page then comes as a plain picture; as a GPU's surface, Rune holds back the whole frame and the tab stays blank. Left: with no driver Rune takes a minute to settle, and an engine started before that keeps its slower start-up flags, though its pages show. And a window that loses its GPU for good starts the engine again once, which reloads open pages by address.
 - `src/icons.rs` loads a page's icon as it comes on screen, off the UI thread, and keeps 128.
 - Its tabs reach the titlebar through `Part::tabs` and `Part::tab`; the row owns their order, ⌘W, ⌘⇧T and the Duplicate menu. A new tab's cards are `app.turns()`, pressed as `Action::Turn`.
 - `Browser` sits above `Tabs` in `PARTS`, so it can keep ⌘T from the row while there is no engine.
 - A page is composited, laid out at the size its place is given, so nothing hides or freezes it under a menu or a break as React must.
 - `NewTaskBrowser` (`crates/base`) is the New task page's browser. The task sent from there takes its id on `Sending`, and its tabs with it; a failed send gives it back.
 - **Try it** on an engine built with `crates/pages/engine/build.sh`: set `OPENCODE_BROWSER_ENGINE_SOURCE=file://…/index.json` and `OPENCODE_BROWSER_ENGINE_TRUST=local`, which debug builds read as they run.
-- Left: the Island's dictation (`dictation`) is refused while the app hosts. A permission lasts as long as the site is visited: there is no page yet to take a longer one back.
+- Left: a permission lasts as long as the site is visited: there is no page yet to take a longer one back.
 - Later: `Action::OpenUrl` cannot ask for the system browser; `watchers` looks up a bot's chat every frame; a tab icon's whole address is hashed on each draw; visits are kept per session for good.
 
 Files: `components/browser/*` `components/settings/BrowserSettings.tsx` `lib/browser.ts` `lib/history.ts` `lib/newTaskBrowser.ts`
@@ -715,7 +716,7 @@ Files: `components/browser/*` `components/settings/BrowserSettings.tsx` `lib/bro
 
 What agents drive: the `dray browser` verbs, screenshots, recording. **Done**, on the tabs `browser` lends. The verbs are the Tauri app's own `automation.rs`, compiled in by path and never copied, over [`Pages`](crates/base/src/pages.rs): what it asks of the browser, in 13 calls.
 
-- **`browser` lends its tabs** with `app.lend_browser` at launch. In a build with no engine the server runs headless Chromium. A server that has a host asks it more than that, and what no part keeps is an error rather than the server's own answer. `App::asked` answers those about servers, `show_session` and `selected_session`. Still nobody's: dictation's. Only `dray --serve` asks its app: a `dray-serve`, which `./scratch` runs, ignores the offer and uses headless Chromium.
+- **`browser` lends its tabs** with `app.lend_browser` at launch. In a build with no engine the server runs headless Chromium. A server that has a host asks it more than that, and what no part keeps is an error rather than the server's own answer. `App::asked` answers those about servers, `show_session` and `selected_session`; `dictation` answers the Island's. Only `dray --serve` asks its app: a `dray-serve`, which `./scratch` runs, ignores the offer and uses headless Chromium.
 - **What the engine did by itself** goes to `app.browser_said`: a tab changed, a new document, a console line. The verbs wait on these.
 - **The pane listens for** `browser_driven`, `browser_shooting` and `browser_recording` in `Part::event`, shaped as React's are. A shot asks `Pages` to hold the frame on screen, so there is no still to draw and nothing to acknowledge.
 - **It discards idle tabs too**, since only it knows which are driven or filmed. The pane must not.
@@ -814,7 +815,7 @@ Files: `components/UpdateRow.tsx` `components/ServerUpdateDialog.tsx` `component
 
 The microphone button, its beam, dictating into the composer. The engine is Rust in `src-tauri`, app-only.
 
-The button and the shortcut are `parts/dictation`. What they do is `crates/dictation`, which the composer reads too: `recorder` is `useRecorder`, and `engine` compiles the desktop's own capture, live decode and model by path. The part answers the app's own transcription commands (`Part::answer`), so `dictation-settings` asks with a plain `app.call`. The beam is `ui_kit::{voice_beam, agent_beam}`; `tabs` and `pages` want the second. Left: transcribing on another server, which waits on `servers`.
+The button and the shortcut are `parts/dictation`. What they do is `crates/dictation`, which the composer reads too: `recorder` is `useRecorder`, and `engine` compiles the desktop's own capture, live decode and model by path. The part answers the app's own transcription commands (`Part::answer`), so `dictation-settings` asks with a plain `app.call`. Dray Island dictates through `Part::host` and `engine::answer_host`: one recorder, two clients, and neither may stop the other's. The beam is `ui_kit::{voice_beam, agent_beam}`; `tabs` and `pages` want the second.
 
 The composer hides Send while `Part::dictating` says so and offers Esc through `Part::typing_key`; the draft is followed by its `Typed` and `Compose`.
 

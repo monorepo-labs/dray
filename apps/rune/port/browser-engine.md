@@ -266,7 +266,7 @@ These are the browser entries of `APP_COMMANDS` in `DR/src/lib/transport.ts`.
 
 - Only the app's own server can: `dray --serve`, through `run_mac` in `DR/src-tauri/src/serve.rs`, or `run_beside_app` for this app's. Both call `listen` with `hosts` true.
 - `dray-serve` passes `hosts` false, so it ignores the host part of a hello. So does Remote access.
-- `run_beside_app` has the island, the machines and the browser (`ask_app` in `orchestration.rs`) out from behind the `desktop` feature, asking `serve::beside_app()` as it runs.
+- `run_beside_app` has dictation, the island, the machines and the browser (`ask_app` in `orchestration.rs`) out from behind the `desktop` feature, asking `serve::beside_app()` as it runs.
 
 ### The backend
 

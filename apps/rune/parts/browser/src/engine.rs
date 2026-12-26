@@ -36,7 +36,7 @@ use rune::{AppHandle, ClipboardContent, ClipboardImage, Tx, Waker};
 use serde_json::{Value, json};
 use ui_base::dray_core::store::home_override;
 use ui_base::pages::{Done, Lent, Said, Size};
-use ui_base::{App, Chromium};
+use ui_base::{App, Chromium, WindowFacts};
 use ui_pages::browser_pane::policy::{self, Refusal};
 use ui_pages::browser_pane::{BrowserHost, PageContextMenu};
 use ui_pages::{Event, Pages};
@@ -256,13 +256,22 @@ pub fn quit(app: &mut App) {
 /// moves. Rune rests between two pictures of a page, and waking takes it longer than a frame lasts:
 /// a page at 60 a second showed 40, late.
 pub fn frame(app: &mut App, tx: &mut Tx) {
-    let (dark, seen) = (app.look().dark, !app.out_of_sight());
+    let (dark, seen, window) = (app.look().dark, !app.out_of_sight(), app.window.get());
     if let Some(engine) = find_mut(app) {
         engine.pages.host().set_color_scheme(dark);
+        // The engine is started for it, whatever tab is on screen.
+        tell_tier(engine, window);
         if seen && engine.pages.painting() {
             tx.wake_after(Duration::ZERO);
         }
     }
+}
+
+/// Tells the pages how this frame is drawn. With no GPU to draw it, a page has to come as a plain
+/// picture: Rune holds back a whole frame that has a GPU's surface in it, and the window looks
+/// frozen on the last one.
+fn tell_tier(engine: &Engine, window: WindowFacts) {
+    engine.pages.host().set_render_tier(window.tier, window.cpu_frame);
 }
 
 /// Takes in what the engine said, and tells the app what moved. Answers whether

@@ -4,8 +4,8 @@
 //! desktop's own files, compiled here by path: `dray_core` leaves the first two
 //! out of a build with no Tauri, and the last two keep to themselves what the
 //! first two call. What follows them is `transcription/recorder.rs` and
-//! `transcribe_audio` again, for the window alone and with no Tauri: the Island
-//! is not served from here.
+//! `transcribe_audio` again with no Tauri, for the window and, through
+//! [`answer_host`], for Dray Island.
 //!
 //! The skips keep `cargo fmt` here from rewriting the desktop's files.
 
@@ -32,7 +32,7 @@ mod vad;
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::{LazyLock, OnceLock};
 use std::time::Duration;
 
@@ -40,6 +40,8 @@ use dray_core::sink::Sink;
 use dray_core::transcription as core;
 // `audio.rs` re-exports it from here.
 pub use dray_core::transcription::InputDevice;
+/// What a server asks its app of dictation, for [`answer_host`].
+pub use dray_core::transcription::HOSTED;
 use dray_core::transcription::{catalog, download, Heard, TranscribeOutcome};
 use dray_core::{analytics, settings};
 use serde::Serialize;
@@ -101,9 +103,33 @@ struct Recorder {
     /// The server the open recording goes to, pinned at its start: a pick
     /// changed mid-sentence must not send the words somewhere else.
     remote: Mutex<Option<String>>,
-    /// What [`close_for_sleep`] made of a recording it closed, waiting for the stop.
-    interrupted: Mutex<Option<JoinHandle<TranscribeOutcome>>>,
+    /// What [`close_for_sleep`] made of a recording it closed, waiting for that
+    /// client's stop. One each, so a later sleep under the other cannot overwrite it.
+    interrupted: [Mutex<Option<JoinHandle<TranscribeOutcome>>>; 2],
+    /// Held by a start from its ownership check to its open.
+    starting: Mutex<()>,
 }
+
+/// Who a recording is for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Client {
+    Window,
+    Island,
+}
+
+impl Client {
+    /// As analytics names it.
+    fn via(self) -> &'static str {
+        match self {
+            Client::Window => "app",
+            Client::Island => "island",
+        }
+    }
+}
+
+/// Whether the recorder holds the Island's recording rather than the window's.
+/// There is one recorder and two clients, so neither may stop or read the other's.
+static HOST_OWNS: AtomicBool = AtomicBool::new(false);
 
 static RECORDER: LazyLock<Recorder> = LazyLock::new(Recorder::default);
 
@@ -162,14 +188,21 @@ pub async fn answer(cmd: &str, args: Value) -> Reply {
     let text = |key: &str| args[key].as_str().map(str::to_string);
     let named = |key: &str| text(key).ok_or_else(|| format!("{cmd} wants `{key}`"));
     match cmd {
-        "start_transcription" => reply(open().await),
-        "stop_transcription" => reply(finish().await),
+        "start_transcription" => {
+            let _starting = RECORDER.starting.lock().await;
+            // The Island would go on drawing a recording moved out from under it.
+            if HOST_OWNS.load(SeqCst) && RECORDER.recording.lock().await.is_some() {
+                return Err(json!("The Island is dictating. Stop it there first."));
+            }
+            reply(open(Client::Window).await)
+        }
+        "stop_transcription" => reply(finish(Client::Window).await),
         "cancel_transcription" => {
             cancel().await;
             reply(Ok(()))
         }
         "retry_transcription" => match named("path") {
-            Ok(path) => reply(retry(path).await),
+            Ok(path) => reply(retry(path, Client::Window).await),
             Err(e) => Err(Value::String(e)),
         },
         "discard_recording" => match named("path") {
@@ -206,6 +239,68 @@ pub async fn answer(cmd: &str, args: Value) -> Reply {
         "set_transcribe_on" => reply(set(|t| t.server = text("server").filter(|s| s != LOCAL)).await),
         _ => Err(json!(format!("unknown command `{cmd}`"))),
     }
+}
+
+/// Dictation asked for through the server rather than by the window: the
+/// Island's way, which holds no microphone or model of its own. `None` where
+/// `cmd` is not one of [`HOSTED`].
+pub async fn answer_host(cmd: &str, args: &Value) -> Option<Reply> {
+    fn reply(done: Result<impl Serialize, String>) -> Reply {
+        done.and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string()))
+            .map_err(Value::String)
+    }
+    const MOVED: &str = "Dictation moved to Dray's window.";
+    if !HOSTED.contains(&cmd) {
+        return None;
+    }
+    // Set by the server off the connection that asked, never by the caller. The
+    // server may be another build's, so it is asked for here too.
+    if args["via"] != "island" {
+        return Some(Err(Value::String(format!("unknown command {cmd}"))));
+    }
+    if cmd == "start_transcription" {
+        let _starting = RECORDER.starting.lock().await;
+        let owns = HOST_OWNS.load(SeqCst);
+        // An Island recording found here is one the Island lost: it starts only
+        // when idle, so one started over would otherwise be locked out for good.
+        if !owns && RECORDER.recording.lock().await.is_some() {
+            return Some(Err("Dray is already dictating.".into()));
+        }
+        let started = open(Client::Island).await;
+        // A refused start replaced nothing, so a lost recording is still its to stop.
+        HOST_OWNS.store(owns || matches!(started, Ok(None)), SeqCst);
+        return Some(reply(started));
+    }
+    let owns = HOST_OWNS.load(SeqCst);
+    Some(match cmd {
+        // Ahead of who owns it: the window may have started since the sleep, and
+        // the Island's interrupted words are still the Island's.
+        "stop_transcription" => match interrupted(Client::Island).await {
+            Some(outcome) => reply(Ok(outcome)),
+            None if !owns => Err(MOVED.into()),
+            None => {
+                HOST_OWNS.store(false, SeqCst);
+                reply(finish(Client::Island).await)
+            }
+        },
+        "cut_transcription" if !owns => Err(MOVED.into()),
+        "cut_transcription" => reply(cut().await),
+        "transcription_level" if !owns => Ok(json!(0.0)),
+        "transcription_level" => {
+            let recording = RECORDER.recording.lock().await;
+            Ok(json!(recording.as_ref().map_or(0.0, |r| r.level())))
+        }
+        "cancel_transcription" if !owns => Ok(Value::Null),
+        "cancel_transcription" => {
+            HOST_OWNS.store(false, SeqCst);
+            cancel().await;
+            Ok(Value::Null)
+        }
+        _ => match args["path"].as_str() {
+            Some(path) => reply(retry(path.into(), Client::Island).await),
+            None => Err("retry_transcription wants a path".into()),
+        },
+    })
 }
 
 async fn set(edit: impl FnOnce(&mut settings::TranscriptionSettings)) -> Result<(), String> {
@@ -248,9 +343,11 @@ async fn picked_server() -> Option<String> {
     away::reachable(&Core, settings::read().await.transcription.server)
 }
 
-async fn open() -> Result<Option<StartRefusal>, String> {
+async fn open(client: Client) -> Result<Option<StartRefusal>, String> {
     let sleeps = SLEEPS.load(SeqCst);
-    *RECORDER.interrupted.lock().await = None;
+    // Whoever starts last owns the recorder; `answer_host` claims it back after this.
+    HOST_OWNS.store(false, SeqCst);
+    *RECORDER.interrupted[client as usize].lock().await = None;
     let remote = picked_server().await;
     // Before the microphone opens, so a missing model sends the reader to
     // Settings rather than after a sentence spoken for nothing.
@@ -308,13 +405,18 @@ async fn open() -> Result<Option<StartRefusal>, String> {
     Ok(None)
 }
 
-async fn finish() -> Result<TranscribeOutcome, String> {
-    let interrupted = RECORDER.interrupted.lock().await.take();
-    if let Some(interrupted) = interrupted {
-        return Ok(interrupted.await.unwrap_or_else(|e| TranscribeOutcome::Failed {
-            message: format!("{MACHINE} went to sleep, and the recording was lost: {e}"),
-            audio_path: None,
-        }));
+/// What a sleep left for `client`'s stop, if one closed its recording.
+async fn interrupted(client: Client) -> Option<TranscribeOutcome> {
+    let parked = RECORDER.interrupted[client as usize].lock().await.take()?;
+    Some(parked.await.unwrap_or_else(|e| TranscribeOutcome::Failed {
+        message: format!("{MACHINE} went to sleep, and the recording was lost: {e}"),
+        audio_path: None,
+    }))
+}
+
+async fn finish(client: Client) -> Result<TranscribeOutcome, String> {
+    if let Some(outcome) = interrupted(client).await {
+        return Ok(outcome);
     }
     let recording = RECORDER.recording.lock().await.take();
     let live = RECORDER.live.lock().await.take();
@@ -347,13 +449,48 @@ async fn finish() -> Result<TranscribeOutcome, String> {
         Some(pending) => pending.heard().await,
         None => None,
     };
-    Ok(words_of(remote, audio, saved, heard).await)
+    Ok(words_of(remote, audio, saved, heard, client).await)
 }
 
-async fn retry(path: String) -> Result<TranscribeOutcome, String> {
+/// Transcribes what has been said so far and leaves the microphone open: the
+/// Island's screenshot, taken mid-sentence, lands between the words before it
+/// and the words after. Nothing recording, or only silence, is `Empty`.
+async fn cut() -> Result<TranscribeOutcome, String> {
+    let (captured, pending) = {
+        let recording = RECORDER.recording.lock().await;
+        let Some(recording) = recording.as_ref() else {
+            return Ok(TranscribeOutcome::Empty);
+        };
+        let (captured, unpulled) = recording.cut().map_err(|e| e.to_string())?;
+        // Sent under the recording's lock, so a stop's own message to the worker
+        // lands after this one. Told even of a silent stretch, so the next
+        // starts a fresh stream.
+        let live = RECORDER.live.lock().await;
+        let pending = live.as_ref().map(|live| live.cut(unpulled, captured.is_some()));
+        (captured, pending)
+    };
+    let Some(audio) = captured else {
+        return Ok(TranscribeOutcome::Empty);
+    };
+    let saved = match recordings::save(&audio).await {
+        Ok(path) => Some(path),
+        Err(e) => {
+            log::warn!("could not park a recording: {e:#}");
+            None
+        }
+    };
+    let heard = match pending {
+        Some(pending) => pending.heard().await,
+        None => None,
+    };
+    let remote = RECORDER.remote.lock().await.clone();
+    Ok(words_of(remote, audio, saved, heard, Client::Island).await)
+}
+
+async fn retry(path: String, client: Client) -> Result<TranscribeOutcome, String> {
     let path = PathBuf::from(path);
     let audio = recordings::read(&path).await.map_err(|e| format!("{e:#}"))?;
-    Ok(words_of(picked_server().await, audio, Some(path), None).await)
+    Ok(words_of(picked_server().await, audio, Some(path), None, client).await)
 }
 
 /// Where a parked recording's words come from: the server it was pinned to, else
@@ -363,10 +500,27 @@ async fn words_of(
     audio: Vec<f32>,
     saved: Option<PathBuf>,
     heard: Option<Heard>,
+    client: Client,
 ) -> TranscribeOutcome {
-    match remote {
+    let outcome = match remote {
         Some(server) => away::transcribe(&Core, &server, saved.as_deref()).await,
-        None => transcribe(audio, saved, heard).await,
+        None => transcribe(audio, saved, heard, client.via()).await,
+    };
+    match client {
+        Client::Window => outcome,
+        Client::Island => handed_over(outcome).await,
+    }
+}
+
+/// The window's drafts read a kept recording again and say when it can go. The
+/// Island has no such thing, so its words let the file go at once.
+pub(crate) async fn handed_over(outcome: TranscribeOutcome) -> TranscribeOutcome {
+    match outcome {
+        TranscribeOutcome::TextKept { text, audio_path } => {
+            recordings::discard(Path::new(&audio_path)).await;
+            TranscribeOutcome::Text(text)
+        }
+        outcome => outcome,
     }
 }
 
@@ -379,7 +533,12 @@ async fn cancel() {
 
 /// Runs the model over parked audio. Words keep their file until the draft they
 /// landed in is sent or emptied; an empty answer is a verdict, so its file goes.
-async fn transcribe(audio: Vec<f32>, saved: Option<PathBuf>, heard: Option<Heard>) -> TranscribeOutcome {
+async fn transcribe(
+    audio: Vec<f32>,
+    saved: Option<PathBuf>,
+    heard: Option<Heard>,
+    via: &'static str,
+) -> TranscribeOutcome {
     let kept = || saved.as_ref().map(|p| p.to_string_lossy().into_owned());
     if let Some(message) = core::unsupported() {
         return TranscribeOutcome::Failed {
@@ -408,7 +567,7 @@ async fn transcribe(audio: Vec<f32>, saved: Option<PathBuf>, heard: Option<Heard
         Ok(text) => {
             analytics::track(
                 "feature_used",
-                json!({ "feature": "dictation", "model": picked.id, "via": "app" }),
+                json!({ "feature": "dictation", "model": picked.id, "via": via }),
             );
             match kept() {
                 Some(audio_path) => TranscribeOutcome::TextKept { text, audio_path },
@@ -436,8 +595,12 @@ pub(crate) fn close_for_sleep(parked: impl FnOnce() + Send + 'static) {
     };
     let tap = recording.close();
     let live = RECORDER.live.blocking_lock().take();
+    let client = match HOST_OWNS.load(SeqCst) {
+        true => Client::Island,
+        false => Client::Window,
+    };
     // Held while the task is spawned, so the stop it prompts cannot look first.
-    let mut slot = RECORDER.interrupted.blocking_lock();
+    let mut slot = RECORDER.interrupted[client as usize].blocking_lock();
     *slot = Some(spawn(async move {
         drop(live);
         restore().await;
