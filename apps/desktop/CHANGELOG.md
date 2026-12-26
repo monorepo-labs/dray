@@ -48,6 +48,8 @@ reads:
   a file or a colour.
 - **Pictures show in every chat.** Pictures and videos on another machine
   show in a bot's chat and in tasks.
+- **Dray Island works again.** It shows your bots and tasks from every
+  machine, and you can dictate from it.
 
 ### Improved
 
