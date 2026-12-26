@@ -115,6 +115,7 @@ pub fn run_with(parts: &'static [&'static dyn Part], ready: impl FnOnce(&mut Pre
     });
     let pointer = host.handle();
     let host = host.on_window_pointer(move |e| {
+        parts.iter().for_each(|p| p.pointer(e, &pointer));
         if e.kind() == WindowPointerKind::Up {
             pointer.update(|app, tx| app.released(tx));
         }

@@ -1,10 +1,9 @@
 //! Counts active use and says when a break is due (`lib/breaks.ts`, `useBreakClock`).
 
+use dray_core::apps::idle_seconds;
 use rune::{Tx, WakeKey};
 use ui_base::App;
 use ui_breaks::BreakSettings;
-
-use crate::idle;
 
 /// Window focused with no key or pointer for this long reads as the reader gone.
 const IDLE_MS: i64 = 5 * 60_000;
@@ -70,7 +69,7 @@ impl Counter {
         let here = app.window.get().focused && tx.window_visible();
         self.tick_with(at, now, &BreakSettings::read(app), tx, |started| {
             let quiet = rune::last_input().map_or(i64::MAX, |at| at.elapsed().as_millis() as i64);
-            match idle::seconds() {
+            match idle_seconds() {
                 // Under Wayland the X server may not hear what is typed here.
                 Some(idle) => idle * 1000.0 < IDLE_MS as f64 || here && quiet < IDLE_MS,
                 None => here && quiet.min(now - started) < IDLE_MS,

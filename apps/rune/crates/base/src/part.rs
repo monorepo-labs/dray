@@ -8,7 +8,7 @@ use dray_core::models::{Effort, ModelId};
 use dray_core::org_link::LinkedOrg;
 use dray_core::projects::Project;
 use dray_core::store::SessionIndexItem;
-use rune::{App as Host, El, KeyEvent, Mods, PanicReport, Tx};
+use rune::{App as Host, AppHandle, El, KeyEvent, Mods, PanicReport, Tx, WindowPointerEvent};
 use serde_json::Value;
 use ui_cloud::Unsent;
 use ui_machines::kept::SeenPr;
@@ -798,6 +798,10 @@ pub trait Part: Sync {
 
     /// The link came up, first time or again.
     fn connected(&self, app: &mut App) {}
+
+    /// The pointer moved, pressed or scrolled in this window. Here because Rune
+    /// keeps one `on_window_pointer`, and base's is it: one set in [`Part::window`] is never called.
+    fn pointer(&self, event: &WindowPointerEvent, handle: &AppHandle<App>) {}
 
     /// The window came to the front, or left it. Polls rest while it is away.
     fn focus(&self, focused: bool, app: &mut App, tx: &mut Tx) {}

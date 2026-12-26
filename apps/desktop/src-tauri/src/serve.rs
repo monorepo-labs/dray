@@ -3487,6 +3487,31 @@ mod tests {
         assert_eq!(tabs().await, "no tabs");
     }
 
+    /// `dray bot new --machine cloud`, in a build without Tauri too.
+    #[tokio::test]
+    async fn a_cloud_machine_is_asked_of_the_app_or_refused_without_one() {
+        let _one = HOSTING.lock().await;
+        let start = || crate::orchestration::elsewhere::start_cloud_bot("Ada");
+        let refused = start().await.unwrap_err().to_string();
+        assert_eq!(refused, "Dray Cloud starts machines through the Dray app — open it and try again");
+
+        let (frames, mut asked) = mpsc::unbounded_channel();
+        host_list().offer(Host { frames, ..host(7001) });
+        let app = async {
+            // Past what other tests' writes ask of whoever hosts.
+            loop {
+                let frame: Value = serde_json::from_str(&asked.recv().await.unwrap()).unwrap();
+                if frame["cmd"] == "start_cloud_machine" {
+                    assert_eq!(frame["args"], json!({ "kind": "bot", "task": "Ada" }));
+                    return answered(7001, json!({ "reply": frame["call"], "ok": "m1" }));
+                }
+            }
+        };
+        let (id, ()) = tokio::join!(start(), app);
+        assert_eq!(id.unwrap(), "m1");
+        host_list().leave(7001);
+    }
+
     #[cfg(not(feature = "desktop"))]
     #[tokio::test]
     async fn only_the_island_may_use_the_apps_microphone() {

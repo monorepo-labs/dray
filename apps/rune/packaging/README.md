@@ -85,9 +85,7 @@ Running both at once on one home (this `.dmg` opened from Downloads, say) is saf
 
 The core knows an app's own server from a `dray-serve` by its `desktop` feature, which brings Tauri with it. Built without, this server is told apart in two ways. `run_beside_app` starts it, which `serve::beside_app()` answers for as it runs. And two features of their own are on: `keyring`, so it opens the vault today's app made, and `dray-bot`, so a new home starts with one. The rest needs the core to ask `beside_app()` too.
 
-- Phone alerts are not held back while the reader is at the computer.
 - It updates this machine's agents by itself, where today the app does.
-- Starting a Dray Cloud task from the CLI or a bot has not been tried.
 
 **It listens twice.** The listener in `serve-port` is for this machine alone: a client there may be the app, which the server asks things of, or Dray Island, which is given the other machines' addresses and tokens. Remote access has one of its own that takes nobody for either (`remote_access::own_listener`), as `run_mac` has it. Never front the first with it. It takes no forwarded client.
 
