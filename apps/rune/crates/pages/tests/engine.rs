@@ -236,6 +236,25 @@ fn a_real_engine() {
     r.call(a, "Emulation.clearDeviceMetricsOverride", json!({})).unwrap();
     r.until("own size", |r| (r.eval(a, "innerWidth") == 800).then_some(()));
 
+    eprintln!("-- a page nobody can see");
+    r.eval(
+        a,
+        "window.drawn = 0; (function f() { drawn++; requestAnimationFrame(f) })(); 1",
+    );
+    r.until("moving page", |r| (r.eval(a, "drawn").as_u64() > Some(5)).then_some(()));
+    r.pages.show(&[]);
+    r.until("hidden page", |r| {
+        (r.eval(a, "document.visibilityState") == "hidden").then_some(())
+    });
+    r.wait(200);
+    let before = r.eval(a, "drawn");
+    r.wait(500);
+    assert_eq!(r.eval(a, "drawn"), before, "it draws unseen");
+    r.pages.show(&[a]);
+    r.until("page back", |r| {
+        (r.eval(a, "document.visibilityState") == "visible" && r.eval(a, "drawn") != before).then_some(())
+    });
+
     eprintln!("-- automation");
     r.eval(
         a,
