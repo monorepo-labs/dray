@@ -334,6 +334,16 @@ export type Place = "chat" | "bot" | "task";
 export type Names = { model: string; effort: string; machine: string; project: string };
 const NAMES: Names = { model: "Opus 5.6", effort: "High", machine: "MacBook Pro", project: "storefront" };
 
+/// Where a new task runs, on a line of its own once Attach and the keyboard share the picks row.
+function Where({ names }: { names: Names }) {
+  return (
+    <div className={cn("-mb-1.5 flex h-7 w-full items-center justify-center gap-4 text-muted-foreground", T.footnote)}>
+      <span className="flex min-w-0 items-center gap-[5px]"><ServersIcon className="size-3 shrink-0" /><span className="truncate">{names.machine}</span></span>
+      <span className="flex min-w-0 items-center gap-[5px]"><FolderIcon className="size-3 shrink-0" /><span className="truncate">{names.project}</span></span>
+    </div>
+  );
+}
+
 export function Picks({ place = "chat", plus = false, keyboard = false, busy = false, start = false, names = NAMES }: { place?: Place; plus?: boolean; keyboard?: boolean; busy?: boolean; start?: boolean; names?: Names }) {
   return (
     <div className={cn("flex h-7 w-full items-center gap-4 whitespace-nowrap text-muted-foreground", start ? "pl-4" : "justify-center", T.footnote)}>
@@ -343,11 +353,10 @@ export function Picks({ place = "chat", plus = false, keyboard = false, busy = f
         <span className={cn("truncate text-foreground", T.strong)}>{names.model}</span>
         <span className={cn("shrink-0", QUIET)}>{names.effort}</span>
       </span>
-      {/* These two give way first, down to an icon and a few letters; the model only after them. */}
-      {place === "task" && (
+      {place === "task" && !plus && (
         <>
-          <span className="flex min-w-12 shrink-[1000] items-center gap-[5px]"><ServersIcon className="size-3 shrink-0" /><span className="truncate">{names.machine}</span></span>
-          <span className="flex min-w-12 shrink-[1000] items-center gap-[5px]"><FolderIcon className="size-3 shrink-0" /><span className="truncate">{names.project}</span></span>
+          <span className="flex items-center gap-[5px]"><ServersIcon className="size-3" />{names.machine}</span>
+          <span className="flex items-center gap-[5px]"><FolderIcon className="size-3" />{names.project}</span>
         </>
       )}
       {/* On A every pick already opens the sheet, so nothing else has to. */}
@@ -396,6 +405,7 @@ export function Dock({
         {orb && over}
       </div>
       {ready && <div className="w-full pt-1.5"><Actions os={os} send={covers ? "Start task" : "Send"} off={off} /></div>}
+      {covers && !orb && <Where names={names ?? NAMES} />}
       <div className="relative w-full">
         <Picks place={place} plus={!orb} keyboard={!orb} busy={busy} names={names} />
         {!orb && over}
