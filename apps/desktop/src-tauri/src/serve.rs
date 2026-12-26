@@ -2226,6 +2226,7 @@ async fn connection(
 
     // Whether the island has dictated here, so its going closes the microphone.
     let mut dictated = false;
+    let gone = Arc::new(std::sync::atomic::AtomicBool::new(false));
     // As the client last said, for what it opens next.
     let mut open = None;
     // Cancellable reads in flight on this connection, by the call's id as JSON.
@@ -2319,6 +2320,7 @@ async fn connection(
         // The level too, which it asks for all through a recording: one begun
         // before this server started has no start on this connection.
         dictated |= island && matches!(call.cmd.as_str(), "start_transcription" | "transcription_level");
+        let left = (island && call.cmd == "start_transcription").then(|| gone.clone());
         let (sink, replies) = (sink.clone(), replies.clone());
         let key = CANCELLABLE.contains(&call.cmd.as_str()).then(|| call.id.to_string());
         let tracked = key.clone().map(|key| (key, running.clone()));
@@ -2341,6 +2343,11 @@ async fn connection(
                 }
                 _ => dispatch(&call.cmd, args, sink).await,
             };
+            // The cancel sent as the island left may have reached the app ahead
+            // of this start, which then opened the microphone for nobody.
+            if left.is_some_and(|left| left.load(std::sync::atomic::Ordering::SeqCst)) {
+                close_microphone();
+            }
             if island && answer.is_ok() {
                 island_used(&call.cmd);
             }
@@ -2368,7 +2375,8 @@ async fn connection(
     // The app holds the microphone the island opened, and an island killed or
     // crashed told it nothing. One that cancelled as it quit is told twice.
     if dictated {
-        tokio::spawn(host_call("cancel_transcription", json!({ "via": "island" })));
+        gone.store(true, std::sync::atomic::Ordering::SeqCst);
+        close_microphone();
     }
     // Dropping its waiters answers every call still out on it.
     let left = host_list().leave(connection);
@@ -2392,6 +2400,12 @@ async fn connection(
     drop(replies);
     writer.abort();
     failed.map_or(Ok(()), |e| Err(e.into()))
+}
+
+/// Has the app drop what an island that has gone was dictating. Nothing where
+/// the window has the microphone.
+fn close_microphone() {
+    tokio::spawn(host_call("cancel_transcription", json!({ "via": "island" })));
 }
 
 /// `set_open_chats {sessions}`: the chats this client has on screen, replacing
@@ -3389,28 +3403,43 @@ mod tests {
         while host_list().current().is_none() {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
-        /// Whether the app is told to close the microphone within `wait`.
-        async fn told(app: &mut (impl StreamExt<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin), wait: u64) -> bool {
+        /// The app's next call out of `cmds`, within `wait` milliseconds.
+        async fn asked(
+            app: &mut (impl StreamExt<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin),
+            cmds: &[&str],
+            wait: u64,
+        ) -> Option<Value> {
             let read = async {
                 while let Some(Ok(message)) = app.next().await {
                     let frame: Value = serde_json::from_str(&frame_in(message).unwrap_or_default()).unwrap_or_default();
-                    if frame["cmd"] == "cancel_transcription" {
-                        return;
+                    if frame["cmd"].as_str().is_some_and(|cmd| cmds.contains(&cmd)) {
+                        return Some(frame);
                     }
                 }
+                None
             };
-            tokio::time::timeout(std::time::Duration::from_millis(wait), read).await.is_ok()
+            tokio::time::timeout(std::time::Duration::from_millis(wait), read).await.ok().flatten()
         }
+        const CLOSE: &str = "cancel_transcription";
 
-        // A recording may have begun before this server did, so the level counts.
-        for cmd in ["start_transcription", "transcription_level"] {
-            calls_and_goes("island", cmd).await;
-            assert!(told(&mut app, 5000).await, "{cmd}");
-        }
-        for (client, cmd) in [("island", "island_opened"), ("ios", "start_transcription")] {
+        for (client, cmd) in [("island", "island_opened"), ("ios", "transcription_level")] {
             calls_and_goes(client, cmd).await;
-            assert!(!told(&mut app, 200).await, "{client} {cmd}");
+            assert_eq!(asked(&mut app, &[CLOSE], 200).await, None, "{client} {cmd}");
         }
+        // A recording may have begun before this server did, so the level counts.
+        calls_and_goes("island", "transcription_level").await;
+        assert!(asked(&mut app, &[CLOSE], 5000).await.is_some());
+        calls_and_goes("island", "start_transcription").await;
+        // Only a server with the app beside it hands the start on.
+        #[cfg(feature = "desktop")]
+        {
+            let both = ["start_transcription", CLOSE];
+            let two = [asked(&mut app, &both, 5000).await.unwrap(), asked(&mut app, &both, 5000).await.unwrap()];
+            assert!(two.iter().any(|call| call["cmd"] == CLOSE));
+            let start = two.iter().find(|call| call["cmd"] != CLOSE).unwrap();
+            app.send(Message::text(json!({ "reply": start["call"], "ok": null }).to_string())).await.unwrap();
+        }
+        assert!(asked(&mut app, &[CLOSE], 5000).await.is_some(), "once more for a start the first overtook");
         drop(app);
         while host_list().current().is_some() {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
