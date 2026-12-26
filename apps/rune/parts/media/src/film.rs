@@ -5,14 +5,14 @@
 #[cfg(not(test))]
 pub use rune::Player;
 #[cfg(test)]
-pub use stand_in::Player;
+pub use stand_in::{Player, opened};
 
 use rune::{El, SurfaceFit};
 #[cfg(test)]
-pub use stand_in::{has_frame, rest};
+pub use stand_in::{NEEDS_FRAME, bring, has_frame, rest};
 use ui_pictures::Clip;
 #[cfg(not(test))]
-pub use ui_pictures::{has_frame, rest};
+pub use ui_pictures::{NEEDS_FRAME, bring, has_frame, rest};
 
 /// Whether both are handles on one player.
 #[cfg(not(test))]
@@ -49,14 +49,24 @@ pub fn show(e: El, _: &Player, _: SurfaceFit) -> El {
 
 #[cfg(test)]
 mod stand_in {
-    use std::sync::{Arc, Mutex, MutexGuard};
+    use std::cell::Cell;
+    use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
     use rune::{PlayerState, Waker};
 
     use ui_base::App;
-    use ui_pictures::Rested;
+    use ui_pictures::{Rest, Rested};
 
     const LENGTH: f64 = 2.0;
+    const SIZE: (u32, u32) = (640, 360);
+    pub const NEEDS_FRAME: bool = true;
+
+    thread_local!(static OPENED: Cell<usize> = const { Cell::new(0) });
+
+    /// How many players this test has opened.
+    pub fn opened() -> usize {
+        OPENED.get()
+    }
 
     /// Loaded at once, two seconds long. Its time moves only by [`Player::run`].
     #[derive(Clone)]
@@ -67,14 +77,25 @@ mod stand_in {
         at: f64,
         /// GStreamer's pipeline, which plays on past the end until it is paused.
         turning: bool,
+        framed: bool,
     }
 
-    pub fn has_frame(_: &Player) -> bool {
-        true
+    pub fn has_frame(player: &Player) -> bool {
+        player.tape().framed
     }
 
-    pub fn rest(app: &mut App, _: &Player, size: (u32, u32), then: impl FnOnce(&mut App, Option<Rested>)) {
-        then(app, Some(Rested::blank(size)));
+    /// [`Player::frame`] brings it.
+    pub fn bring(_: &App, _: &Player, _: Weak<()>, _: impl FnOnce(&mut App)) {}
+
+    pub fn rest(
+        app: &mut App,
+        _: &Player,
+        size: impl FnOnce((u32, u32)) -> (u32, u32),
+        then: impl FnOnce(&mut App, Option<Rest>),
+    ) {
+        let still = Rested::blank(size(SIZE));
+        let (natural, length) = (SIZE, Some(LENGTH));
+        then(app, Some(Rest { still, natural, length }));
     }
 
     impl Player {
@@ -83,15 +104,22 @@ mod stand_in {
         }
 
         pub fn new() -> Self {
+            OPENED.set(OPENED.get() + 1);
             Self(Arc::new(Mutex::new(Tape {
                 state: PlayerState::Ready,
                 at: 0.0,
                 turning: false,
+                framed: true,
             })))
         }
 
         fn tape(&self) -> MutexGuard<'_, Tape> {
             self.0.lock().unwrap()
+        }
+
+        /// Takes its frame away, as before the first one is in, or brings it.
+        pub fn frame(&self, framed: bool) {
+            self.tape().framed = framed;
         }
 
         /// Lets `seconds` of it go by, if it plays.
@@ -155,7 +183,7 @@ mod stand_in {
         }
 
         pub fn natural_size(&self) -> Option<(u32, u32)> {
-            Some((640, 360))
+            Some(SIZE)
         }
 
         pub fn set_muted(&self, _: bool) {}

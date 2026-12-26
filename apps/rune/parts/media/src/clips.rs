@@ -6,6 +6,7 @@
 //! come back. A chat that is left takes all of its own with it ([`settle`]).
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use rune::{El, PlayerState, SurfaceFit, el};
@@ -23,6 +24,9 @@ const AROUND: f32 = 0.5;
 /// Players off screen that no still can be made of, kept so that scrolling back
 /// shows them at once: a frame Linux decoded on the graphics card.
 const KEPT: usize = 4;
+/// Recordings scrolled past before their first frame that get their still at one
+/// time. The rest wait for their turn, or a flick past forty would open forty.
+const LATE: usize = 6;
 /// Stills are made for a display of two pixels a point at most, times the zoom.
 const SHARPEST: f32 = 2.0;
 
@@ -67,16 +71,37 @@ struct Held {
     resting: bool,
     /// None could be made.
     unreadable: bool,
+    /// Its player is being asked for its first frame, till this is dropped.
+    bringing: Option<Arc<()>>,
     /// Its player would not open again, so the still stands till it is asked for anew.
     lost: bool,
     /// Its column's box, as last laid out.
     rect: Option<[f32; 4]>,
-    /// The most room its picture is given, and how sharp the display is.
-    room: (f32, f32),
+    room: Room,
+}
+
+/// Where a picture is drawn.
+#[derive(Clone, Copy)]
+struct Room {
+    /// The most room it is given, and how sharp the display is.
+    most: (f32, f32),
     scale: f32,
     /// A thumbnail this many points square, which needs a player only until it
     /// has a still.
     thumb: Option<f32>,
+}
+
+impl Room {
+    /// The pixels one of size `natural` takes there, and never more than it has.
+    fn pixels(self, natural: (u32, u32)) -> (u32, u32) {
+        let (w, h) = (natural.0 as f32, natural.1 as f32);
+        let k = match self.thumb {
+            Some(side) => side * self.scale / w.min(h),
+            None => (self.most.0 / w).min(self.most.1 / h) * self.scale,
+        };
+        let px = |n: f32| (n * k.min(1.0)).round().max(1.0) as u32;
+        (px(w), px(h))
+    }
 }
 
 #[derive(Clone)]
@@ -132,18 +157,6 @@ impl Held {
         self.natural = natural.or(self.natural);
     }
 
-    /// The pixels its picture takes where it is drawn, and never more than it has.
-    fn pixels(&self) -> Option<(u32, u32)> {
-        let (w, h) = self.natural?;
-        let (w, h) = (w as f32, h as f32);
-        let k = match self.thumb {
-            Some(side) => side * self.scale / w.min(h),
-            None => (self.room.0 / w).min(self.room.1 / h) * self.scale,
-        };
-        let px = |n: f32| (n * k.min(1.0)).round().max(1.0) as u32;
-        Some((px(w), px(h)))
-    }
-
     /// Lets its player go, remembering where it was.
     fn close(&mut self) {
         self.learn();
@@ -154,12 +167,32 @@ impl Held {
             self.ended |= player.state() == PlayerState::Ended;
         }
         self.clip = Clip::Resting(path.clone());
-        self.resting = false;
+        (self.resting, self.bringing) = (false, None);
+    }
+
+    /// Whether its player is still to bring its first frame.
+    fn late(&self) -> bool {
+        self.bringing.is_some() && self.still.is_none() && self.player().is_some_and(|p| !film::has_frame(p))
+    }
+
+    /// Whether it was let go before its first frame, so there is nothing to show
+    /// on the way back yet.
+    fn owed(&self) -> bool {
+        let bare = self.still.is_none() && !self.unreadable && self.room.thumb.is_none();
+        bare && !self.wanted() && matches!(self.clip, Clip::Resting(_))
+    }
+
+    /// Whether it is off screen, and on its way to its first still.
+    fn owes(&self) -> bool {
+        let opens = matches!(self.clip, Clip::Opening);
+        let unseen = self.resting && self.player().is_some_and(|p| !film::has_frame(p));
+        let plays = self.player().is_some_and(Player::is_playing);
+        !self.wanted() && !plays && self.still.is_none() && (opens || unseen || self.late())
     }
 
     /// Whether it needs a player.
     fn wanted(&self) -> bool {
-        match self.thumb {
+        match self.room.thumb {
             Some(_) => self.shown && self.still.is_none(),
             None => self.shown && self.near,
         }
@@ -256,12 +289,33 @@ impl Clips {
         }
     }
 
-    /// Lets go of the players off screen that no still was made of, past [`KEPT`].
-    fn trim(&mut self) {
+    /// Lets go of the players off screen that have no still, past the [`KEPT`] that
+    /// none could be made of and the [`LATE`] whose still is on its way.
+    fn trim(&mut self, full: Option<&String>) {
         let idle = |h: &Held| h.unreadable && !h.wanted() && h.player().is_some_and(|p| !p.is_playing());
-        let mut spare: Vec<_> = self.held.values_mut().filter(|h| idle(h)).collect();
-        spare.sort_by_key(|h| std::cmp::Reverse(h.drawn));
-        spare.into_iter().skip(KEPT).for_each(Held::close);
+        self.close_past(KEPT, full, idle);
+        self.close_past(LATE, full, Held::owes);
+    }
+
+    /// Those let go with nothing to show whose turn it is, the last drawn first:
+    /// a scroll back comes to them first.
+    fn due(&self) -> Vec<(String, String)> {
+        let busy = self.held.values().filter(|h| h.owes()).count();
+        let mut owed: Vec<_> = self.held.iter().filter(|(_, h)| h.owed()).collect();
+        owed.sort_by_key(|(_, h)| std::cmp::Reverse(h.drawn));
+        let paths = owed.into_iter().filter_map(|(key, h)| match &h.clip {
+            Clip::Resting(path) => Some((key.clone(), path.clone())),
+            _ => None,
+        });
+        paths.take(LATE.saturating_sub(busy)).collect()
+    }
+
+    /// Closes all that `which` picks but the `most` drawn last, and the one in full screen.
+    fn close_past(&mut self, most: usize, full: Option<&String>, which: impl Fn(&Held) -> bool) {
+        let small = self.held.iter_mut().filter(|(key, _)| Some(*key) != full);
+        let mut picked: Vec<_> = small.map(|(_, held)| held).filter(|h| which(h)).collect();
+        picked.sort_by_key(|h| std::cmp::Reverse(h.drawn));
+        picked.into_iter().skip(most).for_each(Held::close);
     }
 }
 
@@ -338,11 +392,14 @@ fn mount_as(app: &mut App, key: &str, src: &str, thumb: Option<f32>) {
         still: None,
         resting: false,
         unreadable: false,
+        bringing: None,
         lost: false,
         rect: None,
-        room: (0.0, 0.0),
-        scale: SHARPEST,
-        thumb,
+        room: Room {
+            most: (0.0, 0.0),
+            scale: SHARPEST,
+            thumb,
+        },
     };
     clips.held.insert(key.into(), held);
     if is_recording(src) || is_url(src) {
@@ -404,7 +461,20 @@ fn start(app: &mut App, key: &str, path: &str) {
             player.seek(held.at);
         }
         let plays = std::mem::take(&mut held.plays);
-        held.clip = Clip::Ready(player, of);
+        let bringing = Arc::new(());
+        let till = Arc::downgrade(&bringing);
+        held.bringing = film::NEEDS_FRAME.then_some(bringing);
+        held.unreadable = false;
+        held.clip = Clip::Ready(player.clone(), of);
+        let its = till.clone();
+        let named = key.clone();
+        film::bring(app, &player, till, move |app| {
+            let held = app.part_mut::<State>().clips.held.get_mut(&named);
+            if let (Some(held), Some(_)) = (held, its.upgrade()) {
+                held.bringing = None;
+            }
+            settle(app);
+        });
         if plays {
             toggle(app, &key);
         }
@@ -443,8 +513,8 @@ pub fn laid_out(app: &mut App, key: &str, rect: [f32; 4], room: (f32, f32), scal
         return false;
     };
     held.rect = Some(rect);
-    held.room = (room.0.min(rect[2]), room.1);
-    held.scale = scale.min(sharpest);
+    held.room.most = (room.0.min(rect[2]), room.1);
+    held.room.scale = scale.min(sharpest);
     if std::mem::replace(&mut held.near, near) == near {
         return false;
     }
@@ -476,7 +546,7 @@ pub fn frame(app: &mut App) {
     leave(app);
     resized(app);
     let mut held = state(app).clips.held.values();
-    if held.any(|h| (h.still.is_some() || h.thumb.is_some()) && h.player().is_some_and(film::has_frame)) {
+    if held.any(|h| (h.still.is_some() || h.room.thumb.is_some()) && h.player().is_some_and(film::has_frame)) {
         settle(app);
     }
 }
@@ -499,6 +569,7 @@ pub fn settle(app: &mut App) {
     let clips = &mut state.clips;
     clips.learn();
     let (mut opens, mut rests) = (Vec::new(), Vec::new());
+    let mut busy = clips.held.values().filter(|h| h.owes()).count();
     for (key, held) in &mut clips.held {
         let wanted = held.wanted() || full.as_ref() == Some(key);
         if !wanted && let Some(still) = &mut held.still {
@@ -521,24 +592,39 @@ pub fn settle(app: &mut App) {
         };
         let framed = film::has_frame(player);
         // A thumbnail's player has done its work once it has a frame.
-        if wanted && !(framed && held.thumb.is_some()) {
+        if wanted && !(framed && held.room.thumb.is_some()) {
             if framed {
                 held.still = None;
             }
-        } else if !framed {
+        } else if !framed && held.still.is_some() {
+            held.close();
+        } else if !framed && film::NEEDS_FRAME {
+            if !held.late() {
+                held.close();
+                held.unreadable = true;
+            }
+        } else if !framed && !held.resting && busy >= LATE {
             held.close();
         } else if !held.resting && !held.unreadable {
             held.resting = true;
-            rests.push((key.clone(), player.clone(), held.pixels()));
+            busy += usize::from(!framed);
+            rests.push((key.clone(), player.clone(), held.room));
         }
     }
-    clips.trim();
+    clips.trim(full.as_ref());
+    opens.extend(clips.due());
     for (key, path) in opens {
+        // Opening the one before may have seen to this one too.
+        let held = crate::state(app).clips.held.get(&key);
+        let due = |h: &Held| h.wanted() || h.owed() || full.as_ref() == Some(&key);
+        if !held.is_some_and(|h| matches!(h.clip, Clip::Resting(_)) && due(h)) {
+            continue;
+        }
         wake(app, &key);
         start(app, &key, &path);
     }
-    for (key, player, size) in rests {
-        rest(app, key, player, size);
+    for (key, player, room) in rests {
+        rest(app, key, player, room);
     }
 }
 
@@ -555,28 +641,37 @@ fn wake(app: &mut App, key: &str) {
 }
 
 /// Swaps `player`, under `key`, for a still of the frame it is on.
-fn rest(app: &mut App, key: String, player: Player, size: Option<(u32, u32)>) {
+fn rest(app: &mut App, key: String, player: Player, room: Room) {
     let of = player.clone();
-    film::rest(app, &player, size.unwrap_or((1, 1)), move |app, still| {
-        let clips = &mut app.part_mut::<State>().clips;
-        let Some(held) = clips.held.get_mut(&key) else { return };
-        // Let go of and opened again is another player.
-        if !matches!(&held.clip, Clip::Ready(now, _) if film::same(now, &of)) {
-            return;
-        }
-        held.resting = false;
-        if held.thumb.is_none() && held.wanted() || of.is_playing() {
-            return;
-        }
-        match still {
-            Some(still) => {
-                held.still = Some(still);
-                held.close();
+    film::rest(
+        app,
+        &player,
+        move |of| room.pixels(of),
+        move |app, rest| {
+            let clips = &mut app.part_mut::<State>().clips;
+            let Some(held) = clips.held.get_mut(&key) else { return };
+            // Let go of and opened again is another player.
+            if !matches!(&held.clip, Clip::Ready(now, _) if film::same(now, &of)) {
+                return;
             }
-            None => held.unreadable = true,
-        }
-        clips.trim();
-    });
+            held.resting = false;
+            if held.room.thumb.is_none() && held.wanted() || of.is_playing() {
+                return;
+            }
+            match rest {
+                Some(rest) => {
+                    held.still = Some(rest.still);
+                    held.close();
+                    held.natural = held.natural.or(Some(rest.natural));
+                    if held.length == 0.0 {
+                        held.length = rest.length.unwrap_or_default();
+                    }
+                }
+                None => held.unreadable = true,
+            }
+            settle(app);
+        },
+    );
 }
 
 /// Plays or pauses it. At its end it plays from the start.

@@ -803,3 +803,87 @@ fn opening_the_viewer_stops_a_recording_yet_to_open() {
     scroll_to(&mut w, 0.0);
     assert_eq!(plays(&w, &first), Some(false));
 }
+
+/// Flicked past, a recording has not had the time to bring a frame.
+#[test]
+fn one_scrolled_past_before_its_first_frame_still_brings_a_still() {
+    let mut w = window(page_of_thirty);
+    wait(&mut w);
+    let first = nth(0);
+    let frame = |w: &mut Window, i: usize, framed: bool| {
+        let clips = &w.state.part::<State>().unwrap().clips;
+        clips.player(&nth(i)).unwrap().frame(framed);
+    };
+    frame(&mut w, 0, false);
+    scroll_to(&mut w, 6000.0);
+    assert_eq!(plays(&w, &first), Some(false), "it is waited for");
+    frame(&mut w, 0, true);
+    w.update(|app, _| crate::clips::settle(app));
+    let clips = &w.state.part::<State>().unwrap().clips;
+    let view = clips.view(&first).unwrap();
+    assert!(view.player.is_none() && view.still.is_some());
+}
+
+#[test]
+fn only_a_few_are_waited_for() {
+    let mut w = window(page_of_thirty);
+    wait(&mut w);
+    for i in 0..25 {
+        scroll_to(&mut w, 400.0 * i as f32);
+        let clips = &w.state.part::<State>().unwrap().clips;
+        (0..30)
+            .filter_map(|i| clips.player(&nth(i)))
+            .for_each(|p| p.frame(false));
+    }
+    let (open, _) = held(&w);
+    assert!((6..=11).contains(&open), "{open} open");
+}
+
+/// Those there was no room to wait for open again, a few at a time.
+#[test]
+fn every_one_flicked_past_has_a_still_in_the_end() {
+    let mut w = window(page_of_thirty);
+    wait(&mut w);
+    let bring = |w: &mut Window, framed: bool| {
+        let clips = &w.state.part::<State>().unwrap().clips;
+        (0..30)
+            .filter_map(|i| clips.player(&nth(i)))
+            .for_each(|p| p.frame(framed));
+    };
+    for i in 0..25 {
+        bring(&mut w, false);
+        scroll_to(&mut w, 400.0 * i as f32);
+    }
+    bring(&mut w, true);
+    let bare = |w: &Window| {
+        let clips = &w.state.part::<State>().unwrap().clips;
+        (0..22)
+            .filter(|i| clips.view(&nth(*i)).unwrap().still.is_none())
+            .count()
+    };
+    let (owed, before) = (bare(&w), crate::film::opened());
+    w.update(|app, _| crate::clips::settle(app));
+    assert_eq!(bare(&w), 0);
+    let opened = crate::film::opened() - before;
+    assert!((1..=owed).contains(&opened), "{opened} opened for {owed}");
+    assert!(held(&w).0 <= 5);
+}
+
+#[test]
+fn one_told_to_play_before_its_first_frame_plays_on_off_screen() {
+    let mut w = window(page_of_thirty);
+    wait(&mut w);
+    let first = nth(0);
+    w.update({
+        let first = first.clone();
+        move |app, _| crate::clips::toggle(app, &first)
+    });
+    for i in 0..25 {
+        let clips = &w.state.part::<State>().unwrap().clips;
+        (0..30)
+            .filter_map(|i| clips.player(&nth(i)))
+            .for_each(|p| p.frame(false));
+        scroll_to(&mut w, 400.0 * i as f32);
+    }
+    assert_eq!(plays(&w, &first), Some(true));
+}

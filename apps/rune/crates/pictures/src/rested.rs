@@ -6,12 +6,17 @@
 //! drawn, beside a copy small enough to keep decoded: that one is there in the
 //! first frame of a scroll back, and the JPEG a moment later.
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
 
+use rune::live::Wake;
 use rune::native_surface::{
-    ByteFrame, ColorGamut, Format, Orient, Transfer, gamut_to_linear_srgb, linear, matrix_kr_kb,
+    ByteFrame, Clock, ColorGamut, Format, Orient, Transfer, gamut_to_linear_srgb, linear, matrix_kr_kb,
 };
-use rune::{El, Image, Pixels, Player, SurfaceFit, Thumbnails, VideoFrame, el, encode_jpeg_rgb8};
+use rune::{
+    El, Image, MediaInfo, MediaSource, Pixels, Player, PlayerState, SurfaceFit, Thumbnails, VideoFrame, el,
+    encode_jpeg_rgb8,
+};
 use ui_base::App;
 
 use crate::load::{background, decoder};
@@ -19,6 +24,14 @@ use crate::load::{background, decoder};
 /// The longest side of the copy kept decoded, and of a still that needs no other.
 const SMALL: u32 = 200;
 const QUALITY: u8 = 88;
+/// How long a player that has opened has to bring its first frame.
+const PATIENCE: Duration = Duration::from_secs(8);
+/// Past a recording's start, where its first frame is: an iOS simulator
+/// recording's lands at about 0.095s, behind an empty edit.
+pub(crate) const FIRST_FRAME: f64 = 0.1;
+/// Whether a still is made only of a frame its player has. Elsewhere Rune reads
+/// one off the file; on Linux it does not.
+pub const NEEDS_FRAME: bool = cfg!(target_os = "linux");
 
 /// The frame a player was let go on.
 #[derive(Clone)]
@@ -73,51 +86,119 @@ pub fn has_frame(player: &Player) -> bool {
     player.surface().latest_video_frame().is_some()
 }
 
-/// Hands `then` the frame `player` is on at `size` pixels, or nothing where it
-/// has none that can be read: off the UI's thread, so keep the player till then.
+/// Has `player` bring its first frame whether or not it is drawn, and calls `then`
+/// once it has or can't. Dropping what `wanted` points at ends it. On Linux alone:
+/// there Rune opens a file for a player being drawn, and lets the frame of one
+/// that isn't go after 3 s, never to fetch it again.
+pub fn bring(app: &App, player: &Player, wanted: Weak<()>, then: impl FnOnce(&mut App) + Send + 'static) {
+    let Some(handle) = app.handle().filter(|_| NEEDS_FRAME) else {
+        return;
+    };
+    let player = player.clone();
+    std::thread::spawn(move || {
+        let wake = Wake::new(Arc::new(|| {}));
+        let mut opened = None;
+        while wanted.strong_count() > 0 {
+            player.surface().pull_video(Clock::Display(Instant::now()), &wake, None);
+            // Rune fails one that never opens by itself.
+            let gives_up = match player.state() {
+                PlayerState::Loading => false,
+                PlayerState::Failed(_) => true,
+                _ => opened.get_or_insert_with(Instant::now).elapsed() > PATIENCE,
+            };
+            if gives_up || has_frame(&player) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        drop(player);
+        if wanted.strong_count() > 0 {
+            handle.update(move |app, _| then(app));
+        }
+    });
+}
+
+/// What [`rest`] makes of a recording, and what it came to know of it.
+pub struct Rest {
+    pub still: Rested,
+    pub natural: (u32, u32),
+    pub length: Option<f64>,
+}
+
+/// Hands `then` the frame `player` is on, at the pixels `size` gives for its own
+/// size, or nothing where it has none that can be read: off the UI's thread, so
+/// keep the player till then.
 pub fn rest(
     app: &mut App,
     player: &Player,
-    size: (u32, u32),
-    then: impl FnOnce(&mut App, Option<Rested>) + Send + 'static,
+    size: impl FnOnce((u32, u32)) -> (u32, u32) + Send + 'static,
+    then: impl FnOnce(&mut App, Option<Rest>) + Send + 'static,
 ) {
-    let work = still_of(player, size);
-    background(app, work, move |app, still, _| {
-        then(app, still.map(|(w, h, rgb)| rested(w, h, &rgb)));
+    let known = player.natural_size().map(|of| (of, player.duration()));
+    let read = still_of(player, size, known);
+    background(app, read, move |app, read, _| {
+        let rest = read.map(|((w, h, rgb), (natural, length))| Rest {
+            still: rested(w, h, &rgb),
+            natural,
+            length,
+        });
+        then(app, rest);
     });
 }
 
 type Rgb = (u32, u32, Vec<u8>);
+/// A recording's own size, and its length.
+type Known = ((u32, u32), Option<f64>);
 
-/// Reads the frame `player` is on at `size` pixels, when called.
-pub(crate) fn still_of(player: &Player, size: (u32, u32)) -> impl FnOnce() -> Option<Rgb> + Send + 'static {
+/// Reads the frame `player` is on at the pixels `size` gives, when called.
+pub(crate) fn still_of(
+    player: &Player,
+    size: impl FnOnce((u32, u32)) -> (u32, u32) + Send + 'static,
+    known: Option<Known>,
+) -> impl FnOnce() -> Option<(Rgb, Known)> + Send + 'static {
     let frame = player.surface().latest_video_frame();
-    let (source, at) = (player.source().clone(), player.time());
+    let (source, mut at) = (player.source().clone(), player.time());
     move || {
-        let frame = frame?;
-        if let Some(rgb) = shrink(&frame, size) {
-            return Some(rgb);
+        if let (Some(frame), Some(known)) = (&frame, known) {
+            let size = size(known.0);
+            if let Some(rgb) = shrink(frame, size) {
+                return Some((rgb, known));
+            }
+            // One it played is the graphics card's alone.
+            return if NEEDS_FRAME {
+                None
+            } else {
+                read_off(source, at, size).map(|rgb| (rgb, known))
+            };
         }
-        // One it played is the graphics card's alone. On Linux Rune reads no other.
-        if cfg!(target_os = "linux") {
+        if NEEDS_FRAME {
             return None;
         }
-        drop(frame);
-        let frames = Thumbnails::request(source).at(at).max_size(size.0.max(size.1)).start();
-        frames.wait();
-        let frame = frames.frame(0).filter(|f| f.is_ready())?;
-        let gamut = frame.gamut();
-        frame.pixels().with_rgba(|w, h, rgba| {
-            let mut rgb: Vec<u8> = rgba
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .flat_map(|p| [p[0], p[1], p[2]])
-                .collect();
-            toned(&mut rgb, Transfer::Srgb, gamut);
-            (w, h, rgb)
-        })
+        let info = MediaInfo::probe(source.clone()).ok()?;
+        let known = (info.natural_size?, info.duration);
+        if at == 0.0 {
+            at = info.duration.map_or(FIRST_FRAME, |end| FIRST_FRAME.min(end / 2.0));
+        }
+        read_off(source, at, size(known.0)).map(|rgb| (rgb, known))
     }
+}
+
+/// The frame `at` seconds into a file.
+fn read_off(source: MediaSource, at: f64, size: (u32, u32)) -> Option<Rgb> {
+    let frames = Thumbnails::request(source).at(at).max_size(size.0.max(size.1)).start();
+    frames.wait();
+    let frame = frames.frame(0).filter(|f| f.is_ready())?;
+    let gamut = frame.gamut();
+    frame.pixels().with_rgba(|w, h, rgba| {
+        let mut rgb: Vec<u8> = rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|p| [p[0], p[1], p[2]])
+            .collect();
+        toned(&mut rgb, Transfer::Srgb, gamut);
+        (w, h, rgb)
+    })
 }
 
 pub(crate) fn pixels((w, h, rgb): &Rgb) -> Pixels {

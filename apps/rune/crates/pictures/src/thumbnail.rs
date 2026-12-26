@@ -15,14 +15,11 @@ use ui_base::{App, json};
 
 use crate::clip::{clip_now, source_now};
 use crate::load::{Pictures, background, decoder};
-use crate::rested::{self, has_frame, still_of};
+use crate::rested::{self, FIRST_FRAME, has_frame, still_of};
 use crate::{Media, source};
 
 /// How long one may take before it is given up.
 const GIVE_UP: Duration = Duration::from_secs(8);
-/// Past a recording's start, where its first frame is: an iOS simulator
-/// recording's lands at about 0.095s, behind an empty edit.
-const FIRST_FRAME: f64 = 0.1;
 /// Stills are made for a display of two pixels a point.
 const SCALE: f32 = 2.0;
 
@@ -285,13 +282,13 @@ fn let_go(app: &App, name: String, player: Player, side: f32, dropped: Arc<Atomi
             }
             std::thread::sleep(Duration::from_millis(30));
         }
-        let size = player.natural_size().map(|of| covering(of, side));
-        let still = size.and_then(|size| still_of(&player, size)());
+        let known = player.natural_size().map(|of| (of, None));
+        let still = known.and_then(|_| still_of(&player, move |of| covering(of, side), known)());
         handle.update(move |app, _| {
             let pictures = app.part_mut::<Pictures>();
             let thumb = pictures.thumbs.held.get_mut(&name);
             if let (Some(thumb), Some(still)) = (thumb.filter(|t| Arc::ptr_eq(&t.dropped, &dropped)), still) {
-                thumb.done = Some(Some(Still::Frame(rested::pixels(&still))));
+                thumb.done = Some(Some(Still::Frame(rested::pixels(&still.0))));
             }
             pictures.touch();
         });
