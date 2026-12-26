@@ -178,12 +178,39 @@ impl AsyncWrite for Wire {
 /// A local address that refuses connections while the socket is held. Bound and
 /// never listening, since a listener bound and dropped still takes connections
 /// while a child another test is spawning holds its copy.
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "macos")))]
 pub(crate) fn unheard() -> (tokio::net::TcpSocket, std::net::SocketAddr) {
     let socket = tokio::net::TcpSocket::new_v4().unwrap();
     socket.bind(([127, 0, 0, 1], 0).into()).unwrap();
     let addr = socket.local_addr().unwrap();
     (socket, addr)
+}
+
+/// The same on macOS, which never answers a connection to a port only bound.
+/// One already connected elsewhere refuses, and is as much in use.
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn unheard() -> (Unheard, std::net::SocketAddr) {
+    let peer = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let held = std::net::TcpStream::connect(peer.local_addr().unwrap()).unwrap();
+    let addr = held.local_addr().unwrap();
+    (Unheard { held, _peer: peer }, addr)
+}
+
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) struct Unheard {
+    held: std::net::TcpStream,
+    _peer: std::net::TcpListener,
+}
+
+#[cfg(all(test, target_os = "macos"))]
+impl Unheard {
+    /// Starts to listen at the address, let go only once the listener has it.
+    pub(crate) fn listen(self, backlog: u32) -> io::Result<tokio::net::TcpListener> {
+        let socket = tokio::net::TcpSocket::new_v4()?;
+        socket.set_reuseaddr(true)?;
+        socket.bind(self.held.local_addr()?)?;
+        socket.listen(backlog)
+    }
 }
 
 #[cfg(test)]
@@ -196,6 +223,16 @@ mod tests {
         // TEST-NET-1, which no machine holds.
         assert!(gone("192.0.2.1:4000".parse().unwrap()));
         assert!(!gone("[2001:db8::1]:4000".parse().unwrap()), "v6 is left to the ping");
+    }
+
+    #[tokio::test]
+    async fn an_unheard_address_refuses_until_it_listens() {
+        let (free, addr) = unheard();
+        // Windows takes two seconds to refuse, where a dropped one takes over a minute.
+        let asked = tokio::time::timeout(std::time::Duration::from_secs(4), TcpStream::connect(addr)).await;
+        assert_eq!(asked.expect("left waiting").unwrap_err().kind(), io::ErrorKind::ConnectionRefused);
+        let _listener = free.listen(8).unwrap();
+        TcpStream::connect(addr).await.unwrap();
     }
 
     /// Bytes `tcp` was sent that nobody has read off it yet.
