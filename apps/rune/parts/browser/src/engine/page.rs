@@ -95,6 +95,10 @@ pub fn view(app: &App, session: &str, tab: i64) -> Option<El> {
             }
         })
         .on_layout(move |app: &mut App, [_, _, w, h]: [f32; 4]| {
+            // Under Settings a pane has no room, and a page opened then would get none either.
+            if w < 1.0 || h < 1.0 {
+                return;
+            }
             let (zoom, scale) = (app.zoom() as f32, app.window.get().scale);
             if let Some(e) = find_mut(app) {
                 e.room = (w * zoom, h * zoom, scale);
