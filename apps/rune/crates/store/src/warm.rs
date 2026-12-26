@@ -96,7 +96,7 @@ impl Store {
         let mut args = json!({ "sessionId": id, "turns": FIRST_TURNS });
         let cwd = self.session(id).map(|i| i.cwd.clone()).unwrap_or_default();
         let server = server_of(&cwd).to_string();
-        self.read_as(&server, Some(&cwd), &mut args);
+        self.read_newest_as(&server, Some(&cwd), &mut args);
         self.kept.expect(id);
         self.warm.out.insert(id.into());
         let session = id.to_string();

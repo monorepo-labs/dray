@@ -347,22 +347,31 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixture::{Asked, event_json, session_json};
+    use crate::fixture::{Asked, asks, event_json, session_json};
     use crate::servers::Remote;
 
     fn ev(id: &str) -> Value {
         event_json("s", id, 0, json!({ "type": "assistant_text", "text": id }))
     }
 
+    /// A turn opening on its prompt.
+    fn turn(ids: &[&str]) -> Value {
+        let mut turn: Vec<_> = ids.iter().copied().map(ev).collect();
+        if let Some(first) = ids.first() {
+            turn[0] = asks("s", first, 0);
+        }
+        turn.into()
+    }
+
     fn snap(ids: &[&str], before: Option<u64>) -> Value {
         let mut snap = session_json("s", "s", "2026-01-01T00:00:00Z", json!({ "cwd": "dray://box/repo" }));
-        snap["events"] = ids.iter().copied().map(ev).collect();
+        snap["events"] = turn(ids);
         snap["olderBefore"] = before.into();
         snap
     }
 
     fn page(ids: &[&str], before: Option<u64>) -> Value {
-        json!({ "events": ids.iter().copied().map(ev).collect::<Vec<_>>(), "olderBefore": before })
+        json!({ "events": turn(ids), "olderBefore": before })
     }
 
     /// Opens a cloud task whose tail is this, and answers the first save's call.

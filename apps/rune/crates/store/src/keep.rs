@@ -42,7 +42,7 @@ const ROW: usize = 1024;
 const MISSED_A_SECOND: i64 = 400;
 
 /// Whether an event opens a turn of the chat's own.
-fn opens(event: &AgentEvent) -> bool {
+pub(crate) fn opens(event: &AgentEvent) -> bool {
     event.subagent.is_none() && matches!(event.payload, P::UserMessage { queued: false, .. })
 }
 
