@@ -136,12 +136,12 @@ pub enum Said {
 pub struct Lent(pub Option<Box<dyn Pages>>);
 
 impl App {
-    /// Lends agents the in-app browser, once it can run here, and offers it to
-    /// the server.
+    /// Lends agents the in-app browser, which the server was offered at launch
+    /// ([`crate::Part::browses`]). Before its Chromium is there, a page is refused
+    /// saying so.
     pub fn lend_browser(&mut self, pages: Box<dyn Pages>, tx: &mut Tx) {
         self.part_mut::<Lent>().0 = Some(pages);
         self.emit("browser_lent", Value::Null, tx);
-        self.host(true);
     }
 
     /// Tells the verbs what the browser did by itself.

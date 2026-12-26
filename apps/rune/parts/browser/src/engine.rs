@@ -5,8 +5,9 @@
 //! raises, as the React app knows Tauri's. Where the build has no engine none of
 //! this is made, and those commands stay refused.
 //!
-//! It is held on the app until Chromium is ready, and from then on is what was
-//! lent to `browser-control`: see [`find`].
+//! It is held on the app until every part has started, and from then on is what
+//! was lent to `browser-control`: see [`find`]. Agents who ask for a page before
+//! Chromium is ready are told so, as in the Tauri app.
 
 mod answer;
 #[allow(dead_code, clippy::all)]
@@ -134,7 +135,8 @@ pub struct Engine {
     unswept: Vec<String>,
 }
 
-/// The engine while Chromium is on its way.
+/// The engine until it is lent, which tells every part: some have not started
+/// when it is made.
 #[derive(Default)]
 struct Kept(Option<Box<Engine>>);
 
@@ -223,6 +225,13 @@ fn saved() -> Vec<String> {
     let entries = std::fs::read_dir(browser_dir()).into_iter().flatten().flatten();
     let names = entries.filter_map(|e| e.file_name().into_string().ok());
     names.filter(|n| uuid::Uuid::parse_str(n).is_ok()).collect()
+}
+
+/// Lends the engine to `browser-control`, the first time.
+pub fn lend(app: &mut App, tx: &mut Tx) {
+    if let Some(engine) = app.part_mut::<Kept>().0.take() {
+        app.lend_browser(engine, tx);
+    }
 }
 
 /// Asks for one look at what changed, however often it is called before that.
@@ -321,9 +330,7 @@ fn look(app: &mut App, tx: &mut Tx) -> bool {
         page_menu::open(app, asked, at);
         moved = true;
     }
-    if came && let Some(engine) = app.part_mut::<Kept>().0.take() {
-        app.lend_browser(engine, tx);
-    }
+    lend(app, tx);
     said.into_iter().for_each(|said| app.browser_said(said, tx));
     if !sessions.is_empty() {
         app.browser_said(Said::Changed, tx);
@@ -396,12 +403,6 @@ pub fn leave(app: &mut App, tab: i64) {
     if let Some((engine, id)) = find_mut(app).zip(i32::try_from(tab).ok()) {
         engine.closing.entry(id).and_modify(|c| c.step = Step::Goes);
     }
-}
-
-/// Whether the tab was told to close and its page asks about that.
-pub fn closing(app: &App, tab: i64) -> bool {
-    let closing = |id| find(app).is_some_and(|e| e.closing.contains_key(&id));
-    i32::try_from(tab).is_ok_and(closing)
 }
 
 /// Opens a link of a tab's page in a new one, behind it.

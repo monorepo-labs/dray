@@ -85,7 +85,6 @@ Running both at once on one home (this `.dmg` opened from Downloads, say) is saf
 
 The core knows an app's own server from a `dray-serve` by its `desktop` feature, which brings Tauri with it. Built without, this server is told apart in two ways. `run_beside_app` starts it, which `serve::beside_app()` answers for as it runs. And two features of their own are on: `keyring`, so it opens the vault today's app made, and `dray-bot`, so a new home starts with one. The rest needs the core to ask `beside_app()` too.
 
-- An agent's `dray browser` drives a headless Chromium and not the app's tabs.
 - Phone alerts are not held back while the reader is at the computer.
 - It updates this machine's agents by itself, where today the app does.
 - Starting a Dray Cloud task from the CLI or a bot has not been tried.

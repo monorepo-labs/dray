@@ -925,6 +925,12 @@ pub trait Part: Sync {
         false
     }
 
+    /// Whether this build opens agents' pages itself, for the first hello: asked
+    /// before `init`.
+    fn browses(&self) -> bool {
+        false
+    }
+
     /// The server asks this app something, having been told it may with
     /// [`App::host`]. Hand back what is not this part's: a call nobody keeps is refused.
     fn host(&self, call: HostCall, app: &mut App, tx: &mut Tx) -> Option<HostCall> {
