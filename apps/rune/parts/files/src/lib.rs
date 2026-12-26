@@ -325,11 +325,13 @@ fn drop_views(app: &mut App, keep: impl Fn(&str) -> bool) {
 }
 
 /// The bot's chat whose row holds the chat of task `key`, lit there or in a
-/// card. Not a task on a Files view of its own, whose tree opens files in it.
+/// card, or is `key` itself: a file's card there names the row. Not a task on a Files view of its own, whose tree opens files in it.
 fn bots_row(app: &App, key: &str) -> Option<String> {
     let lit = app.nav.row.is_some() && app.nav.session.as_deref() == Some(key) && app.nav.view != Tab::Files;
     let held = lit || in_card(app, &format!("task:{key}"));
-    row_on(app).filter(|_| held && app.nav.page == Page::Task).cloned()
+    row_on(app)
+        .filter(|row| (held || *row == key) && app.nav.page == Page::Task)
+        .cloned()
 }
 
 /// Opens `path` among `key`'s files, or goes back to it at `line`. A task in a

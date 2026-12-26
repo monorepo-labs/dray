@@ -541,3 +541,20 @@ fn a_file_from_another_machine_is_read_again_as_that_machine_comes_back() {
     assert_eq!(count(&calls, "read_file"), reads + 1, "its own file alone");
     assert_eq!(last(&calls, "read_file"), json!({ "path": "/home/ada/out/notes.txt" }));
 }
+
+/// A listing's entry, say: its card is keyed on the bot's row, whichever task is lit.
+#[test]
+fn a_link_in_a_files_card_beside_a_lit_task_opens_in_the_bots_row() {
+    let (mut app, _) = app();
+    app.nav.session = Some("working".into());
+    app.nav.row = Some("bot-chat".into());
+    app.nav.view = Tab::Chat;
+    let (session, path, line) = ("bot-chat".into(), "/home/ada/out/notes.txt".into(), None);
+    app.act(Action::OpenFile { session, path, line }, &mut Tx::default());
+    assert_eq!(app.nav.session.as_deref(), Some("bot-chat"), "not the task's own Files");
+    assert_eq!(app.nav.view, Tab::Files);
+    assert_eq!(
+        app.store.files.of("bot-chat").active.as_deref(),
+        Some("/home/ada/out/notes.txt")
+    );
+}
