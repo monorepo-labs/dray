@@ -33,21 +33,33 @@ static SLEEPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(
 static TOUCHED: std::sync::Mutex<Option<SystemTime>> = std::sync::Mutex::new(None);
 
 /// The reader typed or pointed in the app's own window, for one running where
-/// [`crate::apps::idle_seconds`] can't hear it: a native Wayland window.
-pub fn touched() {
+/// [`crate::apps::idle_seconds`] can't hear it: a native Wayland window. True
+/// where they were away until now.
+pub fn touched() -> bool {
+    let away = !touched_lately();
     *TOUCHED.lock().unwrap_or_else(|e| e.into_inner()) = Some(SystemTime::now());
+    away
+}
+
+/// Whether [`touched`] alone has the reader at this computer.
+pub fn touched_lately() -> bool {
+    here(*TOUCHED.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
 /// Whether the reader is at this computer now. Unknown idle, a desktop that
 /// cannot say, is not at it: the phone then hears as it did before.
 fn at_computer() -> bool {
     let heard = crate::apps::idle_seconds().map(|idle| SystemTime::now() - Duration::from_secs_f64(idle));
-    let touched = *TOUCHED.lock().unwrap_or_else(|e| e.into_inner());
-    let slept = *ASLEEP_AT.lock().unwrap_or_else(|e| e.into_inner());
-    here(heard.max(touched), slept, SystemTime::now())
+    here(heard) || touched_lately()
 }
 
-fn here(last_input: Option<SystemTime>, slept: Option<SystemTime>, now: SystemTime) -> bool {
+fn here(last_input: Option<SystemTime>) -> bool {
+    let slept = *ASLEEP_AT.lock().unwrap_or_else(|e| e.into_inner());
+    here_at(last_input, slept, SystemTime::now())
+}
+
+/// Input from after `now`, a clock since set back, says nothing.
+fn here_at(last_input: Option<SystemTime>, slept: Option<SystemTime>, now: SystemTime) -> bool {
     last_input.is_some_and(|last| {
         now.duration_since(last).is_ok_and(|idle| idle.as_secs_f64() < IDLE) && slept.is_none_or(|at| last > at)
     })
@@ -120,11 +132,12 @@ mod tests {
     fn here_for_two_minutes_after_the_last_input_unless_the_machine_slept() {
         let now = SystemTime::now();
         let ago = |seconds| Some(now - Duration::from_secs(seconds));
-        assert!(here(ago(119), None, now));
-        assert!(!here(ago(120), None, now));
-        assert!(!here(None, None, now), "a desktop that can't say");
-        assert!(!here(ago(20), ago(10), now), "input from before the sleep");
-        assert!(here(ago(5), ago(10), now));
+        assert!(here_at(ago(119), None, now));
+        assert!(!here_at(ago(120), None, now));
+        assert!(!here_at(None, None, now), "a desktop that can't say");
+        assert!(!here_at(ago(20), ago(10), now), "input from before the sleep");
+        assert!(here_at(ago(5), ago(10), now));
+        assert!(!here_at(Some(now + Duration::from_secs(60)), None, now), "the clock was set back");
     }
 
     #[test]

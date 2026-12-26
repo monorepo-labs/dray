@@ -5,7 +5,7 @@ use std::cell::OnceCell;
 use std::rc::Rc;
 use std::sync::LazyLock;
 
-use rune::{App as Host, Chord, KeyEvent, MenuItem, QuitReason, Tx, WindowHandle};
+use rune::{App as Host, AppHandle, Chord, KeyEvent, MenuItem, QuitReason, Tx, WindowHandle, WindowPointerEvent};
 use serde::Serialize;
 use serde_json::{Value, json};
 use ui_base::dray_core::{self, apps};
@@ -162,6 +162,10 @@ impl Part for Desktop {
         attention::count(app);
         viewing::show(app);
         false
+    }
+
+    fn pointer(&self, event: &WindowPointerEvent, handle: &AppHandle<App>) {
+        viewing::pointed(event, handle);
     }
 
     fn focus(&self, on: bool, app: &mut App, tx: &mut Tx) {
