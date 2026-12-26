@@ -6620,6 +6620,7 @@ dependencies = [
  "log",
  "rune",
  "serde_json",
+ "uds_windows",
  "ui-base",
 ]
 

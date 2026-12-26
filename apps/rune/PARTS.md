@@ -384,13 +384,13 @@ Files: `lib/terminalEngine.ts`
 
 `crates/pages` · needs nothing · [cases](port/browser.md) · 30 lines
 
-The browser engine. **Done, bar publishing.** `Pages` wires OpenCode's `browser-pane` to their engine with [our changes](crates/pages/engine/README.md): profiles that last, a page at a set size, DevTools, pop-ups that keep their opener. The index and signing are still to do, and until then a build has no browser unless pointed at a local engine. `cargo run -p ui-pages --example page` opens one. Notes: [browser-engine](port/browser-engine.md).
+The browser engine. **Done.** `Pages` wires OpenCode's `browser-pane` to their engine with [our changes](crates/pages/engine/README.md): profiles that last, a page at a set size, DevTools, pop-ups that keep their opener. `engine/build.sh` makes it for each system, signed on a Mac, and `index.sh` the one index. A build has no browser unless it names an index. `cargo run -p ui-pages --example page` opens one. Notes: [browser-engine](port/browser-engine.md).
 
 What a page says of itself (`Page` and `Runtime` events) comes out of `Pages::poll` as `Event::Said`. `quit` ends the engine with the app.
 
 An edit's chord goes to the page as a key that carries the edit (`keys::edit_press`), so the page hears it and may refuse it. On Wayland the client keeps ⌘C, ⌘X and ⌘V for itself, and a page never hears those three.
 
-Left: on a Mac `engine/build.sh` gives `install-local.sh` an empty `CEF_PATH`, which fetches a Chromium with no H.264. Mac and Windows were never run.
+Left: the Windows engine was never run.
 
 Files: `lib/chromium.ts`
 

@@ -1,10 +1,14 @@
 //! Dray's browser tabs, over one [`BrowserHost`].
 
 use std::collections::HashMap;
+use std::io::Write as _;
+#[cfg(unix)]
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
+use browser_pane::protocol::HostMsg;
 use browser_pane::{
     BrowserHost, BrowserTab, ContextKind, EngineStatus, Fault, RestoredTab, installer, set_page_reload_resolver,
     set_page_zoom_resolver,
@@ -12,6 +16,8 @@ use browser_pane::{
 use rune::dirs::AppDirs;
 use rune::{El, KeyEvent, Mods, Tx, Waker, el};
 use serde_json::{Value, json};
+#[cfg(windows)]
+use uds_windows::UnixStream;
 use ui_base::Chromium;
 
 use crate::chromium::{broken, from_engine};
@@ -123,12 +129,38 @@ pub fn profile_folder(profile: &str, own: bool) -> String {
     }
 }
 
+/// Where this build's engine is, and which one it takes. Named to rustc, so a change builds again.
+const SOURCE: &str = match option_env!("OPENCODE_BROWSER_ENGINE_SOURCE") {
+    Some(source) => source,
+    None => "",
+};
+const TRUST: &str = match option_env!("OPENCODE_BROWSER_ENGINE_TRUST") {
+    Some(trust) => trust,
+    None => "",
+};
+
+/// Whether an app built with these two may leave the machine it was built on. With an address and no
+/// rule the client takes OpenCode's word for an engine. And only a sum ties an app to the engine it
+/// was tried with: by its signer alone, any of ours would do, one that answers other calls included.
+const fn fit(source: &str, trust: &str, release: bool) -> bool {
+    source.is_empty() || !trust.is_empty() && (!release || is_sum(trust))
+}
+
+const fn is_sum(trust: &str) -> bool {
+    matches!(trust.as_bytes(), [b's', b'h', b'a', b'2', b'5', b'6', b':', _, ..])
+}
+
+const _: () = assert!(
+    fit(SOURCE, TRUST, !cfg!(debug_assertions)),
+    "OPENCODE_BROWSER_ENGINE_SOURCE wants OPENCODE_BROWSER_ENGINE_TRUST beside it, and a release build a sha256: one"
+);
+
 /// Whether this build, or a debug run's environment, names an engine of its own. Unset, the client
 /// would fetch OpenCode's from opencode.ai: a program that isn't ours, from a server that isn't.
 pub fn has_source() -> bool {
-    const VAR: &str = "OPENCODE_BROWSER_ENGINE_SOURCE";
-    option_env!("OPENCODE_BROWSER_ENGINE_SOURCE").is_some_and(|s| !s.is_empty())
-        || cfg!(debug_assertions) && std::env::var_os(VAR).is_some()
+    let set = |name| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+    !SOURCE.is_empty()
+        || cfg!(debug_assertions) && set("OPENCODE_BROWSER_ENGINE_SOURCE") && set("OPENCODE_BROWSER_ENGINE_TRUST")
 }
 
 fn is_folder(name: &str) -> bool {
@@ -152,6 +184,7 @@ impl Pages {
         installer::set_home(AppDirs::rooted(root, "engine"));
         set_page_zoom_resolver(keys::no_zoom);
         set_page_reload_resolver(keys::reload);
+        end_last();
         let mut host = BrowserHost::new();
         host.set_shell_shortcut(keys::leaves_page);
         let profiles = host.engine_profile_dir().unwrap_or_else(|| root.join("profiles"));
@@ -570,7 +603,7 @@ impl Pages {
                 events.push(Event::Closed { tab });
             }
         }
-        // An engine that outlived the app's last run may still hold that run's tabs.
+        // An engine that outlived the app's last run, past `end_last`, may still hold that run's tabs.
         let strays: Vec<u64> = self.host.tabs().iter().map(|t| t.id).collect();
         for tab in strays.into_iter().filter(|id| !self.open.contains_key(id)) {
             self.host.close_tab(tab);
@@ -809,6 +842,26 @@ fn presets(zoom: f64) -> i32 {
     up as i32 - down as i32
 }
 
+/// Ends the engine this app's last run left, which waits 15s for it to come back. The client joins
+/// whatever answers at its socket and never asks which engine that is: after an update, the old one.
+/// Without the socket, a page opened at once starts the new one, which waits for the profiles.
+fn end_last() {
+    let Ok(socket) = installer::try_socket_path() else {
+        return;
+    };
+    let Ok(mut engine) = UnixStream::connect(&socket) else {
+        return;
+    };
+    let told = serde_json::to_vec(&HostMsg::Shutdown)
+        .map_err(std::io::Error::from)
+        .and_then(|line| engine.write_all(&[&line[..], b"\n"].concat()));
+    if let Err(why) = told {
+        log::warn!("the last run's browser engine was not told to end: {why}");
+    }
+    // Windows may keep the file for as long as the engine lives.
+    let _ = std::fs::remove_file(&socket);
+}
+
 /// Whether the client named the folder. Set, this variable names one of the reader's own, and
 /// what sits beside it may be anybody's.
 fn ours_to_name() -> bool {
@@ -911,10 +964,17 @@ fn on_disk() -> Option<(String, u64)> {
     let found = installer::installed()?;
     let version = found
         .version
-        .map(|v| v.cef.map(|n| n.to_string()).join("."))
+        .map(|v| chromium_version(v.cef))
         .unwrap_or_else(|| "local".into());
     let dir = version_dir(&found);
     Some((version, dir_size(dir.as_deref().or(found.bin.parent())?)))
+}
+
+/// Chromium's own version, without the number of ours that an engine's carries in thousands
+/// under its third (`engine/version.sh`).
+fn chromium_version([a, b, c]: [u32; 3]) -> String {
+    let c = if c < 1000 { c } else { c / 1000 };
+    format!("{a}.{b}.{c}")
 }
 
 /// The folder of the version installed. `None` for one named by hand, which is not ours.
@@ -1094,6 +1154,18 @@ mod tests {
         }
         assert!(kept.exists());
         assert_eq!(discard(&dir).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn an_app_leaves_only_with_the_engine_it_was_tried_with() {
+        let (source, sum) = ("https://x/index.json", "sha256:00");
+        assert!(fit("", "", true), "with no browser at all");
+        assert!(fit(source, sum, true));
+        assert!(fit(source, "local", false));
+        for trust in ["", "local", "sha256:", "publisher:7WYP3LRDL8"] {
+            assert!(!fit(source, trust, true), "{trust}");
+        }
+        assert!(!fit(source, "", false), "which would be OpenCode's");
     }
 
     #[test]

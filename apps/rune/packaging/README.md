@@ -2,7 +2,7 @@
 
 The Rune app as something a reader installs, on each system the Tauri app ships to: a `.deb` and an AppImage for Linux (x86_64, arm64), a universal `.app` in a `.dmg`, and an NSIS installer and an MSI for Windows (x86_64).
 
-It takes the place of the Tauri app and does not sit beside it: the same name, id (`com.yogesh.dray`), file names and binary names, all read from `apps/desktop/src-tauri/tauri.conf.json` or copied from it. Its [version](#versions) is its own. **Nothing here publishes.** No workflow calls it, and nothing uploads.
+It takes the place of the Tauri app and does not sit beside it: the same name, id (`com.yogesh.dray`), file names and binary names, all read from `apps/desktop/src-tauri/tauri.conf.json` or copied from it. Its [version](#versions) is its own. **Nothing here publishes.** [release-rune.yml](../../../.github/workflows/release-rune.yml) builds with it, and only [its tag](#a-release) puts anything out.
 
 | | |
 |---|---|
@@ -13,7 +13,7 @@ It takes the place of the Tauri app and does not sit beside it: the same name, i
 | `server/` | The crate that keeps a server running for an installed app. |
 | `updater/` | The crate that finds, checks and installs an update. |
 
-**What has been run**: the Linux x86_64 packages, in a clean Ubuntu 22.04. **What has not**: the Mac bundle and the Windows installers have never been built from this app or opened, nor has anything on arm64. The Windows installer's script was generated and compiled on Linux, around the Tauri app's own binaries, and held the right files.
+**What has been run**: every package, installed and opened on a clean machine by [release-rune.yml](../../../.github/workflows/release-rune.yml). Updated out of the shipped app, into the version after and back to it: the Mac app on arm64, and the Linux x86_64 `.deb` and AppImage. **What has not**: an update on Windows or on Linux arm64, anything on an Intel Mac, and the MSI, which no beta has.
 
 ## What is in each
 
@@ -39,7 +39,7 @@ There are no file associations: today's app has none. What today's bundle has an
 
 The usage strings (microphone, Bluetooth, camera, location) and entitlements are the Tauri app's own files, by path. `disable-library-validation` is there for a Chromium loaded into the app, which this one never does; try without it on a Mac.
 
-**Build-time variables**, the ones a release passes: `POSTHOG_KEY`, `POSTHOG_HOST`, and for the browser `OPENCODE_BROWSER_ENGINE_SOURCE`, `OPENCODE_BROWSER_ENGINE_TRUST`, `OPENCODE_BROWSER_CEF_TRUST`. Each script says which are unset. `DRAY_CLI_VERSION` must stay unset.
+**Build-time variables**, the ones a release passes: `POSTHOG_KEY`, `POSTHOG_HOST`, and for the browser `OPENCODE_BROWSER_ENGINE_SOURCE`, `OPENCODE_BROWSER_ENGINE_TRUST`. Each script says which are unset. `DRAY_CLI_VERSION` must stay unset.
 
 ## Signing
 
@@ -53,7 +53,7 @@ Nothing is decided here. What each step needs, all by environment and none of it
 | Windows `.exe`s, installers, uninstaller | none today; an Authenticode certificate or a signing service | none | `WINDOWS_SIGN_COMMAND`, with `%1` for the file | unsigned, as today |
 | Every update file | Dray's minisign key (`TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`) | the public half in `bundle/tauri.conf.json` and in every installed Dray | the bundler on Mac and Windows; `tauri signer sign --app-version <version> <file>` for the `.deb` and AppImage, as this app takes no signature that names no version | no update can be offered |
 | Linux packages | nothing else, as today | | | |
-| The browser's engine | the same Developer ID; Windows' as above; and an Ed25519 key for its index | OpenCode's team, bundle and Keychain ids, which must become Dray's | [its own README](../crates/pages/engine/README.md), apart from these | the browser says it has no engine |
+| The browser's engine | the same Developer ID, and the same Apple ID to notarize it. Windows' and Linux' are unsigned: each app takes one archive, by its SHA-256 | `com.yogesh.dray.browser-engine` | [its own README](../crates/pages/engine/README.md), apart from these | the browser says it has no engine |
 
 macOS ties permissions to the certificate and the id, so a reader keeps microphone and folder access only if both stay as they are.
 
@@ -91,6 +91,36 @@ The core knows an app's own server from a `dray-serve` by its `desktop` feature,
 ## Versions
 
 `apps/rune/VERSION` is this app's, and nothing else reads as it. The Tauri app goes on being `0.x` in `tauri.conf.json`, and this one is `1.0.0-beta.N`: above every stable release that can still ship, so none of them pulls a Beta reader back. Raise it for each beta. What's New goes on reading the Tauri app's, whose changelog the two share.
+
+## A release
+
+[release-rune.yml](../../../.github/workflows/release-rune.yml) builds, signs and notarizes all of it. The Tauri app's `release.yml` knows nothing of it, and goes on as it is.
+
+**To try one**, run it by hand. It publishes nothing and leaves the files as artifacts: `app-mac` has the `.dmg`.
+
+```bash
+gh workflow run release-rune.yml --ref <branch> -f systems=mac
+```
+
+`systems` is `mac`, `linux`, `windows` or `all`. `engine_run=<run id>` takes the browser's engines from an earlier run, which saves half an hour of a Mac. `version=1.0.0-beta.2` builds the app as another version, to try one update into the next.
+
+`mac_try=<run id>` takes that run's Mac app and, on one of GitHub's Macs, has the shipped Tauri app update into it, it into the version after, and that back to Stable ([mac.sh](bundle/try/mac.sh)).
+
+**To publish one**, raise `VERSION` and push the tag `rune-v<version>`, on a commit `main` or this app's branch has: any other is refused. Never a `v*` tag, which releases the Tauri app. A second tag waits for the first. Once every system has passed, and not before:
+
+1. The engine goes to `browser-engine/<its version>/` on R2, unless that number is out already. Nothing there is ever replaced, and a different engine under that number stops the release: an app knows its engine by its sum.
+2. The app goes to `rune-v<version>/`, and to a GitHub prerelease.
+3. `beta.json` offers it. `stable.json` is never written here.
+
+A stable release of the Tauri app tries to put itself in `beta.json` too, but only moves it forward, and `1.0.0-beta.N` is ahead. So from the first release here, **Beta readers get no more Tauri betas**, and no stable fixes either until this app has them.
+
+If `publish` fails, run that job again by itself. Running everything again is refused: the files are cached for a year, and new ones would not match their signatures.
+
+**To withdraw a bad one**, revert its commit on the `updates` branch, `release rune-v<version>`. `beta.json` then offers what it did before, within minutes, and nobody else is offered the bad one.
+
+- Whoever already runs it stays on it: no app goes back to a lower version by itself. Publish a fixed one under the next number, or have them turn Beta updates off, which brings the stable app back.
+- Whoever fetched it and has not restarted can still install it.
+- Leave its files, its tag and its number alone. The files are cached for a year, so a number is never used twice.
 
 ## Updates
 

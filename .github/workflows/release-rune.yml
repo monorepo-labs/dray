@@ -1,0 +1,760 @@
+name: Release Rune
+
+# The Rune app (apps/rune), for readers on Beta. The Tauri app's releases are
+# release.yml's, on `v*` tags, and nothing here touches them: this never writes
+# stable.json, and that one moves beta.json forward only, where this app's
+# version sorts above all of its own (apps/rune/packaging/README.md).
+#
+# A run by hand publishes nothing. It builds, signs and notarizes as a release
+# does, and leaves what one would publish as artifacts. `systems` picks which,
+# so the Macs are used only where they are wanted. `engine_run` takes the
+# browser's engine from an earlier run, and `version` builds the app as another
+# version, for trying one update into the next.
+#
+# A tag `rune-v<version>` publishes, once every system's build has passed.
+#
+# At most one Mac at a time, and always GitHub's: the org runs five at once, a
+# release needs them all, and the release Mac is left to it. No cache either,
+# since the ones release.yml restores fill the repo's allowance.
+#
+# Third-party actions are pinned to commits, for release.yml's reason.
+on:
+  push:
+    tags:
+      - "rune-v*"
+  workflow_dispatch:
+    inputs:
+      systems:
+        description: What to build
+        type: choice
+        options: [all, mac, linux, windows, none]
+        default: all
+      engine_run:
+        description: The id of an earlier run whose browser engines to use
+        type: string
+        default: ""
+      mac_try:
+        description: The id of an earlier run whose Mac app to try updating into and out of
+        type: string
+        default: ""
+      mac_on:
+        description: The Macs to use. GitHub runs out of one kind at a time.
+        type: string
+        default: macos-latest
+      version:
+        description: Build the app as this version instead of apps/rune/VERSION
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+# One release at a time: the second asks what is out only once the first has put
+# it there. Runs by hand don't wait.
+concurrency:
+  group: release-rune-${{ github.ref_type == 'tag' && 'tag' || github.run_id }}
+  cancel-in-progress: false
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: never
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # What there is to do, and every reason not to, before a Mac is asked for.
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      engine: ${{ steps.plan.outputs.engine }}
+      build_engine: ${{ steps.plan.outputs.build_engine }}
+      engine_run: ${{ steps.plan.outputs.engine_run }}
+      mac: ${{ steps.plan.outputs.mac }}
+      mac_on: ${{ steps.plan.outputs.mac_on }}
+      mac_try: ${{ steps.plan.outputs.mac_try }}
+      any: ${{ steps.plan.outputs.any }}
+      linux: ${{ steps.plan.outputs.linux }}
+      windows: ${{ steps.plan.outputs.windows }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - id: plan
+        env:
+          SYSTEMS: ${{ inputs.systems || 'all' }}
+          ENGINE_RUN: ${{ inputs.engine_run }}
+          AS: ${{ inputs.version }}
+          MAC_ON: ${{ inputs.mac_on }}
+          MAC_TRY: ${{ inputs.mac_try }}
+          DOWNLOADS_URL: ${{ vars.DOWNLOADS_URL }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          : "${DOWNLOADS_URL:?}"
+          # These jobs replace the installed Dray and trust certificates. The org's
+          # own Mac is someone's, with their Dray on it.
+          MAC_ON="${MAC_ON:-macos-latest}"
+          [[ "$MAC_ON" =~ ^macos-[a-z0-9-]+$ ]] || { echo "mac_on takes a Mac of GitHub's, not $MAC_ON" >&2; exit 1; }
+          echo "systems: $SYSTEMS, engine of run: ${ENGINE_RUN:-none}, version: ${AS:-as in VERSION}"
+          version="${AS:-$(cat apps/rune/VERSION)}"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "rune-v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "tag $GITHUB_REF_NAME does not match apps/rune/VERSION $version" >&2
+            exit 1
+          fi
+          # Only what was merged goes out. The second branch is where this app is
+          # until main has it.
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            merged=
+            for branch in main worktree-ivory-topaz-lagoon; do
+              case "$(gh api "repos/$GITHUB_REPOSITORY/compare/$branch...$GITHUB_SHA" --jq .status)" in
+                behind | identical) merged=$branch ;;
+              esac
+            done
+            [ -n "$merged" ] || { echo "$GITHUB_SHA is on neither main nor this app's branch" >&2; exit 1; }
+          fi
+          .github/scripts/rune-release.sh newer "$version"
+          # Its files are kept for a year wherever they were read. Built again,
+          # they would no longer match the signatures. A `publish` that failed is
+          # to be run again by itself.
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            said="$(curl -sS --retry 3 -o /dev/null -w '%{http_code}' "${DOWNLOADS_URL%/}/rune-v$version/Dray_universal.app.tar.gz")"
+            [ "$said" = 404 ] || { echo "$version is out, or may be ($said): raise apps/rune/VERSION" >&2; exit 1; }
+          fi
+          engine="$(apps/rune/crates/pages/engine/version.sh)"
+          # An engine already out is the one to use: its number moves with any
+          # change to it, and its archives never do.
+          build=true
+          if [ -n "$ENGINE_RUN" ]; then
+            build=false
+          else
+            # Only a plain "no such file" is a no. Built again over a hiccup, the
+            # archives would replace ones that apps out there know by their sums.
+            said="$(curl -sS --retry 3 -o /dev/null -w '%{http_code}' "${DOWNLOADS_URL%/}/browser-engine/$engine/index.json")"
+            case "$said" in
+              200) echo "engine $engine is out already"; build=false ;;
+              404) ;;
+              *) echo "cannot tell whether engine $engine is out: $said" >&2; exit 1 ;;
+            esac
+          fi
+          for os in mac linux windows; do
+            case " $SYSTEMS " in *" all "* | *" $os "*) on=true ;; *) on=false ;; esac
+            echo "$os=$on" >> "$GITHUB_OUTPUT"
+            [ "$on" = false ] || any=true
+          done
+          echo "any=${any:-false}" >> "$GITHUB_OUTPUT"
+          { echo "version=$version"; echo "engine=$engine"; echo "build_engine=$build"; echo "engine_run=$ENGINE_RUN"; echo "mac_on=$MAC_ON"; echo "mac_try=$MAC_TRY"; } >> "$GITHUB_OUTPUT"
+
+  engine-mac:
+    needs: plan
+    if: needs.plan.outputs.mac == 'true' && needs.plan.outputs.build_engine == 'true'
+    runs-on: ${{ needs.plan.outputs.mac_on }}
+    timeout-minutes: 120
+    steps:
+      - name: Refuse a Mac that is someone's
+        run: test "$RUNNER_ENVIRONMENT" = github-hosted
+      # A developer agreement Apple wants signed again fails here in seconds,
+      # and not after the build.
+      - name: Check Apple will notarize
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: xcrun notarytool history --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" >/dev/null
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: |
+          for t in cmake ninja jq; do command -v "$t" >/dev/null || brew install "$t"; done
+      # Compiled before a key is in reach of any crate's build script.
+      - name: Compile the engine
+        run: apps/rune/crates/pages/engine/build.sh --compile "$RUNNER_TEMP/engine"
+      - uses: apple-actions/import-codesign-certs@63fff01cd422d4b7b855d40ca1e9d34d2de9427d # v3
+        with:
+          p12-file-base64: ${{ secrets.APPLE_CERTIFICATE }}
+          p12-password: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      - name: Sign and notarize it
+        env:
+          MAC_APP_SIGN: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: apps/rune/crates/pages/engine/build.sh --sign "$RUNNER_TEMP/engine"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: engine-mac
+          path: ${{ runner.temp }}/engine/Dray-Browser-*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  engine-linux:
+    needs: plan
+    if: needs.plan.outputs.linux == 'true' && needs.plan.outputs.build_engine == 'true'
+    strategy:
+      # One failing says nothing of the other, whose log would go with it.
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, runner: ubuntu-22.04 }
+          - { arch: arm64, runner: ubuntu-22.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # In the container the app is built in, which holds what the engine loads.
+      - name: Build the engine
+        run: apps/rune/packaging/linux/build.sh --engine "$RUNNER_TEMP/engine"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: engine-linux-${{ matrix.arch }}
+          path: ${{ runner.temp }}/engine/Dray-Browser-*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  engine-windows:
+    needs: plan
+    if: needs.plan.outputs.windows == 'true' && needs.plan.outputs.build_engine == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # This runner has Ninja only inside Visual Studio, where CMake finds none.
+      - run: command -v ninja >/dev/null || choco install ninja -y --no-progress
+      # Short paths: Chromium's build comes close to Windows' limit on them.
+      - name: Build the engine
+        env:
+          DRAY_ENGINE_WORK: C:\e
+          CARGO_TARGET_DIR: C:\t
+        run: apps/rune/crates/pages/engine/build.sh "$(cygpath -u "$RUNNER_TEMP")/engine"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: engine-windows
+          path: ${{ runner.temp }}/engine/Dray-Browser-*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  # One index over every engine, and the rule each app is built to take it by.
+  # The apps wait for it: each names its own archives by their SHA-256.
+  engine:
+    needs: [plan, engine-mac, engine-linux, engine-windows]
+    # Each asked for by name to have passed. A job GitHub found no Mac for reads
+    # as neither failed nor cancelled here, and the index went out without it.
+    if: >-
+      ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.any == 'true' &&
+      (needs.plan.outputs.build_engine != 'true' || (
+      (needs.plan.outputs.mac != 'true' || needs.engine-mac.result == 'success') &&
+      (needs.plan.outputs.linux != 'true' || needs.engine-linux.result == 'success') &&
+      (needs.plan.outputs.windows != 'true' || needs.engine-windows.result == 'success'))) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # To read another run's artifacts.
+      actions: read
+    outputs:
+      source: ${{ steps.index.outputs.source }}
+      mac: ${{ steps.index.outputs.mac }}
+      linux_x64: ${{ steps.index.outputs.linux_x64 }}
+      linux_arm64: ${{ steps.index.outputs.linux_arm64 }}
+      windows: ${{ steps.index.outputs.windows }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - if: needs.plan.outputs.build_engine == 'true' || needs.plan.outputs.engine_run != ''
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: engine-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/engine
+          run-id: ${{ needs.plan.outputs.engine_run || github.run_id }}
+          github-token: ${{ github.token }}
+      - id: index
+        env:
+          ENGINE: ${{ needs.plan.outputs.engine }}
+          DOWNLOADS_URL: ${{ vars.DOWNLOADS_URL }}
+        run: |
+          set -euo pipefail
+          at="${DOWNLOADS_URL%/}/browser-engine/$ENGINE"
+          dir="$RUNNER_TEMP/engine"
+          if [ -d "$dir" ]; then
+            apps/rune/crates/pages/engine/index.sh "$dir"
+          else
+            mkdir -p "$dir"
+            for f in index.json trust; do curl -fsS -o "$dir/$f" "$at/$f"; done
+          fi
+          trust() { sed -n "s/^$1 //p" "$dir/trust"; }
+          {
+            echo "source=$at/index.json"
+            echo "mac=$(trust macos)"
+            echo "linux_x64=$(trust linux-x64)"
+            echo "linux_arm64=$(trust linux-arm64)"
+            echo "windows=$(trust windows-x64)"
+          } | tee -a "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: index
+          path: |
+            ${{ runner.temp }}/engine/index.json
+            ${{ runner.temp }}/engine/trust
+          if-no-files-found: error
+          retention-days: 14
+
+  # Everything the Mac app is made of, both archs of it, with no key in reach.
+  # Apart from the signing, so a failure there costs minutes to try again.
+  mac-compile:
+    needs: [plan, engine]
+    if: ${{ !cancelled() && needs.engine.result == 'success' && needs.plan.outputs.mac == 'true' }}
+    runs-on: ${{ needs.plan.outputs.mac_on }}
+    timeout-minutes: 180
+    env:
+      OPENCODE_BROWSER_ENGINE_SOURCE: ${{ needs.engine.outputs.source }}
+      OPENCODE_BROWSER_ENGINE_TRUST: ${{ needs.engine.outputs.mac }}
+    steps:
+      - name: Refuse a Mac that is someone's
+        run: test "$RUNNER_ENVIRONMENT" = github-hosted
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - run: |
+          for t in cmake ninja xcodegen; do command -v "$t" >/dev/null || brew install "$t"; done
+          (cd apps/rune && rustup toolchain install && rustup target add aarch64-apple-darwin x86_64-apple-darwin)
+      - name: Compile
+        env:
+          POSTHOG_KEY: ${{ secrets.POSTHOG_KEY }}
+          POSTHOG_HOST: ${{ vars.POSTHOG_HOST }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          printf '%s\n' "$VERSION" > apps/rune/VERSION
+          test -n "$OPENCODE_BROWSER_ENGINE_TRUST"
+          apps/rune/packaging/bundle/build.sh --compile
+      # Tarred: an artifact keeps neither links nor the executable bit.
+      - run: tar -czf "$RUNNER_TEMP/compiled.tgz" -C apps/rune/packaging/bundle target/beside target/universal-apple-darwin
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: compiled-mac
+          path: ${{ runner.temp }}/compiled.tgz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  mac:
+    needs: [plan, mac-compile]
+    if: ${{ !cancelled() && needs.mac-compile.result == 'success' }}
+    runs-on: ${{ needs.plan.outputs.mac_on }}
+    timeout-minutes: 90
+    env:
+      BUNDLE: apps/rune/packaging/bundle/target/universal-apple-darwin/release/bundle
+    steps:
+      - name: Refuse a Mac that is someone's
+        run: test "$RUNNER_ENVIRONMENT" = github-hosted
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: compiled-mac
+          path: ${{ runner.temp }}
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - run: |
+          pnpm install --frozen-lockfile --filter dray
+          tar -xzf "$RUNNER_TEMP/compiled.tgz" -C apps/rune/packaging/bundle
+      # Dray Island is signed before the bundler, which makes a keychain of its
+      # own only once it starts.
+      - uses: apple-actions/import-codesign-certs@63fff01cd422d4b7b855d40ca1e9d34d2de9427d # v3
+        with:
+          p12-file-base64: ${{ secrets.APPLE_CERTIFICATE }}
+          p12-password: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      - name: Bundle, sign and notarize
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          printf '%s\n' "$VERSION" > apps/rune/VERSION
+          apps/rune/packaging/bundle/build.sh --bundle
+      # The bundler only warns where Apple turned it down. A ticket that is
+      # there is what tells the two apart.
+      - name: Check the signatures
+        run: |
+          set -euo pipefail
+          app="$BUNDLE/macos/Dray.app"
+          codesign --verify --deep --strict "$app"
+          xcrun stapler validate "$app"
+          spctl --assess --verbose=2 --type exec "$app"
+          for one in "$app" "$app/Contents/MacOS/dray-cli" "$app/Contents/Helpers/Dray Island.app"; do
+            said="$(codesign -d --verbose=2 "$one" 2>&1)"
+            echo "$said"
+            grep -q 'flags=.*runtime' <<< "$said"
+            grep -q '^Authority=Developer ID Application' <<< "$said"
+          done
+          for a in arm64 x86_64; do
+            lipo "$app/Contents/MacOS/dray" -verify_arch "$a"
+            lipo "$app/Contents/MacOS/dray-cli" -verify_arch "$a"
+          done
+          "$app/Contents/MacOS/dray-cli" --version
+          test "$(defaults read "$PWD/$app/Contents/Info" CFBundleIdentifier)" = com.yogesh.dray
+          # What a reader's update unpacks is the app that was just checked.
+          mkdir "$RUNNER_TEMP/unpacked"
+          tar -xzf "$BUNDLE/macos/Dray.app.tar.gz" -C "$RUNNER_TEMP/unpacked"
+          xcrun stapler validate "$RUNNER_TEMP/unpacked/Dray.app"
+      - name: Stage
+        id: stage
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/mac"
+          mkdir "$out"
+          cp "$BUNDLE"/dmg/*.dmg "$out/"
+          cp "$BUNDLE/macos/Dray.app.tar.gz" "$out/Dray_universal.app.tar.gz"
+          cp "$BUNDLE/macos/Dray.app.tar.gz.sig" "$out/Dray_universal.app.tar.gz.sig"
+          ls -l "$out"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: app-mac
+          path: ${{ runner.temp }}/mac
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      # Installed from the image as a reader would, and opened.
+      - name: Install and open
+        env:
+          DRAY_NO_ANALYTICS: "1"
+        run: |
+          set -euo pipefail
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/image" "$RUNNER_TEMP"/mac/*.dmg >/dev/null
+          ditto "$RUNNER_TEMP/image/Dray.app" /Applications/Dray.app
+          hdiutil detach "$RUNNER_TEMP/image" >/dev/null
+          mkdir "$RUNNER_TEMP/shots"
+          launchctl setenv DRAY_NO_ANALYTICS 1
+          open /Applications/Dray.app
+          sleep 25
+          screencapture -x "$RUNNER_TEMP/shots/open.png" || true
+          # Not the server, which is the same binary and outlives the app.
+          ps -Ao pid,command | grep '[D]ray.app/Contents/MacOS/dray' | tee "$RUNNER_TEMP/shots/running.txt"
+          grep -qv -- --serve "$RUNNER_TEMP/shots/running.txt"
+          grep -q -- --serve "$RUNNER_TEMP/shots/running.txt"
+          cp ~/.dray/server.log "$RUNNER_TEMP/shots/" || true
+          "/Applications/Dray.app/Contents/MacOS/dray-cli" session ls
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: shots-mac
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # Today's shipped Dray into this app, this app into the next, and back to
+  # Stable, clicked through on a Mac, over a feed of the machine's own.
+  mac-try:
+    needs: plan
+    if: needs.plan.outputs.mac_try != ''
+    runs-on: ${{ needs.plan.outputs.mac_on }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Refuse a Mac that is someone's
+        run: test "$RUNNER_ENVIRONMENT" = github-hosted
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: "{app-mac,feed,engine-mac,index}"
+          path: ${{ runner.temp }}/made
+          run-id: ${{ needs.plan.outputs.mac_try }}
+          github-token: ${{ github.token }}
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - run: pnpm install --frozen-lockfile --filter dray
+      - env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          mv "$RUNNER_TEMP"/made/index/* "$RUNNER_TEMP/made/engine-mac/"
+          apps/rune/packaging/bundle/try/mac.sh "$RUNNER_TEMP/made/app-mac" "$RUNNER_TEMP/made/feed/beta.json" \
+            "$RUNNER_TEMP/shots" "$RUNNER_TEMP/made/engine-mac"
+      - if: always()
+        run: cp -R ~/.dray/*.log ~/Library/Logs/DiagnosticReports "$RUNNER_TEMP/shots/" 2>/dev/null || true
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: try-mac
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: ignore
+          retention-days: 14
+
+  linux:
+    needs: [plan, engine]
+    if: ${{ !cancelled() && needs.engine.result == 'success' && needs.plan.outputs.linux == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, runner: ubuntu-22.04, trust: linux_x64 }
+          - { arch: arm64, runner: ubuntu-22.04-arm, trust: linux_arm64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    env:
+      OPENCODE_BROWSER_ENGINE_SOURCE: ${{ needs.engine.outputs.source }}
+      OPENCODE_BROWSER_ENGINE_TRUST: ${{ needs.engine.outputs[matrix.trust] }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - name: Build the .deb and the AppImage
+        env:
+          POSTHOG_KEY: ${{ secrets.POSTHOG_KEY }}
+          POSTHOG_HOST: ${{ vars.POSTHOG_HOST }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$VERSION" > apps/rune/VERSION
+          test -n "$OPENCODE_BROWSER_ENGINE_TRUST"
+          apps/rune/packaging/linux/build.sh "$RUNNER_TEMP/out"
+      - name: Install and open each on a clean Ubuntu 22.04
+        run: |
+          set -euo pipefail
+          for case in deb appimage; do apps/rune/packaging/linux/smoke.sh "$RUNNER_TEMP/out" "$case"; done
+      # Before the key is in reach of any package's install script.
+      - run: pnpm install --frozen-lockfile --filter dray
+      # A signature that names its version, which this app asks for.
+      - name: Sign for the updater
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/linux"
+          mv "$RUNNER_TEMP"/out/*.deb "$RUNNER_TEMP"/out/*.AppImage "$RUNNER_TEMP/linux/"
+          for f in "$RUNNER_TEMP"/linux/*; do
+            node apps/desktop/node_modules/@tauri-apps/cli/tauri.js signer sign --app-version "$VERSION" "$f" >/dev/null
+            test -s "$f.sig"
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: app-linux-${{ matrix.arch }}
+          path: ${{ runner.temp }}/linux
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: shots-linux-${{ matrix.arch }}
+          path: ${{ runner.temp }}/out/smoke
+          if-no-files-found: ignore
+          retention-days: 14
+
+  windows:
+    needs: [plan, engine]
+    if: ${{ !cancelled() && needs.engine.result == 'success' && needs.plan.outputs.windows == 'true' }}
+    runs-on: windows-2025
+    timeout-minutes: 180
+    env:
+      OPENCODE_BROWSER_ENGINE_SOURCE: ${{ needs.engine.outputs.source }}
+      OPENCODE_BROWSER_ENGINE_TRUST: ${{ needs.engine.outputs.windows }}
+      BUNDLE: apps/rune/packaging/bundle/target/x86_64-pc-windows-msvc/release/bundle
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+      - run: |
+          command -v ninja >/dev/null || choco install ninja -y --no-progress
+          pnpm install --frozen-lockfile --filter dray
+      - name: Compile
+        env:
+          POSTHOG_KEY: ${{ secrets.POSTHOG_KEY }}
+          POSTHOG_HOST: ${{ vars.POSTHOG_HOST }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$VERSION" > apps/rune/VERSION
+          test -n "$OPENCODE_BROWSER_ENGINE_TRUST"
+          apps/rune/packaging/bundle/build.sh --compile
+      # Unsigned by Authenticode, as today's is, until WINDOWS_SIGN_COMMAND is
+      # set (release.yml).
+      - name: Make the installer
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          WINDOWS_SIGN_COMMAND: ${{ vars.WINDOWS_SIGN_COMMAND }}
+        run: apps/rune/packaging/bundle/build.sh --bundle
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: app-windows
+          path: |
+            ${{ env.BUNDLE }}/nsis/*-setup.exe
+            ${{ env.BUNDLE }}/nsis/*-setup.exe.sig
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      # A reader's install: silent, the CLI answering, the app still up later.
+      - name: Install and open
+        shell: pwsh
+        env:
+          DRAY_NO_ANALYTICS: "1"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Start-Process (Get-ChildItem "$env:BUNDLE/nsis/*-setup.exe").FullName -ArgumentList '/S' -Wait
+          $dir = "$env:LOCALAPPDATA\Dray"
+          & "$dir\dray-cli.exe" --version
+          if ($LASTEXITCODE) { throw "installed dray-cli.exe --version failed" }
+          $env:DRAY_HOME = "$env:RUNNER_TEMP\dray-home"
+          $app = Start-Process "$dir\dray-app.exe" -PassThru
+          Start-Sleep 25
+          New-Item -ItemType Directory "$env:RUNNER_TEMP\shots" | Out-Null
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $all = [System.Windows.Forms.SystemInformation]::VirtualScreen
+          $shot = New-Object System.Drawing.Bitmap $all.Width, $all.Height
+          [System.Drawing.Graphics]::FromImage($shot).CopyFromScreen($all.Location, [System.Drawing.Point]::Empty, $all.Size)
+          $shot.Save("$env:RUNNER_TEMP\shots\open.png")
+          Copy-Item "$env:DRAY_HOME\*.log" "$env:RUNNER_TEMP\shots" -ErrorAction SilentlyContinue
+          if ($app.HasExited) { throw "the app exited with $($app.ExitCode)" }
+          if (-not (Test-Path "$env:DRAY_HOME\serve-port")) { throw "the app started no server" }
+          Stop-Process -Id $app.Id -Force
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: shots-windows
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # beta.json as this release would leave it, every signature in it checked
+  # against its file as an installed Dray checks it.
+  feed:
+    needs: [plan, mac, linux, windows]
+    # By name, as `engine` asks.
+    if: >-
+      ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.any == 'true' &&
+      (needs.plan.outputs.mac != 'true' || needs.mac.result == 'success') &&
+      (needs.plan.outputs.linux != 'true' || needs.linux.result == 'success') &&
+      (needs.plan.outputs.windows != 'true' || needs.windows.result == 'success') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: app-*
+          path: ${{ runner.temp }}/apps
+      - env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          DOWNLOADS_URL: ${{ vars.DOWNLOADS_URL }}
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y -q minisign >/dev/null
+          .github/scripts/rune-release.sh feed "$VERSION" "$RUNNER_TEMP/apps" \
+            "${DOWNLOADS_URL%/}/rune-v$VERSION" "$RUNNER_TEMP/beta.json"
+          jq '.platforms |= map_values(.url)' "$RUNNER_TEMP/beta.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: feed
+          path: ${{ runner.temp }}/beta.json
+          if-no-files-found: error
+          retention-days: 14
+
+  # The one job that lets anything out, and the only one with a key to. In the
+  # order a reader meets it: the engine, the app, and last the feed that offers
+  # them.
+  publish:
+    needs: [plan, engine, feed]
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref_type == 'tag' && needs.engine.result == 'success' && needs.feed.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      ENGINE: ${{ needs.plan.outputs.engine }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: updates
+          path: updates
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: ${{ runner.temp }}/made
+      - name: Upload to R2
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          # R2 refuses the checksum headers newer CLIs send by default.
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+          BUILT: ${{ needs.plan.outputs.build_engine }}
+        run: |
+          set -euo pipefail
+          : "${AWS_ACCESS_KEY_ID:?}" "${R2_ACCOUNT_ID:?}" "${R2_BUCKET:?}"
+          put() { # <file> <folder>
+            aws s3 cp "$1" "s3://${R2_BUCKET}/$2/$(basename "$1")" \
+              --endpoint-url "https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com" \
+              --cache-control "public, max-age=31536000, immutable"
+          }
+          cd "$RUNNER_TEMP/made"
+          # Hours after `plan` looked. Apps out there know these archives by sum.
+          if [ "$BUILT" = true ]; then
+            if said="$(aws s3api get-object --bucket "$R2_BUCKET" --key "browser-engine/$ENGINE/index.json" \
+              --endpoint-url "https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com" out.json 2>&1)"; then
+              cmp out.json index/index.json || { echo "another engine $ENGINE is out already: build again to use it" >&2; exit 1; }
+              BUILT=false
+            elif [[ "$said" != *NoSuchKey* ]]; then
+              echo "cannot tell whether engine $ENGINE is out: $said" >&2
+              exit 1
+            fi
+          fi
+          if [ "$BUILT" = true ]; then
+            for f in engine-*/Dray-Browser-*; do put "$f" "browser-engine/$ENGINE"; done
+            # Last: it is what says the engine is out.
+            for f in index/trust index/index.json; do put "$f" "browser-engine/$ENGINE"; done
+          fi
+          find app-* -type f ! -name '*.sig' | while IFS= read -r f; do put "$f" "rune-v$VERSION"; done
+      # A prerelease and never "latest", which people and scripts read as the
+      # stable app.
+      - name: Make the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="rune-v$VERSION"
+          gh release view "$tag" >/dev/null 2>&1 ||
+            gh release create "$tag" --title "Dray $VERSION" --notes "" --prerelease --latest=false --verify-tag
+          find "$RUNNER_TEMP"/made/app-* -type f -print0 | xargs -0 gh release upload "$tag" --clobber
+      # release.yml and release-cli.yml push here too, so a lost push starts
+      # again from the branch as it now is.
+      - name: Offer it on Beta
+        working-directory: updates
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for try in 1 2 3 4 5; do
+            git fetch --depth 1 origin updates
+            git reset --hard origin/updates
+            ../.github/scripts/rune-release.sh newer "$VERSION" .
+            cp "$RUNNER_TEMP/made/feed/beta.json" beta.json
+            git add beta.json
+            git diff --cached --quiet && exit 0
+            git commit -m "release rune-v$VERSION"
+            git push origin HEAD:updates && exit 0
+            sleep $((try * 5))
+          done
+          echo "could not push beta.json" >&2
+          exit 1

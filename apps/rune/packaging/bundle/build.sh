@@ -3,8 +3,9 @@
 # Tauri's bundler makes them, as it makes today's, from the binaries built here:
 # it needs a config and a binary, not a Tauri app.
 #
-#   build.sh            Mac: .app, .dmg. Windows: NSIS, and an MSI if stable
-#   build.sh --bundle   again, from what the last run compiled
+#   build.sh             Mac: .app, .dmg. Windows: NSIS, and an MSI if stable
+#   build.sh --compile   the first half alone, which wants no key
+#   build.sh --bundle    the second, from what the first or the last run compiled
 #
 # Wants `pnpm install` at the root (the bundler is apps/desktop's
 # @tauri-apps/cli) and on a Mac xcodegen, for Dray Island. Under Git Bash on
@@ -38,9 +39,12 @@ case "$(uname -s)" in
       lipo -create -output "target/$target/release/dray" \
         "$rune"/target/{aarch64,x86_64}-apple-darwin/release/dray-rune
       "$repo/apps/desktop/scripts/cli-sidecar.sh" "$beside"
-      # Signed inside out: the bundler signs nothing it only copies.
-      SIGN_IDENTITY="${APPLE_SIGNING_IDENTITY:--}" MACOSX_DEPLOYMENT_TARGET= "$repo/apps/island/build.sh" "$beside"
+      MACOSX_DEPLOYMENT_TARGET= "$repo/apps/island/build.sh" "$beside"
       licences aarch64-apple-darwin
+    fi
+    # Signed inside out: the bundler signs nothing it only copies.
+    if [ "${1:-}" != --compile ] && [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+      codesign --force --options runtime --timestamp -s "$APPLE_SIGNING_IDENTITY" "$beside/Dray Island.app"
     fi
     bundles=app,dmg
     ;;
@@ -66,6 +70,8 @@ case "$(uname -s)" in
     ;;
   *) echo "Linux has linux/build.sh" >&2; exit 1 ;;
 esac
+
+[ "${1:-}" != --compile ] || exit 0
 
 # The update's own signature, which an installed Dray checks. Without the key
 # the bundler refuses to make an update at all.
