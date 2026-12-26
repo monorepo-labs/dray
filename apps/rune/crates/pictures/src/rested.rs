@@ -118,6 +118,13 @@ pub fn bring(app: &App, player: &Player, wanted: Weak<()>, then: impl FnOnce(&mu
     });
 }
 
+/// Has `player` go on while nothing draws it. Rune learns that one has ended only
+/// as a frame of it is asked for, and on Linux stops a silent one nobody draws.
+pub fn run_on(player: &Player) {
+    let wake = Wake::new(Arc::new(|| {}));
+    player.surface().pull_video(Clock::Display(Instant::now()), &wake, None);
+}
+
 /// What [`rest`] makes of a recording, and what it came to know of it.
 pub struct Rest {
     pub still: Rested,
@@ -136,14 +143,14 @@ pub fn rest(
 ) {
     let known = player.natural_size().map(|of| (of, player.duration()));
     let read = still_of(player, size, known);
-    background(app, read, move |app, read, _| {
-        let rest = read.map(|((w, h, rgb), (natural, length))| Rest {
+    let made = move || {
+        read().map(|((w, h, rgb), (natural, length))| Rest {
             still: rested(w, h, &rgb),
             natural,
             length,
-        });
-        then(app, rest);
-    });
+        })
+    };
+    background(app, made, move |app, rest, _| then(app, rest));
 }
 
 type Rgb = (u32, u32, Vec<u8>);

@@ -9,10 +9,10 @@ pub use stand_in::{Player, opened};
 
 use rune::{El, SurfaceFit};
 #[cfg(test)]
-pub use stand_in::{NEEDS_FRAME, bring, has_frame, rest};
+pub use stand_in::{NEEDS_FRAME, bring, has_frame, rest, run_on};
 use ui_pictures::Clip;
 #[cfg(not(test))]
-pub use ui_pictures::{NEEDS_FRAME, bring, has_frame, rest};
+pub use ui_pictures::{NEEDS_FRAME, bring, has_frame, rest, run_on};
 
 /// Whether both are handles on one player.
 #[cfg(not(test))]
@@ -86,6 +86,9 @@ mod stand_in {
 
     /// [`Player::frame`] brings it.
     pub fn bring(_: &App, _: &Player, _: Weak<()>, _: impl FnOnce(&mut App)) {}
+
+    /// [`Player::run`] ends it.
+    pub fn run_on(_: &Player) {}
 
     pub fn rest(
         app: &mut App,
