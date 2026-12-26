@@ -151,14 +151,16 @@ fun rememberAttach(draft: SessionKey): Attach {
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) shoot() else store.lastError = "Dray can't use the camera. Allow it in Android's settings, under Apps, Dray, Permissions."
     }
-    return Attach(
-        photos = { photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
-        camera = {
-            if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) shoot() else ask.launch(Manifest.permission.CAMERA)
-        },
-        files = { files.launch(arrayOf("*/*")) },
-        add = add,
-    )
+    return remember(draft) {
+        Attach(
+            photos = { photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
+            camera = {
+                if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) shoot() else ask.launch(Manifest.permission.CAMERA)
+            },
+            files = { files.launch(arrayOf("*/*")) },
+            add = add,
+        )
+    }
 }
 
 private fun photoUri(context: Context): Uri {
@@ -181,7 +183,7 @@ fun AttachButton(attach: Attach, room: Dp = 24.dp) {
     var open by remember { mutableStateOf(false) }
     var paste by remember { mutableStateOf(false) }
     Box {
-        BareIcon(Icons.Outlined.Add, "Attach", 22.dp, room) { paste = pictureCopied(context); open = true }
+        BareIcon(Icons.Outlined.Add, "Attach", 24.dp, room) { paste = pictureCopied(context); open = true }
         DropdownMenu(open, { open = false }, Modifier.width(250.dp), shape = RoundedCornerShape(4.dp), containerColor = Dray.raised) {
             @Composable
             fun row(label: String, icon: ImageVector, go: () -> Unit) = DropdownMenuItem(

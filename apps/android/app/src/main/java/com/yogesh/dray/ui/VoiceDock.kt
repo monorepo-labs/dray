@@ -386,7 +386,7 @@ private fun ChatField(
     // Over the keyboard only for its own words: a card's keyboard would lift it onto the card.
     var typing by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().onFocusChanged { typing = it.hasFocus }.then(if (typing) Modifier.imePadding() else Modifier)) {
-        ComposerMenu(menu, words.value, pick = words::take)
+        ComposerMenu(menu, words)
         val shape = RoundedCornerShape(Dray.Radius.xl)
         Column(Modifier.fillMaxWidth().clip(shape).background(Dray.card).border(1.dp, Dray.border, shape)) {
             tray?.invoke()
@@ -427,7 +427,7 @@ internal fun TextSheet(
                 Text(title, Modifier.weight(1f), style = Dray.Font.headline)
                 Text("Done", Modifier.clickable(onClick = dismiss).padding(8.dp), style = Dray.Font.pill)
             }
-            ComposerMenu(menu, words.value, Dray.raised, pick = words::take)
+            ComposerMenu(menu, words, Dray.raised)
             val take = ghost?.takeIf { text.isEmpty() }?.let { g -> { change(g) } }
             val (swipe, follow) = rememberDraftSwipe(take)
             Box(Modifier.fillMaxWidth().heightIn(min = 132.dp, max = 360.dp).then(swipe)) {

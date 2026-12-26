@@ -118,9 +118,11 @@ internal fun WordsField(words: Words, attach: Attach, modifier: Modifier) {
  * text and caret. Draws nothing while the caret is in neither.
  */
 @Composable
-fun ComposerMenu(source: MenuSource?, value: TextFieldValue, fill: Color = Dray.card, pick: (TextFieldValue) -> Unit) {
+internal fun ComposerMenu(source: MenuSource?, words: Words, fill: Color = Dray.card) {
     val store = LocalStore.current
     source ?: return
+    // Read here and not by the caller, or each key would draw its whole sheet twice.
+    val value = words.value
     val caret = value.selection.start
     // Mutually exclusive without arbitration: a `/` at position zero opens a token no `@` does.
     val slash = Composer.slashQuery(value.text, caret)
@@ -144,7 +146,7 @@ fun ComposerMenu(source: MenuSource?, value: TextFieldValue, fill: Color = Dray.
         store.searchFiles(source.server, source.cwd, query)?.let { files = it; showing = true }
     }
 
-    fun apply(edit: Composer.Edit) = pick(TextFieldValue(edit.text, TextRange(edit.caret)))
+    fun apply(edit: Composer.Edit) = words.take(TextFieldValue(edit.text, TextRange(edit.caret)))
 
     when {
         slash != null -> {

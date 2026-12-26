@@ -124,7 +124,7 @@ fun ImageViewer(shots: List<Shot>, start: Int, remove: ((Int) -> Unit)? = null, 
                     ) { Icon(Icons.Outlined.Share, "Share", Modifier.size(20.dp), tint = Dray.text) }
                 }
                 Spacer(Modifier.weight(1f))
-                Column(Modifier.navigationBarsPadding().padding(bottom = 10.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 10.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(18.dp)) {
                     if (shots.size > 1) {
                         val strip = rememberLazyListState()
                         LaunchedEffect(pager.currentPage) { strip.animateScrollToItem((pager.currentPage - 2).coerceAtLeast(0)) }
