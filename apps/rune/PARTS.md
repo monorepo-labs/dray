@@ -693,6 +693,7 @@ The browser's own chrome: tabs, address bar, start page, device bar, Settings' t
 - `src/page_menu.rs` is the page's right-click menu, for the same reason. Undo, Redo, Print… and View page source are our engine's (`menu` in its `src/dray.rs`), so another engine's menu goes without.
 - `src/engine/purge.rs` deletes the folders of sessions: 5 seconds after a settle, and at launch those of no active session, once `store.lists_read` has every server. `machines` must fill `servers.remotes` before the first list lands, or a task on a machine nobody named yet loses its own profile.
 - The engine opens http(s) without a password in the address, and `about:blank`. `refused` in `engine.rs` says so for the rest, ahead of the client, which would only drop them.
+- **While a page keeps painting, `Part::frame` asks for the next frame at once** (`Pages::painting`): the window's clock otherwise stops after each picture and starts again a frame late, so a film lost one picture in three. A caret or a still page lets it stop.
 - `src/icons.rs` loads a page's icon as it comes on screen, off the UI thread, and keeps 128.
 - Its tabs reach the titlebar through `Part::tabs` and `Part::tab`; the row owns their order, ⌘W, ⌘⇧T and the Duplicate menu. A new tab's cards are `app.turns()`, pressed as `Action::Turn`.
 - `Browser` sits above `Tabs` in `PARTS`, so it can keep ⌘T from the row while there is no engine.

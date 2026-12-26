@@ -118,6 +118,30 @@ pub struct Pages {
     changed: bool,
     /// The modifiers held, as last told.
     held: Mods,
+    paints: Paints,
+}
+
+/// Whether pictures of the pages come one after another.
+#[derive(Default)]
+struct Paints {
+    newest: u64,
+    at: Option<Instant>,
+    steady: bool,
+}
+
+impl Paints {
+    /// Longer than between two pictures of a film, shorter than a caret's blink.
+    const APART: Duration = Duration::from_millis(60);
+
+    fn step(&mut self, newest: u64, now: Instant) -> bool {
+        let close = self.at.is_some_and(|at| now.duration_since(at) < Self::APART);
+        if newest != self.newest {
+            (self.newest, self.at, self.steady) = (newest, Some(now), close);
+        } else {
+            self.steady &= close;
+        }
+        self.steady
+    }
 }
 
 /// The folder of a profile, or of a task's own (`profile` is then the session's id).
@@ -206,6 +230,7 @@ impl Pages {
             looked: None,
             changed: false,
             held: Mods::default(),
+            paints: Paints::default(),
         };
         pages.read_status();
         pages
@@ -412,6 +437,18 @@ impl Pages {
     /// Which tabs are on screen. The others stop painting.
     pub fn show(&mut self, tabs: &[u64]) {
         self.host.set_visible_tabs(tabs);
+    }
+
+    /// Whether a page on screen moves: a film, a scroll, an animation.
+    pub fn painting(&mut self) -> bool {
+        let newest = self
+            .host
+            .tabs()
+            .iter()
+            .map(|tab| tab.surface.revision())
+            .max()
+            .unwrap_or(0);
+        self.paints.step(newest, Instant::now())
     }
 
     /// Goes to `url` in a tab, waking one that sleeps.
@@ -1009,6 +1046,19 @@ fn dir_size(dir: &Path) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_film_keeps_the_clock_running_and_a_caret_does_not() {
+        let start = Instant::now();
+        let mut paints = Paints::default();
+        let mut at = |ms: u64, newest| paints.step(newest, start + Duration::from_millis(ms));
+        assert!(!at(0, 1), "one picture is no film");
+        assert!(at(17, 2));
+        assert!(at(34, 2), "a frame with nothing new");
+        assert!(at(59, 3), "24 a second");
+        assert!(!at(120, 3), "it stopped");
+        assert!(!at(500, 4) && !at(1000, 5), "a caret's blink");
+    }
 
     #[test]
     fn a_profiles_folder_is_the_one_todays_app_uses() {
