@@ -9,6 +9,10 @@
 //! page like any other, so the reader scrolling up reads the page above it,
 //! cut the same way, and a row that needs its body asks for that call alone:
 //! the whole tail is never read at all (#1236).
+//!
+//! A turn still running can be a thousand calls, 280KB with every body cut. A
+//! client that asks for `part` is sent the newest stretch of it ([`newest`])
+//! and reads the rest as the page above (#2779).
 
 use std::io::Write;
 
@@ -42,6 +46,11 @@ pub struct Thinned {
     /// frame now is, for the caller to find where it begins.
     pub turns: Option<u32>,
 }
+
+/// The fewest events of the chat's own that [`newest`] keeps, a call being
+/// two: the rows a running turn draws, which subagents at work would otherwise
+/// crowd out.
+const SHOWN: usize = 12;
 
 /// `events` with every tool body cut, as a page read above a first frame is
 /// sent, and whether any was.
@@ -87,6 +96,64 @@ pub fn thin(events: Vec<AgentEvent>) -> Thinned {
         turns = Some(events.iter().filter(|e| opens_turn(e)).count() as u32);
     }
     Thinned { events, lost, turns }
+}
+
+/// Where in one turn's `events` the newest that fit [`BUDGET`] begin, or `None`
+/// where all of them are to be sent.
+///
+/// What it leaves opens on no prompt, which is how a client tells it from a
+/// whole turn: it can't count the turn's work until it has read the rest. Only
+/// for one that asked, since a client that doesn't know this draws a wrong
+/// count.
+pub fn newest(events: &[AgentEvent]) -> Option<usize> {
+    let lines: Vec<Vec<u8>> = events.iter().map(|e| serde_json::to_vec(e).unwrap_or_default()).collect();
+    let fits = |at: usize| deflated(&lines[at..]) <= BUDGET;
+
+    // Out from the end first, so a long turn is never deflated whole.
+    let (mut held, mut step) = (lines.len(), 32);
+    let mut out = loop {
+        if held == 0 {
+            return None;
+        }
+        let at = held.saturating_sub(step);
+        if !fits(at) {
+            break at;
+        }
+        (held, step) = (at, step * 2);
+    };
+    while held - out > 1 {
+        let mid = out + (held - out) / 2;
+        if fits(mid) {
+            held = mid;
+        } else {
+            out = mid;
+        }
+    }
+
+    // Counted from the end: how many of the chat's own events each place keeps,
+    // and whether every result among them has its call. Calls overlap, so one
+    // can be answered well after another began.
+    let mut owed = std::collections::HashSet::new();
+    let mut own = 0;
+    let mut kept = vec![(0, true); events.len()];
+    for (at, event) in events.iter().enumerate().rev() {
+        if event.subagent.is_none() {
+            own += 1;
+            match &event.payload {
+                AgentEventPayload::ToolCallCompleted { call_id, .. } => drop(owed.insert(call_id)),
+                AgentEventPayload::ToolCallStarted { call_id, .. } => drop(owed.remove(call_id)),
+                _ => {}
+            }
+        }
+        kept[at] = (own, owed.is_empty());
+    }
+    let shown = kept.iter().rposition(|(own, _)| *own >= SHOWN).unwrap_or(0);
+    let from = held.min(shown);
+    // A result left without its call has no row until the rest is read. Past it
+    // where enough is left, else back to before its call.
+    let after = (from..events.len()).take_while(|&at| kept[at].0 >= SHOWN).find(|&at| kept[at].1);
+    let from = after.or_else(|| (0..from).rev().find(|&at| kept[at].1)).unwrap_or(0);
+    (from > 0).then_some(from)
 }
 
 /// How much of a kept call's output a bot's chat is sent. A started task's id
@@ -361,6 +428,78 @@ mod tests {
         assert_eq!(kept[0].id, "e1000");
         assert_eq!(kept.len(), 801);
         assert_eq!(turns, Some(1));
+    }
+
+    #[test]
+    fn a_long_turn_is_cut_to_its_newest_only_when_asked() {
+        let mut log = turn(0, 2);
+        log.extend(turn(1000, 400));
+        let events = thin(log).events;
+        assert_eq!(events.len(), 801, "whole for a client that does not ask");
+        let kept = &events[newest(&events).unwrap()..];
+        assert!(matches!(kept[0].payload, AgentEventPayload::ToolCallStarted { .. }), "no result without its call");
+        assert!(kept.len() >= SHOWN && kept.len() < 200, "{}", kept.len());
+        let lines: Vec<Vec<u8>> = kept.iter().map(|e| serde_json::to_vec(e).unwrap()).collect();
+        assert!(deflated(&lines) <= BUDGET);
+        assert!(deflated(&lines) > BUDGET / 2, "as much as fits");
+    }
+
+    /// Calls made together: all begin, then each is answered.
+    fn together(from: u64, calls: u64) -> Vec<AgentEvent> {
+        let events = turn(from, calls).split_off(1);
+        let (began, answered): (Vec<_>, Vec<_>) =
+            events.into_iter().partition(|e| matches!(e.payload, AgentEventPayload::ToolCallStarted { .. }));
+        [began, answered].concat()
+    }
+
+    fn unanswerable(events: &[AgentEvent]) -> usize {
+        let mut began = std::collections::HashSet::new();
+        let mut lost = 0;
+        for event in events {
+            match &event.payload {
+                AgentEventPayload::ToolCallStarted { call_id, .. } => drop(began.insert(call_id)),
+                AgentEventPayload::ToolCallCompleted { call_id, .. } => lost += usize::from(!began.contains(call_id)),
+                _ => {}
+            }
+        }
+        lost
+    }
+
+    #[test]
+    fn no_result_is_kept_without_its_call_however_they_overlap() {
+        for calls in [2, 3, 7, 20, 90] {
+            let mut log = turn(0, 1);
+            for n in 1..=(600 / calls) {
+                log.extend(together(n * 1000, calls));
+            }
+            let from = newest(&log).unwrap();
+            assert_eq!(unanswerable(&log[from..]), 0, "{calls} at once");
+            assert!(log.len() - from >= SHOWN);
+            assert!(log.len() - from <= 200.max(2 * calls as usize), "{calls} at once: {}", log.len() - from);
+        }
+    }
+
+    #[test]
+    fn a_turn_that_fits_is_sent_whole() {
+        assert!(newest(&thin(turn(0, 3)).events).is_none());
+    }
+
+    #[test]
+    fn subagents_at_work_do_not_crowd_out_the_chats_own_rows() {
+        let mut log = turn(0, 40);
+        for mut inner in turn(1000, 300).into_iter().skip(1) {
+            inner.subagent = Some(crate::events::Subagent { id: "s".into(), label: None });
+            log.push(inner);
+        }
+        let kept = &log[newest(&log).unwrap()..];
+        assert_eq!(kept.iter().filter(|e| e.subagent.is_none()).count(), SHOWN);
+    }
+
+    #[test]
+    fn one_huge_event_is_still_sent() {
+        let mut log = turn(0, 2);
+        log.push(event(9, json!({ "type": "assistant_text", "text": (0..400).map(noise).collect::<String>() })));
+        assert!(newest(&log).is_none(), "too few rows to leave any out");
     }
 
     #[test]
