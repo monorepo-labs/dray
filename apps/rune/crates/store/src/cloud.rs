@@ -45,11 +45,10 @@ struct Save {
     over: bool,
 }
 
-/// `loaded` with what `kept`, the copy on disk, has above it. `None` where that
-/// copy does not reach the first turn itself, or shares nothing with this one.
-fn over_kept(loaded: &SessionSnapshot, kept: SessionSnapshot) -> Option<Vec<AgentEvent>> {
-    let first = &loaded.events.first()?.id;
-    let at = kept.events.iter().position(|e| e.id == *first)?;
+/// What `kept`, the copy on disk, has above event `first`. `None` where it does
+/// not reach the first turn itself, or has no such event.
+pub(crate) fn over_kept(first: &str, kept: SessionSnapshot) -> Option<Vec<AgentEvent>> {
+    let at = kept.events.iter().position(|e| e.id == first)?;
     if kept.older_before.is_some() {
         return None;
     }
@@ -292,7 +291,8 @@ impl Store {
         self.call_server(LOCAL.into(), "cloud_transcript", args, move |store, reply| {
             let mut save = save;
             let kept = parse::<Option<SessionSnapshot>>(reply).ok().flatten();
-            match kept.and_then(|kept| over_kept(&save.snapshot, kept)) {
+            let first = save.snapshot.events.first().map(|e| e.id.clone());
+            match first.and_then(|first| over_kept(&first, kept?)) {
                 Some(older) => {
                     save.snapshot.events.splice(0..0, older);
                     save.snapshot.older_before = None;

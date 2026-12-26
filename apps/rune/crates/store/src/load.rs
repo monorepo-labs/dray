@@ -6,14 +6,16 @@ use std::sync::Arc;
 
 use dray_core::events::{AgentEvent, AgentEventPayload as P};
 use dray_core::store::{SessionPage, SessionSnapshot, SessionStatus};
+use dray_core::thin;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+use crate::cloud::over_kept;
 use crate::effect::Reply;
 use crate::provisional::{Events, is_provisional};
 use crate::resync::missed_events;
 use crate::servers::{LOCAL, server_of};
-use crate::{Chat, FIRST_TURNS, Load, PAGE_TURNS, Store};
+use crate::{Chat, Effect, FIRST_TURNS, Load, PAGE_TURNS, Store};
 
 const PAGE_RETRIES: u32 = 3;
 /// Reads only a pointer asked for, at once: one for the row it left, one for
@@ -418,34 +420,67 @@ impl Store {
             starts.insert(first.id.clone(), before);
         }
         self.loads.pages.insert(id.into());
-        let mut args = json!({ "sessionId": id, "before": before, "turns": turns });
-        let cwd = self.session(id).map(|i| i.cwd.clone());
-        self.read_as(self.servers.of(id), cwd.as_deref(), &mut args);
-        let session = id.to_string();
-        self.call(id, "get_session_page", args, move |store, reply| {
-            store.loads.pages.remove(&session);
-            if let Some(chat) = store.chats.get_mut(&session) {
-                chat.loading_older = false;
-            }
-            match parse::<SessionPage>(reply) {
-                // Evicted or read again meanwhile, it no longer ends where this page does.
-                Ok(page) => {
-                    if let Some(chat) = store.chat(&session).filter(|c| c.older_before == Some(before)) {
-                        chat.land_older(page);
-                    }
-                    store.follow_writes();
-                    if store.loads.further.remove(&session) {
-                        store.page(&session, PAGE_TURNS, 0);
-                    }
-                }
-                Err(e) => {
-                    log::warn!("could not read further back in {session}: {e}");
-                    if attempt < PAGE_RETRIES {
-                        store.later(1000 << attempt, move |store| store.page(&session, turns, attempt + 1));
-                    }
-                }
-            }
+        let first = chat.events.first().map(|e| e.id.clone());
+        let (server, session) = (self.servers.of(id).to_string(), id.to_string());
+        match first.filter(|_| self.servers.is_cloud(&server) && !self.servers.reaches(&server)) {
+            Some(first) => self.page_kept(&server, session, first, before, turns, attempt),
+            None => self.page_read(session, before, turns, attempt),
+        }
+    }
+
+    /// The turns above event `first` off the disk, its machine being stopped.
+    /// All of them: a copy has no places to read on from.
+    fn page_kept(&mut self, server: &str, id: String, first: String, before: u64, turns: u32, attempt: u32) {
+        self.kept_cloud(server, &id.clone(), move |store, copy| {
+            // A row of a chat held cut asks for its call.
+            let lite = store.chats.get(&id).is_some_and(|c| c.lite);
+            store.ask(Effect::Aside(Box::new(move || {
+                let kept = copy.and_then(|copy| parse::<SessionSnapshot>(Ok(copy)).ok());
+                let above = kept.and_then(|kept| over_kept(&first, kept)).map(|events| SessionPage {
+                    events: if lite { thin::cut(events).0 } else { events },
+                    older_before: None,
+                });
+                Box::new(move |store: &mut Store| match above {
+                    Some(page) => store.page_landed(&id, before, turns, attempt, Ok(page)),
+                    None => store.page_read(id, before, turns, attempt),
+                })
+            })));
         });
+    }
+
+    fn page_read(&mut self, id: String, before: u64, turns: u32, attempt: u32) {
+        let mut args = json!({ "sessionId": id, "before": before, "turns": turns });
+        let cwd = self.session(&id).map(|i| i.cwd.clone());
+        self.read_as(self.servers.of(&id), cwd.as_deref(), &mut args);
+        self.call(&id.clone(), "get_session_page", args, move |store, reply| {
+            store.page_landed(&id, before, turns, attempt, parse(reply));
+        });
+    }
+
+    fn page_landed(&mut self, id: &str, before: u64, turns: u32, attempt: u32, page: Result<SessionPage, String>) {
+        self.loads.pages.remove(id);
+        if let Some(chat) = self.chats.get_mut(id) {
+            chat.loading_older = false;
+        }
+        match page {
+            // Evicted or read again meanwhile, it no longer ends where this page does.
+            Ok(page) => {
+                if let Some(chat) = self.chat(id).filter(|c| c.older_before == Some(before)) {
+                    chat.land_older(page);
+                }
+                self.follow_writes();
+                if self.loads.further.remove(id) {
+                    self.page(id, PAGE_TURNS, 0);
+                }
+            }
+            Err(e) => {
+                log::warn!("could not read further back in {id}: {e}");
+                if attempt < PAGE_RETRIES {
+                    let id = id.to_string();
+                    self.later(1000 << attempt, move |store| store.page(&id, turns, attempt + 1));
+                }
+            }
+        }
     }
 
     /// Lets go of the pages read above event `keep_from`, as far as one began,
@@ -1015,6 +1050,40 @@ mod tests {
         Asked::next(&mut store).answers(&mut store, page(vec![asks("far", "a", 1)], None));
         store.drop_older("far", None);
         assert_eq!(ids(&store, "far"), "c d e f");
+    }
+
+    #[test]
+    fn a_stopped_machines_older_turns_come_off_the_disk() {
+        let mut store = with_box();
+        store.servers.remotes.get_mut("box").unwrap().cloud = true;
+        store.ensure_loaded("far", true);
+        let newest = far_tail(vec![asks("far", "c", 3), said("far", "d", 4)], Some(40));
+        Asked::next(&mut store).answers(&mut store, newest);
+        store.load_older("far", None);
+        // It stops as the page is read.
+        store.servers.remotes.get_mut("box").unwrap().connected = false;
+        Asked::next(&mut store).fails(&mut store, "box is not connected");
+        store.take_effects();
+
+        store.load_older("far", None);
+        assert!(store.chats["far"].loading_older);
+        let copy = Asked::next(&mut store);
+        assert_eq!(copy.cmd, "cloud_transcript");
+        let kept = ["a", "b", "c", "d"].map(|id| asks("far", id, 0)).to_vec();
+        copy.answers(&mut store, far_tail(kept, None));
+        assert!(Asked::all(&mut store).is_empty());
+        assert_eq!(ids(&store, "far"), "a b c d");
+        assert!(!store.chats["far"].loading_older && store.chats["far"].older_before.is_none());
+
+        store.drop_older("far", None);
+        assert_eq!(ids(&store, "far"), "c d");
+        store.load_older("far", None);
+        Asked::next(&mut store).answers(&mut store, Value::Null);
+        assert_eq!(
+            Asked::next(&mut store).cmd,
+            "get_session_page",
+            "no copy: as any other server's"
+        );
     }
 
     #[test]
