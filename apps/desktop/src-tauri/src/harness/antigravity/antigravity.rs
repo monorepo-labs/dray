@@ -248,7 +248,7 @@ async fn open_session(
                 // No `fs` and no `terminal`: agy reads, writes and runs
                 // commands through its own tools.
                 "clientCapabilities": {},
-                "clientInfo": {"name": "dray", "title": "Dray", "version": env!("CARGO_PKG_VERSION")},
+                "clientInfo": {"name": "dray", "title": "Dray", "version": crate::about::version()},
             }),
         )
         .await?;
