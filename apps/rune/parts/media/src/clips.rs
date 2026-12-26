@@ -52,6 +52,8 @@ struct Held {
     shown: bool,
     /// Whether it is on screen, or [`AROUND`] it.
     near: bool,
+    /// Whether it ever was. A long message has all of its own on the page at once.
+    seen: bool,
     src: String,
     /// The chat it is in. React drops a chat's players when another opens.
     spot: Spot,
@@ -189,7 +191,7 @@ impl Held {
     /// on the way back yet.
     fn owed(&self) -> bool {
         let bare = self.still.is_none() && !self.unreadable && self.room.thumb.is_none();
-        bare && !self.wanted() && matches!(self.clip, Clip::Resting(_))
+        bare && self.seen && !self.wanted() && matches!(self.clip, Clip::Resting(_))
     }
 
     /// Whether it is off screen, and on its way to its first still.
@@ -377,8 +379,6 @@ fn mount_as(app: &mut App, key: &str, src: &str, thumb: Option<f32>) {
     if let Some(held) = clips.held.get_mut(key) {
         held.drawn = drawn;
         held.shown = true;
-        // Until it is laid out and says itself, one with something to show waits.
-        held.near = held.still.is_none();
         if held.lost {
             return ask(app, key, src);
         }
@@ -386,11 +386,15 @@ fn mount_as(app: &mut App, key: &str, src: &str, thumb: Option<f32>) {
             return settle(app);
         }
     }
+    // Near once it is laid out, which one asked for anew in its place may not be again.
+    let rect = clips.held.get(key).and_then(|h| h.rect);
+    let near = rect.is_some_and(|rect| near(rect, clips.window));
     let held = Held {
         clip: Clip::Asking,
         drawn,
         shown: true,
-        near: true,
+        near,
+        seen: near,
         src: src.into(),
         spot,
         begun: false,
@@ -404,7 +408,7 @@ fn mount_as(app: &mut App, key: &str, src: &str, thumb: Option<f32>) {
         unreadable: false,
         bringing: None,
         lost: false,
-        rect: None,
+        rect,
         room: Room::new(thumb),
     };
     clips.held.insert(key.into(), held);
@@ -504,6 +508,7 @@ fn resized(app: &mut App) {
     }
     for held in clips.held.values_mut() {
         held.near = held.rect.map_or(held.near, |rect| near(rect, window));
+        held.seen |= held.near;
     }
     settle(app);
 }
@@ -523,6 +528,7 @@ pub fn laid_out(app: &mut App, key: &str, rect: [f32; 4], room: (f32, f32), scal
         held.room.most = (room.0.min(rect[2]), room.1);
         held.room.scale = scale.min(sharpest);
     }
+    held.seen |= near;
     if std::mem::replace(&mut held.near, near) == near {
         return false;
     }
@@ -544,6 +550,8 @@ pub fn hide(app: &mut App, key: &str) {
         held.remove(key);
     } else if let Some(held) = held.get_mut(key) {
         held.shown = false;
+        // Gone before it was laid out is flicked past.
+        held.seen |= held.rect.is_none();
     }
     settle(app);
 }

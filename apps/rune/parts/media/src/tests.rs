@@ -887,3 +887,14 @@ fn one_told_to_play_before_its_first_frame_plays_on_off_screen() {
     }
     assert_eq!(plays(&w, &first), Some(true));
 }
+
+/// Its recordings are all on the page at once, however far down.
+#[test]
+fn a_long_page_opens_none_it_has_not_come_near() {
+    let mut w = window(page_of_thirty);
+    let before = crate::film::opened();
+    wait(&mut w);
+    let opened = crate::film::opened() - before;
+    assert!((1..=4).contains(&opened), "{opened} opened");
+    assert_eq!(held(&w).1, 0);
+}
