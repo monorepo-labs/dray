@@ -3371,17 +3371,21 @@ mod tests {
                 });
             }
         });
-        let says = async |who: Value, calls: &[&str]| {
+        let says = async |who: Value| {
             let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
             let mut hello = json!({ "v": PROTOCOL, "token": "tok" });
             hello.as_object_mut().unwrap().extend(who.as_object().unwrap().clone());
             ws.send(Message::text(hello.to_string())).await.unwrap();
-            for cmd in calls {
-                ws.send(Message::text(json!({ "id": 1, "cmd": cmd, "args": {} }).to_string())).await.unwrap();
-            }
             ws
         };
-        let mut app = says(json!({ "host": { "browser": false }, "client": "desktop" }), &[]).await;
+        // Read to the end, or the socket is reset and the call may go unread.
+        let calls_and_goes = async |client: &str, cmd: &str| {
+            let mut ws = says(json!({ "client": client })).await;
+            ws.send(Message::text(json!({ "id": 1, "cmd": cmd, "args": {} }).to_string())).await.unwrap();
+            ws.close(None).await.unwrap();
+            while let Some(Ok(_)) = ws.next().await {}
+        };
+        let mut app = says(json!({ "host": { "browser": false }, "client": "desktop" })).await;
         while host_list().current().is_none() {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
@@ -3400,11 +3404,11 @@ mod tests {
 
         // A recording may have begun before this server did, so the level counts.
         for cmd in ["start_transcription", "transcription_level"] {
-            says(json!({ "client": "island" }), &[cmd]).await.close(None).await.unwrap();
+            calls_and_goes("island", cmd).await;
             assert!(told(&mut app, 5000).await, "{cmd}");
         }
         for (client, cmd) in [("island", "island_opened"), ("ios", "start_transcription")] {
-            says(json!({ "client": client }), &[cmd]).await.close(None).await.unwrap();
+            calls_and_goes(client, cmd).await;
             assert!(!told(&mut app, 200).await, "{client} {cmd}");
         }
         drop(app);
