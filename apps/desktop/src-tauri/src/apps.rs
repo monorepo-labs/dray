@@ -637,7 +637,7 @@ pub fn idle_seconds() -> Option<f64> {
         // Combined session state, any input event type; needs no permission.
         return Some(unsafe { CGEventSourceSecondsSinceLastEventType(0, u32::MAX) });
     }
-    #[cfg(all(target_os = "linux", feature = "desktop"))]
+    #[cfg(target_os = "linux")]
     return x11_idle::seconds();
     #[allow(unreachable_code)]
     None
@@ -645,15 +645,19 @@ pub fn idle_seconds() -> Option<f64> {
 
 /// The XScreenSaver extension's idle time, on a display connection of its own.
 ///
+/// Opened for each reading and closed after it: Xlib ends the process when a
+/// display it holds goes away, and a server that outlives the desktop has
+/// agents to lose.
+///
 /// Both libraries are opened at run time rather than linked: libXss is not a
 /// library every desktop has, and linked it would stop the app starting where
 /// it is missing. x11-dl would do the opening but asks for `libXss.so.2`, a
 /// soname no distribution ships, and `libXss.so` exists only with the dev
 /// package.
-#[cfg(all(target_os = "linux", feature = "desktop"))]
+#[cfg(target_os = "linux")]
 mod x11_idle {
     use std::ffi::{c_char, c_int, c_ulong, c_void, CStr};
-    use std::sync::{Mutex, OnceLock};
+    use std::sync::Mutex;
 
     #[repr(C)]
     struct Info {
@@ -666,28 +670,11 @@ mod x11_idle {
         event_mask: c_ulong,
     }
 
-    type Query = unsafe extern "C" fn(*mut c_void, c_ulong, *mut Info) -> c_int;
-
-    struct Xss {
-        display: *mut c_void,
-        root: c_ulong,
-        info: *mut Info,
-        query: Query,
-    }
-
-    // SAFETY: the display is this module's own connection, never handed to
-    // GDK, and only touched under the mutex.
-    unsafe impl Send for Xss {}
-
-    /// Opened once; a failure is remembered, since nothing makes it succeed later.
-    static XSS: OnceLock<Option<Mutex<Xss>>> = OnceLock::new();
-
     pub fn seconds() -> Option<f64> {
-        let xss = XSS.get_or_init(|| unsafe { open() }.map(Mutex::new)).as_ref()?;
-        let xss = xss.lock().unwrap_or_else(|e| e.into_inner());
-        // SAFETY: all three came from `open`, which checked each.
-        let ok = unsafe { (xss.query)(xss.display, xss.root, xss.info) } != 0;
-        ok.then(|| unsafe { (*xss.info).idle } as f64 / 1000.0)
+        // Older Xlibs open displays from one thread at a time.
+        static ONE: Mutex<()> = Mutex::new(());
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe { read() }
     }
 
     unsafe fn sym<T: Copy>(lib: *mut c_void, name: &CStr) -> Option<T> {
@@ -696,7 +683,7 @@ mod x11_idle {
         (!p.is_null()).then(|| unsafe { std::mem::transmute_copy(&p) })
     }
 
-    unsafe fn open() -> Option<Xss> {
+    unsafe fn read() -> Option<f64> {
         let flags = libc::RTLD_NOW | libc::RTLD_LOCAL;
         let x11 = unsafe { libc::dlopen(c"libX11.so.6".as_ptr(), flags) };
         let xss = unsafe { libc::dlopen(c"libXss.so.1".as_ptr(), flags) };
@@ -706,25 +693,23 @@ mod x11_idle {
         unsafe {
             let open_display: unsafe extern "C" fn(*const c_char) -> *mut c_void =
                 sym(x11, c"XOpenDisplay")?;
+            let close_display: unsafe extern "C" fn(*mut c_void) -> c_int = sym(x11, c"XCloseDisplay")?;
             let root_of: unsafe extern "C" fn(*mut c_void) -> c_ulong = sym(x11, c"XDefaultRootWindow")?;
             let has_ext: unsafe extern "C" fn(*mut c_void, *mut c_int, *mut c_int) -> c_int =
                 sym(xss, c"XScreenSaverQueryExtension")?;
-            let alloc: unsafe extern "C" fn() -> *mut Info = sym(xss, c"XScreenSaverAllocInfo")?;
-            let query: Query = sym(xss, c"XScreenSaverQueryInfo")?;
+            let query: unsafe extern "C" fn(*mut c_void, c_ulong, *mut Info) -> c_int =
+                sym(xss, c"XScreenSaverQueryInfo")?;
 
             let display = open_display(std::ptr::null());
             if display.is_null() {
                 return None;
             }
             let (mut event_base, mut error_base) = (0, 0);
-            if has_ext(display, &mut event_base, &mut error_base) == 0 {
-                return None;
-            }
-            let info = alloc();
-            if info.is_null() {
-                return None;
-            }
-            Some(Xss { display, root: root_of(display), info, query })
+            let mut info: Info = std::mem::zeroed();
+            let read = has_ext(display, &mut event_base, &mut error_base) != 0
+                && query(display, root_of(display), &mut info) != 0;
+            close_display(display);
+            read.then(|| info.idle as f64 / 1000.0)
         }
     }
 }
