@@ -3,7 +3,7 @@ name: Release
 # Third-party actions are pinned to commit SHAs, for release-cli.yml's reason:
 # a tag can be moved by whoever owns the action, and this job holds the signing
 # and upload keys. The trailing comment is the readable version; bump both
-# together. desktop-setup and warm-cache.yml follow the same rule.
+# together. desktop-setup follows the same rule.
 
 # A tag is the whole trigger, and its shape picks the channel: `v0.3.0` is
 # stable, `v0.3.0-beta.1` is beta. Semver's own prerelease rule is what makes
@@ -44,7 +44,6 @@ permissions:
   contents: read
 
 env:
-  # Part of the cache key's environment, so it has to match warm-cache.yml.
   CARGO_INCREMENTAL: 0
 
 jobs:
@@ -197,8 +196,7 @@ jobs:
   #
   # Same features, overlay configs and compile-time env as the universal build
   # had, since `tauri build` runs cargo identically for one arch of a universal
-  # build and for that arch alone: the cache warm-cache.yml writes from the
-  # universal build fingerprints the same, and only `dray` itself compiles.
+  # build and for that arch alone. Compiled cold: see desktop-setup.
   build:
     needs: pick
     if: github.event_name == 'push' || inputs.dry_run
@@ -211,8 +209,6 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      # Restores the cache warm-cache.yml wrote on `main`; see the action for
-      # why the two share it.
       - uses: ./.github/actions/desktop-setup
 
       # tauri-build copies the sidecar named for this triple next to the
@@ -536,10 +532,8 @@ jobs:
   # refuse Debian 12 and Ubuntu 22.04 outright. arm64 builds natively on
   # GitHub's arm runner rather than cross-compiling WebKitGTK's whole stack.
   #
-  # Restores the cache warm-cache.yml warms on `main` for each leg, as the Mac
-  # build does: a tag build's own cache is unreadable to the next tag (see
-  # there). Cold, this leg took 22 (arm64) and ~28 minutes (x86_64), and
-  # `manifest` waits for it, so it can be what sets the release's length.
+  # Compiled cold, as the Mac build is: 22 (arm64) and ~28 minutes (x86_64),
+  # and `manifest` waits for it.
   #
   # Held out of tag releases until the repo variable RELEASE_LINUX is `true`
   # (docs/releases.md). Skipped, it leaves no Linux file and no `linux-*`
@@ -593,12 +587,9 @@ jobs:
           path: .ci
           sparse-checkout: .github/actions
 
-      # System packages, pnpm, Rust, the sidecars, and the cache warm-cache.yml
-      # wrote on `main`; see the action for the key.
+      # System packages, pnpm, Rust and the sidecars.
       - id: setup
         uses: ./.ci/.github/actions/desktop-setup-linux-windows
-        with:
-          runner: ${{ matrix.runner }}
 
       # `createUpdaterArtifacts` signs the AppImage and the .deb themselves
       # into a `.sig` beside each, with the same minisign key as the Mac's —
@@ -730,7 +721,7 @@ jobs:
   # The MSI is left out of a beta: WiX takes a version of numbers alone, and a
   # beta's `-beta.N` is not one.
   #
-  # The cache as the Linux job has it; cold, this took 38 minutes. Held out
+  # Cold, as the Linux job is, this takes 38 minutes. Held out
   # of tag releases until the repo variable RELEASE_WINDOWS is `true`, as Linux was; skipped, it leaves
   # no Windows file and no `windows-*` entry. A manual run builds it beside
   # the Linux files, as artifacts never attached or published.
@@ -746,9 +737,7 @@ jobs:
   windows:
     if: (github.event_name == 'workflow_dispatch' && !inputs.dry_run && inputs.linux_tag == '') || (github.event_name == 'push' && vars.RELEASE_WINDOWS == 'true')
     runs-on: windows-2025
-    # `manifest` waits for this job, and release-cli's publish gate waits 45
-    # minutes for `manifest`. Cold, the job took 38; warm, the app's compile
-    # is ~10 of the ~25 it was.
+    # `manifest` waits for this job, which takes 38.
     timeout-minutes: 60
     defaults:
       run:
@@ -760,12 +749,9 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      # Ninja, pnpm, Rust, the sidecars, and the cache warm-cache.yml wrote on
-      # `main`; see the action for the key.
+      # Ninja, pnpm, Rust and the sidecars.
       - id: setup
         uses: ./.github/actions/desktop-setup-linux-windows
-        with:
-          runner: windows-2025
 
       # The bundles, and the overlay naming the signing command where the
       # switch is on.
