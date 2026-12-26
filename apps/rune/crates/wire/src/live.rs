@@ -3,7 +3,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use dray_core::machines::{Socket, Welcome, admit_with};
@@ -52,7 +52,7 @@ enum Msg {
     Cancel(u64),
     /// This app's answer to call `.1`, asked on connection `.0`.
     Reply(u64, u64, Reply),
-    /// The app took up hosting, which only a hello can say.
+    /// What the app hosts moved, which only a hello can say.
     Hosting,
 }
 
@@ -60,6 +60,7 @@ enum Msg {
 /// where the answer goes.
 pub(crate) type HostAnswer = Arc<dyn Fn(&str, Value, Done) + Send + Sync>;
 
+#[derive(Clone)]
 pub(crate) struct Host {
     pub browser: bool,
     pub answer: HostAnswer,
@@ -68,8 +69,19 @@ pub(crate) struct Host {
 struct Shared {
     /// Where `serve-port` and `serve-token` are. `None` is `DRAY_HOME`.
     home: Option<PathBuf>,
-    host: OnceLock<Host>,
+    host: RwLock<Option<Host>>,
     address: Mutex<Option<Address>>,
+}
+
+impl Shared {
+    fn host(&self) -> Option<Host> {
+        self.host.read().unwrap().clone()
+    }
+
+    /// What a hello offers now: nothing, or to host with the browser or without.
+    fn offer(&self) -> Option<bool> {
+        self.host().map(|host| host.browser)
+    }
 }
 
 /// The running connection. Dropping it ends its thread.
@@ -85,7 +97,7 @@ impl Live {
         let (msgs, inbox) = unbounded_channel();
         let shared = Arc::new(Shared {
             home,
-            host: OnceLock::new(),
+            host: RwLock::default(),
             address: Mutex::default(),
         });
         let runtime = Builder::new_multi_thread()
@@ -113,6 +125,7 @@ impl Live {
                         on_signal,
                         replies,
                         connection: 0,
+                        owed: 0,
                     };
                     line.run().await;
                 });
@@ -146,10 +159,8 @@ impl Live {
     }
 
     pub(crate) fn host(&self, host: Host) {
-        match self.shared.host.set(host) {
-            Ok(()) => drop(self.msgs.send(Msg::Hosting)),
-            Err(_) => log::warn!("the server's calls are already answered"),
-        }
+        *self.shared.host.write().unwrap() = Some(host);
+        let _ = self.msgs.send(Msg::Hosting);
     }
 
     /// Where the connected server answers HTTP.
@@ -182,6 +193,8 @@ struct Line {
     /// Counts connections. A restarted server numbers its calls from 1 again,
     /// so an answer owed to the last one would settle another call on this.
     connection: u64,
+    /// What the server has asked on this connection and not been answered yet.
+    owed: usize,
 }
 
 impl Line {
@@ -193,11 +206,11 @@ impl Line {
                 return;
             };
             let reason = match dialed {
-                Ok((socket, address, hosting)) => {
+                Ok((socket, address, offered)) => {
                     said = None;
                     *self.shared.address.lock().unwrap() = Some(address);
                     (self.on_signal)(Signal::Up);
-                    let end = self.serve(socket, hosting).await;
+                    let end = self.serve(socket, offered).await;
                     *self.shared.address.lock().unwrap() = None;
                     match end {
                         End::Lost => format!("The server on {HERE} restarted."),
@@ -245,14 +258,16 @@ impl Line {
     ///
     /// No pings: loopback cannot die silently, and a server the reader's
     /// machine slept through is still there.
-    async fn serve(&mut self, socket: Socket, hosting: bool) -> End {
+    async fn serve(&mut self, socket: Socket, offered: Option<bool>) -> End {
         let (mut out, mut frames) = socket.split();
         let mut pending: HashMap<u64, Slot> = HashMap::new();
         self.connection += 1;
-        // Taken up while the hello was on its way, it was not in it.
-        let mut again = self.shared.host.get().is_some() && !hosting;
+        self.owed = 0;
+        // Moved while the hello was on its way, it was not in it.
+        let mut again = self.shared.offer() != offered;
         let end = loop {
-            if again && pending.is_empty() {
+            // Either side's answers would be lost with the connection.
+            if again && pending.is_empty() && self.owed == 0 {
                 break End::Again;
             }
             let msg = if let Some(call) = self.queue.pop_front() {
@@ -282,10 +297,15 @@ impl Line {
                 Msg::Cancel(ticket) if pending.remove(&ticket).is_none() => continue,
                 Msg::Cancel(ticket) => json!({ "cancel": ticket }),
                 Msg::Reply(asked_on, ..) if asked_on != self.connection => continue,
-                Msg::Reply(_, call, Ok(ok)) => json!({ "reply": call, "ok": ok }),
-                Msg::Reply(_, call, Err(err)) => json!({ "reply": call, "err": err }),
+                Msg::Reply(_, call, reply) => {
+                    self.owed -= 1;
+                    match reply {
+                        Ok(ok) => json!({ "reply": call, "ok": ok }),
+                        Err(err) => json!({ "reply": call, "err": err }),
+                    }
+                }
                 Msg::Hosting => {
-                    again = !hosting;
+                    again = self.shared.offer() != offered;
                     continue;
                 }
             };
@@ -301,7 +321,7 @@ impl Line {
     }
 
     /// One frame in. `false` for one that says the server is broken.
-    fn take(&self, frame: Message, pending: &mut HashMap<u64, Slot>) -> bool {
+    fn take(&mut self, frame: Message, pending: &mut HashMap<u64, Slot>) -> bool {
         let binary = frame.is_binary();
         let Some(text) = frame_in(frame) else { return !binary };
         let mut frame: Value = match serde_json::from_str(&text) {
@@ -318,6 +338,7 @@ impl Line {
                 payload: frame["payload"].take(),
             }));
         } else if let Some(call) = frame["call"].as_u64() {
+            self.owed += 1;
             self.asked(call, frame);
         } else if let Some(slot) = frame["id"].as_u64().and_then(|id| pending.remove(&id)) {
             slot.answer(match frame.get_mut("err") {
@@ -338,16 +359,16 @@ impl Line {
         });
         let args = frame["args"].take();
         let cmd = frame["cmd"].as_str().unwrap_or_default();
-        match self.shared.host.get() {
+        match self.shared.host() {
             Some(host) => (host.answer)(cmd, args, done),
             None => done(Err(format!("the app does not answer {cmd}").into())),
         }
     }
 }
 
-/// Connects and says hello, and whether that hello offered to host. Reads the
+/// Connects and says hello, and what that hello offered. Reads the
 /// port and token afresh each time: the server picks a new port every start.
-async fn dial(shared: &Shared) -> Result<(Socket, Address, bool), String> {
+async fn dial(shared: &Shared) -> Result<(Socket, Address, Option<bool>), String> {
     let home = match &shared.home {
         Some(home) => home.clone(),
         None => dray_core::store::get_home_app_dir().await.map_err(|e| e.to_string())?,
@@ -363,9 +384,9 @@ async fn dial(shared: &Shared) -> Result<(Socket, Address, bool), String> {
     let token = read("serve-token").await.map_err(|_| starting())?.trim().to_string();
     let url = format!("ws://127.0.0.1:{port}");
     let mut hello = json!({ "v": PROTOCOL, "token": token, "client": "desktop" });
-    let host = shared.host.get();
-    if let Some(host) = host {
-        hello["host"] = json!({ "browser": host.browser });
+    let offered = shared.offer();
+    if let Some(browser) = offered {
+        hello["host"] = json!({ "browser": browser });
     }
     let (mut socket, welcome) = admit_with(&url, hello).await?;
     restart_if_stale(&mut socket, &welcome).await;
@@ -374,7 +395,7 @@ async fn dial(shared: &Shared) -> Result<(Socket, Address, bool), String> {
         token,
         via: None,
     };
-    Ok((socket, address, host.is_some()))
+    Ok((socket, address, offered))
 }
 
 /// A server running older code than its own binary on disk restarts once idle.
