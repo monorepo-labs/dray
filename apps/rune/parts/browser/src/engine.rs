@@ -247,10 +247,10 @@ pub fn quit(app: &mut App) {
 /// moves. Rune rests between two pictures of a page, and waking takes it longer than a frame lasts:
 /// a page at 60 a second showed 40, late.
 pub fn frame(app: &mut App, tx: &mut Tx) {
-    let dark = app.look().dark;
+    let (dark, seen) = (app.look().dark, !app.out_of_sight());
     if let Some(engine) = find_mut(app) {
         engine.pages.host().set_color_scheme(dark);
-        if engine.pages.painting() {
+        if seen && engine.pages.painting() {
             tx.wake_after(Duration::ZERO);
         }
     }

@@ -441,10 +441,12 @@ impl Pages {
 
     /// Whether a page on screen moves: a film, a scroll, an animation.
     pub fn painting(&mut self) -> bool {
+        let shown = self.host.visible_tabs();
         let newest = self
             .host
             .tabs()
             .iter()
+            .filter(|tab| shown.contains(&tab.id))
             .map(|tab| tab.surface.revision())
             .max()
             .unwrap_or(0);
