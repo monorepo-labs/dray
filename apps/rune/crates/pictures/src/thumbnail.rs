@@ -6,7 +6,6 @@
 //! WebKit paints none by itself; the decoder here answers the nearest one.
 
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -14,6 +13,7 @@ use std::time::{Duration, Instant};
 use rune::{El, Image, MediaInfo, Pixels, Player, PlayerState, SurfaceFit, Thumbnails, Tx, el};
 use ui_base::{App, json};
 
+use crate::clip::{clip_now, source_now};
 use crate::load::{Pictures, background, decoder};
 use crate::{Media, source};
 
@@ -146,7 +146,7 @@ fn make_next(app: &mut App) {
 }
 
 fn make(app: &mut App, name: String) {
-    let decoder = decoder(app);
+    let (decoder, wire) = (decoder(app), app.wire().clone());
     let thumbs = &mut app.part_mut::<Pictures>().thumbs;
     let thumb = thumbs.held.get_mut(&name).expect("it was asked for");
     let (media, side, alone) = (thumb.media.clone(), thumb.side, thumb.alone);
@@ -171,10 +171,10 @@ fn make(app: &mut App, name: String) {
         match &media {
             Media::Picture(picture) => {
                 let read = || match &picture.url {
-                    Some(url) => source::read_url(url, GIVE_UP, || dropped.load(Ordering::Relaxed)),
-                    None => source::read_own(&picture.key),
+                    Some(url) => source::read_url(url, GIVE_UP, || dropped.load(Ordering::Relaxed)).map(Into::into),
+                    None => source::read_own(&wire, &picture.key),
                 };
-                let bytes = held.or_else(|| read().map(Into::into))?;
+                let bytes = held.or_else(read)?;
                 let image = if source::moves(&bytes) {
                     decoder.load(bytes)
                 } else {
@@ -183,11 +183,11 @@ fn make(app: &mut App, name: String) {
                 image.wait().is_ok().then_some(Still::Picture(image))
             }
             Media::Video(path) => {
-                let file = PathBuf::from(path);
                 if cfg!(target_os = "linux") {
                     // It opens its file only once it is drawn.
-                    return Some(Still::Paused(Player::video_only(file)));
+                    return Some(Still::Paused(clip_now(&wire, path).ok()?.silent()));
                 }
+                let file = source_now(&wire, path).ok()?;
                 let ends = MediaInfo::probe(file.clone()).ok().and_then(|info| info.duration);
                 let at = ends.map_or(FIRST_FRAME, |end| FIRST_FRAME.min(end / 2.0));
                 // The short side has to reach the box, and `max_size` caps the long one.

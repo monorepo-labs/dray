@@ -351,6 +351,20 @@ impl Wire {
         self.spawn(async move { done(wire.0.files.read(&at, key, ask).await) });
     }
 
+    /// [`Wire::file`], waited for. Never on the UI's thread.
+    pub fn file_now(&self, path: &str, ask: Option<Ask>) -> Result<Fetched, String> {
+        let (send, read) = std::sync::mpsc::channel();
+        self.file(path, ask, move |file| drop(send.send(file)));
+        read.recv().unwrap_or_else(|_| Err("the read was dropped".into()))
+    }
+
+    /// Where another machine's file is read over the web, and the
+    /// `Authorization` it wants, for a player that does its own reading.
+    pub fn file_at(&self, path: &str) -> Result<(String, String), String> {
+        let (server, path) = split_path(path);
+        self.address(server)?.file(path)
+    }
+
     /// Copies a file on this Mac to `server` and answers where it landed
     /// there. `id` names it in the `upload_progress` events on the way.
     pub fn upload(

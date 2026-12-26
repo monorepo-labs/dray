@@ -1,13 +1,12 @@
 //! Every recording on screen, by the player it is in: asked for, loaded, playing.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::time::Duration;
 
-use rune::{MediaSource, PlayerState};
+use rune::PlayerState;
 use ui_base::{App, json};
 
-use crate::film::Player;
+use crate::film::{self, Player};
 use crate::{Spot, State, state};
 
 /// How often the bar's time moves, as WebKit's `timeupdate` does.
@@ -188,18 +187,20 @@ pub fn mount(app: &mut App, key: &str, src: &str) {
 }
 
 fn start(app: &mut App, key: &str, path: &str) {
-    let player = Player::new(source(path));
-    player.set_muted(false);
-    player.set_waker(crate::waker(app));
-    app.part_mut::<State>().clips.put(key, Clip::Ready(player));
-}
-
-pub fn source(path: &str) -> MediaSource {
-    if is_url(path) {
-        path.into()
-    } else {
-        MediaSource::File(PathBuf::from(path))
-    }
+    let key = key.to_string();
+    ui_pictures::clip(app, path, move |app, clip| {
+        // Let go of meanwhile, or let go of and started again.
+        if !matches!(state(app).clips.get(&key), Some(Clip::Asking)) {
+            return;
+        }
+        let clip = clip.map_or(Clip::Refused, |clip| {
+            let player = film::open(clip);
+            player.set_muted(false);
+            player.set_waker(crate::waker(app));
+            Clip::Ready(player)
+        });
+        app.part_mut::<State>().clips.put(&key, clip);
+    });
 }
 
 /// It left the screen: with its chat for good, by scrolling only until it is wanted again.

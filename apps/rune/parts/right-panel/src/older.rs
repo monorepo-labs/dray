@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use ui_base::dray_core::store::SessionPage;
+use ui_base::store::place::qualify;
 use ui_base::turns::Event;
 use ui_base::turns::media::{Media, SessionMedia, session_media};
 
@@ -10,18 +11,32 @@ use ui_base::turns::media::{Media, SessionMedia, session_media};
 #[derive(Clone, Debug)]
 pub struct Held {
     pub session: String,
+    pub server: String,
     pub media: Vec<SessionMedia>,
     pub older_before: Option<u64>,
 }
 
 impl Held {
-    pub fn new(session: &str, events: &[Event], older_before: Option<u64>) -> Held {
+    pub fn new(session: &str, server: &str, events: &[Event], older_before: Option<u64>) -> Held {
         Held {
             session: session.into(),
-            media: session_media(events),
+            server: server.into(),
+            media: media_on(server, events),
             older_before,
         }
     }
+}
+
+/// What `events` show, their paths qualified for the `server` they are on.
+fn media_on(server: &str, events: &[Event]) -> Vec<SessionMedia> {
+    let mut media = session_media(events);
+    for m in &mut media {
+        match &mut m.media {
+            Media::Video(path) => *path = qualify(path, server),
+            Media::Image(image) => image.path = image.path.take().map(|path| qualify(&path, server)),
+        }
+    }
+    media
 }
 
 /// What Load more read above a log: its media alone, never the events. `before`
@@ -123,7 +138,7 @@ impl Loading {
     pub fn land(&mut self, page: SessionPage) {
         let Some(log) = self.logs.get(self.at) else { return };
         let events: Vec<Event> = page.events.into_iter().map(Event::new).collect();
-        let mut fresh = session_media(&events);
+        let mut fresh = media_on(&log.server, &events);
         fresh.retain(|m| self.seen.insert(src(m).to_string()));
         self.found += fresh.len();
         let held = self.next.entry(log.session.clone()).or_default();
@@ -140,6 +155,7 @@ impl Loading {
 mod tests {
     use serde_json::json;
     use ui_base::store::fixture::event_json;
+    use ui_base::store::place::LOCAL;
 
     use super::*;
 
@@ -151,7 +167,7 @@ mod tests {
 
     fn held(session: &str, shots: &[u64], older_before: Option<u64>) -> Held {
         let events: Vec<_> = shots.iter().map(|n| Event::new(shot(*n))).collect();
-        Held::new(session, &events, older_before)
+        Held::new(session, LOCAL, &events, older_before)
     }
 
     fn page(shots: &[u64], older_before: Option<u64>) -> SessionPage {
@@ -172,6 +188,16 @@ mod tests {
     fn names(logs: &[Held], older: &OlderBy) -> Vec<String> {
         let shots = all_media(logs, older).into_iter();
         shots.map(|m| src(m)[3..].replace(".png", "")).collect()
+    }
+
+    /// Both what the chat holds and what is read above it.
+    #[test]
+    fn another_machines_files_are_looked_for_there() {
+        let events = [Event::new(shot(4))];
+        let logs = [Held::new("a", "box", &events, Some(30))];
+        let all = load(&logs, OlderBy::new(), 1, |_, _| page(&[3], None));
+        let found: Vec<_> = all_media(&logs, &all).into_iter().map(src).collect();
+        assert_eq!(found, ["dray://box/p/4.png", "dray://box/p/3.png"]);
     }
 
     #[test]

@@ -8,6 +8,7 @@ use rune::{Color, Cursor, Drag, El, Icon, Key, Phase, Player, PlayerState, Surfa
 use serde_json::json;
 use ui_base::icons::lucide;
 use ui_base::{App, error_text, type_};
+use ui_pictures::Clip;
 
 use super::{Body, body_mut, put};
 
@@ -23,7 +24,7 @@ const TICK: Duration = Duration::from_millis(200);
 
 pub struct Video {
     path: String,
-    /// None once it has failed: its note is all there is to draw.
+    /// None until its file is open, and once it has failed: its note is all there is to draw.
     player: Option<Player>,
     failed: Option<String>,
     /// Asked the server why it failed, and not yet told.
@@ -52,20 +53,11 @@ impl Video {
     }
 }
 
-/// Opens the video at `at`, which is on this machine.
+/// Opens the video at `at`, on whichever machine it is.
 pub fn make(app: &mut App, key: &str, path: &str, at: &str) {
-    let player = Player::file(at);
-    player.set_muted(false);
-    if let Some(handle) = app.handle() {
-        let (key, path) = (key.to_string(), path.to_string());
-        player.set_waker(Arc::new(move || {
-            let (key, path) = (key.clone(), path.clone());
-            handle.update(move |app, _| check(app, &key, &path));
-        }));
-    }
     let video = Video {
         path: at.into(),
-        player: Some(player),
+        player: None,
         failed: None,
         asking: false,
         started: false,
@@ -73,6 +65,29 @@ pub fn make(app: &mut App, key: &str, path: &str, at: &str) {
         drag: None,
     };
     put(app, key, path, Body::Video(video));
+    let (key, path, of) = (key.to_string(), path.to_string(), at.to_string());
+    ui_pictures::clip(app, at, move |app, clip| opened(app, &key, &path, &of, clip));
+}
+
+fn opened(app: &mut App, key: &str, path: &str, at: &str, clip: Result<Clip, String>) {
+    let handle = app.handle();
+    let waits = |v: &&mut Video| v.path == at && v.player.is_none() && v.failed.is_none();
+    let Some(video) = of(app, key, path).filter(waits) else {
+        return;
+    };
+    let Ok(clip) = clip else {
+        return ask_why(app, key, path);
+    };
+    let player = clip.player();
+    player.set_muted(false);
+    if let Some(handle) = handle {
+        let (key, path) = (key.to_string(), path.to_string());
+        player.set_waker(Arc::new(move || {
+            let (key, path) = (key.clone(), path.clone());
+            handle.update(move |app, _| check(app, &key, &path));
+        }));
+    }
+    video.player = Some(player);
     check(app, key, path);
 }
 

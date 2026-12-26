@@ -1,9 +1,9 @@
 //! Reading pictures, decoding them, and telling the budget where each one sits
 //! (`hooks/usePictureView.ts`, and the reading half of `ProofImage.tsx`).
 //!
-//! A file in one of Dray's own folders is read from disk. Any other is refused
-//! there, remembered as refused, and read through the server's `read_file`,
-//! which is also what reaches another machine's files.
+//! A file in one of Dray's own folders is read from disk, or over `/file` where
+//! it is another machine's. Any other is refused there, remembered as refused,
+//! and read through its server's `read_file`.
 //!
 //! Every step ends in [`settle`]: it plans the budget again and moves each
 //! picture whose tier changed one step on ([`advance`]).
@@ -478,7 +478,7 @@ fn advance(app: &mut App, key: &str) {
 
 /// Decodes `key` from `source`, off the UI thread.
 fn decode(app: &mut App, key: &str, source: Source) {
-    let decoder = decoder(app);
+    let (decoder, wire) = (decoder(app), app.wire().clone());
     let pictures = app.part_mut::<Pictures>();
     let held = pictures.cache.bytes(&source);
     let pic = pictures.pic(key);
@@ -489,7 +489,7 @@ fn decode(app: &mut App, key: &str, source: Source) {
         let bytes: Arc<[u8]> = match (held, url) {
             (Some(held), _) => held,
             (None, Some(url)) => source::data_url_bytes(&url)?.into(),
-            (None, None) => source::read_own(&path)?.into(),
+            (None, None) => source::read_own(&wire, &path)?,
         };
         source::decode(&decoder, bytes)
     };
@@ -655,11 +655,11 @@ pub(crate) fn ask_sizes(app: &mut App) {
     pictures.probing = true;
     let refused = pictures.cache.was_refused(&key);
     let url = pictures.pics.get(&key).and_then(|p| p.url.clone());
-    let path = key.clone();
+    let (path, wire) = (key.clone(), app.wire().clone());
     let work = move || match url {
         Some(url) => Some(source::data_url_size(&url)),
         None if refused => None,
-        None => source::own_size(&path),
+        None => source::own_size(&wire, &path),
     };
     background(app, work, move |app, size, _| match size {
         Some(size) => asked(app, &key, size),
