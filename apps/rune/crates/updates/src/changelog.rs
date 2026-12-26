@@ -159,7 +159,7 @@ pub fn desktop_highlights(release: &Release) -> Vec<Highlight> {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Next {
+struct Next {
     pub release: Option<Release>,
     pub highlights: Vec<Highlight>,
     pub seen: Option<String>,
@@ -175,6 +175,15 @@ pub struct Seen {
     pub own: Option<String>,
 }
 
+/// What to announce from both lines, and the marks once the reader has dealt
+/// with it.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct News {
+    release: Option<Release>,
+    highlights: Vec<Highlight>,
+    seen: Seen,
+}
+
 /// Whether a release is this app's own. Today's app never leaves `0.x`.
 fn is_own(release: &Release) -> bool {
     compare_versions(&release.version, "1.0.0-0").is_ge()
@@ -185,19 +194,28 @@ fn is_own(release: &Release) -> bool {
 /// As one line, this app's `1.0.0` would sit above every `0.x`: what is out of
 /// today's app and not yet in this build would be announced, and once this
 /// app's own release was seen, nothing of the other's would be again.
-fn announcement(releases: &[Release], running: [&str; 2], seen: &Seen, facts: ReaderFacts) -> (Next, Seen) {
+fn announcement(releases: &[Release], running: [&str; 2], seen: &Seen, facts: ReaderFacts) -> News {
     let (own, today): (Vec<_>, Vec<_>) = releases.iter().cloned().partition(is_own);
     let [ours, theirs] = running;
-    let mut next = next_in(&own, ours, seen.own.as_deref(), facts);
-    let today = next_in(&today, theirs, seen.today.as_deref(), facts);
-    let seen = Seen {
-        today: today.seen,
-        own: next.seen.clone(),
+    let mut own = next_in(&own, ours, seen.own.as_deref(), facts);
+    let mut today = next_in(&today, theirs, seen.today.as_deref(), facts);
+
+    let mut news = News {
+        seen: seen.clone(),
+        ..News::default()
     };
-    next.highlights.extend(today.highlights);
-    next.highlights.sort_by_key(|h| !h.required());
-    next.release = next.release.or(today.release).filter(|_| next.highlights.is_empty());
-    (next, seen)
+    news.highlights.append(&mut own.highlights);
+    news.highlights.append(&mut today.highlights);
+    news.highlights.sort_by_key(|h| !h.required());
+    // One card at a time. A line whose card has to wait keeps its mark, so the
+    // next launch shows it.
+    for (line, mark) in [(own, &mut news.seen.own), (today, &mut news.seen.today)] {
+        if line.release.is_none() || (news.highlights.is_empty() && news.release.is_none()) {
+            *mark = line.seen;
+            news.release = news.release.or(line.release);
+        }
+    }
+    news
 }
 
 /// What to announce from one line, and the version to record as seen.
@@ -412,11 +430,14 @@ fn announce(
         today: held(SEEN),
         own: held(OWN_SEEN),
     };
-    let (next, seen) = announcement(feed, [ui_base::VERSION, &APP_VERSION], &seen, facts);
-    if !next.highlights.is_empty() {
-        let highlights = next.highlights;
+    let News {
+        release,
+        highlights,
+        seen,
+    } = announcement(feed, [ui_base::VERSION, &APP_VERSION], &seen, facts);
+    if !highlights.is_empty() {
         land(app, Announcement::Highlights { highlights, seen }, tx);
-    } else if let Some(release) = next.release {
+    } else if let Some(release) = release {
         land(app, Announcement::Card { release, seen }, tx);
     } else {
         mark_seen(app, &seen);
@@ -634,7 +655,7 @@ mod tests {
     }
 
     /// Of a build of `1.0.0-beta.2` made from today's `0.30.0`.
-    fn both(feed: &[Release], was: &Seen) -> (Next, Seen) {
+    fn both(feed: &[Release], was: &Seen) -> News {
         announcement(feed, ["1.0.0-beta.2", "0.30.0"], was, ReaderFacts::default())
     }
 
@@ -649,40 +670,74 @@ mod tests {
         ]
     }
 
+    fn card(news: &News) -> Option<&str> {
+        news.release.as_ref().map(|r| r.version.as_str())
+    }
+
+    fn pages(news: &News) -> Vec<&str> {
+        news.highlights.iter().filter_map(|h| h.item.title.as_deref()).collect()
+    }
+
+    fn must(title: &str) -> Item {
+        let mut must = item(title, Some(&["desktop"]));
+        must.highlight.as_mut().unwrap().required = Required::Flag(true);
+        must
+    }
+
     #[test]
     fn a_reader_who_updates_hears_of_this_apps_release_and_never_of_one_not_in_it() {
-        for was in [seen("0.30.0", ""), seen("0.29.0", "1.0.0-beta.1"), Seen::default()] {
-            let (next, now) = both(&two_lines(), &was);
-            assert_eq!(version(&next), Some("1.0.0-beta.2"), "{was:?}");
-            assert_eq!(now, seen("0.30.0", "1.0.0-beta.2"));
-            assert_eq!(version(&both(&two_lines(), &now).0), None);
+        let news = both(&two_lines(), &seen("0.30.0", ""));
+        assert_eq!(card(&news), Some("1.0.0-beta.2"));
+        assert_eq!(news.seen, seen("0.30.0", "1.0.0-beta.2"));
+        let news = both(&two_lines(), &news.seen);
+        assert_eq!(news.release, None);
+        assert_eq!(news.seen, seen("0.30.0", "1.0.0-beta.2"));
+    }
+
+    #[test]
+    fn a_card_in_each_line_takes_a_launch_each() {
+        for was in [seen("0.29.0", "1.0.0-beta.1"), Seen::default()] {
+            let first = both(&two_lines(), &was);
+            assert_eq!(card(&first), Some("1.0.0-beta.2"), "{was:?}");
+            assert_eq!(first.seen.today, was.today);
+            let second = both(&two_lines(), &first.seen);
+            assert_eq!(card(&second), Some("0.30.0"), "{was:?}");
+            assert_eq!(both(&two_lines(), &second.seen).release, None);
         }
     }
 
     #[test]
-    fn having_seen_this_apps_release_still_leaves_todays_to_hear_of() {
-        let was = seen("0.29.0", "1.0.0-beta.2");
-        assert_eq!(version(&both(&two_lines(), &was).0), Some("0.30.0"));
-
+    fn having_seen_this_apps_release_still_leaves_todays_highlights() {
         let mut feed = two_lines();
-        let mut must = item("Pair again", Some(&["desktop"]));
-        must.highlight.as_mut().unwrap().required = Required::Flag(true);
-        feed[3] = with_items("0.30.0", true, vec![must]);
-        let (next, now) = both(&feed, &was);
-        assert_eq!(titles(&next), ["Pair again"]);
-        assert_eq!(now, seen("0.30.0", "1.0.0-beta.2"));
+        feed[3] = with_items("0.30.0", true, vec![must("Pair again")]);
+        let news = both(&feed, &seen("0.29.0", "1.0.0-beta.2"));
+        assert_eq!(pages(&news), ["Pair again"]);
+        assert_eq!(news.seen, seen("0.30.0", "1.0.0-beta.2"));
+    }
+
+    #[test]
+    fn highlights_go_before_the_other_lines_card() {
+        let mut feed = two_lines();
+        feed[3] = with_items("0.30.0", true, vec![must("Pair again")]);
+        let news = both(&feed, &seen("0.29.0", "1.0.0-beta.1"));
+        assert_eq!(pages(&news), ["Pair again"]);
+        assert_eq!(news.release, None);
+        assert_eq!(news.seen, seen("0.30.0", "1.0.0-beta.1"));
+        assert_eq!(card(&both(&feed, &news.seen)), Some("1.0.0-beta.2"));
     }
 
     #[test]
     fn pages_both_lines_together_with_what_must_be_done_first() {
         let mut feed = two_lines();
-        let mut must = item("Pair again", Some(&["desktop"]));
-        must.highlight.as_mut().unwrap().required = Required::Flag(true);
         feed[2] = with_items("1.0.0-beta.2", true, vec![item("Ours", Some(&["desktop"]))]);
-        feed[3] = with_items("0.30.0", true, vec![item("Theirs", Some(&["desktop"])), must]);
-        let (next, _) = both(&feed, &seen("0.29.0", "1.0.0-beta.1"));
-        assert_eq!(titles(&next), ["Pair again", "Ours", "Theirs"]);
-        assert_eq!(next.release, None);
+        feed[3] = with_items(
+            "0.30.0",
+            true,
+            vec![item("Theirs", Some(&["desktop"])), must("Pair again")],
+        );
+        let news = both(&feed, &seen("0.29.0", "1.0.0-beta.1"));
+        assert_eq!(pages(&news), ["Pair again", "Ours", "Theirs"]);
+        assert_eq!(news.seen, seen("0.30.0", "1.0.0-beta.2"));
     }
 
     fn checked(app: &mut App) -> Option<Announcement> {
