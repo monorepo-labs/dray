@@ -64,7 +64,8 @@ impl Store {
         }
     }
 
-    /// Every chat's newest turn, and only then the turns above a short one.
+    /// Every chat's newest turn, then the rest of those too long to come at once,
+    /// and only then the turns above a short one.
     fn next_to_warm(&self) -> Option<(String, Option<(u64, u32)>)> {
         let there = |server: &str| server != LOCAL && self.servers.reaches(server) && self.servers.shown(server);
         let mut rows: Vec<_> = self.sessions.iter().filter(|i| there(server_of(&i.cwd))).collect();
@@ -88,8 +89,9 @@ impl Store {
         if let Some(id) = ids.iter().find(unread) {
             return Some((id.to_string(), None));
         }
-        ids.iter()
-            .find_map(|id| Some((id.to_string(), Some(self.kept.short(id)?))))
+        let unfinished = ids.iter().find_map(|id| Some((id, (self.kept.unfinished(id)?, 1))));
+        let (id, above) = unfinished.or_else(|| ids.iter().find_map(|id| Some((id, self.kept.short(id)?))))?;
+        Some((id.to_string(), Some(above)))
     }
 
     fn warm_one(&mut self, id: &str) {
@@ -515,6 +517,38 @@ mod tests {
         look(&mut store, Some("a"));
         assert_eq!(ids(&store, "a"), "p1 p2 p3 e4");
         assert_eq!(store.chats["a"].older_before, None);
+    }
+
+    #[test]
+    fn a_turn_too_long_to_come_at_once_is_finished_before_older_ones_are_read() {
+        let asks = |id: &str| event_json("a", id, 1, json!({ "type": "user_message", "text": id }));
+        let mut store = Store::default();
+        store.set_remotes(remote(true, false));
+        list(&mut store, json!([row("a", LATER, "idle"), row("b", THEN, "idle")]));
+        let mut out = asked(&mut store);
+        let mut take = |store: &mut Store, name: &str| {
+            out.extend(asked(store));
+            let at = out.iter().position(|(n, _)| n == name)?;
+            Some(out.remove(at).1)
+        };
+        let a = take(&mut store, "get_session_by_id a").unwrap();
+        let b = take(&mut store, "get_session_by_id b").unwrap();
+        b.answers(&mut store, tail("b", vec![said("b", "e2", 2)]));
+        // A prompt sent since does not make the turn it began inside whole.
+        store.follow(&event_json(
+            "b",
+            "p3",
+            3,
+            json!({ "type": "user_message", "text": "p3" }),
+        ));
+        let rest = take(&mut store, "get_session_page b").unwrap();
+        assert_eq!((&rest.args["before"], &rest.args["turns"]), (&json!(9), &json!(1)));
+        a.answers(&mut store, tail("a", vec![asks("p1")]));
+        take(&mut store, "get_session_page a").expect("the only one short of turns that is not out");
+        rest.answers(&mut store, json!({ "events": [asks("p1")], "olderBefore": 4 }));
+        let above = take(&mut store, "get_session_page b").unwrap();
+        assert_eq!((&above.args["before"], &above.args["turns"]), (&json!(4), &json!(1)));
+        assert_eq!(store.kept.unfinished("b"), None);
     }
 
     #[test]

@@ -52,6 +52,8 @@ pub(crate) struct Lines {
     packed: Vec<Box<[u8]>>,
     loose: Vec<u8>,
     turns: u32,
+    /// Whether the first of them opens a turn.
+    opens: Option<bool>,
     /// Calls held whole that have not been answered: their results are too.
     whole: HashSet<String>,
     last: Option<String>,
@@ -74,6 +76,7 @@ impl Lines {
 
     fn write(&mut self, event: AgentEvent) {
         self.turns += u32::from(opens(&event));
+        self.opens.get_or_insert(opens(&event));
         self.last = Some(event.id.clone());
         let whole = match &event.payload {
             P::ToolCallStarted { call_id, input, .. } => speaks(input) && self.whole.insert(call_id.clone()),
@@ -113,6 +116,7 @@ impl Lines {
         }
         self.loose.append(&mut later.loose);
         self.turns += later.turns;
+        self.opens = self.opens.or(later.opens);
         self.whole.extend(later.whole);
         self.last = later.last.or(self.last.take());
     }
@@ -299,6 +303,14 @@ impl Kept {
         copy.heavy |= grew;
         self.trim(BUDGET);
         grew
+    }
+
+    /// Where to read on back from in a copy that begins inside a turn.
+    pub fn unfinished(&self, id: &str) -> Option<u64> {
+        let copy = self
+            .copy(id)
+            .filter(|c| c.gap.is_none() && c.lines.opens == Some(false))?;
+        copy.older_before
     }
 
     /// Where to read on back from in a copy of fewer turns than a pane shows, and

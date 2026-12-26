@@ -606,6 +606,8 @@ impl Store {
             }
             return;
         };
+        // Its machine may have stopped before the rest came.
+        self.finish_turn(&id);
         if fresh.is_empty() {
             return self.keep_cloud(&id);
         }
@@ -1000,6 +1002,21 @@ mod tests {
         Asked::next(&mut store).answers(&mut store, page(vec![asks("far", "a", 1)], None));
         store.drop_older("far", None);
         assert_eq!(ids(&store, "far"), "c d e f");
+    }
+
+    #[test]
+    fn a_turn_begun_inside_is_finished_once_its_machine_is_back() {
+        let mut store = with_box();
+        store.ensure_loaded("far", true);
+        Asked::next(&mut store).answers(&mut store, far_tail(vec![said("far", "e", 5)], Some(40)));
+        Asked::next(&mut store).fails(&mut store, "box is not connected");
+        store.take_effects();
+        store.resync("box", true);
+        let mut all = Asked::all(&mut store);
+        let since = all.iter().position(|a| a.cmd == "get_session_since").unwrap();
+        all.remove(since).answers(&mut store, json!([]));
+        let rest = Asked::all(&mut store).into_iter().find(|a| a.cmd == "get_session_page");
+        assert_eq!(rest.unwrap().args["before"], 40);
     }
 
     #[test]
