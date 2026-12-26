@@ -2141,6 +2141,8 @@ async fn connection(
     let connection = NEXT_CALL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     // Replies come back from concurrent tasks, so one writer owns the socket.
     let (replies, mut outgoing) = mpsc::unbounded_channel::<String>();
+    let behind = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let fell_behind = behind.clone();
     let writer = tokio::spawn(async move {
         // `None` until the client has said, when it is sent every chat's.
         let mut open: Option<HashSet<String>> = None;
@@ -2169,6 +2171,7 @@ async fn connection(
                     Ok(event) => event,
                     Err(broadcast::error::RecvError::Lagged(n)) => {
                         eprintln!("[serve] client fell {n} events behind; dropping it");
+                        fell_behind.store(true, std::sync::atomic::Ordering::SeqCst);
                         break;
                     }
                     Err(broadcast::error::RecvError::Closed) => break,
@@ -2224,8 +2227,6 @@ async fn connection(
         tokio::spawn(host_call("reload_servers", Value::Null));
     }
 
-    // Whether the island has dictated here, so its going closes the microphone.
-    let mut dictated = false;
     let gone = Arc::new(std::sync::atomic::AtomicBool::new(false));
     // As the client last said, for what it opens next.
     let mut open = None;
@@ -2319,7 +2320,9 @@ async fn connection(
         }
         // The level too, which it asks for all through a recording: one begun
         // before this server started has no start on this connection.
-        dictated |= island && matches!(call.cmd.as_str(), "start_transcription" | "transcription_level");
+        if island && matches!(call.cmd.as_str(), "start_transcription" | "transcription_level") {
+            *DICTATING.lock().unwrap_or_else(|e| e.into_inner()) = Some(connection);
+        }
         let left = (island && call.cmd == "start_transcription").then(|| gone.clone());
         let (sink, replies) = (sink.clone(), replies.clone());
         let key = CANCELLABLE.contains(&call.cmd.as_str()).then(|| call.id.to_string());
@@ -2346,7 +2349,7 @@ async fn connection(
             // The cancel sent as the island left may have reached the app ahead
             // of this start, which then opened the microphone for nobody.
             if left.is_some_and(|left| left.load(std::sync::atomic::Ordering::SeqCst)) {
-                close_microphone();
+                close_microphone(connection);
             }
             if island && answer.is_ok() {
                 island_used(&call.cmd);
@@ -2374,9 +2377,17 @@ async fn connection(
     tokio::task::spawn_blocking(move || crate::docs::unwatch_client(connection));
     // The app holds the microphone the island opened, and an island killed or
     // crashed told it nothing. One that cancelled as it quit is told twice.
-    if dictated {
+    if island {
         gone.store(true, std::sync::atomic::Ordering::SeqCst);
-        close_microphone();
+        let behind = behind.load(std::sync::atomic::Ordering::SeqCst);
+        tokio::spawn(async move {
+            // Dropped by this server, so still there: it connects again and
+            // goes on with the recording.
+            if behind {
+                tokio::time::sleep(COMES_BACK).await;
+            }
+            close_microphone(connection);
+        });
     }
     // Dropping its waiters answers every call still out on it.
     let left = host_list().leave(connection);
@@ -2402,10 +2413,19 @@ async fn connection(
     failed.map_or(Ok(()), |e| Err(e.into()))
 }
 
-/// Has the app drop what an island that has gone was dictating. Nothing where
-/// the window has the microphone.
-fn close_microphone() {
-    tokio::spawn(host_call("cancel_transcription", json!({ "via": "island" })));
+/// The island connection that dictated last. Two islands can be open, and one
+/// that has long stopped must not end the other's recording as it goes.
+static DICTATING: Mutex<Option<u64>> = Mutex::new(None);
+
+/// How long an island this server dropped has to take its recording up again.
+const COMES_BACK: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Has the app drop what the island on `connection`, which has gone, was
+/// dictating. The app keeps a recording that is the window's.
+fn close_microphone(connection: u64) {
+    if *DICTATING.lock().unwrap_or_else(|e| e.into_inner()) == Some(connection) {
+        tokio::spawn(host_call("cancel_transcription", json!({ "via": "island" })));
+    }
 }
 
 /// `set_open_chats {sessions}`: the chats this client has on screen, replacing
@@ -3375,6 +3395,7 @@ mod tests {
     /// it: the microphone is the app's. One that never dictated closes none.
     #[tokio::test]
     async fn an_island_going_away_closes_the_microphone() {
+        type Socket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>;
         let _one = HOSTING.lock().await;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
@@ -3392,23 +3413,12 @@ mod tests {
             ws.send(Message::text(hello.to_string())).await.unwrap();
             ws
         };
-        // Read to the end, or the socket is reset and the call may go unread.
-        let calls_and_goes = async |client: &str, cmd: &str| {
-            let mut ws = says(json!({ "client": client })).await;
-            ws.send(Message::text(json!({ "id": 1, "cmd": cmd, "args": {} }).to_string())).await.unwrap();
-            ws.close(None).await.unwrap();
-            while let Some(Ok(_)) = ws.next().await {}
-        };
         let mut app = says(json!({ "host": { "browser": false }, "client": "desktop" })).await;
         while host_list().current().is_none() {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
         /// The app's next call out of `cmds`, within `wait` milliseconds.
-        async fn asked(
-            app: &mut (impl StreamExt<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin),
-            cmds: &[&str],
-            wait: u64,
-        ) -> Option<Value> {
+        async fn asked(app: &mut Socket, cmds: &[&str], wait: u64) -> Option<Value> {
             let read = async {
                 while let Some(Ok(message)) = app.next().await {
                     let frame: Value = serde_json::from_str(&frame_in(message).unwrap_or_default()).unwrap_or_default();
@@ -3421,15 +3431,36 @@ mod tests {
             tokio::time::timeout(std::time::Duration::from_millis(wait), read).await.ok().flatten()
         }
         const CLOSE: &str = "cancel_transcription";
+        let calls = async |client: &str, cmd: &str| {
+            let mut ws = says(json!({ "client": client })).await;
+            ws.send(Message::text(json!({ "id": 1, "cmd": cmd, "args": {} }).to_string())).await.unwrap();
+            ws
+        };
+        // Read to the end, or the socket is reset and the call may go unread.
+        async fn goes(mut ws: Socket) {
+            ws.close(None).await.unwrap();
+            while let Some(Ok(_)) = ws.next().await {}
+        }
 
         for (client, cmd) in [("island", "island_opened"), ("ios", "transcription_level")] {
-            calls_and_goes(client, cmd).await;
+            goes(calls(client, cmd).await).await;
             assert_eq!(asked(&mut app, &[CLOSE], 200).await, None, "{client} {cmd}");
         }
         // A recording may have begun before this server did, so the level counts.
-        calls_and_goes("island", "transcription_level").await;
+        let idle = calls("island", "transcription_level").await;
+        while DICTATING.lock().unwrap().is_none() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let first = *DICTATING.lock().unwrap();
+        let dictating = calls("island", "transcription_level").await;
+        while *DICTATING.lock().unwrap() == first {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        goes(idle).await;
+        assert_eq!(asked(&mut app, &[CLOSE], 200).await, None, "another island dictates now");
+        goes(dictating).await;
         assert!(asked(&mut app, &[CLOSE], 5000).await.is_some());
-        calls_and_goes("island", "start_transcription").await;
+        goes(calls("island", "start_transcription").await).await;
         // Only a server with the app beside it hands the start on.
         #[cfg(feature = "desktop")]
         {
