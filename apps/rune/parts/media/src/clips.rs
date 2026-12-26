@@ -1,9 +1,10 @@
 //! Every recording on screen, by the player it is in: asked for, loaded, playing.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
-use rune::PlayerState;
+use rune::{PlayerState, Waker};
 use ui_base::{App, json};
 
 use crate::film::{self, Player};
@@ -32,10 +33,14 @@ struct Held {
     /// Whether it is there now. A list lets go of the rows scrolled away.
     shown: bool,
     src: String,
+    /// The file it plays, and the address it was made with where that is all it has.
+    from: Option<(String, String)>,
     /// The chat it is in. React drops a chat's players when another opens.
     spot: Spot,
     /// Played or sought. Until then a player tells its poster's time, which is not quite 0.
     begun: bool,
+    /// The reader has it playing, or had until it failed.
+    on: bool,
     /// Its length in seconds, kept because GStreamer can forget it on the first seek.
     length: f64,
 }
@@ -98,6 +103,14 @@ impl Clips {
         }
     }
 
+    /// Asks the server again for a file that would not play: one that restarted
+    /// has forgotten which videos it opened.
+    fn doubt(&mut self, key: &str) {
+        if let Some(held) = self.held.get(key).filter(|h| broken(&h.clip)) {
+            self.admitted.remove(&held.src);
+        }
+    }
+
     fn trim(&mut self) {
         while self.held.values().filter(|h| !h.shown).count() > KEPT {
             let playing = |h: &Held| matches!(&h.clip, Clip::Ready(p) if p.is_playing());
@@ -149,6 +162,7 @@ pub fn mount(app: &mut App, key: &str, src: &str) {
     let clips = &mut app.part_mut::<State>().clips;
     clips.drawn += 1;
     let drawn = clips.drawn;
+    clips.doubt(key);
     if let Some(held) = clips.held.get_mut(key) {
         held.drawn = drawn;
         held.shown = true;
@@ -161,8 +175,10 @@ pub fn mount(app: &mut App, key: &str, src: &str) {
         drawn,
         shown: true,
         src: src.into(),
+        from: None,
         spot,
         begun: false,
+        on: false,
         length: 0.0,
     };
     clips.held.insert(key.into(), held);
@@ -187,26 +203,75 @@ pub fn mount(app: &mut App, key: &str, src: &str) {
 }
 
 fn start(app: &mut App, key: &str, path: &str) {
-    let key = key.to_string();
+    let (key, file) = (key.to_string(), path.to_string());
     ui_pictures::clip(app, path, move |app, clip| {
         // Let go of meanwhile, or let go of and started again.
         if !matches!(state(app).clips.get(&key), Some(Clip::Asking)) {
             return;
         }
+        let from = clip
+            .as_ref()
+            .ok()
+            .and_then(|c| c.address())
+            .map(|at| (file, at.to_string()));
         let clip = clip.map_or(Clip::Refused, |clip| {
             let player = film::open(clip);
             player.set_muted(false);
-            player.set_waker(crate::waker(app));
+            player.set_waker(waker(app, &key));
             Clip::Ready(player)
         });
-        app.part_mut::<State>().clips.put(&key, clip);
+        let clips = &mut app.part_mut::<State>().clips;
+        if let Some(held) = clips.held.get_mut(&key) {
+            held.from = from;
+        }
+        clips.put(&key, clip);
     });
+}
+
+fn waker(app: &App, key: &str) -> Waker {
+    let (handle, key) = (app.handle(), key.to_string());
+    Arc::new(move || {
+        let (Some(handle), key) = (&handle, key.clone()) else {
+            return;
+        };
+        handle.update(move |app, _| {
+            app.part_mut::<State>().clips.learn();
+            follow(app, &key);
+        });
+    })
+}
+
+/// Makes the player under `key` again where it failed because its machine is
+/// reached at another address now, and carries on from where it was.
+pub(crate) fn follow(app: &mut App, key: &str) {
+    let Some(held) = state(app).clips.held.get(key).filter(|h| broken(&h.clip)) else {
+        return;
+    };
+    let (Clip::Ready(old), Some((file, address))) = (&held.clip, held.from.clone()) else {
+        return;
+    };
+    if !ui_pictures::moved(app, &file, &address) {
+        return;
+    }
+    let (at, begun, on) = (old.time(), held.begun, held.on);
+    app.part_mut::<State>().clips.put(key, Clip::Asking);
+    start(app, key, &file);
+    let clips = &app.part_mut::<State>().clips;
+    if let Some(player) = clips.player(key).filter(|_| begun) {
+        player.seek(at);
+        if on {
+            player.play();
+            watch(app);
+        }
+    }
 }
 
 /// It left the screen: with its chat for good, by scrolling only until it is wanted again.
 pub fn hide(app: &mut App, key: &str) {
     let here = state(app).clips.held.get(key).is_none_or(|h| h.spot.still(app));
-    let held = &mut app.part_mut::<State>().clips.held;
+    let clips = &mut app.part_mut::<State>().clips;
+    clips.doubt(key);
+    let held = &mut clips.held;
     if !here {
         held.remove(key);
     } else if let Some(held) = held.get_mut(key) {
@@ -220,6 +285,9 @@ pub fn toggle(app: &mut App, key: &str) {
         return;
     };
     begin(app, key);
+    if let Some(held) = app.part_mut::<State>().clips.held.get_mut(key) {
+        held.on = !player.is_playing();
+    }
     if player.is_playing() {
         player.pause();
     } else {

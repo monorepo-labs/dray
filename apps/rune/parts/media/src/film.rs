@@ -103,6 +103,11 @@ mod stand_in {
             };
         }
 
+        /// As a file it can't read any more leaves it.
+        pub fn fail(&self) {
+            self.tape().state = PlayerState::Failed("gone".into());
+        }
+
         pub fn state(&self) -> PlayerState {
             self.tape().state.clone()
         }

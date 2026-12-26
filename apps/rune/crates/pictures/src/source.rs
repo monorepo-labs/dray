@@ -210,10 +210,10 @@ fn within(path: &str, folders: &[PathBuf]) -> Option<PathBuf> {
 }
 
 /// The bytes of one of Dray's own files, this machine's or, over its server's
-/// `/file`, another's. `None` where it is not one.
-pub(crate) fn read_own(wire: &Wire, path: &str) -> Option<Arc<[u8]>> {
+/// `/file`, another's, waited for while `wanted`. `None` where it is not one.
+pub(crate) fn read_own(wire: &Wire, path: &str, wanted: impl Fn() -> bool) -> Option<Arc<[u8]>> {
     if is_far(path) {
-        return wire.file_now(path, None).ok().map(|file| file.body);
+        return wire.file_now(path, None, wanted).ok().map(|file| file.body);
     }
     std::fs::read(own_file(path)?).ok().map(Into::into)
 }
@@ -232,7 +232,11 @@ fn upright(bytes: &[u8]) -> Option<Size> {
 /// `None` where it is not one, so a refusal; `Some(None)` where it says none.
 pub(crate) fn own_size(wire: &Wire, path: &str) -> Option<Option<Size>> {
     if is_far(path) {
-        let bytes = read_own(wire, path)?;
+        let head = wire.file_now(path, Some((0, Some(HEAD as u64 - 1))), || true).ok()?;
+        if let Some(size) = upright(&head.body) {
+            return Some(Some(size));
+        }
+        let bytes = read_own(wire, path, || true)?;
         return Some(upright(&bytes).or_else(|| header_size(&bytes)));
     }
     let mut file = std::fs::File::open(own_file(path)?).ok()?;

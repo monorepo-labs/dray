@@ -33,6 +33,14 @@ impl Clip {
         }
     }
 
+    /// The address it plays from, where that is all it has.
+    pub fn address(&self) -> Option<&str> {
+        match self {
+            Clip::Source(_) => None,
+            Clip::Request(url, _) => Some(url),
+        }
+    }
+
     /// A player of its picture alone.
     pub(crate) fn silent(self) -> Player {
         match self {
@@ -47,27 +55,38 @@ impl Clip {
 pub fn clip(app: &mut App, path: &str, then: impl FnOnce(&mut App, Result<Clip, String>) + Send + 'static) {
     let (wire, path) = (app.wire().clone(), path.to_string());
     if !is_far(&path) || cfg!(target_os = "linux") {
-        return then(app, clip_now(&wire, &path));
+        return then(app, clip_now(&wire, &path, || true));
     }
-    background(app, move || clip_now(&wire, &path), move |app, clip, _| then(app, clip));
+    background(
+        app,
+        move || clip_now(&wire, &path, || true),
+        move |app, clip, _| then(app, clip),
+    );
+}
+
+/// Whether the machine with `path` is reached somewhere other than `address`
+/// now, as one over SSH is after every reconnect. A player made of the old
+/// address has nothing more to read, and has to be made again.
+pub fn moved(app: &App, path: &str, address: &str) -> bool {
+    app.wire().file_at(path).is_ok_and(|(now, _)| now != address)
 }
 
 /// [`clip`], waited for. Never on the UI's thread for another machine's.
-pub(crate) fn clip_now(wire: &Wire, path: &str) -> Result<Clip, String> {
+pub(crate) fn clip_now(wire: &Wire, path: &str, wanted: impl Fn() -> bool) -> Result<Clip, String> {
     if is_far(path) && cfg!(target_os = "linux") {
         let (url, token) = wire.file_at(path)?;
         return Ok(Clip::Request(url, token));
     }
-    source_now(wire, path).map(Clip::Source)
+    source_now(wire, path, wanted).map(Clip::Source)
 }
 
 /// The clip at `path` for what reads stills off one, waited for. Never on the UI's thread.
-pub(crate) fn source_now(wire: &Wire, path: &str) -> Result<MediaSource, String> {
+pub(crate) fn source_now(wire: &Wire, path: &str, wanted: impl Fn() -> bool) -> Result<MediaSource, String> {
     if !is_far(path) {
         return Ok(here(path));
     }
     // One byte brings its whole first block, which is where a player starts.
-    let first = wire.file_now(path, Some((0, Some(0))))?;
+    let first = wire.file_now(path, Some((0, Some(0))), wanted)?;
     let far = Far {
         wire: wire.clone(),
         path: path.into(),
@@ -117,7 +136,7 @@ impl ByteStream for Far {
         if offset >= end {
             return Ok(0);
         }
-        let read = self.wire.file_now(&self.path, Some((offset, Some(end - 1))));
+        let read = self.wire.file_now(&self.path, Some((offset, Some(end - 1))), || true);
         let read = read.map_err(io::Error::other)?;
         // A server that takes no spans sends the whole file.
         let skip = offset - read.span.map_or(0, |span| span.first);

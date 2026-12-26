@@ -26,6 +26,8 @@ pub struct Video {
     path: String,
     /// None until its file is open, and once it has failed: its note is all there is to draw.
     player: Option<Player>,
+    /// Where that player reads from, where it has an address alone.
+    from: Option<String>,
     failed: Option<String>,
     /// Asked the server why it failed, and not yet told.
     asking: bool,
@@ -58,6 +60,7 @@ pub fn make(app: &mut App, key: &str, path: &str, at: &str) {
     let video = Video {
         path: at.into(),
         player: None,
+        from: None,
         failed: None,
         asking: false,
         started: false,
@@ -75,9 +78,11 @@ fn opened(app: &mut App, key: &str, path: &str, at: &str, clip: Result<Clip, Str
     let Some(video) = of(app, key, path).filter(waits) else {
         return;
     };
-    let Ok(clip) = clip else {
-        return ask_why(app, key, path);
+    let clip = match clip {
+        Ok(clip) => clip,
+        Err(e) => return ask(app, key, path, e),
     };
+    video.from = clip.address().map(String::from);
     let player = clip.player();
     player.set_muted(false);
     if let Some(handle) = handle {
@@ -100,8 +105,14 @@ fn of<'a>(app: &'a mut App, key: &str, path: &str) -> Option<&'a mut Video> {
 
 fn check(app: &mut App, key: &str, path: &str) {
     let state = of(app, key, path).and_then(|v| Some(v.player.as_ref()?.state()));
-    if matches!(state, Some(PlayerState::Failed(_))) {
-        ask_why(app, key, path);
+    if !matches!(state, Some(PlayerState::Failed(_))) {
+        return;
+    }
+    let from = of(app, key, path).and_then(|v| Some((v.path.clone(), v.from.clone()?)));
+    match from {
+        // Its machine is reached somewhere else now.
+        Some((at, from)) if ui_pictures::moved(app, &at, &from) => make(app, key, path, &at),
+        _ => ask_why(app, key, path),
     }
 }
 
@@ -109,6 +120,11 @@ fn check(app: &mut App, key: &str, path: &str) {
 /// the file again: a refusal is the reason, and one that still reads is a
 /// video this cannot decode.
 pub fn ask_why(app: &mut App, key: &str, path: &str) {
+    ask(app, key, path, "This video's format can't be played here.".into());
+}
+
+/// [`ask_why`], saying `else_` of one that still reads.
+fn ask(app: &mut App, key: &str, path: &str, else_: String) {
     let Some(video) = of(app, key, path).filter(|v| !v.asking) else {
         return;
     };
@@ -122,7 +138,7 @@ pub fn ask_why(app: &mut App, key: &str, path: &str) {
         video.asking = false;
         video.player = None;
         video.failed = Some(match reply {
-            Ok(_) => "This video's format can't be played here.".into(),
+            Ok(_) => else_,
             Err(e) => error_text(&e),
         });
     });

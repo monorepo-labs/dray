@@ -21,7 +21,9 @@ mod route;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, OnceLock, RwLock};
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -351,11 +353,18 @@ impl Wire {
         self.spawn(async move { done(wire.0.files.read(&at, key, ask).await) });
     }
 
-    /// [`Wire::file`], waited for. Never on the UI's thread.
-    pub fn file_now(&self, path: &str, ask: Option<Ask>) -> Result<Fetched, String> {
+    /// [`Wire::file`], waited for while `wanted` says so. Never on the UI's thread.
+    pub fn file_now(&self, path: &str, ask: Option<Ask>, wanted: impl Fn() -> bool) -> Result<Fetched, String> {
         let (send, read) = std::sync::mpsc::channel();
         self.file(path, ask, move |file| drop(send.send(file)));
-        read.recv().unwrap_or_else(|_| Err("the read was dropped".into()))
+        loop {
+            match read.recv_timeout(Duration::from_millis(50)) {
+                Ok(file) => return file,
+                Err(RecvTimeoutError::Timeout) if wanted() => {}
+                Err(RecvTimeoutError::Timeout) => return Err("given up".into()),
+                Err(RecvTimeoutError::Disconnected) => return Err("the read was dropped".into()),
+            }
+        }
     }
 
     /// Where another machine's file is read over the web, and the

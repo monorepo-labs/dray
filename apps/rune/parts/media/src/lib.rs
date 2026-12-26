@@ -13,7 +13,7 @@ mod tests;
 mod thumb;
 mod viewer;
 
-use rune::{El, KeyEvent, LoopSpec, Transition, Tx, Waker, el};
+use rune::{El, KeyEvent, LoopSpec, Transition, Tx, el};
 use ui_base::{Action, App, Page, Part, Picture, Place, Shown};
 use ui_pictures::Media as Shows;
 use viewer::By;
@@ -93,16 +93,6 @@ fn tile(app: &App, item: &Shown) -> El {
 
 fn state(app: &App) -> &State {
     app.part::<State>().expect("made in init")
-}
-
-/// Redraws, from whichever thread a decode lands on.
-fn waker(app: &App) -> Waker {
-    match app.handle() {
-        Some(handle) => std::sync::Arc::new(move || {
-            handle.update(|app, _| app.part_mut::<State>().clips.learn());
-        }),
-        None => std::sync::Arc::new(|| {}),
-    }
 }
 
 /// Reached by Tab and pressed by Space or Return, as every `<button>` is.

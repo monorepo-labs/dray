@@ -489,7 +489,7 @@ fn decode(app: &mut App, key: &str, source: Source) {
         let bytes: Arc<[u8]> = match (held, url) {
             (Some(held), _) => held,
             (None, Some(url)) => source::data_url_bytes(&url)?.into(),
-            (None, None) => source::read_own(&wire, &path)?,
+            (None, None) => source::read_own(&wire, &path, || true)?,
         };
         source::decode(&decoder, bytes)
     };

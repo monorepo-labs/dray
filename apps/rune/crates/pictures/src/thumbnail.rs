@@ -158,10 +158,11 @@ fn make(app: &mut App, name: String) {
     let mine = dropped.clone();
     let work = move || {
         let until = Instant::now() + GIVE_UP;
+        let wanted = || !dropped.load(Ordering::Relaxed) && (alone || Instant::now() < until);
         // True once `ready`, false on giving up or being let go.
         let wait = |ready: &dyn Fn() -> bool| {
             while !ready() {
-                if dropped.load(Ordering::Relaxed) || (!alone && Instant::now() > until) {
+                if !wanted() {
                     return false;
                 }
                 std::thread::sleep(Duration::from_millis(5));
@@ -172,7 +173,7 @@ fn make(app: &mut App, name: String) {
             Media::Picture(picture) => {
                 let read = || match &picture.url {
                     Some(url) => source::read_url(url, GIVE_UP, || dropped.load(Ordering::Relaxed)).map(Into::into),
-                    None => source::read_own(&wire, &picture.key),
+                    None => source::read_own(&wire, &picture.key, wanted),
                 };
                 let bytes = held.or_else(read)?;
                 let image = if source::moves(&bytes) {
@@ -185,9 +186,9 @@ fn make(app: &mut App, name: String) {
             Media::Video(path) => {
                 if cfg!(target_os = "linux") {
                     // It opens its file only once it is drawn.
-                    return Some(Still::Paused(clip_now(&wire, path).ok()?.silent()));
+                    return Some(Still::Paused(clip_now(&wire, path, wanted).ok()?.silent()));
                 }
-                let file = source_now(&wire, path).ok()?;
+                let file = source_now(&wire, path, wanted).ok()?;
                 let ends = MediaInfo::probe(file.clone()).ok().and_then(|info| info.duration);
                 let at = ends.map_or(FIRST_FRAME, |end| FIRST_FRAME.min(end / 2.0));
                 // The short side has to reach the box, and `max_size` caps the long one.

@@ -41,8 +41,7 @@ impl Remotes for Machine {
 /// Reaches a machine whose `/file` gives the fixtures under `/own/` and refuses the rest.
 fn reach(app: &mut App) -> Asked {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    let asked = Asked::default();
+    let asked = reach_at(app, listener.local_addr().unwrap());
     let heard = asked.clone();
     std::thread::spawn(move || {
         for stream in listener.incoming() {
@@ -65,8 +64,14 @@ fn reach(app: &mut App) -> Asked {
             stream.write_all(&answer).unwrap();
         }
     });
+    asked
+}
+
+/// Reaches a machine at `at`, whatever it answers there.
+fn reach_at(app: &mut App, at: std::net::SocketAddr) -> Asked {
+    let asked = Asked::default();
     let far = Machine {
-        base,
+        base: format!("http://{at}"),
         asked: asked.clone(),
     };
     app.wire().reach(Arc::new(far));
@@ -92,7 +97,7 @@ fn given(body: &[u8], span: &str) -> Vec<u8> {
 }
 
 fn opened(app: &mut App, path: &str) -> Result<MediaSource, String> {
-    source_now(app.wire(), path)
+    source_now(app.wire(), path, || true)
 }
 
 #[test]
@@ -128,11 +133,24 @@ fn a_clip_its_server_refuses_says_why() {
 fn a_clip_on_another_machine_is_asked_for_with_its_token_out_of_the_address() {
     let mut app = App::bare();
     reach(&mut app);
-    let Ok(Clip::Request(url, token)) = clip_now(app.wire(), "dray://box/own/late.mp4") else {
+    let Ok(Clip::Request(url, token)) = clip_now(app.wire(), "dray://box/own/late.mp4", || true) else {
         panic!("it opens");
     };
     assert!(url.ends_with("/file?path=%2Fown%2Flate.mp4"), "{url}");
     assert_eq!(token, "Bearer t");
+    // One over SSH is given another port whenever it reconnects.
+    assert!(!moved(&app, "dray://box/own/late.mp4", &url));
+    assert!(moved(&app, "dray://box/own/late.mp4", "http://127.0.0.1:1/file"));
+}
+
+#[test]
+fn a_read_nobody_waits_for_any_more_is_given_up() {
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut app = App::bare();
+    reach_at(&mut app, silent.local_addr().unwrap());
+    let since = std::time::Instant::now();
+    let wanted = || since.elapsed() < std::time::Duration::from_millis(100);
+    assert!(source_now(app.wire(), "dray://box/own/late.mp4", wanted).is_err());
 }
 
 #[test]
