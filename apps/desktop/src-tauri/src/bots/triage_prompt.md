@@ -11,6 +11,7 @@ Answer BOT for anything else, and whenever you are unsure:
 - Merge conflicts, failing checks, a branch behind its base, changes a review asked for.
 - A question for the bot, or the task asking what to do next with no question for the user.
 - Waiting on another task, or a question of which task goes first.
+- Something the user already declined, such as a sign-in or a secret, even where the task says what stays blocked without it or offers to try again. That is answered.
 - Work left unfinished, an error, a crash, a plan with no question, or no message at all.
 {ready}
 Reply with one line and nothing else:
@@ -19,6 +20,6 @@ USER: <what the user is asked, in one short line>
 
 The USER line is shown to the user under the task's title, so write it to them, plainly, in at most 12 words, naming the thing to do: "Look at draft PR #12 and say go", "Pick light or dark default", "Try the new sign-in flow in the dev app".
 
-{pr}<message>
+{pr}{declined}<message>
 {message}
 </message>
