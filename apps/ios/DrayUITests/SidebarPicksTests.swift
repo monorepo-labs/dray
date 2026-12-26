@@ -31,7 +31,7 @@ final class SidebarPicksTests: XCTestCase {
         let row = app.staticTexts[bot]
         if !row.waitForExistence(timeout: 15) { openSidebar() }
         XCTAssertTrue(row.waitForExistence(timeout: 10), "no bot row")
-        let picks = ["Model", "Machine", "Project", "More picks", "Keyboard"]
+        let picks = ["Model", "Machine", "Project", "Attach", "Keyboard"]
         guard sidebar else {
             // On a phone the dock is under the list, every pick in it.
             for p in picks { XCTAssertTrue(app.buttons[p].exists, "no \(p) under the list") }

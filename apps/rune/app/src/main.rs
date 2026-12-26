@@ -4,6 +4,8 @@
 
 mod emulator;
 #[cfg(test)]
+mod foot;
+#[cfg(test)]
 mod once;
 mod parts;
 #[cfg(test)]

@@ -250,7 +250,7 @@ Files: `hooks/useReachableSessions.ts` `lib/projectGroups.ts` `lib/groups.ts` `l
 
 ### store-chats
 
-`crates/store` (`chat` `load` `send` `lost` `picks` `seen` `events` `older` `keep` `cloud`), `crates/base` (`chats` `hover`) · needs `wire` · [cases](port/store.md) · 5,733 lines
+`crates/store` (`chat` `load` `send` `lost` `picks` `seen` `events` `older` `keep` `warm` `cloud`), `crates/base` (`chats` `hover`) · needs `wire` · [cases](port/store.md) · 5,733 lines
 
 Transcripts: load, page, stream, evict, send, queue, fork, reconnect and read marks. **Done** for the server on this machine.
 
@@ -258,6 +258,7 @@ Transcripts: load, page, stream, evict, send, queue, fork, reconnect and read ma
 - `load_older` and `drop_older` page a transcript, `load_older_media` its gallery, `respond_permission`, `answer_questions` and `interrupt` are for cards, `send`, `cancel_queued` and `fork` for the composer, `set_model` and its kin for the pickers, `restore_draft` and `new_bot_chat` for the new task.
 - **What is on screen goes to each server** (`set_open_chats`, `apps/desktop/SERVE-PLAN.md`), on every connect and change, so it sends no words of the rest. A server is one `live_state` came from.
 - Wrap a session's row in `ui_base::prefetches`, which reads it after a 100ms rest.
+- **Another machine's chats are read before the click** (`warm`), 40 at most and 3 at a time over all of them, and held deflated with their tool bodies cut (`keep`, 8 MB between them). Every logged event is taken into its copy too, so a click draws the chat as it is now. Work too slow for the window's thread is an `Effect::Aside`. Rune gives back the memory it used once the window rests, so nothing here trims the heap: that can hold up a frame.
 - A new task is `Action::Go(Page::NewTask)`, which clears the last one's error and controls. Go there before `new_bot_chat`, not after.
 - Parts hear `Action::GiveBack` and `PromptSent` (composer). What a task says without being asked is `notices`'. `store.error` goes over the composer.
 - `note_acp_agents` is fed by each `agent_availability` answer the store reads, so an added agent gets its own stances.
@@ -424,6 +425,7 @@ The window's frame. **Done.** What other jobs hang on it:
 
 - The frame is `ui_kit::frame` and draggable widths are `ui_base::resize`, for Settings, splits and Files to draw with too.
 - **The main column keeps the views a task has been on, hidden** (`main_column`), so each has its scroll place on the way back. They go when another task opens. A kept view is drawn while it is off screen and its `on_unmount` never fires, so ask `app.nav` before acting on a key or a timer. Terminal and Files are left out (`keeps`), since they start and stop their work on mounting, and so are the pages: Issues puts its own scroll back.
+- **What `Place::AboveComposer` answers lies straight in the main column**, over the composer's row, as in React. A task's card takes at most 70% of the column and scrolls past that: in a wrapper of its own it lifted the composer over its buttons (#2780). One taller than its room opens on its question. `app/src/foot.rs` holds every card to it.
 - The new task has a view of its own, `app.new_task_view()`: a terminal lit in its row, or the browser. `Action::Show` sets it while the new task is up, and a task's view otherwise.
 - `app.nav.main()` is the page the frame shows, under New bot and Settings. Ask it, not `nav.page`, for what is on screen.
 - On glass the frame's own pieces wear `Theme::frame_scrim`. `DRAY_UI_GLASS=1 ./snap <part>` draws a Mac's window.

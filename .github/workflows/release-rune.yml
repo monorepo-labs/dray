@@ -13,9 +13,12 @@ name: Release Rune
 #
 # A tag `rune-v<version>` publishes, once every system's build has passed.
 #
-# At most one Mac at a time, and always GitHub's: the org runs five at once, a
-# release needs them all, and the release Mac is left to it. No cache either,
-# since the ones release.yml restores fill the repo's allowance.
+# At most two Macs at a time, one a CPU, and always GitHub's: the org runs five
+# at once, and release-cli.yml takes two.
+#
+# Other people's crates come compiled out of warm-rune-cache.yml's cache, which
+# only runs on `main` write. This reads it and can write none (`cache-mode`),
+# and compiles every crate of ours itself.
 #
 # Third-party actions are pinned to commits, for release.yml's reason.
 on:
@@ -48,6 +51,8 @@ on:
 
 permissions:
   contents: read
+
+cache-mode: read
 
 # One release at a time: the second asks what is out only once the first has put
 # it there. Runs by hand don't wait.
@@ -298,10 +303,16 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  # Everything the Mac app is made of, both archs of it, with no key in reach.
+  # Everything the Mac app is made of, a Mac for each CPU, with no key in reach.
   # Apart from the signing, so a failure there costs minutes to try again.
   mac-compile:
     needs: [plan, engine]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: arm64, target: aarch64-apple-darwin }
+          - { arch: x64, target: x86_64-apple-darwin }
     if: ${{ !cancelled() && needs.engine.result == 'success' && needs.plan.outputs.mac == 'true' }}
     runs-on: ${{ needs.plan.outputs.mac_on }}
     timeout-minutes: 180
@@ -314,10 +325,13 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
         with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          targets: ${{ matrix.target }}
       - run: |
           for t in cmake ninja xcodegen; do command -v "$t" >/dev/null || brew install "$t"; done
-          (cd apps/rune && rustup toolchain install && rustup target add aarch64-apple-darwin x86_64-apple-darwin)
+          (cd apps/rune && rustup toolchain install && rustup target add ${{ matrix.target }})
+      - uses: ./.github/actions/rune-cache
+        with:
+          target: ${{ matrix.target }}
       - name: Compile
         env:
           POSTHOG_KEY: ${{ secrets.POSTHOG_KEY }}
@@ -326,13 +340,17 @@ jobs:
         run: |
           printf '%s\n' "$VERSION" > apps/rune/VERSION
           test -n "$OPENCODE_BROWSER_ENGINE_TRUST"
-          apps/rune/packaging/bundle/build.sh --compile
+          apps/rune/packaging/bundle/build.sh --compile ${{ matrix.target }}
+      # For both CPUs in one build of its own.
+      - name: Dray Island and the licences
+        if: matrix.arch == 'arm64'
+        run: apps/rune/packaging/bundle/build.sh --beside
       # Tarred: an artifact keeps neither links nor the executable bit.
-      - run: tar -czf "$RUNNER_TEMP/compiled.tgz" -C apps/rune/packaging/bundle target/beside target/universal-apple-darwin
+      - run: tar -czf "$RUNNER_TEMP/compiled-${{ matrix.arch }}.tgz" -C apps/rune/packaging/bundle target/beside target/${{ matrix.target }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: compiled-mac
-          path: ${{ runner.temp }}/compiled.tgz
+          name: compiled-mac-${{ matrix.arch }}
+          path: ${{ runner.temp }}/compiled-${{ matrix.arch }}.tgz
           if-no-files-found: error
           compression-level: 0
           retention-days: 3
@@ -350,7 +368,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: compiled-mac
+          pattern: compiled-mac-*
+          merge-multiple: true
           path: ${{ runner.temp }}
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -358,7 +377,8 @@ jobs:
           node-version: 22
       - run: |
           pnpm install --frozen-lockfile --filter dray
-          tar -xzf "$RUNNER_TEMP/compiled.tgz" -C apps/rune/packaging/bundle
+          for a in arm64 x64; do tar -xzf "$RUNNER_TEMP/compiled-$a.tgz" -C apps/rune/packaging/bundle; done
+          apps/rune/packaging/bundle/build.sh --join
       # Dray Island is signed before the bundler, which makes a keychain of its
       # own only once it starts.
       - uses: apple-actions/import-codesign-certs@63fff01cd422d4b7b855d40ca1e9d34d2de9427d # v3
@@ -501,8 +521,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { arch: x64, runner: ubuntu-22.04, trust: linux_x64 }
-          - { arch: arm64, runner: ubuntu-22.04-arm, trust: linux_arm64 }
+          - { arch: x64, runner: ubuntu-22.04, trust: linux_x64, target: x86_64-unknown-linux-gnu }
+          - { arch: arm64, runner: ubuntu-22.04-arm, trust: linux_arm64, target: aarch64-unknown-linux-gnu }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 180
     env:
@@ -514,6 +534,9 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
+      - uses: ./.github/actions/rune-cache
+        with:
+          target: ${{ matrix.target }}
       - name: Build the .deb and the AppImage
         env:
           POSTHOG_KEY: ${{ secrets.POSTHOG_KEY }}
@@ -578,6 +601,9 @@ jobs:
       - run: |
           command -v ninja >/dev/null || choco install ninja -y --no-progress
           pnpm install --frozen-lockfile --filter dray
+      - uses: ./.github/actions/rune-cache
+        with:
+          target: x86_64-pc-windows-msvc
       - name: Compile
         env:
           POSTHOG_KEY: ${{ secrets.POSTHOG_KEY }}

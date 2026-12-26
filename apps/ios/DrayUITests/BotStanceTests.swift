@@ -42,7 +42,7 @@ final class BotStanceTests: XCTestCase {
         let chip = app.buttons["botChip"]
         XCTAssertTrue(chip.waitForExistence(timeout: 60), "the new bot's chat did not open")
         sleep(5)
-        app.buttons["More picks"].tap()
+        app.buttons["Model"].tap()
         XCTAssertTrue(app.staticTexts["This task"].waitForExistence(timeout: 5), "no This task sheet")
         sleep(1)
         XCTAssertFalse(app.buttons["row.Permissions"].exists, "a bot chat's sheet offers Permissions")
@@ -72,7 +72,7 @@ final class BotStanceTests: XCTestCase {
         task.tap()
         XCTAssertTrue(app.dock.waitForExistence(timeout: 15))
         sleep(2)
-        app.buttons["More picks"].tap()
+        app.buttons["Model"].tap()
         XCTAssertTrue(app.buttons["row.Permissions"].waitForExistence(timeout: 5), "a task's sheet lost Permissions")
         sleep(1)
         snap(app, "task-sheet")

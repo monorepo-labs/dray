@@ -179,15 +179,14 @@ jobs:
             apps/cli/dray-${{ matrix.target }}.zip.sha256
           if-no-files-found: error
 
-  # Where PROTOCOL_VERSION moved since the last CLI release, holds publishing
-  # until the app release speaking it is out, so both tags can be pushed at
-  # once and the builds still overlap. Beside the matrix, never ahead of it.
-  # See the script for the rule and its cap.
+  # Holds publishing until the app on Beta speaks this CLI's protocol, so both
+  # tags can be pushed at once and the builds still overlap. Beside the matrix,
+  # never ahead of it. See the script for the rule and its cap.
   gate:
     if: startsWith(github.ref, 'refs/tags/cli-v')
     runs-on: ubuntu-latest
-    timeout-minutes: 50
-    # `actions: read` for the app's Release run, and nothing else.
+    timeout-minutes: 130
+    # `actions: read` for the app's Release Rune run, and nothing else.
     permissions:
       contents: read
       actions: read
@@ -197,15 +196,9 @@ jobs:
           fetch-depth: 0
           filter: blob:none
 
-      - id: decide
-        env:
+      - env:
           GH_TOKEN: ${{ github.token }}
-        run: .github/scripts/cli-publish-gate.sh decide "$GITHUB_REF_NAME"
-
-      - if: steps.decide.outputs.moved == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: .github/scripts/cli-publish-gate.sh wait "${{ steps.decide.outputs.app-tag }}" "${{ steps.decide.outputs.protocol }}"
+        run: .github/scripts/cli-publish-gate.sh "$GITHUB_REF_NAME"
 
   publish:
     needs: [test, build, gate]

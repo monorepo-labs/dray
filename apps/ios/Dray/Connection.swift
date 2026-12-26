@@ -319,20 +319,38 @@ func decodeReply<T: Decodable>(_ data: Data, as: T.Type = T.self) async throws -
     try await Task.detached(priority: .userInitiated) { try JSONDecoder().decode(Reply<T>.self, from: data).ok }.value
 }
 
+private final class UploadProgress: NSObject, URLSessionTaskDelegate {
+    let tell: @Sendable (Double) -> Void
+    init(_ tell: @escaping @Sendable (Double) -> Void) { self.tell = tell }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
+                    totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
+        if totalBytesExpectedToSend > 0 { tell(Double(totalBytesSent) / Double(totalBytesExpectedToSend)) }
+    }
+}
+
 extension Connection {
     /// `POST /upload`, the server's own route for a file from another machine.
-    /// Answers the path it landed at, on the server's disk.
-    func upload(_ file: URL, name: String) async throws -> String {
-        guard var parts = socketURL(url).flatMap({ URLComponents(url: $0, resolvingAgainstBaseURL: false) }) else {
+    /// Answers the path it landed at, on the server's disk. `progress` is told how far it has got, 0 to 1.
+    func upload(_ file: URL, name: String, progress: (@Sendable (Double) -> Void)? = nil) async throws -> String {
+        guard var parts = socketURL(url).flatMap({ URLComponents(url: $0, resolvingAgainstBaseURL: false) }),
+              // Encoded by hand: `queryItems` leaves a `+`, which the server reads as a space.
+              let encoded = name.addingPercentEncoding(withAllowedCharacters: .alphanumerics) else {
             throw DrayError("Not an address: \(url)")
         }
         parts.scheme = parts.scheme == "wss" ? "https" : "http"
-        parts.path = "/upload"
-        parts.queryItems = [URLQueryItem(name: "name", value: name)] + viaQuery
+        parts.path = (parts.path.hasSuffix("/") ? String(parts.path.dropLast()) : parts.path) + "/upload"
+        let via = via?.addingPercentEncoding(withAllowedCharacters: .alphanumerics)
+        parts.percentEncodedQuery = "name=\(encoded)" + (via.map { "&via=\($0)" } ?? "")
         var request = URLRequest(url: parts.url!)
         request.httpMethod = "POST"
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        let (data, response) = try await URLSession.shared.upload(for: request, fromFile: file)
+        // A relayed upload is silent while its parent passes the whole file on: 64 KiB/s at worst, as `relay_http` allows.
+        if via != nil {
+            let size = (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            request.timeoutInterval = 60 + Double(size) / 65_536
+        }
+        let (data, response) = try await URLSession.shared.upload(for: request, fromFile: file, delegate: progress.map(UploadProgress.init))
         guard (response as? HTTPURLResponse)?.statusCode == 200 else {
             throw DrayError("The upload was refused (\((response as? HTTPURLResponse)?.statusCode ?? 0))")
         }

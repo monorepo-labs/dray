@@ -9,8 +9,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import com.yogesh.dray.model.SessionKey
 import com.yogesh.dray.net.ConnState
-import com.yogesh.dray.net.http
 import com.yogesh.dray.store.Store
+import com.yogesh.dray.store.upload
 import com.yogesh.dray.ui.sentence
 import com.yogesh.dray.wire.DrayError
 import com.yogesh.dray.wire.get
@@ -22,10 +22,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonElement
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.asRequestBody
 import java.io.File
 import java.util.UUID
 import kotlin.math.log10
@@ -108,18 +104,7 @@ class HeardRecording(val file: File, val words: String, val engine: DictationEng
 
 /** Uploads a recording and has the server's model read it. A long dictation on a model loading cold can outlast a minute. */
 suspend fun Store.transcribe(server: String, wav: File): TranscribeOutcome {
-    val c = connection(server) ?: throw DrayError("Not connected")
-    val base = c.httpBase?.toHttpUrlOrNull() ?: throw DrayError("Not an address: ${c.url}")
-    val url = base.newBuilder().addPathSegment("upload").addQueryParameter("name", "dictation.wav")
-        .apply { c.via?.let { addQueryParameter("via", it) } }.build()
-    val path = withContext(Dispatchers.IO) {
-        val request = Request.Builder().url(url).header("Authorization", "Bearer ${c.token}")
-            .post(wav.asRequestBody("audio/wav".toMediaType())).build()
-        http.newCall(request).execute().use { r ->
-            if (r.code != 200) throw DrayError("The upload was refused (${r.code})")
-            r.body?.string().orEmpty()
-        }
-    }
+    val path = upload(server, wav, "dictation.wav", "audio/wav")
     return TranscribeOutcome.decode(call(server, "transcribe_upload", jsonOf("path" to path), timeoutMs = 300_000))
 }
 

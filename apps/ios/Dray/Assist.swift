@@ -18,6 +18,8 @@ struct Assist: View {
     @Environment(Store.self) private var store
     let scope: AssistScope
     @Binding var text: String
+    /// Whether the rows are up, for a holder short of room.
+    var open: Binding<Bool> = .constant(false)
     @State private var commands: [SlashCommand]?
     @State private var files: [FileMatch] = []
 
@@ -66,6 +68,7 @@ struct Assist: View {
             }
         }
         .animation(Theme.motion, value: slash != nil || mention != nil)
+        .onChange(of: !shownCommands.isEmpty || !shownFiles.isEmpty) { _, up in open.wrappedValue = up }
         .task(id: scope) {
             guard scope.files else { return }
             _ = try? await store.call(scope.server, "warm_file_index", ["cwd": .string(scope.cwd)], as: JSON.self)

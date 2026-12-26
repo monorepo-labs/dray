@@ -19,6 +19,10 @@ struct Gallery: Identifiable {
     let id = UUID()
     let shots: [Shot]
     let start: Int
+    /// Pictures picked and not sent yet, read off the phone.
+    var local: [ImageRef: URL] = [:]
+    /// Takes one off its message: Remove stands where Share does, since nothing is sent yet.
+    var remove: ((ImageRef) -> Void)?
 }
 
 extension View {
@@ -35,7 +39,7 @@ private struct ViewerCover: ViewModifier {
 
     func body(content: Content) -> some View {
         content.fullScreenCover(item: $gallery) { g in
-            ImageViewer(shots: g.shots, start: g.start, store: store, server: server) {
+            ImageViewer(shots: g.shots, start: g.start, store: store, server: server, local: g.local, remove: g.remove) {
                 instantly { gallery = nil }
             }
             .presentationBackground(.clear)
@@ -47,13 +51,15 @@ private struct ViewerCover: ViewModifier {
 /// A turn's pictures, full screen: swipe to page, pinch or double-tap to zoom,
 /// drag down to close. Bar and strip step aside while zoomed or dragged.
 struct ImageViewer: View {
-    let shots: [Shot]
     let store: Store
     let server: Connection?
+    let local: [ImageRef: URL]
+    let remove: ((ImageRef) -> Void)?
     let close: () -> Void
+    @State private var shots: [Shot]
     @State private var page: Int
-    @State private var images: [Int: UIImage]
-    @State private var failed: Set<Int> = []
+    @State private var images: [ImageRef: UIImage]
+    @State private var failed: Set<ImageRef> = []
     @State private var zoomed = false
     /// Decided on a drag's first move: sideways pages, up or down is a dismiss.
     @State private var axis: Axis?
@@ -62,16 +68,19 @@ struct ImageViewer: View {
     @State private var drag: CGSize = .zero
     @State private var shown = false
 
-    init(shots: [Shot], start: Int, store: Store, server: Connection?, close: @escaping () -> Void) {
-        self.shots = shots
+    init(shots: [Shot], start: Int, store: Store, server: Connection?, local: [ImageRef: URL] = [:],
+         remove: ((ImageRef) -> Void)? = nil, close: @escaping () -> Void) {
+        _shots = State(initialValue: shots)
         self.store = store
         self.server = server
+        self.local = local
+        self.remove = remove
         self.close = close
         _page = State(initialValue: start)
         // Whatever the transcript already drew, on the first frame.
-        _images = State(initialValue: Dictionary(uniqueKeysWithValues: shots.enumerated().compactMap { i, shot in
-            ImageLoader.cached(shot.ref, server).map { (i, $0) }
-        }))
+        _images = State(initialValue: Dictionary(shots.compactMap { shot in
+            ImageLoader.cached(shot.ref, server).map { (shot.ref, $0) }
+        }) { a, _ in a })
     }
 
     var body: some View {
@@ -97,8 +106,8 @@ struct ImageViewer: View {
         // Each page on its own, so a slow link never holds up the rest.
         .task {
             await withTaskGroup(of: Void.self) { group in
-                for i in shots.indices where images[i] == nil {
-                    group.addTask { await load(i) }
+                for shot in shots where images[shot.ref] == nil {
+                    group.addTask { await load(shot.ref) }
                 }
             }
         }
@@ -127,14 +136,14 @@ struct ImageViewer: View {
 
     @ViewBuilder
     private func pageView(_ i: Int, current: Bool, dragging: Bool) -> some View {
-        if let image = images[i] {
+        if let image = images[shots[i].ref] {
             ZoomingImage(image: image, rounded: current && dragging,
                          zoomed: current ? $zoomed : .constant(false))
                 .shadow(color: current && dragging ? Theme.Viewer.shadow : .clear,
                         radius: Theme.Viewer.shadowRadius, y: Theme.Viewer.shadowY)
                 .accessibilityLabel(shots[i].target ?? "Image")
-        } else if failed.contains(i) {
-            failure(i)
+        } else if failed.contains(shots[i].ref) {
+            failure(shots[i].ref)
         } else {
             ProgressView().tint(Theme.tertiary)
         }
@@ -191,7 +200,11 @@ struct ImageViewer: View {
                     .foregroundStyle(Theme.text)
             }
             Spacer()
-            if let image = images[current] {
+            if let remove {
+                Button { take(current, remove) } label: { Image(systemName: "trash") }
+                    .buttonStyle(GlassCircleStyle())
+                    .accessibilityLabel("Remove")
+            } else if let image = images[shots[current].ref] {
                 let name = shots[current].target ?? "Image"
                 ShareLink(item: Image(uiImage: image), preview: SharePreview(name, image: Image(uiImage: image))) {
                     Image(systemName: "square.and.arrow.up")
@@ -257,11 +270,11 @@ struct ImageViewer: View {
     private func thumb(_ i: Int, current: Bool) -> some View {
         let radius = Theme.Radius.sm, gap = Theme.Viewer.ringGap, ring = Theme.Viewer.ring
         return Group {
-            if let image = images[i] {
+            if let image = images[shots[i].ref] {
                 Image(uiImage: image).resizable().scaledToFill()
             } else {
                 Theme.card.overlay {
-                    if failed.contains(i) {
+                    if failed.contains(shots[i].ref) {
                         Image(systemName: "photo").font(Theme.Viewer.thumbMark).foregroundStyle(Theme.tertiary)
                     }
                 }
@@ -282,15 +295,15 @@ struct ImageViewer: View {
         }
     }
 
-    private func failure(_ i: Int) -> some View {
+    private func failure(_ ref: ImageRef) -> some View {
         VStack(spacing: 14) {
             Image(systemName: "photo").font(Theme.Viewer.mark).foregroundStyle(Theme.tertiary)
             VStack(spacing: 2) {
                 Text("Couldn't load image").font(Theme.Font.headline).foregroundStyle(Theme.text)
-                Text(reason(shots[i].ref)).font(Theme.Font.footnote).foregroundStyle(Theme.secondary)
+                Text(reason(ref)).font(Theme.Font.footnote).foregroundStyle(Theme.secondary)
                     .multilineTextAlignment(.center)
             }
-            Button { Task { await load(i) } } label: {
+            Button { Task { await load(ref) } } label: {
                 Text("Try again")
                     .font(Theme.Font.pill)
                     .foregroundStyle(Theme.text)
@@ -312,13 +325,24 @@ struct ImageViewer: View {
             : "\(store.name(of: id)) isn't reachable right now."
     }
 
-    private func load(_ i: Int) async {
-        failed.remove(i)
-        if let image = await ImageLoader.load(shots[i].ref, from: server) {
-            images[i] = image
+    private func load(_ ref: ImageRef) async {
+        failed.remove(ref)
+        let image = if let file = local[ref] { await Attachments.picture(file, side: 3000) } else { await ImageLoader.load(ref, from: server) }
+        if let image { images[ref] = image } else { failed.insert(ref) }
+    }
+
+    /// The last one takes the viewer with it.
+    private func take(_ i: Int, _ remove: (ImageRef) -> Void) {
+        let ref = shots[i].ref
+        if shots.count == 1 {
+            dismiss()
         } else {
-            failed.insert(i)
+            withAnimation(Theme.motion) {
+                shots.remove(at: i)
+                page = min(i, shots.count - 1)
+            }
         }
+        remove(ref)
     }
 }
 

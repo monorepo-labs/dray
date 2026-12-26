@@ -134,10 +134,15 @@ impl Store {
     /// The other machines as they now stand. One that dropped has forgotten
     /// which chats are open here.
     pub fn set_remotes(&mut self, remotes: HashMap<ServerId, Remote>) {
-        for (id, _) in self.servers.remotes.iter().filter(|(_, r)| r.connected) {
-            if remotes.get(id).is_none_or(|r| !r.connected) {
-                self.seen.told.remove(id);
-            }
+        let was = self.servers.remotes.iter().filter(|(_, r)| r.connected);
+        let dropped = was.filter(|(id, _)| remotes.get(*id).is_none_or(|r| !r.connected));
+        for id in dropped.map(|(id, _)| id.clone()).collect::<Vec<_>>() {
+            self.seen.told.remove(&id);
+            self.copies_dropped(&id);
+        }
+        for id in self.servers.remotes.keys().filter(|id| !remotes.contains_key(*id)) {
+            let gone = |session: &str| self.servers.of(session) == id;
+            self.kept.forget_all(gone);
         }
         self.servers.remotes = remotes;
         self.rebuild_bots();

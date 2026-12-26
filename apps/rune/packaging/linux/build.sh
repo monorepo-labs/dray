@@ -2,6 +2,7 @@
 # The .deb and the AppImage for this machine's arch, from nothing but Docker.
 #
 #   build.sh [<out>]           default apps/rune/out/linux
+#   build.sh --compile <out>   the binaries alone, for warm-rune-cache.yml
 #   build.sh --engine <out>    the browser's engine instead, which is apart
 #
 # POSTHOG_* and OPENCODE_BROWSER_* are handed through where set. Crates come
@@ -10,7 +11,7 @@
 set -euo pipefail
 . "$(dirname "$0")/../env.sh"
 what=app
-if [ "${1:-}" = --engine ]; then what=engine; shift; fi
+case "${1:-}" in --engine | --compile) what=${1#--}; shift ;; esac
 out=${1:-$rune/out/linux}
 mkdir -p "$out"/{target,bin,cache,cargo/registry,cargo/git} "$HOME/.cargo/registry" "$HOME/.cargo/git"
 out=$(cd "$out" && pwd)
@@ -23,7 +24,8 @@ if [ "$what" = engine ]; then
   run='"$0/../crates/pages/engine/build.sh" "$1"'
 else
   set --
-  run='"$0/linux/compile.sh" "$1/bin" && "$0/linux/package.sh" "$1/bin" "$1"'
+  run='"$0/linux/compile.sh" "$1/bin"'
+  [ "$what" = compile ] || run+=' && "$0/linux/package.sh" "$1/bin" "$1"'
 fi
 docker run --rm --user "$(id -u):$(id -g)" "$@" \
   -e HOME=/tmp -e XDG_CACHE_HOME="$out/cache" -e CARGO_HOME="$out/cargo" -e CARGO_TARGET_DIR="$out/target" \

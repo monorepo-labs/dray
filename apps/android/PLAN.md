@@ -102,6 +102,24 @@ reads and drives it over the same WebSocket the desktop and iOS use
   tap, on the line over the orb or on the sparkle in the field and the type
   sheet: the desktop's Tab. The session going `in_progress` retires it, as on
   the server (`store/Suggestions.kt`).
+- **Attachments** (#2773, `ui/Attach.kt`, `store/Trays.kt`): the plus in the
+  picks row of a chat, a bot's chat and New task opens Photos, Camera, Files,
+  and Paste while a picture is copied. A picture pasted into the text field or
+  sent by the keyboard lands the same way. Each file is copied into
+  `filesDir/attached` and goes to the server's `/upload` as it is picked, New
+  task's after its machine has stood a second, a sandbox task's at Start.
+  `send_msg` then names where they landed (`attachmentPaths`), as the
+  desktop's does, so Send waits for all of them. A failed tile retries on a
+  tap; one over 100 MB never goes. HEIC, a photo over 5 MB and one turned by
+  its EXIF become JPEG first, since the server shows an agent only PNG, JPEG,
+  GIF and WebP up to 5 MB and names anything else by path. A sent message
+  shows such a path as `@name` (`model/SentFiles.kt`), and a queued one taken
+  back brings its files along. Trays live as long as the app, as drafts do.
+  Every way to a server carries them: the network, Tailscale, Remote access,
+  and a machine shared through another (`via`).
+- **Shared in from other apps** (#2773): Dray is in the share menu for photos
+  and files, and what is picked waits on New task. `text/plain` is left out:
+  it is also how apps share a link, and Android can't tell the two apart.
 - **Permission and question cards**, answered in place, in the transcript and
   under the row in the list.
 - **Replies and open questions** (#1937, the desktop's #1944): swiping the

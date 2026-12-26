@@ -7,6 +7,12 @@
 #   build.sh --compile   the first half alone, which wants no key
 #   build.sh --bundle    the second, from what the first or the last run compiled
 #
+# The first half of a Mac's in parts, for a machine each:
+#
+#   build.sh --compile <triple>   one CPU's binaries, into target/<triple>
+#   build.sh --beside             what goes beside them: Dray Island, the licences
+#   build.sh --join               both CPUs' binaries into one of each
+#
 # Wants `pnpm install` at the root (the bundler is apps/desktop's
 # @tauri-apps/cli) and on a Mac xcodegen, for Dray Island. Under Git Bash on
 # Windows. Signing is by environment, in README.md; with none of it set a Mac
@@ -33,15 +39,29 @@ case "$(uname -s)" in
     target=universal-apple-darwin
     # What `tauri build` sets from `minimumSystemVersion`.
     export MACOSX_DEPLOYMENT_TARGET=11.0
-    if [ "${1:-}" != --bundle ]; then
-      for t in aarch64-apple-darwin x86_64-apple-darwin; do compile "$t"; done
-      mkdir -p "target/$target/release"
-      lipo -create -output "target/$target/release/dray" \
-        "$rune"/target/{aarch64,x86_64}-apple-darwin/release/dray-rune
-      "$repo/apps/desktop/scripts/cli-sidecar.sh" "$beside"
+    one() { # <triple>
+      compile "$1"
+      (cd "$repo/apps/cli" && cargo build --release --locked --target "$1")
+      mkdir -p "target/$1"
+      cp "$rune/target/$1/release/dray-rune" "target/$1/dray"
+      cp "$repo/apps/cli/target/$1/release/dray" "target/$1/dray-cli"
+    }
+    beside() {
       MACOSX_DEPLOYMENT_TARGET= "$repo/apps/island/build.sh" "$beside"
       licences aarch64-apple-darwin
-    fi
+    }
+    join() {
+      mkdir -p "target/$target/release"
+      lipo -create -output "target/$target/release/dray" target/{aarch64,x86_64}-apple-darwin/dray
+      lipo -create -output "$beside/dray-cli-$target" target/{aarch64,x86_64}-apple-darwin/dray-cli
+    }
+    case "${1:-} ${2:-}" in
+      "--compile "?*) one "$2"; exit ;;
+      "--beside ") beside; exit ;;
+      "--join ") join; exit ;;
+      "--bundle ") ;;
+      *) for t in aarch64-apple-darwin x86_64-apple-darwin; do one "$t"; done; beside; join ;;
+    esac
     # Signed inside out: the bundler signs nothing it only copies.
     if [ "${1:-}" != --compile ] && [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
       codesign --force --options runtime --timestamp -s "$APPLE_SIGNING_IDENTITY" "$beside/Dray Island.app"

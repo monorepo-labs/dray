@@ -45,6 +45,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.yogesh.dray.model.BotItem
+import com.yogesh.dray.model.queuedPictures
+import com.yogesh.dray.model.queuedText
 import com.yogesh.dray.model.SessionKey
 import com.yogesh.dray.model.cardAsks
 import com.yogesh.dray.model.Shot
@@ -238,7 +240,7 @@ fun BotChatScreen(opened: SessionKey, bot: Bot, back: () -> Unit, openTask: (Ses
                                     }
                                 }
                             }
-                            queued.reversed().forEach { q -> row(order, "queued-${q.id}") { MaxWidth { BotUserBubble(q.text) } } }
+                            queued.reversed().forEach { q -> row(order, "queued-${q.id}") { MaxWidth { BotUserBubble(queuedText(q), queuedPictures(q)) } } }
                             for (i in rows.indices.reversed()) row(order, rows[i].id) {
                                 MaxWidth { BotChatRow(key, rows, i, items, newFrom?.at, openTask, openSession) }
                             }

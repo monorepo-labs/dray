@@ -56,7 +56,7 @@ final class KeyboardModeTests: XCTestCase {
         if keyboard {
             // Save draft lives in Run with, never over the field.
             XCTAssertFalse(app.buttons["Save draft"].exists, "Save draft still floats over the field")
-            app.buttons["More picks"].tap()
+            app.buttons["Model"].tap()
             let save = app.buttons["Save draft"]
             XCTAssertTrue(save.waitForExistence(timeout: 5), "Run with offers no Save draft")
             snap(app, "run-with-save")

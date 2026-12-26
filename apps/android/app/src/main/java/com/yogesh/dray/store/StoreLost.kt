@@ -3,6 +3,8 @@ package com.yogesh.dray.store
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.yogesh.dray.model.Outgoing
+import com.yogesh.dray.model.outgoing
 import com.yogesh.dray.model.SessionKey
 import com.yogesh.dray.net.ConnState
 import com.yogesh.dray.wire.AgentEvent
@@ -23,7 +25,7 @@ import kotlinx.coroutines.launch
 
 /** A message sent to `to`, while nothing has said it landed or was refused. */
 class LostSend internal constructor(
-    internal val to: SessionKey, val text: String, internal val replyTo: ReplyRef?,
+    internal val to: SessionKey, private val going: Outgoing, internal val replyTo: ReplyRef?, internal val files: List<Picked> = emptyList(),
     /** The events there before it. */
     private val held: Set<String> = emptySet(),
     /** How many prompts of these same words already waited there. */
@@ -31,6 +33,7 @@ class LostSend internal constructor(
     /** Runs while the server may still be working on it: a cut link stops nothing there. */
     internal val landing: Job,
 ) {
+    val text: String get() = going.text
     private val heard = mutableSetOf<String>()
 
     /** The words were seen in `to`, waiting or in its log, since the send went out. */
@@ -42,8 +45,8 @@ class LostSend internal constructor(
         internal set
 
     internal fun hear(events: List<AgentEvent>, queued: List<Queued>) {
-        since(events, held).forEach { (id, words) -> if (words == text) heard += id }
-        if (heard.size + queued.count { it.text == text } > waiting) seen = true
+        since(events, held).forEach { (id, said) -> if (going.isLogged(said)) heard += id }
+        if (heard.size + queued.count(going::isQueued) > waiting) seen = true
     }
 }
 
@@ -71,8 +74,8 @@ class LostCalls {
 }
 
 /** The messages after the last event held, by event id. */
-private fun since(events: List<AgentEvent>, held: Set<String>): List<Pair<String, String>> =
-    events.drop(events.indexOfLast { it.id in held } + 1).mapNotNull { e -> (e.payload as? Payload.UserMessage)?.let { e.id to it.text } }
+private fun since(events: List<AgentEvent>, held: Set<String>): List<Pair<String, Payload.UserMessage>> =
+    events.drop(events.indexOfLast { it.id in held } + 1).mapNotNull { e -> (e.payload as? Payload.UserMessage)?.let { e.id to it } }
 
 /** The send of these words from `key` that nothing has settled, for a line that says it failed. */
 fun Store.lostSend(key: SessionKey, text: String): LostSend? = lostCalls.sends[key]?.takeIf { it.text == text }
@@ -89,8 +92,11 @@ internal fun Store.settleSends(chat: SessionKey, live: AgentEvent? = null) {
         if (!send.seen || key in sending || chat !in items) continue
         lostCalls.sends.remove(key)
         send.landed = true
-        wentOut(key, send.text, send.replyTo)
-        if (key != chat) drafts.remove(key)?.let { putBack(chat, it) }
+        wentOut(key, send.text, send.replyTo, send.files)
+        if (key != chat) {
+            drafts.remove(key)?.let { putBack(chat, it) }
+            if (trays[key].isNotEmpty()) trays.move(key, chat)
+        }
     }
 }
 
@@ -98,12 +104,17 @@ internal fun Store.settleSends(chat: SessionKey, live: AgentEvent? = null) {
 internal fun Store.settleTakenBack(key: SessionKey) {
     val t = lostCalls.takenBack.remove(key) ?: return
     val sent = since(transcripts[key]?.events.orEmpty(), t.held).map { it.second }.toMutableList()
-    val gone = t.waiting.values.filter { q -> queued[key].orEmpty().none { it.id == q.id } && !sent.remove(q.text) }
-    gone.takeLast(t.count).forEach { putBack(key, it.text) }
+    val gone = t.waiting.values.filter { q ->
+        val was = outgoing(q)
+        queued[key].orEmpty().none { it.id == q.id } && sent.firstOrNull(was::isLogged)?.let(sent::remove) != true
+    }
+    gone.takeLast(t.count).forEach { putBack(key, it.text, it.attachmentPaths) }
 }
 
-/** Adds words to a reply's box, under whatever is typed there. */
-internal fun Store.putBack(key: SessionKey, text: String) {
+/** Adds words to a reply's box, under whatever is typed there, and the files that went with them. */
+internal fun Store.putBack(key: SessionKey, text: String, paths: List<String> = emptyList()) {
+    if (paths.isNotEmpty()) trays.putBack(key, paths)
+    if (text.isBlank()) return
     val before = drafts[key].orEmpty()
     drafts[key] = if (before.isBlank()) text else "$before\n$text"
 }

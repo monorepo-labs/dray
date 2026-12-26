@@ -202,6 +202,11 @@ impl Held {
         !self.wanted() && !plays && self.still.is_none() && (opens || unseen || self.late())
     }
 
+    /// Whether any of it is in a window this high, where it is drawn.
+    fn on_screen(&self, window: f32) -> bool {
+        self.shown && self.rect.is_some_and(|[_, y, _, h]| y + h > 0.0 && y < window)
+    }
+
     /// Whether it needs a player.
     fn wanted(&self) -> bool {
         match self.room.thumb {
@@ -755,15 +760,15 @@ fn watch(app: &mut App) {
             handle.update(move |app, _| {
                 let _ = more.send(tick(app));
             });
-            if !asked.recv().unwrap_or(false) {
-                return;
-            }
+            let Ok(Some(unseen)) = asked.recv() else { return };
+            unseen.iter().for_each(film::run_on);
         }
     });
 }
 
-/// Stops what the reader has left behind, and says whether anything still plays.
-fn tick(app: &mut App) -> bool {
+/// Stops what the reader has left behind. While anything still plays, those of it
+/// that nothing draws.
+fn tick(app: &mut App) -> Option<Vec<Player>> {
     let gone: Vec<_> = state(app)
         .clips
         .held
@@ -775,8 +780,12 @@ fn tick(app: &mut App) -> bool {
     for key in gone {
         clips.held.remove(&key);
     }
-    clips.ticking = clips.held.values().any(|h| h.player().is_some_and(Player::is_playing));
-    let more = clips.ticking;
+    let window = clips.window;
+    let playing = |h: &&Held| h.player().is_some_and(Player::is_playing);
+    clips.ticking = clips.held.values().any(|h| playing(&h));
+    let unseen = clips.held.values().filter(playing).filter(|h| !h.on_screen(window));
+    let unseen = unseen.filter_map(|h| h.player().cloned()).collect();
+    let more = clips.ticking.then_some(unseen);
     // One that ended off screen rests now.
     settle(app);
     more

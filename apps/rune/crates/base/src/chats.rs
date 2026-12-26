@@ -126,6 +126,19 @@ impl App {
                     }
                 }
                 Effect::Later(wait, tick) => self.later(wait, move |app| app.chats(tick)),
+                Effect::Aside(work) => match self.handle() {
+                    Some(handle) => {
+                        let life = self.life;
+                        std::thread::spawn(move || {
+                            let then = work();
+                            handle.update(move |app, _| app.of(life, |app| app.chats(then)));
+                        });
+                    }
+                    None => {
+                        let then = work();
+                        self.chats(then);
+                    }
+                },
                 Effect::Remember(key, value) => self.prefs.set(key, value),
                 Effect::Cancel(ticket) => {
                     if let Some(call) = self.reads.remove(&ticket) {

@@ -55,14 +55,25 @@ class ScriptedServer : Closeable {
     val says = ConcurrentHashMap<String, (JsonElement?) -> Any?>()
     /** Every command the phone has made, as `cmd` or `cmd archived` for the settled list. */
     val asked: MutableList<String> = java.util.concurrent.CopyOnWriteArrayList()
+    /** What was uploaded, as `name bytes`, and what each answers; empty refuses it. */
+    val uploaded: MutableList<String> = java.util.concurrent.CopyOnWriteArrayList()
+    @Volatile var lands: (String) -> String = { "/home/u/.dray/attachments/uploads/0/$it" }
     val url = "ws://127.0.0.1:${listener.localPort}"
 
     init {
-        Thread { while (true) runCatching { serve(listener.accept()) }.onFailure { if (listener.isClosed) return@Thread } }.apply { isDaemon = true }.start()
+        // Each on its own thread: an upload comes while the socket is open.
+        Thread {
+            while (true) {
+                val s = runCatching { listener.accept() }.getOrNull() ?: return@Thread
+                Thread { runCatching { serve(s) } }.apply { isDaemon = true }.start()
+            }
+        }.apply { isDaemon = true }.start()
     }
 
     private fun serve(s: Socket) {
         val input = DataInputStream(s.getInputStream())
+        val asks = line(input)
+        if (asks.startsWith("POST /upload?")) return s.use { upload(it, input, asks) }
         val key = generateSequence { line(input).takeIf { it.isNotEmpty() } }.first { it.startsWith("Sec-WebSocket-Key:", ignoreCase = true) }.substringAfter(':').trim()
         while (line(input).isNotEmpty()) Unit
         val accept = Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-1").digest("${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11".toByteArray()))
@@ -79,6 +90,15 @@ class ScriptedServer : Closeable {
                 if (call.cmd in held) waiting += call else answer(call, says[call.cmd]?.invoke(call.args))
             }
         }
+    }
+
+    private fun upload(s: Socket, input: DataInputStream, asks: String) {
+        val name = java.net.URLDecoder.decode(asks.substringAfter("name=").substringBefore(' ').substringBefore('&'), "UTF-8")
+        val size = generateSequence { line(input).takeIf { it.isNotEmpty() } }.toList().first { it.startsWith("Content-Length:", ignoreCase = true) }.substringAfter(':').trim().toInt()
+        input.readFully(ByteArray(size))
+        uploaded += "$name $size"
+        val path = lands(name)
+        s.getOutputStream().write("HTTP/1.1 ${if (path.isEmpty()) "500 No" else "200 OK"}\r\nContent-Length: ${path.length}\r\nConnection: close\r\n\r\n$path".toByteArray())
     }
 
     private fun line(input: DataInputStream) = buildString { while (true) { val c = input.read(); if (c < 0 || c == '\n'.code) break; if (c != '\r'.code) append(c.toChar()) } }
@@ -164,6 +184,7 @@ private class PhoneContext(private val dir: File) : ContextWrapper(null) {
     private val prefs = ConcurrentHashMap<String, Prefs>()
     override fun getSharedPreferences(name: String, mode: Int): SharedPreferences = prefs.getOrPut(name) { Prefs() }
     override fun getNoBackupFilesDir() = dir
+    override fun getFilesDir() = dir
     override fun getSystemService(name: String): Any? =
         if (name == Context.CONNECTIVITY_SERVICE) ConnectivityManager::class.java.getDeclaredConstructor().apply { isAccessible = true }.newInstance() else null
 }

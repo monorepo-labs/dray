@@ -196,13 +196,12 @@ fun UserBubble(prompt: TurnPrompt, queued: Boolean = false, cancel: (() -> Unit)
                 }
             }
         }
-        if (queued) Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (queued) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Queued", style = Dray.Font.footnote.copy(color = Dray.tertiary))
             // Only on the newest: `cancel_queued` takes that one back, so Cancel on each would promise more.
             cancel?.let {
-                Text("·", style = Dray.Font.footnote.copy(color = Dray.tertiary))
                 Text("Cancel", Modifier.clip(RoundedCornerShape(Dray.Radius.sm)).clickable(onClickLabel = "Cancel queued message", onClick = it).padding(horizontal = 4.dp, vertical = 2.dp),
-                    style = Dray.Font.footnoteStrong.copy(color = Dray.secondary))
+                    style = Dray.Font.footnote)
             }
         }
     }

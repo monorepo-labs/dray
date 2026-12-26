@@ -177,6 +177,8 @@ class Store(private val context: Context) {
     val marks = mutableStateMapOf<ProjectKey, Map<String, PrMark>>()
     /** Each session's unsent reply, kept across leaving the screen. */
     val drafts = mutableStateMapOf<SessionKey, String>()
+    /** What is attached to each of them: Trays.kt. */
+    val trays by lazy { Trays(this, context) }
     /** What each composer replies to, sent with its next message: Questions.kt. Not kept past a launch. */
     val replies = mutableStateMapOf<SessionKey, ReplyRef>()
     /** Each session's open questions (#1937), as its server last said: Questions.kt. */
@@ -1122,19 +1124,20 @@ class Store(private val context: Context) {
     suspend fun send(
         key: SessionKey, text: String, model: String? = null, effort: String? = null,
         stance: String? = null, fast: Boolean? = null, effortMoved: Boolean = false, harness: String? = null,
-        replyTo: ReplyRef? = null,
+        replyTo: ReplyRef? = null, files: List<Picked> = emptyList(),
     ): Boolean = sending(key) {
-        sendNow(key, text, model, effort, stance, fast, effortMoved, harness, replyTo).also { if (it) wentOut(key, text, replyTo) }
+        sendNow(key, text, model, effort, stance, fast, effortMoved, harness, replyTo, files).also { if (it) wentOut(key, text, replyTo, files) }
     }
 
     /**
      * Empties the box a send came from, which the dock can't once it has closed. Words typed, a queued
      * message taken back under them and a Reply picked while it was out all stay.
      */
-    internal fun wentOut(key: SessionKey, text: String, replyTo: ReplyRef?) {
+    internal fun wentOut(key: SessionKey, text: String, replyTo: ReplyRef?, files: List<Picked>) {
         val box = drafts[key]?.trim()
         if (box == text) drafts.remove(key) else if (box?.startsWith("$text\n") == true) drafts[key] = box.removePrefix("$text\n")
         if (replies[key] == replyTo) replies.remove(key)
+        if (files.isNotEmpty()) trays.wentOut(key, files)
     }
 
     /** Chats with a send out, kept here since a chat left and opened again must not offer the same words to send. */
@@ -1155,14 +1158,14 @@ class Store(private val context: Context) {
 
     private suspend fun sendNow(
         key: SessionKey, text: String, model: String?, effort: String?, stance: String?, fast: Boolean?, effortMoved: Boolean, harness: String?,
-        replyTo: ReplyRef?,
+        replyTo: ReplyRef?, files: List<Picked>,
     ): Boolean {
         // A paused Cloud machine is woken first, and the message goes once it answers. One that
         // can't be woken fails below as any server down does, and the dock keeps the words.
         if (serverState[key.server] != ConnState.Connected) wake(key.server)
         val c = connections[key.server] ?: return false.also { lastError = "Not connected" }
         // The same words again after a send whose answer was lost: they may have landed all the same.
-        val last = lostCalls.sends[key]?.takeIf { it.to == key && it.text == text }
+        val last = lostCalls.sends[key]?.takeIf { it.to == key && it.text == text && it.files == files }
         var log = emptyList<AgentEvent>()
         var out: LostSend? = null
         return try {
@@ -1196,8 +1199,9 @@ class Store(private val context: Context) {
                 permissionMode = Picks.taskStance(item.harness, stance ?: item.permissionMode),
                 fast = fast ?: item.fast ?: false,
             )
+            val going = trays.outgoing(key.server, text, files)
             out = LostSend(
-                key, text, replyTo, transcripts[key]?.ids.orEmpty() + log.map { it.id }, queued[key].orEmpty().count { it.text == text },
+                key, going, replyTo, files, transcripts[key]?.ids.orEmpty() + log.map { it.id }, queued[key].orEmpty().count(going::isQueued),
                 scope.launch { delay(lostCalls.messageLandsMs) },
             )
             lostCalls.sends[key] = out
@@ -1206,7 +1210,7 @@ class Store(private val context: Context) {
                 jsonOf(
                     "sessionId" to key.id,
                     "prompt" to text,
-                    "attachmentPaths" to emptyList<String>(),
+                    "attachmentPaths" to going.paths,
                     "harness" to sent.harness,
                     "model" to sent.model,
                     "effort" to sent.effort,

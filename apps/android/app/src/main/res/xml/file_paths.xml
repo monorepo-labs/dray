@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Only the folder Share writes into is handed out. -->
+<!-- What Share writes, what is attached and opened from its tile, and where the camera puts a photo. Nothing else is handed out. -->
 <paths>
     <cache-path name="shared" path="shared/" />
+    <files-path name="attached" path="attached/" />
+    <files-path name="camera" path="attached/camera/" />
 </paths>

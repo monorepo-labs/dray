@@ -105,6 +105,13 @@ fun ListScreen(
     var settled by rememberSaveable { mutableStateOf(false) }
     var drafts by rememberSaveable { mutableStateOf(false) }
     val task = LocalNewTask.current
+    // Settled has no New Task under it, and what was shared in is there.
+    LaunchedEffect(store.trays.shared) {
+        if (!store.trays.shared) return@LaunchedEffect
+        settled = false
+        drafts = false
+        store.trays.shared = false
+    }
     var project by rememberSaveable { mutableStateOf<String?>(null) }
     var refreshing by remember { mutableStateOf(false) }
     var shown by remember(settled, project) { mutableIntStateOf(PAGE) }

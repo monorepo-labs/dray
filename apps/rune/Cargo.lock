@@ -6702,6 +6702,7 @@ dependencies = [
  "chrono",
  "dray",
  "dray-proto",
+ "flate2",
  "icu_calendar",
  "icu_datetime",
  "icu_locale_core",

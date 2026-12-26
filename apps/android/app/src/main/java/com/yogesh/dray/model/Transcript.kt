@@ -143,7 +143,7 @@ data class Turn(
 data class Segment(val items: List<Item>, val prompt: Item.Prompt?, val cards: List<Item.Secret> = emptyList())
 
 /** One picture in a turn's gallery, and the line naming where it came from: "Read /tmp/hero.png". */
-data class Shot(val ref: ImageRef, val verb: String, val target: String?)
+data class Shot(val ref: ImageRef, val verb: String, val target: String?, /** On this phone, not yet sent. */ val local: java.io.File? = null)
 
 /** The pictures one message draws, in the order `MarkdownText` draws them: markdown image blocks, then paths it names. */
 fun messageShots(text: String): List<Shot> {

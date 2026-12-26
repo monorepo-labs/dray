@@ -2528,6 +2528,22 @@ fn cut_off_in(events: &[AgentEvent]) -> bool {
     newest.unwrap_or(false)
 }
 
+/// Whether `session_id`'s newest turn is its answer to a sign-in or secret the
+/// user declined, with nothing asked of it since.
+pub async fn was_declined(session_id: &str) -> Result<bool> {
+    Ok(declined_in(&read_session_page(session_id, None, 20).await?.events))
+}
+
+fn declined_in(events: &[AgentEvent]) -> bool {
+    let mut newest = events.iter().rev().filter(|e| e.subagent.is_none()).peekable();
+    newest.next_if(|e| matches!(e.payload, AgentEventPayload::TurnCompleted { .. }));
+    newest
+        .take_while(|e| {
+            !matches!(e.payload, AgentEventPayload::TurnCompleted { .. } | AgentEventPayload::UserMessage { kickoff: false, .. })
+        })
+        .any(|e| matches!(e.payload, AgentEventPayload::SecretAnswered { outcome: crate::events::SecretOutcome::Declined, .. }))
+}
+
 /// A bot chat's inbox row, read off the end of its log: the line it shows,
 /// one plain line, and the replies since the reader last wrote.
 pub async fn inbox_line(session_id: &str) -> Result<(Option<String>, u32)> {
@@ -5578,6 +5594,21 @@ mod inbox_tests {
         assert!(!cut_off_in(&[ended(crate::session::MACHINE_STOPPED), sent]));
         assert!(!cut_off_in(&[ended("process_exited")]));
         assert!(!cut_off_in(&[]));
+    }
+
+    #[test]
+    fn a_turn_reads_declined_until_the_task_is_messaged() {
+        let of = |json: serde_json::Value| event(serde_json::from_value(json).unwrap());
+        let ended = of(serde_json::json!({ "type": "turn_completed", "status": "success" }));
+        let told = of(serde_json::json!({ "type": "user_message", "text": "The user declined", "images": [], "kickoff": true }));
+        let sent = of(serde_json::json!({ "type": "user_message", "text": "carry on", "images": [] }));
+        let answered = |outcome: &str| of(serde_json::json!({ "type": "secret_answered", "requestId": "r", "name": "GITHUB_SIGNIN", "outcome": outcome }));
+        let declined = [ended.clone(), told.clone(), answered("declined"), ended.clone()];
+        assert!(declined_in(&declined));
+        assert!(!declined_in(&[&declined[..], &[sent, ended.clone()]].concat()));
+        assert!(!declined_in(&[&declined[..], &[told.clone(), ended.clone()]].concat()), "a later turn of its own");
+        assert!(!declined_in(&[told, answered("signed_in"), ended]));
+        assert!(!declined_in(&[]));
     }
 
     fn event(payload: AgentEventPayload) -> AgentEvent {

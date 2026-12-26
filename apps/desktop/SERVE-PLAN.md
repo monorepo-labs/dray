@@ -73,8 +73,7 @@ cargo check --no-default-features --features serve --bin dray-serve --tests
 ```
 
 Nothing else compiles this build — there is no per-PR CI — so a desktop-only
-call slipped into the core rots it silently. The same line belongs in
-`warm-cache.yml` on main beside the desktop build.
+call slipped into the core rots it silently.
 
 Extracting a `crates/dray-core` was the alternative. It moves ~50k lines, and
 `cargo test` in `src-tauri` stops exporting the core's ts-rs types (a crate's

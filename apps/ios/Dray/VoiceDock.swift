@@ -31,7 +31,7 @@ struct VoiceDock: View {
         switch dictation {
         case .starting, .recording: return .recording
         case .transcribing: return .transcribing
-        case .idle: return task.hasText ? .ready : .rest
+        case .idle: return task.hasWork ? .ready : .rest
         }
     }
     private var open: Bool { phase != .rest }
@@ -44,7 +44,7 @@ struct VoiceDock: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if phase == .ready {
+            if phase == .ready, task.hasText {
                 SpokenText(text: task.text) { edit() }
                     .padding(.horizontal, Theme.Space.xs)
                     .padding(.bottom, Theme.Space.xl)
@@ -71,10 +71,13 @@ struct VoiceDock: View {
             VStack(spacing: 0) {
                 if typing {
                     ChatInput(placeholder: task.bot.map { "Message \($0.bot.name)" } ?? "New task", text: $task.text,
-                              sending: task.sending, sendable: task.ready) {
+                              sending: task.sending, sendable: task.ready, send: {
                         Task { if let key = await task.start() { started(key) } }
-                    }
+                    }, attach: attach)
                 } else {
+                    if !Attachments.shared.items(draft).isEmpty {
+                        AttachTray(key: draft, server: task.uploadServer).padding(.bottom, Theme.Space.xl).transition(.opacity)
+                    }
                     DockOrb(draft: draft, size: open ? 120 : 76, tap: tapped)
                 }
                 if open {
@@ -82,7 +85,12 @@ struct VoiceDock: View {
                         .padding(.top, Theme.Space.xl)
                         .transition(.opacity.combined(with: .move(edge: .bottom)))
                 }
-                picks.padding(.top, open ? 18 : 14).typingAligned(typing)
+                VStack(alignment: typing ? .leading : .center, spacing: Theme.Space.s) {
+                    place
+                    picks
+                }
+                .padding(.top, 14)
+                .typingAligned(typing)
             }
             .padding(.bottom, 30)
             .swipeUpToType(phase == .rest && !typing, edit)
@@ -95,6 +103,8 @@ struct VoiceDock: View {
         .ignoresSafeArea(typing ? .container : .all, edges: .bottom)
         .animation(Theme.motion, value: phase)
         .animation(Theme.motion, value: task.hasText)
+        .animation(Theme.motion, value: Attachments.shared.items(draft).isEmpty)
+        .modifier(KeepsUploading(key: draft, server: task.uploadServer))
         .animation(Theme.motion, value: confirming)
         .animation(Theme.motion, value: hint)
         .task(id: "\(task.server?.uuidString ?? "")|\(task.harness)") { await task.load() }
@@ -102,13 +112,15 @@ struct VoiceDock: View {
             if let server = task.server, let slug = task.attachSlug { await task.checkAccess(server, slug) }
         }
         .sheet(isPresented: $editing) {
-            TextSheet(title: sheetTitle, text: $task.text)
+            TextSheet(title: sheetTitle, text: $task.text, attach: attach)
         }
         .sheet(isPresented: $picking) { RunWithSheet(task: task) }
         // A new phase asks its own question; one left up would answer the wrong one.
         .onChange(of: phase) { confirming = false }
         .onChange(of: open || editing || picking || task.hasText) { if open || editing || picking || task.hasText { engaged() } }
     }
+
+    private var attach: AttachScope { AttachScope(key: draft, server: task.uploadServer) }
 
     /// The page showing through at rest, and nearly closed over the list once open.
     @ViewBuilder private var backdrop: some View {
@@ -146,7 +158,7 @@ struct VoiceDock: View {
     /// The title is read once, or typing into an empty task retitles the sheet mid-word.
     /// Typing answers whatever the last dictation said, unless its recording waits on Retry.
     private func edit() {
-        sheetTitle = task.hasText ? "Edit task" : "New task"
+        sheetTitle = task.hasWork ? "Edit task" : "New task"
         if Dictations.shared.kept[draft] == nil { Dictations.shared.notes[draft] = nil }
         task.failure = nil
         editing = true
@@ -193,7 +205,7 @@ struct VoiceDock: View {
     @ViewBuilder private var mainButtons: some View {
         Button("Cancel") {
             // Nothing said and nothing written: there is nothing to lose.
-            if phase == .ready && !task.hasText { return task.discard() }
+            if phase == .ready && !task.hasWork { return task.discard() }
             confirming = true
         }
         .buttonStyle(DockButtonStyle())
@@ -222,11 +234,14 @@ struct VoiceDock: View {
 
     @ViewBuilder private var confirmButtons: some View {
         if phase == .ready {
-            Button("Save draft") {
-                Task { if await task.saveDraft() { confirming = false } }
+            // A draft is saved for its words.
+            if task.hasText {
+                Button("Save draft") {
+                    Task { if await task.saveDraft() { confirming = false } }
+                }
+                .buttonStyle(DockButtonStyle())
+                .disabled(task.sending)
             }
-            .buttonStyle(DockButtonStyle())
-            .disabled(task.sending)
             Button("Keep") { confirming = false }.buttonStyle(DockButtonStyle())
             Button("Discard") {
                 task.discard()
@@ -254,21 +269,9 @@ struct VoiceDock: View {
         }
     }
 
-    /// Model and effort, project, machine and "···", each opening Run with, and the keyboard.
-    private var picks: some View {
+    /// Where the task runs, each opening Run with. A line of its own, so Attach and the keyboard fit beside the model.
+    private var place: some View {
         HStack(spacing: Theme.Space.l) {
-            Button { picking = true } label: {
-                HStack(spacing: 5) {
-                    AgentMark(harness: task.harness).frame(width: 13, height: 13)
-                    Text(task.model?.label ?? "Default").font(Theme.Font.footnoteStrong).foregroundStyle(Theme.text)
-                    if let effort = task.effort {
-                        Text(Picks.effortLabels[effort] ?? effort).font(Theme.Font.footnote).foregroundStyle(Theme.tertiary)
-                    }
-                }
-                // The model keeps its name whole; a long project or machine name gives way first.
-                .fixedSize()
-            }
-            .accessibilityLabel("Model")
             // Machine before project: the project is one the machine holds.
             Button { picking = true } label: {
                 HStack(spacing: 5) {
@@ -279,22 +282,43 @@ struct VoiceDock: View {
                     }
                     Text(whereLabel).font(Theme.Font.footnote)
                 }
+                .frame(height: 28)
+                .contentShape(.rect)
             }
             .accessibilityLabel("Machine")
+            .accessibilityValue(whereLabel)
             Button { picking = true } label: {
                 HStack(spacing: 5) {
                     Image(systemName: "folder.fill").resizable().scaledToFit().frame(width: 12, height: 12)
                     Text(task.project ?? "Project").font(Theme.Font.footnote)
                 }
+                .frame(height: 28)
+                .contentShape(.rect)
             }
             .accessibilityLabel("Project")
+            .accessibilityValue(task.project ?? "")
+        }
+        .foregroundStyle(Theme.secondary)
+        .lineLimit(1)
+    }
+
+    /// Attach, the model and its effort, which open Run with, and the keyboard.
+    private var picks: some View {
+        HStack(spacing: Theme.Space.l) {
+            AttachButton(key: draft)
             Button { picking = true } label: {
-                Image(systemName: "ellipsis").font(.system(size: 15, weight: .bold)).frame(width: 24, height: 20)
+                HStack(spacing: 5) {
+                    AgentMark(harness: task.harness).frame(width: 13, height: 13)
+                    Text(task.model?.label ?? "Default").font(Theme.Font.footnoteStrong).foregroundStyle(Theme.text)
+                    if let effort = task.effort {
+                        Text(Picks.effortLabels[effort] ?? effort).font(Theme.Font.footnote).foregroundStyle(Theme.tertiary).fixedSize()
+                    }
+                }
             }
-            .accessibilityLabel("More picks")
+            .accessibilityLabel("Model")
             if !typing {
                 Button { edit() } label: {
-                    Image(systemName: "keyboard").font(.system(size: 16)).frame(width: 24, height: 20)
+                    Image(systemName: "keyboard").font(.system(size: 16)).pickIcon()
                 }
                 .disabled(busy)
                 .opacity(busy ? 0.3 : 1)
@@ -303,7 +327,7 @@ struct VoiceDock: View {
         }
         .foregroundStyle(Theme.secondary)
         .lineLimit(1)
-        .frame(height: 20)
+        .frame(height: 28)
     }
 }
 
@@ -406,6 +430,8 @@ struct ChatInput: View {
     var assist: AssistScope? = nil
     /// The agent's guess at the next message, drawn in the placeholder's place with a key that takes it.
     var ghost: String? = nil
+    /// The draft the plus under the field attaches to.
+    var attach: AttachScope? = nil
     @FocusState private var focused: Bool
     @State private var closer = KeyboardCloser()
 
@@ -421,18 +447,36 @@ struct ChatInput: View {
     }
 
     private var field: some View {
+        VStack(spacing: 0) {
+            if let attach, !Attachments.shared.items(attach.key).isEmpty {
+                AttachTray(key: attach.key, server: attach.server, fill: Theme.raised, lead: 10, trail: 10)
+                    .padding(.horizontal, 10)
+                    .padding(.top, 10)
+            }
+            words
+        }
+        .background(Theme.card, in: .rect(cornerRadius: Theme.Radius.xl, style: .continuous))
+        .clipShape(.rect(cornerRadius: Theme.Radius.xl, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.xl, style: .continuous).stroke(Theme.border, lineWidth: 1))
+        .contentShape(.rect)
+        .onTapGesture { focused = true }
+    }
+
+    private var words: some View {
         HStack(alignment: .bottom, spacing: Theme.Space.s) {
-            TextField(placeholder, text: $text, prompt: Text(ghost ?? placeholder).foregroundStyle(Theme.tertiary), axis: .vertical)
-                .font(Theme.Font.body)
-                .foregroundStyle(Theme.text)
-                .tint(Theme.accent)
-                .lineLimit(1...5)
+            WordsView(text: $text, lines: 5, key: attach?.key)
                 .focused($focused)
+                .accessibilityLabel(placeholder)
+                .accessibilityIdentifier("chatInput")
+                .overlay(alignment: .topLeading) {
+                    if text.isEmpty {
+                        Text(ghost ?? placeholder).font(Theme.Font.body).foregroundStyle(Theme.tertiary).lineLimit(1).allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
                 .padding(.vertical, 8)
                 // Send's height, so one line sits centred beside it; more grow from the bottom.
                 .frame(minHeight: 44)
                 .padding(.leading, Theme.Space.l)
-                .accessibilityIdentifier("chatInput")
             if let ghost { AcceptKey { text = ghost }.padding(.vertical, Theme.Space.s) }
             Button(action: send) {
                 Group {
@@ -447,10 +491,6 @@ struct ChatInput: View {
             .padding(6)
             .accessibilityLabel("Send")
         }
-        .background(Theme.card, in: .rect(cornerRadius: Theme.Radius.xl, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.xl, style: .continuous).stroke(Theme.border, lineWidth: 1))
-        .contentShape(.rect)
-        .onTapGesture { focused = true }
     }
 }
 
@@ -587,10 +627,18 @@ struct TextSheet: View {
     var assist: AssistScope? = nil
     /// The agent's guess at the next message, under an empty box with a key that takes it.
     var ghost: String? = nil
+    /// The draft the plus under the words attaches to.
+    var attach: AttachScope? = nil
     @Environment(\.dismiss) private var dismiss
     @FocusState private var focused: Bool
     /// Dragged up to the whole screen, for a long text.
     @State private var full = false
+    /// A picker or a viewer is up, which takes the keyboard without the reader being done.
+    @State private var away = false
+    /// The `/` and `@` rows are up and need the room.
+    @State private var assisting = false
+
+    private var attached: Bool { attach.map { !Attachments.shared.items($0.key).isEmpty } ?? false }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -600,12 +648,14 @@ struct TextSheet: View {
                     if send != nil { done }
                     Spacer()
                     if let send {
+                        let off = !sendable || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !attached
                         Button(action: send) {
                             Image(systemName: "arrow.up").font(.system(size: 16, weight: .bold)).foregroundStyle(Theme.page)
                                 .frame(width: 32, height: 32)
                                 .background(Theme.text, in: Circle())
                         }
-                        .disabled(!sendable || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(off)
+                        .opacity(off ? 0.3 : 1)
                         .accessibilityLabel("Send")
                     } else {
                         done
@@ -613,19 +663,13 @@ struct TextSheet: View {
                 }
             }
             .frame(height: 52)
-            TextEditor(text: $text)
-                .font(Theme.Font.body)
-                .foregroundStyle(Theme.text)
-                .tint(Theme.accent)
-                .scrollContentBackground(.hidden)
+            WordsView(text: $text, key: attach?.key)
                 .focused($focused)
-                .padding(.horizontal, -5)
-                .padding(.top, Theme.Space.xs)
+                .padding(.top, Theme.Space.xs + 8)
                 .accessibilityLabel(title)
                 .overlay(alignment: .topLeading) {
                     if let ghost, text.isEmpty {
                         HStack(alignment: .top, spacing: Theme.Space.s) {
-                            // The editor's own text inset, so the ghost sits where typing starts.
                             Text(ghost).font(Theme.Font.body).foregroundStyle(Theme.tertiary)
                                 .padding(.top, Theme.Space.xs + 8)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -634,7 +678,19 @@ struct TextSheet: View {
                         }
                     }
                 }
-            if let assist { Assist(scope: assist, text: $text).padding(.bottom, Theme.Space.s) }
+            if let assist { Assist(scope: assist, text: $text, open: $assisting).padding(.bottom, Theme.Space.s) }
+            if let attach, !assisting {
+                HStack(spacing: 16) {
+                    AttachButton(key: attach.key, away: $away)
+                    if attached {
+                        AttachTray(key: attach.key, server: attach.server, fill: Theme.raised, lead: 0, away: $away)
+                    } else {
+                        Spacer(minLength: 0)
+                    }
+                }
+                .frame(minHeight: 44)
+                .padding(.bottom, Theme.Space.m)
+            }
         }
         .padding(.horizontal, 20)
         .padding(.top, 14)
@@ -646,13 +702,14 @@ struct TextSheet: View {
         }
         // Short over the keyboard, as Android's is, and full height by a drag up the header. One
         // detent at a time: offered both, the sheet goes to the larger as soon as the keyboard is up.
-        .presentationDetents([full ? .large : .height(260)])
+        .presentationDetents([full ? .large : .height(attach == nil ? 260 : 266)])
         .presentationDragIndicator(.visible)
         .presentationBackground(Theme.card)
         .onAppear { focused = true }
         // A swipe down the short sheet only ever takes the keyboard: the text's interactive dismissal
         // and the sheet's own drag both stop there. Without it the short sheet has no use, so it goes too.
-        .onChange(of: focused) { if !focused, !full { dismiss() } }
+        .onChange(of: focused) { if !focused, !full, !away { dismiss() } }
+        .onChange(of: away) { if !away { focused = true } }
     }
 
     private var done: some View {
