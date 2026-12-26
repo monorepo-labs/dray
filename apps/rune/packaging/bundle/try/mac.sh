@@ -43,6 +43,8 @@ up() { [ -n "$(window)" ] && serving; }
 # The app that swapped the bundle runs on under the same path until it has quit.
 reopened() { up && [ "$(window)" != "$1" ]; }
 quit() { kill "$(window)"; within 15 eval '! window | grep -q .' || fail "the app did not quit"; }
+# Changes this app's settings while it is closed.
+settings() { jq "$@" ~/.dray/rune-ui.json > "$work/ui.json" && cp "$work/ui.json" ~/.dray/rune-ui.json; }
 place() { stat -f '%d:%i' "$app"; }
 page() { # <seconds>
   "$work/see" "new task" 20 click
@@ -92,6 +94,8 @@ take() {
 # engine is $2. $3 names the screenshots.
 under_a_page() {
   quit
+  # What's New lies over the button that updates.
+  settings --arg v "$next" '.["ade.changelogSeenOwn"] = $v'
   open "$app"
   before=$(place)
   "$work/see" "restart to update" 180 || fail "nothing was offered"
@@ -236,7 +240,7 @@ cp "$feed" "$feeds/beta.json"
 
 say "back to Stable"
 quit
-jq '.["ade.updateChannel"] = "stable"' ~/.dray/rune-ui.json > "$work/ui.json" && cp "$work/ui.json" ~/.dray/rune-ui.json
+settings '.["ade.updateChannel"] = "stable"'
 open "$app"
 "$work/see" "restart to update" 180 || fail "Stable was not offered"
 shot offered-stable
