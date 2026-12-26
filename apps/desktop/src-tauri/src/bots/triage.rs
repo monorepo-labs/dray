@@ -42,13 +42,14 @@ pub enum Verdict {
 }
 
 /// Whether the stalled task `session_id`, whose last message is `last`, only
-/// waits on the user. `ready` names a PR that can merge now. Run on `harness`'s
+/// waits on the user. `ready` names a PR that can merge now, and `declined` says
+/// the user turned down a sign-in or secret it asked for. Run on `harness`'s
 /// cheapest model; `Err` for one with none, which wakes the bot.
-pub async fn judge(harness: Harness, session_id: &str, last: &str, pr: Option<&PrMark>, ready: Option<u32>) -> Result<Verdict> {
+pub async fn judge(harness: Harness, session_id: &str, last: &str, pr: Option<&PrMark>, ready: Option<u32>, declined: bool) -> Result<Verdict> {
     if cfg!(debug_assertions) && std::env::var("DRAY_DEBUG_TRIAGE").is_ok_and(|v| v == "fail") {
         bail!("DRAY_DEBUG_TRIAGE=fail");
     }
-    let prompt = prompt(last, pr, ready);
+    let prompt = prompt(last, pr, ready, declined);
     let mut cmd = crate::title::cheap_command(harness, &prompt, SYSTEM).await?;
     if harness == Harness::ClaudeCode {
         // JSON for the run's usage.
@@ -70,7 +71,7 @@ pub async fn judge(harness: Harness, session_id: &str, last: &str, pr: Option<&P
 }
 
 /// The triage prompt for one task.
-fn prompt(last: &str, pr: Option<&PrMark>, ready: Option<u32>) -> String {
+fn prompt(last: &str, pr: Option<&PrMark>, ready: Option<u32>, declined: bool) -> String {
     let ready_rule = ready.map(|n| {
         format!(
             "\nIts pull request #{n} can merge now, and the user merges it from a card. Answer USER only if its message asks the user to try or check something before merging, NONE if it asks nothing of the user, and BOT as above.\n"
@@ -80,12 +81,14 @@ fn prompt(last: &str, pr: Option<&PrMark>, ready: Option<u32>) -> String {
         Some(pr) => format!("Its pull request: {}.\n\n", describe(pr)),
         None => "It has no pull request.\n\n".into(),
     };
+    let declined = if declined { "The user has just declined a sign-in or secret it asked for.\n\n" } else { "" };
     super::fill(
         PROMPT,
         &[
             ("ready", ready_rule.as_deref().unwrap_or("")),
             ("none", if ready.is_some() { "NONE\n" } else { "" }),
             ("pr", &pr),
+            ("declined", declined),
             ("message", last.trim()),
         ],
     )
@@ -200,11 +203,13 @@ mod tests {
 
     #[test]
     fn the_message_is_fenced_and_placeholders_in_it_stay() {
-        let p = prompt("Should I keep {pr} or drop it?", None, None);
+        let p = prompt("Should I keep {pr} or drop it?", None, None, false);
         assert!(p.contains("<message>\nShould I keep {pr} or drop it?\n</message>"));
         assert!(p.contains("It has no pull request."));
         assert!(!p.contains("NONE"));
-        assert!(prompt("Done.", None, Some(7)).contains("#7 can merge now"));
+        assert!(!p.contains("just declined"));
+        assert!(prompt("Done.", None, None, true).contains("just declined"));
+        assert!(prompt("Done.", None, Some(7), false).contains("#7 can merge now"));
     }
 
     /// Against the real CLI: `cargo test --lib triage_live -- --ignored --nocapture`.
@@ -212,14 +217,16 @@ mod tests {
     #[ignore]
     async fn triage_live() {
         let cases = [
-            ("Opened draft PR #41 with the dark mode toggle. Please take a look and tell me if it's good to mark ready.", true),
-            ("Should the new endpoint return 404 or an empty list when nothing matches? Your call.", true),
-            ("Bot: should I wait for the auth task to land first, or rebase on main now?", false),
-            ("I hit a compile error in serve.rs I can't figure out and stopped.", false),
-            ("Done. Pushed the fix to PR #41.", false),
+            ("Opened draft PR #41 with the dark mode toggle. Please take a look and tell me if it's good to mark ready.", false, true),
+            ("Should the new endpoint return 404 or an empty list when nothing matches? Your call.", false, true),
+            ("Bot: should I wait for the auth task to land first, or rebase on main now?", false, false),
+            ("I hit a compile error in serve.rs I can't figure out and stopped.", false, false),
+            ("Done. Pushed the fix to PR #41.", false, false),
+            ("Got it, GitHub sign-in is off. Anything that needs GitHub access, like opening PRs, is blocked until you sign in. Say the word and I'll retry the request.", true, false),
+            ("You declined the Vercel sign-in, so I built it locally instead. Should the preview run on port 3000 or 4000?", true, true),
         ];
-        for (message, user) in cases {
-            let verdict = judge(Harness::ClaudeCode, "live", message, None, None).await.unwrap();
+        for (message, declined, user) in cases {
+            let verdict = judge(Harness::ClaudeCode, "live", message, None, None, declined).await.unwrap();
             println!("{verdict:?} <- {message}");
             assert_eq!(matches!(verdict, Verdict::User(Some(_))), user, "{message}");
         }

@@ -4269,9 +4269,10 @@ async fn send_nudge(
         store::set_session_need(&session_id, None).await?;
         announce_change(std::slice::from_ref(&session_id), sink).await;
     }
+    let declined = store::was_declined(&session_id).await?;
     // A problem is the task's to mend, which only the bot can ask of it.
     if let (None, Some(harness)) = (&problem, triage) {
-        if spared_by_triage(task, harness, ready, sink).await {
+        if spared_by_triage(task, harness, ready, declined, sink).await {
             return Ok(());
         }
     }
@@ -4287,8 +4288,15 @@ async fn send_nudge(
              turn off: it is not waiting on the user. Message it to carry on. The last it wrote:\n\n{}",
             last_message_tail(&session_id).await?
         ),
+        (None, None) if declined => format!(
+            "Stall nudge: this task has sat idle for {idle}. The user declined a sign-in or secret it asked for, \
+             so it is not waiting on them for that. Its last message:\n\n{}",
+            last_message_tail(&session_id).await?
+        ),
+        // Never says the task waits on the user: the triage could not tell, and
+        // a bot told so writes a need line for a task that asks for nothing.
         (None, None) => format!(
-            "Stall nudge: this task has sat idle for {idle}, waiting on the user. Its last message:\n\n{}",
+            "Stall nudge: this task has sat idle for {idle}. Its last message:\n\n{}",
             last_message_tail(&session_id).await?
         ),
     };
@@ -4308,11 +4316,11 @@ async fn send_nudge(
 /// Whether the stall triage (`bots::triage`) found the task only waiting on
 /// the user and wrote its need line, so the bot need not wake. False on any
 /// doubt or error, which wakes the bot as before.
-async fn spared_by_triage(task: &SessionIndexItem, harness: Harness, ready: Option<u32>, sink: &Sink) -> bool {
+async fn spared_by_triage(task: &SessionIndexItem, harness: Harness, ready: Option<u32>, declined: bool, sink: &Sink) -> bool {
     let id = &task.session_id;
     let Ok(last) = last_message_tail(id).await else { return false };
     let pr = crate::stalls::pr_of(task).await;
-    let Some(need) = triage(harness, id, &last, pr.as_ref(), ready).await else { return false };
+    let Some(need) = triage(harness, id, &last, pr.as_ref(), ready, declined).await else { return false };
     // A task that moved while the model read it is no longer this stall, and a
     // need written now would sit under the new work.
     let now = store::get_session_index_item(id).await.ok().flatten();
@@ -4334,9 +4342,9 @@ async fn spared_by_triage(task: &SessionIndexItem, harness: Harness, ready: Opti
 
 /// The triage's verdict on one stall: `Some` with the need to write where the
 /// task only waits on the user, `None` to wake the bot.
-async fn triage(harness: Harness, id: &str, last: &str, pr: Option<&crate::github::PrMark>, ready: Option<u32>) -> Option<Option<String>> {
+async fn triage(harness: Harness, id: &str, last: &str, pr: Option<&crate::github::PrMark>, ready: Option<u32>, declined: bool) -> Option<Option<String>> {
     let last: String = last.chars().rev().take(NUDGE_TAIL).collect::<Vec<_>>().into_iter().rev().collect();
-    match bots::triage::judge(harness, id, &last, pr, ready).await {
+    match bots::triage::judge(harness, id, &last, pr, ready, declined).await {
         Ok(bots::triage::Verdict::User(need)) => Some(need),
         Ok(bots::triage::Verdict::Bot) => None,
         Err(e) => {
@@ -4358,7 +4366,7 @@ pub(crate) async fn spared_remote(task: &SessionIndexItem, last: &str, pr: Optio
     if chat.archived || bots::bot_at(&chat.cwd).await.is_none() {
         return false;
     }
-    let Some(need) = triage(chat.harness, id, last, pr, ready).await else { return false };
+    let Some(need) = triage(chat.harness, id, last, pr, ready, false).await else { return false };
     // Moved while the model read it, by what its machine last said.
     if crate::stalls::last_known(id).await.is_none_or(|now| now.modified != task.modified) {
         return true;
