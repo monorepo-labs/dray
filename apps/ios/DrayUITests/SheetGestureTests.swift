@@ -1,8 +1,8 @@
 import XCTest
 
 /// The typing sheet opens short over the keyboard and its header drags it to full height, on the
-/// list and in a task; in a bot's chat a swipe in from the right edge opens Tasks, a swipe across
-/// a code block only scrolls it, and the left edge still goes back (#1415). Against a server
+/// list and in a task; in a bot's chat a swipe in from the right edge opens the switcher, a swipe
+/// across a code block only scrolls it, and the left edge still goes back (#1415). Against a server
 /// holding the bot `TEST_RUNNER_DRAY_BOT`, with one task, whose chat ends on a code block wider
 /// than the screen starting `let WIDE`, with the microphone granted so the orb stays:
 ///   xcrun simctl privacy <udid> grant microphone com.yogesh.dray.ios
@@ -94,34 +94,45 @@ final class SheetGestureTests: XCTestCase {
         sleep(1)
         XCTAssertFalse(tasksSheet.exists, "a swipe up the right edge opened Tasks")
 
-        // In from the right edge: Tasks. At a finger's speed: the chat has just scrolled, and a slow
+        // In from the right edge: the switcher. At a finger's speed: the chat has just scrolled, and a slow
         // drag from under the scroll bar while it still shows is the system's grab of that bar.
         let edgeSwipe = {
             at(screen.width - 1, screen.height * 0.5).press(
                 forDuration: 0.05, thenDragTo: at(screen.width * 0.4, screen.height * 0.5), withVelocity: 800, thenHoldForDuration: 0)
         }
         edgeSwipe()
-        XCTAssertTrue(tasksSheet.waitForExistence(timeout: 5), "a swipe in from the right edge opened no Tasks sheet")
+        sleep(2)
+        snap(app, "switcher-by-swipe")
+        // It covers the chat, which `isHittable` can't tell: a tap where the Tasks button sits does nothing.
+        tasks.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertFalse(tasksSheet.waitForExistence(timeout: 2), "a swipe in from the right edge opened no switcher")
+        // Its middle card is this chat, and a tap on it stays here.
+        at(screen.midX, screen.midY).tap()
         sleep(1)
-        snap(app, "tasks-by-swipe")
+        tasks.tap()
+        XCTAssertTrue(tasksSheet.waitForExistence(timeout: 5), "a tap on the chat's own card didn't leave the switcher")
         let task = app.buttons.matching(identifier: "botTask").firstMatch
         XCTAssertTrue(task.waitForExistence(timeout: 5), "no task in the sheet")
         task.tap()
         XCTAssertTrue(tasksSheet.waitForNonExistence(timeout: 5), "the task left the sheet up")
         XCTAssertTrue(app.buttons["Keyboard"].waitForExistence(timeout: 15), "no dock in the task")
         sleep(1)
-        // A task has no Tasks sheet to open.
+        // A bot's task opens neither the switcher, which would cover the dock used next, nor Tasks.
         edgeSwipe()
         sleep(1)
         XCTAssertFalse(tasksSheet.exists, "the edge swipe opened Tasks in a task")
         typingSheet("task", title: "Reply", typing: true)
 
         snap(app, "task-after")
-        // The left edge still goes back, to the bot's chat and then the list.
-        at(0, screen.height * 0.5).press(forDuration: 0.05, thenDragTo: at(screen.width * 0.7, screen.height * 0.5))
+        // The left edge still goes back, to the bot's chat and then the list. Nearly all the way across:
+        // let go at two thirds, XCUITest's drag springs back now and then, in Apple's own apps too.
+        let backSwipe = {
+            at(0, screen.height * 0.5).press(forDuration: 0.05, thenDragTo: at(screen.width * 0.95, screen.height * 0.5))
+        }
+        backSwipe()
         XCTAssertTrue(tasks.waitForExistence(timeout: 5), "the back swipe didn't return to the bot's chat")
         sleep(1)
-        at(0, screen.height * 0.5).press(forDuration: 0.05, thenDragTo: at(screen.width * 0.7, screen.height * 0.5))
+        backSwipe()
         XCTAssertTrue(tasks.waitForNonExistence(timeout: 5), "the back swipe didn't leave the bot's chat")
     }
 
