@@ -112,7 +112,7 @@ gh workflow run release-rune.yml --ref <branch> -f systems=mac
 
 `systems` is `mac`, `linux`, `windows` or `all`. `engine_run=<run id>` takes the browser's engines from an earlier run, which saves half an hour of a Mac. `version=1.0.0-beta.2` builds the app as another version, to try one update into the next.
 
-`mac_try=<run id>` takes that run's Mac app and, on one of GitHub's Macs, has the shipped Tauri app update into it, it into the version after, and that back to Stable ([mac.sh](bundle/try/mac.sh)).
+`mac_try=<run id>` takes that run's Mac app and, on one of GitHub's Macs, has the Beta that is out update into it with a page open; then the shipped Tauri app into it, it into the version after, and that back to Stable ([mac.sh](bundle/try/mac.sh)). It checks which browser engine runs before and after, so that run must have built its own where the engine's number is new.
 
 **To publish one**, raise `VERSION` and push the tag `rune-v<version>`, on a commit `main` or this app's branch has: any other is refused. Never a `v*` tag, which releases the Tauri app. A second tag waits for the first. Once every system has passed, and not before:
 
