@@ -338,6 +338,8 @@ Files: `components/settings/SettingRow.tsx` `components/settings/SettingsCard.ts
 
 Signing an agent in: the dialog, the method picker, the account list behind it. Five screens open it. **Done.** A screen calls `dialog::open` from a handler and `dialog::float` while drawing. It runs on whichever machine it is opened for, through `Machines`, whose default is the app's own list; a test puts its own there. `ServerUpdateLine.tsx`'s lines are here too (`failure`), since a part can't draw another's.
 
+A device login whose wait ends gets a fresh code by itself, up to five times (`agent_login_again`). A screen that reports failures opens it with `dialog::open_telling`.
+
 React opens the dialog from `bots`, `cloud-bots`, `composer` (GitHub), `composer-notices` and `onboarding`. Left: number each opening, so after `forget` and `open` on one id a late reply can't reach the new dialog. `cloud` (#2539) has its own `SignInAgent`, login and server update; the second to merge should use the first's.
 
 Files: `components/AgentSignIn.tsx` `components/settings/SignInMethod.tsx` `components/ServerUpdateLine.tsx` `hooks/useAgentAccounts.ts`
@@ -851,7 +853,7 @@ Files: `components/BreakOverlay.tsx` `components/breakScenes.tsx` `lib/breaks.ts
 
 Analytics and error reports. **Works**, and draws nothing. Count something with `App::report` (`crates/base/src/report.rs`), never by calling the server: that would go round `DRAY_NO_ANALYTICS`. It covers `trackFeature`, `trackSignInGate` and `trackOnboarding`; the part that owns the moment asks. Failed calls and a day of use are heard here on their own. `trackRenderError` and the script errors are one panic hook, the core's.
 
-Every event says `app: rune` and this app's own version, which `main` tells the core before anything else (`dray_core::about`).
+Every event says `app: rune` and this app's own version, which `main` tells the core before anything else (`dray_core::about`). What the window counts goes through its server, so while the installed app's server finishes a turn there, those say that app's.
 
 A failed call comes with its arguments whole, and `add_server`'s hold a token. Only `cloud_api`'s method and path are read off them; keep it so.
 
