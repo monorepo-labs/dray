@@ -14,7 +14,7 @@ use crate::thumb::{PAUSE, PLAY, backing};
 use crate::{Spot, State, button, solid, state, viewer};
 
 /// `max-h-96`.
-const TALLEST: f32 = 384.0;
+pub const TALLEST: f32 = 384.0;
 /// What a browser gives a video whose size it does not know yet.
 const UNKNOWN: (f32, f32) = (300.0, 150.0);
 /// How long the controls stay over a recording that plays full screen.

@@ -14,6 +14,7 @@ use ui_base::{App, json};
 use ui_pictures::Rested;
 
 use crate::film::{self, Player};
+use crate::player::TALLEST;
 use crate::{Spot, State, state};
 
 /// How often the bar's time moves, as WebKit's `timeupdate` does.
@@ -92,6 +93,15 @@ struct Room {
 }
 
 impl Room {
+    /// Till it is laid out, which one flicked past may never be.
+    fn new(thumb: Option<f32>) -> Room {
+        Room {
+            most: (f32::INFINITY, TALLEST),
+            scale: SHARPEST,
+            thumb,
+        }
+    }
+
     /// The pixels one of size `natural` takes there, and never more than it has.
     fn pixels(self, natural: (u32, u32)) -> (u32, u32) {
         let (w, h) = (natural.0 as f32, natural.1 as f32);
@@ -395,11 +405,7 @@ fn mount_as(app: &mut App, key: &str, src: &str, thumb: Option<f32>) {
         bringing: None,
         lost: false,
         rect: None,
-        room: Room {
-            most: (0.0, 0.0),
-            scale: SHARPEST,
-            thumb,
-        },
+        room: Room::new(thumb),
     };
     clips.held.insert(key.into(), held);
     if is_recording(src) || is_url(src) {
@@ -513,8 +519,10 @@ pub fn laid_out(app: &mut App, key: &str, rect: [f32; 4], room: (f32, f32), scal
         return false;
     };
     held.rect = Some(rect);
-    held.room.most = (room.0.min(rect[2]), room.1);
-    held.room.scale = scale.min(sharpest);
+    if rect[2] > 0.0 {
+        held.room.most = (room.0.min(rect[2]), room.1);
+        held.room.scale = scale.min(sharpest);
+    }
     if std::mem::replace(&mut held.near, near) == near {
         return false;
     }
@@ -779,6 +787,14 @@ pub fn lose(app: &mut App, key: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Its still would be one pixel, drawn as a grey box.
+    #[test]
+    fn one_never_laid_out_has_a_still_all_the_same() {
+        let (w, h) = Room::new(None).pixels((1920, 1080));
+        assert_eq!(h as f32, TALLEST * SHARPEST);
+        assert!(w > h);
+    }
 
     #[test]
     fn a_recording_is_an_mp4_two_levels_under_recordings() {
