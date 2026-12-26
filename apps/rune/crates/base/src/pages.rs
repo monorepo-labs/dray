@@ -136,8 +136,8 @@ pub enum Said {
 pub struct Lent(pub Option<Box<dyn Pages>>);
 
 impl App {
-    /// Lends agents the in-app browser, once it can run here, and offers it to
-    /// the server.
+    /// Lends agents the in-app browser, in a build that has one, and offers it to
+    /// the server. Before its Chromium is there, a page is refused saying so.
     ///
     /// The server then asks this app for more than the browser, `dray machine`'s
     /// list among it, and no longer answers those itself. So a part that does

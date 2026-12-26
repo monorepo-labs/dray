@@ -2,8 +2,8 @@
 //!
 //! It draws nothing. The server asks through [`Part::host`], the verbs are the
 //! Tauri app's own `automation.rs` compiled in by path, and the pages are
-//! whatever was lent with [`App::lend_browser`]. Until then the server is offered no browser and runs
-//! its headless Chromium.
+//! whatever was lent with [`App::lend_browser`]. In a build with none to lend the server is offered no
+//! browser and runs its headless Chromium.
 //!
 //! What the browser pane draws of it arrives as React's own events, through
 //! `Part::event`: `browser_driven{sessionId,run,tab,verb}`,

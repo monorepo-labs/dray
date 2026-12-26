@@ -2070,7 +2070,7 @@ fn dispatch(request: Request, app: &Sink) -> Job<'_> {
             if let Request::Browser(step) = &mut on_screen {
                 step.session_id = crate::bots::browser_owner(&step.session_id).await;
             }
-            #[cfg(feature = "desktop")]
+            #[cfg(any(feature = "serve", feature = "desktop"))]
             if crate::is_server() {
                 return ask_app(on_screen).await;
             }
@@ -2079,11 +2079,11 @@ fn dispatch(request: Request, app: &Sink) -> Job<'_> {
     }
 }
 
-/// The Mac's server hands the app what lives in it: browser steps while the
+/// An app's own server hands it what lives there: browser steps while the
 /// app runs Chromium, and the machine list while the app is open, since the
-/// app holds that list in memory and rewrites the file whole. See
-/// MAC-SERVER-PLAN.md.
-#[cfg(feature = "desktop")]
+/// app holds that list in memory and rewrites the file whole. A `dray-serve`
+/// has no app to ask, and answers both itself. See MAC-SERVER-PLAN.md.
+#[cfg(any(feature = "serve", feature = "desktop"))]
 async fn ask_app(request: Request) -> Result<Response> {
     let browser = match &request {
         Request::Browser(browser) => Some(browser.clone()),

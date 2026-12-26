@@ -5,8 +5,9 @@
 //! raises, as the React app knows Tauri's. Where the build has no engine none of
 //! this is made, and those commands stay refused.
 //!
-//! It is held on the app until Chromium is ready, and from then on is what was
-//! lent to `browser-control`: see [`find`].
+//! It is lent to `browser-control` from the start, and kept there: see [`find`].
+//! Agents who ask for a page before Chromium is ready are told so, as in the
+//! Tauri app.
 
 mod answer;
 #[allow(dead_code, clippy::all)]
@@ -134,23 +135,13 @@ pub struct Engine {
     unswept: Vec<String>,
 }
 
-/// The engine while Chromium is on its way.
-#[derive(Default)]
-struct Kept(Option<Box<Engine>>);
-
-/// The engine, wherever it is. `None` in a build without one.
+/// The engine. `None` in a build without one.
 fn find(app: &App) -> Option<&Engine> {
-    if let Some(kept) = app.part::<Kept>().and_then(|k| k.0.as_deref()) {
-        return Some(kept);
-    }
     let lent: &dyn Any = app.part::<Lent>()?.0.as_deref()?;
     lent.downcast_ref()
 }
 
 fn find_mut(app: &mut App) -> Option<&mut Engine> {
-    if app.part::<Kept>().is_some_and(|k| k.0.is_some()) {
-        return app.part_mut::<Kept>().0.as_deref_mut();
-    }
     let lent: &mut dyn Any = app.part_mut::<Lent>().0.as_deref_mut()?;
     lent.downcast_mut()
 }
@@ -161,7 +152,8 @@ fn engine(app: &mut App) -> &mut Engine {
 }
 
 /// Makes the engine, where this build has one, and fetches Chromium quietly if
-/// it is not on the disk yet.
+/// it is not on the disk yet. Agents are lent it at once: one who asks for a page
+/// before that hears how far the download is, not a browser nobody sees.
 pub fn start(app: &mut App) {
     let Some(handle) = app.handle().filter(|_| ui_pages::has_source()) else {
         return;
@@ -215,7 +207,7 @@ pub fn start(app: &mut App) {
     };
     left.iter().for_each(|folder| engine.purge(folder));
     engine.soon();
-    app.part_mut::<Kept>().0 = Some(Box::new(engine));
+    app.lend_browser(Box::new(engine), &mut Tx::default());
 }
 
 /// The sessions with a folder on disk, for a strip, a profile or both.
@@ -311,9 +303,6 @@ fn look(app: &mut App, tx: &mut Tx) -> bool {
     if let Some((asked, at)) = menu {
         page_menu::open(app, asked, at);
         moved = true;
-    }
-    if came && let Some(engine) = app.part_mut::<Kept>().0.take() {
-        app.lend_browser(engine, tx);
     }
     said.into_iter().for_each(|said| app.browser_said(said, tx));
     if !sessions.is_empty() {
