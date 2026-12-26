@@ -1,0 +1,12 @@
+#!/bin/sh
+# Puts the browser engine's profile in place, only where AppArmor is on and can
+# read it: Ubuntu 22.04's can't, and would fail at every boot on the file. So it
+# is no conffile. Nothing here may stop an install.
+set -e
+src=/usr/share/dray/apparmor-profile
+dst=/etc/apparmor.d/dray-browser
+if aa-status --enabled >/dev/null 2>&1 && apparmor_parser --skip-kernel-load --debug "$src" >/dev/null 2>&1; then
+  install -Dm644 "$src" "$dst" || true
+  # The kernel is the host's, in a chroot.
+  ischroot || apparmor_parser --replace "$dst" || true
+fi
