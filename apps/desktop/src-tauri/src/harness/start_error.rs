@@ -1,5 +1,5 @@
 //! Why an agent that ran died before its session opened. Its own stderr is the
-//! only place that says, so the end of it is held here until the session is up,
+//! only place that says, so the end of it is held in memory beside the child,
 //! read into one of a fixed list, and never sent or kept.
 
 use std::process::ExitStatus;

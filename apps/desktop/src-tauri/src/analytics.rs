@@ -1397,7 +1397,7 @@ pub enum StartFailure {
     WrongBuild,
     /// Its own files are incomplete.
     BrokenInstall,
-    /// The conversation to resume is gone, or not readable as one.
+    /// The conversation to resume, or its folder, is gone or not readable.
     SessionMissing,
     /// It answered, and refused to open the session.
     Refused,

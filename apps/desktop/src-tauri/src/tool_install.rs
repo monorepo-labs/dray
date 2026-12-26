@@ -1189,7 +1189,7 @@ mod tests {
     }
 
     /// The real install on a machine with no `gh`, then the same process
-    /// finding it: what onboarding's card relies on. Run by
+    /// finding it and showing a sign-in code: what onboarding's card relies on. Run by
     /// `onboarding-windows.yml` on a runner whose `gh` it removed first.
     #[tokio::test]
     #[ignore = "installs gh for real"]
@@ -1203,7 +1203,32 @@ mod tests {
         let out = std::process::Command::new(&gh).arg("--version").output().unwrap();
         assert!(out.status.success());
         println!("gh found at {}: {}", gh.display(), String::from_utf8_lossy(&out.stdout).lines().next().unwrap_or(""));
-        tokio::task::spawn_blocking(crate::agent_login::tests::probe_all).await.unwrap();
+        #[cfg(feature = "serve")]
+        {
+            let asked = std::time::Instant::now();
+            let started = crate::agent_login::start("gh".into()).await;
+            crate::agent_login::cancel().await;
+            started.expect("the new gh shows its sign-in code");
+            println!("its sign-in code after {:?}", asked.elapsed());
+            // PROBE: an old gh, removed before review.
+            #[cfg(windows)]
+            {
+                let dir = std::env::temp_dir().join("dray-old-gh");
+                std::fs::create_dir_all(&dir).unwrap();
+                let url = "https://github.com/cli/cli/releases/download/v2.14.0/gh_2.14.0_windows_amd64.zip";
+                std::process::Command::new("curl.exe").args(["-sSL", "-o", "gh.zip", url]).current_dir(&dir).status().unwrap();
+                std::process::Command::new("C:/Windows/System32/tar.exe").args(["-xf", "gh.zip"]).current_dir(&dir).status().unwrap();
+                let path = std::env::var_os("PATH").unwrap();
+                std::env::set_var("PATH", std::env::join_paths([dir.join("bin")].into_iter().chain(std::env::split_paths(&path))).unwrap());
+                crate::binpath::forget_gh();
+                let gh = crate::binpath::gh().await.unwrap();
+                let asked = std::time::Instant::now();
+                let started = crate::agent_login::start("gh".into()).await.map(|_| ());
+                println!("OLD {} {started:?} after {:?}", gh.display(), asked.elapsed());
+                println!("OLD wait {:?}", crate::agent_login::wait().await);
+                crate::agent_login::cancel().await;
+            }
+        }
     }
 
     /// Git for Windows installed for real, then a bare `git` from this same

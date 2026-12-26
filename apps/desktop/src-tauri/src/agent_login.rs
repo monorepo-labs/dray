@@ -51,7 +51,7 @@ fn cancels() -> u64 {
 /// first time, since Windows scans it whole before it runs.
 const URL_WAIT: Duration = Duration::from_secs(90);
 
-/// The pauses between tries at a code while the network is away: brief where
+/// The pauses between tries at a code while the network or GitHub is away: brief where
 /// the reader just pressed the button, longer where a code they were already
 /// typing was lost to a dropped connection.
 const FIRST_TRIES: &[u64] = &[2, 4];
@@ -66,6 +66,9 @@ const RETRY: &str = "Press Enter to retry";
 const GH_DEVICE: &str = "https://github.com/login/device";
 /// What a gh from before 2023 waits on, prompts off or not, and names no link.
 const GH_ENTER: &str = "Press Enter to open";
+/// What the same gh asks first where git has no helper of gh's. Declined, as a
+/// newer gh does unasked with prompts off.
+const GH_GIT: &str = "Authenticate Git with your GitHub credentials?";
 
 /// The agents this signs in, each by its own login.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -381,7 +384,8 @@ fn why(text: &str) -> ErrorKind {
         ErrorKind::Tls
     } else if says(&["wsarecv", "wsasend", "forcibly closed", "connection was aborted", "broken pipe", "eof", "http2: "]) {
         ErrorKind::ConnectionLost
-    } else if says(&["http 4", "http 5"]) {
+    // GitHub's own "please try again", which gh reports and does not try.
+    } else if says(&["request_failed", "http 4", "http 5"]) {
         ErrorKind::Refused
     } else {
         ErrorKind::from_words(&text)
@@ -436,7 +440,7 @@ async fn start_within(agent: Agent, pauses: &'static [u64]) -> Result<LoginStart
         let mut pauses = pauses.iter();
         loop {
             match start_blocking(agent, &bin, since) {
-                Err(err) if err.downcast_ref::<NoCode>().is_some_and(|no| no.0.is_network()) => {
+                Err(err) if err.downcast_ref::<NoCode>().is_some_and(|no| worth_another(no.0)) => {
                     let Some(pause) = pauses.next() else { return Err(err) };
                     let until = Instant::now() + Duration::from_secs(*pause);
                     while Instant::now() < until {
@@ -518,6 +522,7 @@ fn start_blocking(agent: Agent, bin: &std::path::Path, since: u64) -> Result<Log
 
     let deadline = Instant::now() + URL_WAIT;
     let mut picked = false;
+    let mut declined = false;
     let mut answered = 0;
     loop {
         let raw = run.out.lock().unwrap().clone();
@@ -528,6 +533,11 @@ fn start_blocking(agent: Agent, bin: &std::path::Path, since: u64) -> Result<Log
             run.writer.write_all(b"\x1b[1;1R")?;
             run.writer.flush()?;
             answered += 1;
+        }
+        if agent == Agent::Gh && !declined && plain(&raw).contains(GH_GIT) {
+            run.writer.write_all(b"n\r")?;
+            run.writer.flush()?;
+            declined = true;
         }
         if agent == Agent::Gh && !picked && plain(&raw).contains(GH_ENTER) {
             run.writer.write_all(b"\r")?;
@@ -682,7 +692,7 @@ pub async fn cancel() {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
 
     /// One login at a time here too: a test's start or cancel ends another's.
@@ -906,6 +916,7 @@ pub(crate) mod tests {
         assert_eq!(why("failed to authenticate via web browser: The authorization request was denied. (access_denied)"), ErrorKind::Denied);
         assert_eq!(why("failed to authenticate via web browser: too many slow_down responses; detected clock drift of roughly 40%"), ErrorKind::ClockSkew);
         assert_eq!(why("failed to authenticate via web browser: HTTP 503"), ErrorKind::Refused);
+        assert_eq!(why("failed to authenticate via web browser: The request failed to be processed, please try again (request_failed)"), ErrorKind::Refused);
         assert!([ErrorKind::ConnectionLost, ErrorKind::CodeExpired, ErrorKind::Refused].into_iter().all(worth_another));
         assert!(![ErrorKind::Denied, ErrorKind::ClockSkew, ErrorKind::Unknown].into_iter().any(worth_another));
     }
@@ -936,179 +947,5 @@ pub(crate) mod tests {
             assert_eq!((agent, worth_another(kind)), (Agent::Gh, again));
         }
         std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    // PROBE: thrown away before review.
-    fn masked(raw: &str) -> String {
-        let mut out = raw.to_string();
-        while let Some(code) = find_device_code(&plain(&out)).filter(|c| c != "XXXX-XXXX") {
-            out = out.replace(&code, "xxxx-xxxx");
-        }
-        format!("{out:?}")
-    }
-
-    /// A CONNECT proxy: waits `delay` on each connect, and from `cut` seconds
-    /// in, for `out` seconds, either refuses and closes everything or goes silent.
-    fn probe_proxy(delay: u64, cut: u64, out: u64, silent: bool) -> u16 {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let t0 = Instant::now();
-        let down = move || cut > 0 && (cut..cut + out).contains(&t0.elapsed().as_secs());
-        std::thread::spawn(move || {
-            for a in listener.incoming().flatten() {
-                std::thread::spawn(move || {
-                    let mut a = a;
-                    if down() && !silent {
-                        return;
-                    }
-                    let mut head = Vec::new();
-                    let mut b = [0u8; 1];
-                    while !head.ends_with(b"\r\n\r\n") {
-                        if a.read(&mut b).unwrap_or(0) == 0 {
-                            return;
-                        }
-                        head.push(b[0]);
-                    }
-                    let head = String::from_utf8_lossy(&head).to_string();
-                    eprintln!("  proxy {:?} {}", t0.elapsed(), head.lines().next().unwrap_or(""));
-                    std::thread::sleep(Duration::from_secs(delay));
-                    let Ok(mut c) = std::net::TcpStream::connect(head.split(' ').nth(1).unwrap()) else { return };
-                    let _ = a.write_all(b"HTTP/1.1 200 OK\r\n\r\n");
-                    let pump = move |mut from: std::net::TcpStream, mut to: std::net::TcpStream| {
-                        from.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
-                        let mut buf = [0u8; 16384];
-                        loop {
-                            if down() {
-                                if !silent {
-                                    let _ = to.shutdown(std::net::Shutdown::Both);
-                                    return;
-                                }
-                                std::thread::sleep(Duration::from_millis(200));
-                                continue;
-                            }
-                            match from.read(&mut buf) {
-                                Ok(0) => {
-                                    let _ = to.shutdown(std::net::Shutdown::Both);
-                                    return;
-                                }
-                                Ok(n) => {
-                                    if to.write_all(&buf[..n]).is_err() {
-                                        return;
-                                    }
-                                }
-                                Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
-                                Err(_) => return,
-                            }
-                        }
-                    };
-                    let (a2, c2) = (a.try_clone().unwrap(), c.try_clone().unwrap());
-                    std::thread::spawn(move || pump(a2, c2));
-                    c.flush().unwrap();
-                    pump(c, a);
-                });
-            }
-        });
-        port
-    }
-
-    #[test]
-    #[ignore = "probe"]
-    fn probe_one() {
-        let name = std::env::var("PROBE").unwrap();
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        if name == "old" {
-            let dir = std::env::temp_dir().join("dray-old-gh");
-            let _ = std::fs::create_dir_all(&dir);
-            let (os, bin) = if cfg!(windows) { ("windows_amd64.zip", "bin/gh.exe") } else { ("linux_amd64.tar.gz", "gh_2.14.0_linux_amd64/bin/gh") };
-            let url = format!("https://github.com/cli/cli/releases/download/v2.14.0/gh_2.14.0_{os}");
-            std::process::Command::new("curl").args(["-sSL", "-o", "gh.pkg", &url]).current_dir(&dir).status().unwrap();
-            // Windows' own tar reads a zip; Git's, first on PATH, does not.
-            let tar = if cfg!(windows) { "C:/Windows/System32/tar.exe" } else { "tar" };
-            std::process::Command::new(tar).args(["-xf", "gh.pkg"]).current_dir(&dir).status().unwrap();
-            let bin = dir.join(bin);
-            let path = std::env::var_os("PATH").unwrap();
-            let dirs = [bin.parent().unwrap().to_path_buf()].into_iter().chain(std::env::split_paths(&path));
-            unsafe { std::env::set_var("PATH", std::env::join_paths(dirs).unwrap()) };
-        }
-        let gh = rt.block_on(real_gh()).expect("gh");
-        eprintln!("[{name}] {}", String::from_utf8_lossy(&std::process::Command::new(&gh).arg("--version").output().unwrap().stdout).lines().next().unwrap_or(""));
-        let (proxy, waits): (Option<u16>, u64) = match name.as_str() {
-            "plain" | "nogit" => (None, 60),
-            "lapse" => (None, 16 * 60),
-            "again" => (None, 0),
-            "refused" => (Some(9), 0),
-            "slow20" => (Some(probe_proxy(20, 0, 0, false)), 10),
-            "slow40" => (Some(probe_proxy(40, 0, 0, false)), 0),
-            "drop-idle" => (Some(probe_proxy(0, 15, 1, false)), 60),
-            "drop25" => (Some(probe_proxy(0, 15, 25, false)), 75),
-            "old" => (None, 10),
-            "drop8" => (Some(probe_proxy(0, 15, 8, false)), 60),
-            "silent40" => (Some(probe_proxy(0, 15, 40, true)), 90),
-            other => panic!("{other}"),
-        };
-        if let Some(port) = proxy {
-            unsafe { std::env::set_var("HTTPS_PROXY", format!("http://127.0.0.1:{port}")) };
-        }
-        let dir = std::env::temp_dir().join(format!("dray-probe-{name}-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        unsafe { std::env::set_var("GH_CONFIG_DIR", &dir) };
-        let t = Instant::now();
-        for round in 0..if name == "again" { 4 } else { 1 } {
-            let t = Instant::now();
-            let started = rt.block_on(start("gh".into()));
-            eprintln!("[{name}] start {round} {:?}: {}; noted {:?}", t.elapsed(), match &started { Ok(s) => format!("ok {} code {}", s.url, s.code.is_some()), Err(e) => format!("ERR {e}") }, install_error::latest(OnboardingStep::GithubSignIn, None));
-            if name == "again" {
-                rt.block_on(cancel());
-                eprintln!("[{name}] cancelled after {:?}", t.elapsed());
-            }
-            if started.is_err() {
-                return;
-            }
-        }
-        while t.elapsed() < Duration::from_secs(waits) {
-            if let Err(e) = rt.block_on(wait()) {
-                eprintln!("[{name}] {:?} wait ended: {e}; noted {:?}", t.elapsed(), install_error::latest(OnboardingStep::GithubSignIn, None));
-                match rt.block_on(again("gh".into())) {
-                    Ok(Some(s)) => eprintln!("[{name}] {:?} fresh code {}", t.elapsed(), s.code.is_some()),
-                    other => {
-                        eprintln!("[{name}] {:?} no fresh code: {:?}", t.elapsed(), other.map(|_| ()));
-                        return;
-                    }
-                }
-            }
-        }
-        eprintln!("[{name}] still waiting after {:?}", t.elapsed());
-        end(take());
-    }
-
-    pub(crate) fn probe_all() {
-        let names = ["plain", "again", "refused", "slow40", "drop8", "drop25", "silent40", "old"];
-        let runs: Vec<_> = names
-            .into_iter()
-            .map(|name| {
-                std::thread::spawn(move || {
-                    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
-                    command.args(["agent_login::tests::probe_one", "--exact", "--ignored", "--nocapture"]).env("PROBE", name).stdin(std::process::Stdio::null());
-                    if name == "nogit" {
-                        let path = std::env::var_os("PATH").unwrap();
-                        let kept = std::env::split_paths(&path).filter(|d| !d.join(if cfg!(windows) { "git.exe" } else { "git" }).is_file());
-                        command.env("PATH", std::env::join_paths(kept).unwrap());
-                    }
-                    #[cfg(windows)]
-                    std::os::windows::process::CommandExt::creation_flags(&mut command, crate::platform::CREATE_NO_WINDOW);
-                    let out = command.output().unwrap();
-                    println!("===== {name} {}\n{}", out.status, String::from_utf8_lossy(&out.stderr));
-                })
-            })
-            .collect();
-        for run in runs {
-            let _ = run.join();
-        }
-    }
-
-    #[test]
-    #[ignore = "probe"]
-    fn probe_everything() {
-        probe_all();
     }
 }
