@@ -645,9 +645,11 @@ pub fn idle_seconds() -> Option<f64> {
 
 /// The XScreenSaver extension's idle time, on a display connection of its own.
 ///
-/// Opened for each reading and closed after it: Xlib ends the process when a
-/// display it holds goes away, and a server that outlives the desktop has
-/// agents to lose.
+/// Held between readings: an X server restarts its idle clock when its last
+/// client leaves, so a connection opened for each reading reads "just used" forever
+/// where nothing else speaks X. Losing it must not end the process, as Xlib
+/// would, since a server outlives a desktop. Wayland's X server has no such
+/// extension, so there it is always `None`.
 ///
 /// Both libraries are opened at run time rather than linked: libXss is not a
 /// library every desktop has, and linked it would stop the app starting where
@@ -657,7 +659,8 @@ pub fn idle_seconds() -> Option<f64> {
 #[cfg(target_os = "linux")]
 mod x11_idle {
     use std::ffi::{c_char, c_int, c_ulong, c_void, CStr};
-    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicPtr, Ordering};
+    use std::sync::{Mutex, OnceLock};
 
     #[repr(C)]
     struct Info {
@@ -670,11 +673,88 @@ mod x11_idle {
         event_mask: c_ulong,
     }
 
+    type Query = unsafe extern "C" fn(*mut c_void, c_ulong, *mut Info) -> c_int;
+    type Close = unsafe extern "C" fn(*mut c_void) -> c_int;
+    type Lost = unsafe extern "C" fn(*mut c_void) -> c_int;
+    type Exit = unsafe extern "C" fn(*mut c_void, *mut c_void);
+
+    struct Xss {
+        display: *mut c_void,
+        root: c_ulong,
+        query: Query,
+        close: Close,
+        /// Whether the display has the extension.
+        keeps_time: bool,
+        /// Whether losing the display spares the process. Not before libX11 1.7,
+        /// where it is closed after each reading instead.
+        outlived: bool,
+    }
+
+    // SAFETY: the display is this module's own connection, never handed to
+    // GDK, and only touched under the mutex.
+    unsafe impl Send for Xss {}
+
+    impl Drop for Xss {
+        fn drop(&mut self) {
+            // SAFETY: open since `open`, and closed here alone.
+            unsafe { (self.close)(self.display) };
+            OURS.store(std::ptr::null_mut(), Ordering::SeqCst);
+        }
+    }
+
+    #[derive(Default)]
+    struct Clock {
+        held: Option<Xss>,
+        /// The display has no such extension. Remembered, or asking again would
+        /// have a Wayland desktop start its X server for each reading.
+        missing: bool,
+    }
+
+    /// The display whose loss is let pass.
+    static OURS: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+    /// The process's handler for a lost display from before [`lost`], GDK's in the app.
+    static BEFORE: OnceLock<Option<Lost>> = OnceLock::new();
+
+    /// Any display but ours goes the way it did.
+    unsafe extern "C" fn lost(display: *mut c_void) -> c_int {
+        if display == OURS.load(Ordering::SeqCst) {
+            return 0;
+        }
+        match BEFORE.get() {
+            Some(Some(before)) => unsafe { before(display) },
+            // Xlib exits by itself after this.
+            _ => 0,
+        }
+    }
+
+    unsafe extern "C" fn stay(_: *mut c_void, _: *mut c_void) {}
+
     pub fn seconds() -> Option<f64> {
-        // Older Xlibs open displays from one thread at a time.
-        static ONE: Mutex<()> = Mutex::new(());
-        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-        unsafe { read() }
+        static CLOCK: Mutex<Clock> = Mutex::new(Clock { held: None, missing: false });
+        CLOCK.lock().unwrap_or_else(|e| e.into_inner()).read(None)
+    }
+
+    impl Clock {
+        /// Opens the display where none is held. One that fails is dropped, on
+        /// this same thread since Xlib leaves it locked, for the next reading to
+        /// open again.
+        fn read(&mut self, name: Option<&CStr>) -> Option<f64> {
+            if self.missing {
+                return None;
+            }
+            if self.held.is_none() {
+                self.held = unsafe { open(name) };
+            }
+            let xss = self.held.as_ref()?;
+            let mut info: Info = unsafe { std::mem::zeroed() };
+            // SAFETY: the display is held, and has the extension.
+            let ok = xss.keeps_time && unsafe { (xss.query)(xss.display, xss.root, &mut info) } != 0;
+            if !ok || !xss.outlived {
+                self.missing = !xss.keeps_time;
+                self.held = None;
+            }
+            ok.then(|| info.idle as f64 / 1000.0)
+        }
     }
 
     unsafe fn sym<T: Copy>(lib: *mut c_void, name: &CStr) -> Option<T> {
@@ -683,7 +763,7 @@ mod x11_idle {
         (!p.is_null()).then(|| unsafe { std::mem::transmute_copy(&p) })
     }
 
-    unsafe fn read() -> Option<f64> {
+    unsafe fn open(name: Option<&CStr>) -> Option<Xss> {
         let flags = libc::RTLD_NOW | libc::RTLD_LOCAL;
         let x11 = unsafe { libc::dlopen(c"libX11.so.6".as_ptr(), flags) };
         let xss = unsafe { libc::dlopen(c"libXss.so.1".as_ptr(), flags) };
@@ -693,23 +773,91 @@ mod x11_idle {
         unsafe {
             let open_display: unsafe extern "C" fn(*const c_char) -> *mut c_void =
                 sym(x11, c"XOpenDisplay")?;
-            let close_display: unsafe extern "C" fn(*mut c_void) -> c_int = sym(x11, c"XCloseDisplay")?;
+            let close: Close = sym(x11, c"XCloseDisplay")?;
             let root_of: unsafe extern "C" fn(*mut c_void) -> c_ulong = sym(x11, c"XDefaultRootWindow")?;
+            let on_lost: unsafe extern "C" fn(Lost) -> Option<Lost> = sym(x11, c"XSetIOErrorHandler")?;
+            let on_exit: Option<unsafe extern "C" fn(*mut c_void, Exit, *mut c_void)> =
+                sym(x11, c"XSetIOErrorExitHandler");
             let has_ext: unsafe extern "C" fn(*mut c_void, *mut c_int, *mut c_int) -> c_int =
                 sym(xss, c"XScreenSaverQueryExtension")?;
-            let query: unsafe extern "C" fn(*mut c_void, c_ulong, *mut Info) -> c_int =
-                sym(xss, c"XScreenSaverQueryInfo")?;
+            let query: Query = sym(xss, c"XScreenSaverQueryInfo")?;
 
-            let display = open_display(std::ptr::null());
+            let display = open_display(name.map_or(std::ptr::null(), CStr::as_ptr));
             if display.is_null() {
                 return None;
             }
+            let mut held =
+                Xss { display, root: root_of(display), query, close, keeps_time: false, outlived: on_exit.is_some() };
+            // Both are needed: Xlib's own answer to the first is to exit.
+            if let Some(on_exit) = on_exit {
+                OURS.store(display, Ordering::SeqCst);
+                BEFORE.get_or_init(|| on_lost(lost));
+                on_exit(display, stay, std::ptr::null_mut());
+            }
             let (mut event_base, mut error_base) = (0, 0);
-            let mut info: Info = std::mem::zeroed();
-            let read = has_ext(display, &mut event_base, &mut error_base) != 0
-                && query(display, root_of(display), &mut info) != 0;
-            close_display(display);
-            read.then(|| info.idle as f64 / 1000.0)
+            held.keeps_time = has_ext(display, &mut event_base, &mut error_base) != 0;
+            Some(held)
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::io::{BufRead, BufReader};
+        use std::process::{Child, Command, Stdio};
+        use std::time::Duration;
+
+        /// An X server nothing else speaks to, and its display. `None` without Xvfb.
+        fn x_server(args: &[&str]) -> Option<(Child, String)> {
+            let mut server = Command::new("Xvfb")
+                .args(args)
+                .args(["-displayfd", "1", "-nolisten", "tcp"])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .ok()?;
+            let mut number = String::new();
+            BufReader::new(server.stdout.take()?).read_line(&mut number).ok()?;
+            Some((server, format!(":{}", number.trim())))
+        }
+
+        #[test]
+        fn idle_grows_with_no_other_client_and_a_lost_display_is_outlived() {
+            let Some((mut server, display)) = x_server(&[]) else {
+                return eprintln!("skipped: no Xvfb here");
+            };
+            let name = std::ffi::CString::new(display.clone()).unwrap();
+            let mut clock = Clock::default();
+            let first = clock.read(Some(&name)).unwrap();
+            std::thread::sleep(Duration::from_millis(1500));
+            let second = clock.read(Some(&name)).unwrap();
+            assert!(second >= first + 1.4, "{first} then {second}");
+
+            server.kill().unwrap();
+            server.wait().unwrap();
+            assert_eq!(clock.read(Some(&name)), None);
+            assert_eq!(clock.read(Some(&name)), None, "nothing to open");
+
+            let (mut server, _) = x_server(&[&display]).unwrap();
+            assert!(clock.read(Some(&name)).is_some(), "opened again");
+            drop(clock);
+            server.kill().unwrap();
+            server.wait().unwrap();
+        }
+
+        #[test]
+        fn a_display_without_the_extension_is_asked_once() {
+            // As Wayland's own X server always is.
+            let Some((mut server, display)) = x_server(&["-extension", "MIT-SCREEN-SAVER"]) else {
+                return eprintln!("skipped: no Xvfb here");
+            };
+            let name = std::ffi::CString::new(display).unwrap();
+            let mut clock = Clock::default();
+            assert_eq!(clock.read(Some(&name)), None);
+            assert!(clock.missing && clock.held.is_none());
+            assert_eq!(clock.read(Some(&name)), None);
+            server.kill().unwrap();
+            server.wait().unwrap();
         }
     }
 }

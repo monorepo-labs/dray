@@ -2,6 +2,9 @@
 //! alerts for them hold back: the chat on screen is the alert (`presence.ts`).
 //!
 //! Looking = the window focused and touched in the last two minutes.
+//!
+//! On Linux it also says when this window was touched at all: the X idle clock
+//! every server's rule goes by never hears a native Wayland window's input.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -9,8 +12,8 @@ use std::time::Duration;
 
 use rune::App as Host;
 use serde_json::json;
-use ui_base::dray_core::apps::set_app_selection;
-use ui_base::{App, error_text, store::time::now_millis};
+use ui_base::dray_core::{apps::set_app_selection, presence};
+use ui_base::{App, error_text, servers::LOCAL, store::time::now_millis};
 
 use crate::State;
 
@@ -31,6 +34,8 @@ pub struct Said {
 pub struct Viewing {
     shown: Vec<String>,
     said: HashMap<String, Said>,
+    /// When the app's own server was last told the reader is here.
+    here: Option<i64>,
 }
 
 /// The last key or pointer event in this window.
@@ -83,6 +88,9 @@ pub fn watch(host: Host<App>, app: &mut App) -> Host<App> {
     let hear = |handle: rune::AppHandle<App>| {
         move || {
             let now = now_millis();
+            if cfg!(target_os = "linux") {
+                presence::touched();
+            }
             // Back after a while away, which is said at once rather than next tick.
             if now - TOUCHED.swap(now, Ordering::Relaxed) >= IDLE_MS {
                 handle.update_if(|app, _| {
@@ -111,14 +119,34 @@ pub fn show(app: &mut App) {
 }
 
 pub fn reconnected(app: &mut App, server: &str) {
-    app.part_mut::<State>().viewing.said.remove(server);
+    let viewing = &mut app.part_mut::<State>().viewing;
+    viewing.said.remove(server);
+    if server == LOCAL {
+        viewing.here = None;
+    }
     report(app);
+}
+
+/// Whether the app's own server is due word of `here`: it moved, or its lease is up.
+fn here_due(said: Option<i64>, here: bool, now: i64) -> bool {
+    match said {
+        None => here,
+        Some(at) => !here || now - at >= RENEW_MS,
+    }
 }
 
 /// Tells every server due.
 pub fn report(app: &mut App) {
     let now = now_millis();
-    let looking = app.window.get().focused && now - TOUCHED.load(Ordering::Relaxed) < IDLE_MS;
+    let here = now - TOUCHED.load(Ordering::Relaxed) < IDLE_MS;
+    let looking = app.window.get().focused && here;
+    let said = &mut app.part_mut::<State>().viewing.here;
+    // The other servers hear it from the core's `presence`.
+    if cfg!(target_os = "linux") && here_due(*said, here, now) {
+        *said = here.then_some(now);
+        // Said again within the lease, so one lost to a dropped link is made good.
+        app.call_to(Some(LOCAL), "set_present", json!({ "present": here }), |_, _, _| {});
+    }
     let wire = app.wire().clone();
     let held = &mut app.part_mut::<State>().viewing;
     let out = due(&held.shown, looking, |id| wire.server_of_session(id), &held.said, now);
@@ -185,6 +213,15 @@ mod tests {
     fn lets_go_at_once_when_the_reader_looks_away() {
         assert!(due(&list(&["vps-a"]), false, server_of, &told(), 1)["vps"].is_empty());
         assert!(due(&list(&["b"]), true, server_of, &told(), 1)["vps"].is_empty());
+    }
+
+    #[test]
+    fn says_the_reader_is_here_until_two_minutes_without_a_touch() {
+        assert!(!here_due(None, false, 0), "nothing to let go of");
+        assert!(here_due(None, true, 0));
+        assert!(!here_due(Some(0), true, RENEW_MS - 1));
+        assert!(here_due(Some(0), true, RENEW_MS), "the lease is due");
+        assert!(here_due(Some(0), false, 1), "let go at once");
     }
 
     #[test]
