@@ -244,12 +244,11 @@ fn main_column(app: &App, centered: bool, welcome: Option<El>) -> El {
         layers.push(layer(key, on).children(draw(Place::View(each, row), on)));
     }
     layers.extend(whole.map(|(key, page)| layer(key, true).children(page)));
+    // Straight in the column, as React's are: a card over the composer takes at
+    // most a share of its height, which a wrapper as tall as they are has not got.
     let foot = chat.then(|| {
-        col()
-            .key("composer")
-            .w_full()
-            .children(app.draw_all(Place::AboveComposer(task(app))))
-            .children(app.draw(Place::Composer(task(app))))
+        let above = app.draw_all(Place::AboveComposer(task(app)));
+        above.into_iter().chain(app.draw(Place::Composer(task(app))))
     });
     let over = centered.then(|| app.draw(Place::Over(page))).flatten();
     // Rune fades what leaves; a page gives way at once.
@@ -269,7 +268,7 @@ fn main_column(app: &App, centered: bool, welcome: Option<El>) -> El {
                 .child_exit_motion(Anim::INSTANT)
                 .children(layers),
         )
-        .children(foot)
+        .children(foot.into_iter().flatten())
         .children(over.map(|over| {
             let all = Some(0.0);
             el().key("over").pin(all, all, all, all).child(over)

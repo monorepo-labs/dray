@@ -142,6 +142,8 @@ pub fn card(app: &App, id: &str) -> Option<El> {
         .scroll(ScrollSpec::default())
         .w_full()
         .min_h(0.0)
+        // Where the card has less room than it wants it scrolls, and not out over the composer.
+        .shrink()
         .child(head)
         .children(body(app, &up));
     // Gives way to a tall draft, or it would push the composer out of the window.
