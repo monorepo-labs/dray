@@ -24,6 +24,7 @@
 //! ```text
 //! ← {"call":1,"cmd":"request","args":{…}}       the server asking the app
 //! → {"reply":1,"ok":…}  or  {"reply":1,"err":"…"}
+//! → {"host":{"browser":true}}  a host's offer, moved since its hello
 //! ```
 
 use crate::{
@@ -201,6 +202,9 @@ pub fn beside_app() -> bool {
     cfg!(feature = "desktop") || BESIDE_APP.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// The listener that takes hosts, in [`run_beside_app`] alone.
+static HOSTS_ON: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
+
 /// Runs the server until the process ends.
 pub async fn run(port: u16) -> Result<()> {
     run_as(port, false).await
@@ -254,8 +258,11 @@ async fn run_as(port: u16, beside_app: bool) -> Result<()> {
     // Remote access fronts this listener rather than binding one of its own,
     // unless it takes hosts: a client from outside could then say it is the
     // island, and be given other machines' tokens.
-    if !beside_app {
-        crate::remote_access::fronts(listener.local_addr()?.port());
+    let port = listener.local_addr()?.port();
+    if beside_app {
+        let _ = HOSTS_ON.set(port);
+    } else {
+        crate::remote_access::fronts(port);
     }
     tokio::spawn(crate::remote_access::start(sink.clone()));
     tokio::spawn(crate::share::warm());
@@ -676,8 +683,9 @@ fn restart_now() {
 /// the session map alone, whose locks a stuck send can hold forever.
 async fn shut_down(code: i32) -> ! {
     crate::session::hold_sends();
-    #[cfg(feature = "desktop")]
-    crate::remote_access::stop_on_exit();
+    if beside_app() {
+        crate::remote_access::stop_on_exit();
+    }
     let me = std::process::id();
     let walk = move || tokio::task::spawn_blocking(move || crate::local_servers::descendants(me));
     let mut tree = walk().await.unwrap_or_default();
@@ -1235,6 +1243,17 @@ impl Hosts {
 
     fn offer(&mut self, host: Host) {
         self.0.push(host);
+    }
+
+    /// Changes `connection`'s offer, the newest again as a hello would make it.
+    /// Whether another was being asked until now.
+    fn offer_again(&mut self, connection: u64, browser: bool) -> bool {
+        let Some(at) = self.0.iter().position(|h| h.connection == connection) else { return false };
+        let was_current = at + 1 == self.0.len();
+        let mut host = self.0.remove(at);
+        host.browser = browser;
+        self.0.push(host);
+        !was_current
     }
 
     /// Drops `connection`'s offer, answering every call waiting on it.
@@ -2094,6 +2113,13 @@ async fn connection(
         return relay(write, read, relayed).await;
     }
     if let Some(port) = serde_json::from_str::<Hello>(&hello).ok().and_then(|h| h.forward) {
+        // The app's listener takes no forwarded client.
+        if !hosts && HOSTS_ON.get() == Some(&port) {
+            let refusal = format!("port {port} is Dray's own");
+            write.send(Message::text(json!({ "err": refusal }).to_string())).await.ok();
+            write.close().await.ok();
+            return Ok(());
+        }
         // `localhost` rather than 127.0.0.1: every address it resolves to is
         // tried, and Vite binds `::1` alone on some machines. Any port is
         // allowed, since this token already runs shells here.
@@ -2270,6 +2296,13 @@ async fn connection(
         let frame: Value = serde_json::from_str(&text).unwrap_or_default();
         if frame.get("reply").is_some() {
             answered(connection, frame);
+            continue;
+        }
+        if let Some(offer) = frame.get("host") {
+            if offered_again(connection, offer) {
+                let _ = sink.emit("host_changed", Value::Null);
+                tokio::spawn(host_call("reload_servers", Value::Null));
+            }
             continue;
         }
         if let Some(id) = frame.get("cancel") {
@@ -2531,6 +2564,12 @@ fn island_used(cmd: &str) {
     };
     crate::analytics::track("feature_used", json!({ "feature": feature }));
     crate::analytics::track_active_day();
+}
+
+/// A host's new offer, and whether that made it the one asked. Only a hello on
+/// the local listener makes a host, so from any other connection it is nothing.
+fn offered_again(connection: u64, offer: &Value) -> bool {
+    HostOffer::deserialize(offer).is_ok_and(|offer| host_list().offer_again(connection, offer.browser))
 }
 
 /// A reply from the host, handed to the call waiting on it.
@@ -3220,6 +3259,18 @@ mod tests {
     }
 
     #[test]
+    fn a_host_with_a_browser_to_lend_becomes_the_one_asked() {
+        let mut hosts = super::Hosts::default();
+        hosts.offer(host(1));
+        assert!(!hosts.offer_again(1, true), "it was asked already");
+        hosts.offer(host(2));
+        assert!(hosts.offer_again(1, true));
+        assert!(hosts.current().is_some_and(|h| h.connection == 1 && h.browser));
+        assert!(!hosts.offer_again(9, true), "a connection that never hosted");
+        assert_eq!(hosts.0.len(), 2);
+    }
+
+    #[test]
     fn a_range_is_read_as_http_writes_it() {
         use super::{byte_span, ByteSpan::*};
         assert_eq!(byte_span(None, 100), Whole);
@@ -3410,8 +3461,13 @@ mod tests {
 
         let mut posing = says(outside, json!({ "host": { "browser": true }, "client": "desktop" })).await;
         next(&mut posing, "v").await;
+        posing.send(Message::text(json!({ "host": { "browser": true } }).to_string())).await.unwrap();
         assert_eq!(asks_for_links(&mut posing).await["err"], "unknown command island_links");
         assert!(host_list().current().is_none(), "it hosts nothing");
+
+        HOSTS_ON.set(local).unwrap();
+        let mut forwarded = says(outside, json!({ "forward": local })).await;
+        assert_eq!(next(&mut forwarded, "err").await["err"], format!("port {local} is Dray's own"));
 
         let mut app = says(local, json!({ "host": { "browser": false }, "client": "desktop" })).await;
         assert_eq!(next(&mut app, "call").await["cmd"], "reload_servers");
@@ -3428,6 +3484,13 @@ mod tests {
         };
         let (told, ()) = tokio::join!(asks_for_links(&mut island), answers);
         assert_eq!(told["ok"], links);
+
+        // A browser lent later leaves the island's links be.
+        assert!(!host_browser());
+        app.send(Message::text(json!({ "host": { "browser": true } }).to_string())).await.unwrap();
+        while !host_browser() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
 
         drop(app);
         while host_list().current().is_some() {
