@@ -324,8 +324,22 @@ fn drop_views(app: &mut App, keep: impl Fn(&str) -> bool) {
     });
 }
 
-/// Opens `path` among `key`'s files, or goes back to it at `line`.
+/// The bot's chat whose row holds the chat of task `key`, lit there or in a
+/// card. Not a task on a Files view of its own, whose tree opens files in it.
+fn bots_row(app: &App, key: &str) -> Option<String> {
+    let lit = app.nav.row.is_some() && app.nav.session.as_deref() == Some(key) && app.nav.view != Tab::Files;
+    let held = lit || in_card(app, &format!("task:{key}"));
+    row_on(app).filter(|_| held && app.nav.page == Page::Task).cloned()
+}
+
+/// Opens `path` among `key`'s files, or goes back to it at `line`. A task in a
+/// bot's row has no file tabs of its own, so its links open in the bot's.
 fn open(app: &mut App, key: &str, path: &str, line: Option<u32>, tx: &mut Tx) {
+    let row = bots_row(app, key);
+    if let Some(row) = row.as_ref().filter(|row| app.nav.session.as_ref() != Some(*row)) {
+        app.act(Action::Open(row.clone()), tx);
+    }
+    let key = row.as_deref().unwrap_or(key);
     // A pick's tab is on screen already, and is not its session's own view.
     if !key.starts_with("pick:") && app.nav.page == Page::Task {
         app.nav.view = Tab::Files;
@@ -422,7 +436,12 @@ fn back(app: &mut App, server: &str) {
         if server_of_path(&cwd(app, &key)) == server {
             tree::relist(app, &key);
             refresh(app, &key);
+            continue;
         }
+        // A bot's row holds files from its tasks' machines too.
+        let open = app.store.files.of(&key).open.iter().map(|f| f.path.clone());
+        let theirs: Vec<_> = open.filter(|path| server_of_path(path) == server).collect();
+        theirs.iter().for_each(|path| read(app, &key, path));
     }
     for (row, path) in state(app).cards.clone() {
         if server_of_path(&path) == server {
