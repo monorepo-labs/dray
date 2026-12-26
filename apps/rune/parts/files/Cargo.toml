@@ -14,6 +14,7 @@ ui-base.workspace = true
 ui-splits.workspace = true
 ui-code.workspace = true
 ui-markdown.workspace = true
+ui-pictures.workspace = true
 ui-text.workspace = true
 
 [lints]

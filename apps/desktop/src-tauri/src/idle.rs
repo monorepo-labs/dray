@@ -286,15 +286,21 @@ fn login_holds(started: Option<SystemTime>, now: SystemTime) -> bool {
     started.is_some_and(|at| now.duration_since(at).map_or(true, |d| d < LOGIN_HOLD))
 }
 
-/// A sign-in under way and an update installing.
-fn work_busy(now: SystemTime) -> Vec<Busy> {
-    let mut busy = Vec::new();
+/// Whether the reader has an agent's sign-in open here, which a restart would
+/// end with the code already on their screen.
+pub fn signing_in() -> bool {
     #[cfg(any(feature = "serve", feature = "desktop"))]
-    if login_holds(crate::agent_login::running_since(), now) {
+    return login_holds(crate::agent_login::running_since(), SystemTime::now());
+    #[cfg(not(any(feature = "serve", feature = "desktop")))]
+    false
+}
+
+/// A sign-in under way and an update installing.
+fn work_busy() -> Vec<Busy> {
+    let mut busy = Vec::new();
+    if signing_in() {
         busy.push(Busy::Login);
     }
-    #[cfg(not(any(feature = "serve", feature = "desktop")))]
-    let _ = now;
     if updating() {
         busy.push(Busy::Update);
     }
@@ -308,7 +314,7 @@ pub async fn report() -> IdleReport {
     let (terminals, terminal_at) = tokio::task::spawn_blocking(terminal::scan).await.unwrap_or_default();
     busy.extend(terminals);
     busy.extend(browser_busy());
-    busy.extend(work_busy(SystemTime::now()));
+    busy.extend(work_busy());
     compose(&mut seen(), busy, terminal_at, SystemTime::now())
 }
 
@@ -543,9 +549,9 @@ mod tests {
         assert_eq!(serde_json::to_value(Busy::Login).unwrap(), serde_json::json!({ "kind": "login" }));
         assert_eq!(serde_json::to_value(Busy::Update).unwrap(), serde_json::json!({ "kind": "update" }));
         let held = Updating::start();
-        assert!(work_busy(at(0)).contains(&Busy::Update));
+        assert!(work_busy().contains(&Busy::Update));
         drop(held);
-        assert!(!work_busy(at(0)).contains(&Busy::Update));
+        assert!(!work_busy().contains(&Busy::Update));
     }
 
     #[test]

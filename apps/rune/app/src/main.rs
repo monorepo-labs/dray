@@ -12,6 +12,8 @@ mod switches;
 mod world;
 
 fn main() {
+    // Ahead of the server's half: both say it to people and to servers.
+    ui_base::dray_core::about::set("rune", ui_base::VERSION);
     // Unset, the home is `~/.dray`: this machine's real server, and maybe the
     // one running whoever built this.
     if cfg!(debug_assertions) && std::env::var_os("DRAY_HOME").is_none_or(|v| v.is_empty()) {

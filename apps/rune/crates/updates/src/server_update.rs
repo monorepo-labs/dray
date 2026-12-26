@@ -53,8 +53,14 @@ pub fn close_behind(app: &mut App) {
 /// Restart to update, asking first about the servers with a newer release on
 /// their own channel. With none it is the install, straight away.
 pub fn request_install(app: &mut App) {
+    if updater::installing(app) {
+        return;
+    }
     let beta = updater::channel(app) == Channel::Beta;
     app.call("servers_behind", json!({ "beta": beta }), |app, reply, tx| {
+        if updater::installing(app) {
+            return;
+        }
         let ids: Vec<String> = reply
             .ok()
             .and_then(|r| serde_json::from_value(r).ok())
@@ -148,7 +154,23 @@ mod tests {
             request_install(&mut app);
             assert_eq!(behind(&app), None);
             assert_eq!(updater::state(&app).manual, ManualCheck::InstallFailed);
+            assert!(!updater::installing(&app), "a failed one can be tried again");
         }
+    }
+
+    #[test]
+    fn a_second_restart_asks_nothing_over_an_install_under_way() {
+        let mut app = App::bare();
+        app.replies(&[
+            ("servers_behind", Ok(json!(["vps"]))),
+            ("install_update", ui_base::snapshot::WAITING),
+        ]);
+        request_install(&mut app);
+        assert!(behind(&app).is_some());
+        restart(&mut app, &mut Tx::default());
+        assert!(updater::installing(&app));
+        request_install(&mut app);
+        assert_eq!(behind(&app), None);
     }
 
     #[test]

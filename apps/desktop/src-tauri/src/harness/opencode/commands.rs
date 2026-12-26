@@ -113,7 +113,7 @@ async fn read_commands(
         1,
         "initialize",
         json!({"protocolVersion": 1, "clientCapabilities": {},
-               "clientInfo": {"name": "dray", "title": "Dray", "version": env!("CARGO_PKG_VERSION")}}),
+               "clientInfo": {"name": "dray", "title": "Dray", "version": crate::about::version()}}),
     )?;
 
     let mut session: Option<String> = None;

@@ -10,7 +10,7 @@ use ui_base::dray_core::issues::IssueRef;
 use ui_base::faces::{Avatar, Face, session_avatar};
 use ui_base::icons::lucide;
 use ui_base::kit::{self, Look};
-use ui_base::store::place::{LOCAL, server_of};
+use ui_base::store::place::{LOCAL, qualify, server_of};
 use ui_base::turns::{Event, relay};
 use ui_base::{Action, App, is_mod, radius, type_};
 use ui_markdown::{Ink, Run, Underline, Whose, file_id, follow, inline_link, inline_mark};
@@ -109,7 +109,9 @@ impl<'a> Said<'a> {
 
     fn cwd(&self, app: &App) -> Option<String> {
         let own = || app.store.session(self.session).map(|s| s.cwd.clone());
-        self.cwd.map(String::from).or_else(own).filter(|cwd| !cwd.is_empty())
+        // A fork's copied prompts name their folder as its server does.
+        let there = |cwd| qualify(cwd, app.store.server_of(self.session));
+        self.cwd.map(there).or_else(own).filter(|cwd| !cwd.is_empty())
     }
 }
 
@@ -126,7 +128,9 @@ pub fn said(app: &App, of: &Said) -> El {
     let look = app.look();
     let body = with_line_breaks(relay::strip_sender(of.text, of.from));
     let widest = of.column * 0.85;
-    let pictures: Vec<Picture> = of.images.iter().filter_map(Picture::of).collect();
+    let server = app.store.server_of(of.session);
+    let pictures = of.images.iter().filter_map(Picture::of).map(|p| p.on(server));
+    let pictures: Vec<Picture> = pictures.collect();
     let missing = of.images.len() - pictures.len();
     let badge = |left: f32| {
         of.reaction
@@ -530,6 +534,8 @@ fn press(app: &mut App, whose: &Whose, issues: &[IssueRef], id: &str, tx: &mut T
 
 #[cfg(test)]
 mod tests {
+    use ui_base::{fixture, offscreen};
+
     use super::*;
 
     #[test]
@@ -545,5 +551,49 @@ mod tests {
         for said in ["/greptiles", "greptile", "/ greptile", "/compact", "run /greploop"] {
             assert!(brand(said).is_none(), "{said}");
         }
+    }
+
+    /// A bot's chat drew these as paths of this machine's own, which has no such file.
+    #[test]
+    fn a_picture_sent_to_another_machine_is_looked_for_there() {
+        let keys = |server: Option<&str>| {
+            let mut app = App::bare();
+            fixture::world(&mut app);
+            if let Some(server) = server {
+                app.note_session("idle", server);
+            }
+            app.stage((800.0, 400.0), |app| {
+                let images = [ImageRef {
+                    path: Some("/data/attachments/idle/a.png".into()),
+                    url: None,
+                    mime_type: None,
+                }];
+                said(
+                    app,
+                    &Said {
+                        session: "idle",
+                        id: "m1",
+                        text: "two shots",
+                        images: &images,
+                        issues: &[],
+                        from: None,
+                        cwd: None,
+                        reaction: None,
+                        reply_to: None,
+                        lines: 5,
+                        column: 700.0,
+                        jump: None,
+                        root: None,
+                    },
+                )
+            });
+            let mut w = offscreen(app);
+            w.frame(0.0);
+            let keys = w.elements().into_iter().filter_map(|e| e.key);
+            keys.filter(|k| k.starts_with("picture/")).collect::<Vec<_>>()
+        };
+        let path = "/data/attachments/idle/a.png";
+        assert_eq!(keys(None), [format!("picture/m1/pictures/0/{path}")]);
+        assert_eq!(keys(Some("box")), [format!("picture/m1/pictures/0/dray://box{path}")]);
     }
 }

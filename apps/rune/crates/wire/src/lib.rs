@@ -19,9 +19,10 @@ pub mod resync;
 mod route;
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -342,13 +343,52 @@ impl Wire {
     /// with `read_file`, which caps it. A snapshot has no server, so a plain
     /// path is read off the disk.
     pub fn file(&self, path: &str, ask: Option<Ask>, done: impl FnOnce(Result<Fetched, String>) + Send + 'static) {
+        let read = self.read(path, ask);
+        self.spawn(async move { done(read.await) });
+    }
+
+    /// [`Wire::file`], waited for, and stopped once `wanted` says no. Never on
+    /// the UI's thread.
+    pub fn file_now(
+        &self,
+        path: &str,
+        ask: Option<Ask>,
+        wanted: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Result<Fetched, String> {
+        let (send, answer) = std::sync::mpsc::channel();
+        let read = self.read(path, ask);
+        self.spawn(async move {
+            let unwanted = async {
+                while wanted() {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            };
+            let file = tokio::select! {
+                file = read => file,
+                () = unwanted => Err("given up".into()),
+            };
+            let _ = send.send(file);
+        });
+        answer.recv().unwrap_or_else(|_| Err("the read was dropped".into()))
+    }
+
+    fn read(&self, path: &str, ask: Option<Ask>) -> impl Future<Output = Result<Fetched, String>> + Send + 'static {
         let (server, path) = split_path(path);
-        if server == LOCAL && matches!(self.0.line, Line::Fixture(..)) {
-            let path = PathBuf::from(path);
-            return self.spawn(async move { done(files::read_disk(&path, ask).await) });
+        let here = server == LOCAL && matches!(self.0.line, Line::Fixture(..));
+        let (at, wire, key) = (self.address(server), self.clone(), (server.into(), String::from(path)));
+        async move {
+            match here {
+                true => files::read_disk(Path::new(&key.1), ask).await,
+                false => wire.0.files.read(&at, key, ask).await,
+            }
         }
-        let (at, wire, key) = (self.address(server), self.clone(), (server.into(), path.into()));
-        self.spawn(async move { done(wire.0.files.read(&at, key, ask).await) });
+    }
+
+    /// Where another machine's file is read over the web, and the
+    /// `Authorization` it wants, for a player that does its own reading.
+    pub fn file_at(&self, path: &str) -> Result<(String, String), String> {
+        let (server, path) = split_path(path);
+        self.address(server)?.file(path)
     }
 
     /// Copies a file on this Mac to `server` and answers where it landed

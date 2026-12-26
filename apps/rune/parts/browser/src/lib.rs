@@ -177,8 +177,8 @@ impl Part for Browser {
         engine::answer(cmd, args, app)
     }
 
-    fn frame(&self, _: f64, app: &mut App, _: &mut Tx) -> bool {
-        engine::frame(app);
+    fn frame(&self, _: f64, app: &mut App, tx: &mut Tx) -> bool {
+        engine::frame(app, tx);
         page_menu::tidy(app);
         false
     }
