@@ -5245,7 +5245,7 @@ fn unsent_reason(why: anyhow::Error) -> String {
 /// session's snapshot, so it opens on its prompt and the error.
 pub async fn kept_outcome(session_id: &str, is_new_session: bool) -> Result<SendOutcome> {
     let snapshot = match is_new_session {
-        true => crate::store::get_session_by_id(session_id, None, None, None).await.map_err(|e| e.0)?,
+        true => crate::store::get_session_by_id(session_id, None, None, None, None).await.map_err(|e| e.0)?,
         false => None,
     };
     Ok(SendOutcome { issues: links_now(session_id).await, snapshot, queued: None })
