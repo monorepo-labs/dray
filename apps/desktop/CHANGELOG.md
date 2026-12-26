@@ -34,6 +34,17 @@ reads:
   to a line or two. A release with no highlights for an app gets the small
   card there instead, when it carries `notify`.
 
+## 0.52.3 · 2026-12-26
+
+### Fixed
+
+- Double-clicking **Restart to update** on Linux no longer leaves an
+  AppImage that can't start.
+- On Linux, Dray no longer opens as if it were new when you reopen it right
+  after it was killed.
+- On Windows, Dray installed from the MSI and set to Beta keeps getting
+  updates from Stable.
+
 ## 0.52.2 · 2026-12-25
 
 ### New
