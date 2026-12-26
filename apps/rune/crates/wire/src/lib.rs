@@ -273,8 +273,9 @@ impl Wire {
     /// Answers what the server asks of the app: a `dray browser` step, a
     /// session to show. The newest app to offer is the one asked, so this
     /// takes over from another Dray open on the same server. `browser` says
-    /// browser steps run here. Best said before the first connect, in a part's
-    /// `init`: later, it waits for a moment with no call out to say hello again.
+    /// browser steps run here, which a later call may take up. Best said first
+    /// before the first connect, in a part's `init`: later, it waits for a
+    /// moment with no call out to say hello again.
     pub fn host(&self, browser: bool, answer: impl Fn(&str, Value, Done) + Send + Sync + 'static) {
         if let Line::Live(live, _) = &self.0.line {
             let answer = Arc::new(answer);

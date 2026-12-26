@@ -24,6 +24,7 @@
 //! ```text
 //! ← {"call":1,"cmd":"request","args":{…}}       the server asking the app
 //! → {"reply":1,"ok":…}  or  {"reply":1,"err":"…"}
+//! → {"host":{"browser":true}}  a host's offer, moved since its hello
 //! ```
 
 use crate::{
@@ -191,8 +192,30 @@ pub const PORT_FILE: &str = "serve-port";
 /// Where launchd writes the Mac server's stdout and stderr.
 pub const SERVER_LOG: &str = "server.log";
 
+/// Set by [`run_beside_app`].
+static BESIDE_APP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether this server is an installed app's own, with a window to ask. The
+/// Tauri build's always is. One built without `desktop` learns it as it starts,
+/// being the same code as a `dray-serve`.
+pub fn beside_app() -> bool {
+    cfg!(feature = "desktop") || BESIDE_APP.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Runs the server until the process ends.
 pub async fn run(port: u16) -> Result<()> {
+    run_as(port, false).await
+}
+
+/// [`run`] for an app built without Tauri, whose own binary is its server: what
+/// [`run_mac`] is to the Tauri app. The app and the island are let in as what
+/// they are, so Remote access never fronts this listener and binds its own.
+pub async fn run_beside_app() -> Result<()> {
+    BESIDE_APP.store(true, std::sync::atomic::Ordering::Relaxed);
+    run_as(0, true).await
+}
+
+async fn run_as(port: u16, beside_app: bool) -> Result<()> {
     if let Ok(exe) = std::env::current_exe() {
         let _ = STARTED_FROM.set((exe.clone(), stamp_of(&exe)));
     }
@@ -229,8 +252,12 @@ pub async fn run(port: u16) -> Result<()> {
         .await
         .with_context(|| format!("could not bind {addr}"))?;
     write_port_file(&home, listener.local_addr()?.port()).await?;
-    // Remote access fronts this listener rather than binding one of its own.
-    crate::remote_access::fronts(listener.local_addr()?.port());
+    // Remote access fronts this listener rather than binding one of its own,
+    // unless it takes hosts: a client from outside could then say it is the
+    // island, and be given other machines' tokens.
+    if !beside_app {
+        crate::remote_access::fronts(listener.local_addr()?.port());
+    }
     tokio::spawn(crate::remote_access::start(sink.clone()));
     tokio::spawn(crate::share::warm());
 
@@ -240,7 +267,7 @@ pub async fn run(port: u16) -> Result<()> {
         token_path.display()
     );
 
-    listen(listener, HUB.clone(), sink, token.into(), home.join(dray_proto::TUNNEL_URL_FILE).into(), false).await
+    listen(listener, HUB.clone(), sink, token.into(), home.join(dray_proto::TUNNEL_URL_FILE).into(), beside_app).await
 }
 
 /// The Mac's background server: the app's own binary, run by launchd with
@@ -1209,6 +1236,17 @@ impl Hosts {
 
     fn offer(&mut self, host: Host) {
         self.0.push(host);
+    }
+
+    /// Changes `connection`'s offer, the newest again as a hello would make it.
+    /// Whether another was being asked until now.
+    fn offer_again(&mut self, connection: u64, browser: bool) -> bool {
+        let Some(at) = self.0.iter().position(|h| h.connection == connection) else { return false };
+        let was_current = at + 1 == self.0.len();
+        let mut host = self.0.remove(at);
+        host.browser = browser;
+        self.0.push(host);
+        !was_current
     }
 
     /// Drops `connection`'s offer, answering every call waiting on it.
@@ -2246,6 +2284,13 @@ async fn connection(
             answered(connection, frame);
             continue;
         }
+        if let Some(offer) = frame.get("host") {
+            if offered_again(connection, offer) {
+                let _ = sink.emit("host_changed", Value::Null);
+                tokio::spawn(host_call("reload_servers", Value::Null));
+            }
+            continue;
+        }
         if let Some(id) = frame.get("cancel") {
             if let Some(task) = running.lock().unwrap_or_else(|e| e.into_inner()).remove(&id.to_string()) {
                 task.abort();
@@ -2372,12 +2417,9 @@ async fn connection(
         Left::HandedOn => drop(tokio::spawn(host_call("reload_servers", Value::Null))),
         // Only the app reads boat timers, so its warnings go with it rather than
         // counting down on the island past a stop nobody is watching for.
-        #[cfg(feature = "desktop")]
         Left::NoHost => {
             let _ = sink.emit("boat_alerts", json!({ "alerts": [] }));
         }
-        #[cfg(not(feature = "desktop"))]
-        Left::NoHost => {}
     }
     drop(replies);
     writer.abort();
@@ -2508,6 +2550,12 @@ fn island_used(cmd: &str) {
     };
     crate::analytics::track("feature_used", json!({ "feature": feature }));
     crate::analytics::track_active_day();
+}
+
+/// A host's new offer, and whether that made it the one asked. Only a hello on
+/// the local listener makes a host, so from any other connection it is nothing.
+fn offered_again(connection: u64, offer: &Value) -> bool {
+    HostOffer::deserialize(offer).is_ok_and(|offer| host_list().offer_again(connection, offer.browser))
 }
 
 /// A reply from the host, handed to the call waiting on it.
@@ -2697,13 +2745,11 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
     }
     // The Island's title opens its session in the app's window, which only the
     // app can raise, and the island opens on the session that window shows.
-    #[cfg(feature = "desktop")]
-    if matches!(cmd, "show_session" | "selected_session" | "extend_boat") {
+    if beside_app() && matches!(cmd, "show_session" | "selected_session" | "extend_boat") {
         return host_call(cmd, args).await.unwrap_or_else(|| Err(json!("Dray's window is closed."))).into_reply();
     }
     // The app's word to the island, which only this server reaches.
-    #[cfg(feature = "desktop")]
-    if cmd == "boat_alerts" {
+    if beside_app() && cmd == "boat_alerts" {
         let _ = sink.emit("boat_alerts", &args);
         return Ok(Json::from(Value::Null));
     }
@@ -3199,6 +3245,18 @@ mod tests {
     }
 
     #[test]
+    fn a_host_with_a_browser_to_lend_becomes_the_one_asked() {
+        let mut hosts = super::Hosts::default();
+        hosts.offer(host(1));
+        assert!(!hosts.offer_again(1, true), "it was asked already");
+        hosts.offer(host(2));
+        assert!(hosts.offer_again(1, true));
+        assert!(hosts.current().is_some_and(|h| h.connection == 1 && h.browser));
+        assert!(!hosts.offer_again(9, true), "a connection that never hosted");
+        assert_eq!(hosts.0.len(), 2);
+    }
+
+    #[test]
     fn a_range_is_read_as_http_writes_it() {
         use super::{byte_span, ByteSpan::*};
         assert_eq!(byte_span(None, 100), Whole);
@@ -3336,10 +3394,90 @@ mod tests {
         std::fs::remove_file(&file).ok();
     }
 
+    /// Whoever hosts, hosts for the whole process, so one of these runs at a time.
+    static HOSTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     #[tokio::test]
     async fn only_the_island_is_handed_the_apps_links() {
+        let _one = HOSTING.lock().await;
         assert!(island_links(false).await.is_err());
         assert_eq!(island_links(true).await, Ok(json!([])), "no app connected is no links");
+    }
+
+    /// The listener Remote access puts on the internet takes nobody for the app
+    /// or the island: a client that says it is either is a plain one, given no
+    /// machine's token and asked nothing. The local one takes both.
+    #[tokio::test]
+    async fn a_client_from_outside_is_never_the_app_or_the_island() {
+        type Socket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>;
+        async fn says(port: u16, who: Value) -> Socket {
+            let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}")).await.unwrap();
+            let mut hello = json!({ "v": PROTOCOL, "token": "tok" });
+            hello.as_object_mut().unwrap().extend(who.as_object().unwrap().clone());
+            ws.send(Message::text(hello.to_string())).await.unwrap();
+            ws
+        }
+        /// The next frame with `key`, past the events of other tests' sessions.
+        async fn next(ws: &mut Socket, key: &str) -> Value {
+            let read = async {
+                loop {
+                    let text = frame_in(ws.next().await.unwrap().unwrap()).unwrap_or_default();
+                    let frame: Value = serde_json::from_str(&text).unwrap_or_default();
+                    if frame.get(key).is_some() {
+                        return frame;
+                    }
+                }
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(5), read).await.expect("an answer")
+        }
+        async fn asks_for_links(ws: &mut Socket) -> Value {
+            ws.send(Message::text(json!({ "id": 1, "cmd": "island_links" }).to_string())).await.unwrap();
+            next(ws, "id").await
+        }
+
+        let _one = HOSTING.lock().await;
+        let sink = Sink::new(|_, _| {});
+        let nowhere = PathBuf::from("/nonexistent");
+        let (outside, served) =
+            crate::remote_access::own_listener(sink.clone(), "tok".into(), nowhere.clone()).await.unwrap();
+        tokio::spawn(served);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let local = listener.local_addr().unwrap().port();
+        tokio::spawn(listen(listener, HUB.clone(), sink, "tok".into(), nowhere.into(), true));
+
+        let mut posing = says(outside, json!({ "host": { "browser": true }, "client": "desktop" })).await;
+        next(&mut posing, "v").await;
+        posing.send(Message::text(json!({ "host": { "browser": true } }).to_string())).await.unwrap();
+        assert_eq!(asks_for_links(&mut posing).await["err"], "unknown command island_links");
+        assert!(host_list().current().is_none(), "it hosts nothing");
+
+        let mut app = says(local, json!({ "host": { "browser": false }, "client": "desktop" })).await;
+        assert_eq!(next(&mut app, "call").await["cmd"], "reload_servers");
+        let mut posing = says(outside, json!({ "client": "island" })).await;
+        next(&mut posing, "v").await;
+        assert_eq!(asks_for_links(&mut posing).await["err"], "unknown command island_links");
+
+        let mut island = says(local, json!({ "client": "island" })).await;
+        let links = json!([{ "id": "box", "name": "box", "url": "ws://box", "token": "secret" }]);
+        let answers = async {
+            let asked = next(&mut app, "call").await;
+            assert_eq!(asked["cmd"], "island_links");
+            app.send(Message::text(json!({ "reply": asked["call"], "ok": links }).to_string())).await.unwrap();
+        };
+        let (told, ()) = tokio::join!(asks_for_links(&mut island), answers);
+        assert_eq!(told["ok"], links);
+
+        // A browser lent later leaves the island's links be.
+        assert!(!host_browser());
+        app.send(Message::text(json!({ "host": { "browser": true } }).to_string())).await.unwrap();
+        while !host_browser() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+
+        drop(app);
+        while host_list().current().is_some() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
     }
 
     #[cfg(feature = "desktop")]

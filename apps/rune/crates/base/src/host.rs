@@ -43,9 +43,9 @@ impl Drop for HostCall {
 
 impl App {
     /// Offers to answer what the server asks of an app, `browser` steps among
-    /// it or not. Each question goes round [`crate::Part::host`]. Once a run: the
-    /// first offer stands, so one without the browser keeps it from being lent.
-    pub fn host(&self, browser: bool) {
+    /// it or not. Each question goes round [`crate::Part::host`]. Said without
+    /// the browser as the app starts, and again once there is one to lend.
+    pub(crate) fn host(&self, browser: bool) {
         if let Some(handle) = self.handle() {
             self.wire().host(browser, move |cmd, args, done| {
                 let call = HostCall::new(cmd, args, done);

@@ -1,8 +1,8 @@
 //! The other half: this same binary run with `--serve`, with no window.
 //!
-//! It is the core's `run`, not the `run_mac` the Tauri app's server uses, which
-//! is built only with Tauri. What that costs is under "The server" in
-//! packaging/README.md.
+//! It is the core's `run_beside_app`, not the `run_mac` the Tauri app's server
+//! uses, which is built only with Tauri. What it still can't do is under "The
+//! server" in packaging/README.md.
 
 use std::path::Path;
 #[cfg(unix)]
@@ -40,7 +40,7 @@ pub fn run() -> ! {
         }
         #[cfg(unix)]
         tokio::spawn(stop_when_told());
-        serve::run(0).await
+        serve::run_beside_app().await
     });
     if let Err(e) = failed {
         eprintln!("dray --serve: {e:#}");

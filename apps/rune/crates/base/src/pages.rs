@@ -138,10 +138,6 @@ pub struct Lent(pub Option<Box<dyn Pages>>);
 impl App {
     /// Lends agents the in-app browser, once it can run here, and offers it to
     /// the server.
-    ///
-    /// The server then asks this app for more than the browser, `dray machine`'s
-    /// list among it, and no longer answers those itself. So a part that does
-    /// must be in before anything calls this.
     pub fn lend_browser(&mut self, pages: Box<dyn Pages>, tx: &mut Tx) {
         self.part_mut::<Lent>().0 = Some(pages);
         self.emit("browser_lent", Value::Null, tx);
