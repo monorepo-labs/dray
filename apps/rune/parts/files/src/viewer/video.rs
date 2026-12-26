@@ -183,7 +183,6 @@ fn toggle(app: &mut App, key: &str, path: &str) {
     video.started = true;
     if player.state() == PlayerState::Ended {
         video.sent = Some(Instant::now());
-        player.seek(0.0);
     }
     player.play();
     tick(app, key, path);
@@ -201,6 +200,12 @@ fn tick(app: &mut App, key: &str, path: &str) {
         cfg!(target_os = "linux") && player.is_seeking() && video.sent.is_some_and(|sent| sent.elapsed() < PATIENCE);
     if !held_up && let Some(to) = video.owed.take() {
         video.sent = Some(Instant::now());
+        // GStreamer's pipeline is never told to stop at the end, so a seek back from
+        // there would run on, and Rune drops a pause of a player that has ended.
+        if player.state() == PlayerState::Ended {
+            player.play();
+            player.pause();
+        }
         if to.exact {
             player.seek(to.at);
         } else {
