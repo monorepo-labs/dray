@@ -23,6 +23,7 @@ macro_rules! fail {
 #[cfg(all(feature = "serve", not(feature = "desktop")))]
 extern crate transcribe_serve as transcribe_cpp;
 
+pub mod about;
 pub mod accounts;
 mod agent_keep;
 pub mod agent_updates;
@@ -277,7 +278,7 @@ pub fn http() -> &'static reqwest::Client {
     CLIENT.get_or_init(|| {
         install_tls();
         reqwest::Client::builder()
-            .user_agent(concat!("Dray/", env!("CARGO_PKG_VERSION")))
+            .user_agent(about::user_agent())
             .build()
             .expect("reqwest client")
     })
