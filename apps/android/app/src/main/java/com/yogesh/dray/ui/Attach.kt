@@ -244,7 +244,6 @@ fun Tray(draft: SessionKey, server: String?, modifier: Modifier = Modifier, fill
                 Tile(p, state, fill, server, remove = { store.trays.remove(draft, p) }) {
                     when {
                         state == TileState.Failed -> store.trays.retry(server, p)
-                        state == TileState.Large -> {}
                         inViewer(p) -> viewing = p.id
                         else -> p.file?.let { openInPhone(context, it) }
                     }
@@ -268,6 +267,9 @@ fun Tray(draft: SessionKey, server: String?, modifier: Modifier = Modifier, fill
 /** A picture the viewer can show: this phone's file, or the server's copy of one taken back off the queue. */
 private fun inViewer(p: Picked) = p.length == null && !p.large && (p.thumb != null || p.file == null && p.picture && p.source == null)
 
+/** Not one taken back off a queue, bar a picture: the phone's copy went when it was sent. */
+private fun opens(p: Picked) = p.file != null || inViewer(p)
+
 /** A video or a file opens in the phone's own app for it, where it has one. */
 private fun openInPhone(context: Context, file: File) {
     val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
@@ -287,13 +289,13 @@ private fun Tile(p: Picked, state: TileState, fill: Color, server: String?, remo
     val label = when (state) {
         TileState.Failed -> "Try ${p.name} again"
         TileState.Large -> "${p.name}, too large"
-        else -> "Open ${p.name}"
+        else -> if (opens(p)) "Open ${p.name}" else p.name
     }
     Box(Modifier.height(TILE).width(if (square) TILE else if (state == TileState.Large) 156.dp else 140.dp)) {
         Box(
             Modifier.fillMaxSize().clip(shape).background(fill)
                 .then(if (bad) Modifier.border(1.5.dp, Dray.destructive, shape) else if (square) Modifier else Modifier.border(1.dp, Dray.border, shape))
-                .clickable(onClick = tap).semantics { contentDescription = label },
+                .clickable(enabled = state == TileState.Failed || opens(p), onClick = tap).semantics { contentDescription = label },
         ) {
             if (square) {
                 val thumb = p.thumb
