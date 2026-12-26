@@ -1238,6 +1238,17 @@ impl Hosts {
         self.0.push(host);
     }
 
+    /// Changes `connection`'s offer, the newest again as a hello would make it.
+    /// Whether another was being asked until now.
+    fn offer_again(&mut self, connection: u64, browser: bool) -> bool {
+        let Some(at) = self.0.iter().position(|h| h.connection == connection) else { return false };
+        let was_current = at + 1 == self.0.len();
+        let mut host = self.0.remove(at);
+        host.browser = browser;
+        self.0.push(host);
+        !was_current
+    }
+
     /// Drops `connection`'s offer, answering every call waiting on it.
     fn leave(&mut self, connection: u64) -> Left {
         let Some(at) = self.0.iter().position(|h| h.connection == connection) else { return Left::Unseen };
@@ -2274,7 +2285,10 @@ async fn connection(
             continue;
         }
         if let Some(offer) = frame.get("host") {
-            offered_again(connection, offer);
+            if offered_again(connection, offer) {
+                let _ = sink.emit("host_changed", Value::Null);
+                tokio::spawn(host_call("reload_servers", Value::Null));
+            }
             continue;
         }
         if let Some(id) = frame.get("cancel") {
@@ -2538,13 +2552,10 @@ fn island_used(cmd: &str) {
     crate::analytics::track_active_day();
 }
 
-/// A host's new offer. Only a hello on the local listener makes a host, so from
-/// any other connection it is nothing.
-fn offered_again(connection: u64, offer: &Value) {
-    let Ok(offer) = HostOffer::deserialize(offer) else { return };
-    if let Some(host) = host_list().0.iter_mut().find(|h| h.connection == connection) {
-        host.browser = offer.browser;
-    }
+/// A host's new offer, and whether that made it the one asked. Only a hello on
+/// the local listener makes a host, so from any other connection it is nothing.
+fn offered_again(connection: u64, offer: &Value) -> bool {
+    HostOffer::deserialize(offer).is_ok_and(|offer| host_list().offer_again(connection, offer.browser))
 }
 
 /// A reply from the host, handed to the call waiting on it.
@@ -3231,6 +3242,18 @@ mod tests {
         assert_eq!(hosts.leave(9), Left::Unseen, "a connection that never hosted");
         assert_eq!(hosts.leave(3), Left::NoHost);
         assert!(hosts.current().is_none());
+    }
+
+    #[test]
+    fn a_host_with_a_browser_to_lend_becomes_the_one_asked() {
+        let mut hosts = super::Hosts::default();
+        hosts.offer(host(1));
+        assert!(!hosts.offer_again(1, true), "it was asked already");
+        hosts.offer(host(2));
+        assert!(hosts.offer_again(1, true));
+        assert!(hosts.current().is_some_and(|h| h.connection == 1 && h.browser));
+        assert!(!hosts.offer_again(9, true), "a connection that never hosted");
+        assert_eq!(hosts.0.len(), 2);
     }
 
     #[test]
