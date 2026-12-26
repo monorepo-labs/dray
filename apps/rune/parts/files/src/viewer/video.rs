@@ -21,8 +21,9 @@ static VOLUME: Icon = Icon::svg(
 const BAR: f32 = 40.0;
 /// How often the bar moves while one plays.
 const TICK: Duration = Duration::from_millis(200);
-/// How long one seek may hold up the next: off screen it never says it landed.
-const PATIENCE: Duration = Duration::from_secs(2);
+/// How long one seek may hold up the next: off screen it never says it landed,
+/// and one far away on a slow link takes its time.
+const PATIENCE: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Spot {
@@ -181,6 +182,7 @@ fn toggle(app: &mut App, key: &str, path: &str) {
     }
     video.started = true;
     if player.state() == PlayerState::Ended {
+        video.sent = Some(Instant::now());
         player.seek(0.0);
     }
     player.play();
@@ -362,7 +364,11 @@ fn scrub(key: &str, path: &str, now: f64, end: f64, width: f32) -> El {
             if event.phase == Phase::Down {
                 video.plays_on = video.player.as_ref().is_some_and(Player::is_playing);
             }
-            if let Some(to) = sought(video.drag, event.phase, to) {
+            // Held still while it plays, it has gone on from where it was pressed.
+            let gone_on = |p: &Player| p.is_playing() && !p.is_seeking();
+            let gone_on = video.owed.is_none() && video.player.as_ref().is_some_and(gone_on);
+            let held = video.drag.filter(|_| event.phase != Phase::Up || !gone_on);
+            if let Some(to) = sought(held, event.phase, to) {
                 video.owed = Some(to);
                 video.drag = Some(to);
             }
