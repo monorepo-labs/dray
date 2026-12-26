@@ -2110,7 +2110,7 @@ async fn connection(
     };
     let welcome = json!({
         "v": PROTOCOL,
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": crate::about::version(),
         "release": option_env!("DRAY_CLI_VERSION"),
         "stale": stale(),
         "dictation": dictation,

@@ -168,7 +168,7 @@ pub async fn arm(name: &str) {
         let left = take_left(&path);
         let started = now();
         let marker = Marker {
-            version: env!("CARGO_PKG_VERSION").into(),
+            version: crate::about::version().into(),
             started,
             alive: started,
             panicked: false,
@@ -242,12 +242,14 @@ fn report(left: &Marker) {
 
 fn reports(left: &Marker) -> Vec<(&'static str, serde_json::Value)> {
     let version = &left.version;
+    let channel = crate::about::channel(version);
     let mut out = Vec::new();
     if !left.clean {
         out.push((
             "unclean_exit",
             json!({
                 "app_version": version,
+                "channel": channel,
                 "panicked": left.panicked,
                 "uptime": uptime_bucket(left.alive.saturating_sub(left.started)),
             }),
@@ -258,6 +260,7 @@ fn reports(left: &Marker) -> Vec<(&'static str, serde_json::Value)> {
             "panic",
             json!({
                 "app_version": version,
+                "channel": channel,
                 "location": panic.location,
                 "thread": panic.thread,
                 "late": true,
@@ -368,16 +371,20 @@ mod tests {
         let sent = reports(&left);
         assert_eq!(
             sent[0],
-            ("unclean_exit", json!({ "app_version": "1.2.3", "panicked": true, "uptime": "1m_10m" }))
+            ("unclean_exit", json!({ "app_version": "1.2.3", "channel": "stable", "panicked": true, "uptime": "1m_10m" }))
         );
         assert_eq!(
             sent[1],
             (
                 "panic",
-                json!({ "app_version": "1.2.3", "location": "src/lib.rs:12", "thread": "main", "late": true })
+                json!({ "app_version": "1.2.3", "channel": "stable", "location": "src/lib.rs:12", "thread": "main", "late": true })
             )
         );
         assert_eq!(sent.len(), 2);
+
+        // The run that crashed may be from the other channel.
+        left.version = "1.2.3-beta.1".into();
+        assert!(reports(&left).iter().all(|(_, props)| props["channel"] == "beta"));
     }
 
     /// A panic owed at a clean quit stays on disk, marked clean, until its

@@ -822,7 +822,7 @@ static HELD: Mutex<Vec<Value>> = Mutex::new(Vec::new());
 /// own opt-out was read already; the app reads the app's.
 fn hold(properties: Value) {
     let Value::Object(mut props) = properties else { return };
-    props.insert("server_version".into(), option_env!("DRAY_CLI_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")).into());
+    props.insert("server_version".into(), option_env!("DRAY_CLI_VERSION").unwrap_or(crate::about::version()).into());
     let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
     if held.len() < HOLD_MAX {
         held.push(Value::Object(props));
@@ -1161,7 +1161,7 @@ static COUNTED: Mutex<Vec<Counted>> = Mutex::new(Vec::new());
 fn count(event: &'static str, keys: &[&str], properties: Value) {
     let Value::Object(props) = properties else { return };
     let mut props: Map<String, Value> = props.into_iter().filter(|(k, v)| keys.contains(&k.as_str()) && short_scalar(v)).collect();
-    props.insert("server_version".into(), option_env!("DRAY_CLI_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")).into());
+    props.insert("server_version".into(), option_env!("DRAY_CLI_VERSION").unwrap_or(crate::about::version()).into());
     let at = chrono::Local::now().to_rfc3339();
     let mut counted = COUNTED.lock().unwrap_or_else(|e| e.into_inner());
     let same_day = |c: &Counted| c.at.get(..10) == at.get(..10);
@@ -1769,13 +1769,7 @@ fn event_properties(properties: Value) -> Map<String, Value> {
     // also `$set` on the person.
     props.insert(
         "$raw_user_agent".into(),
-        format!(
-            "Dray/{} ({}; {})",
-            env!("CARGO_PKG_VERSION"),
-            std::env::consts::OS,
-            std::env::consts::ARCH
-        )
-        .into(),
+        format!("{} ({}; {})", crate::about::user_agent(), std::env::consts::OS, std::env::consts::ARCH).into(),
     );
     if let Value::Object(extra) = properties {
         props.extend(extra);
@@ -1795,7 +1789,11 @@ fn base_properties() -> &'static Map<String, Value> {
 
     BASE.get_or_init(|| {
         let mut props = Map::new();
-        props.insert("app_version".into(), env!("CARGO_PKG_VERSION").into());
+        // One project hears from more than one app over this core, and their
+        // versions alone would have to be told apart by hand.
+        props.insert("app".into(), crate::about::app().into());
+        props.insert("app_version".into(), crate::about::version().into());
+        props.insert("channel".into(), crate::about::channel(crate::about::version()).into());
         props.insert("os".into(), std::env::consts::OS.into());
         props.insert("arch".into(), std::env::consts::ARCH.into());
         // Only reachable by a debug build compiled *with* a key, which is not
@@ -2130,7 +2128,9 @@ mod tests {
         let props = base_properties();
 
         assert_eq!(props["source"], json!("app"));
-        assert_eq!(props["app_version"], json!(env!("CARGO_PKG_VERSION")));
+        assert_eq!(props["app"], json!("tauri"));
+        assert_eq!(props["app_version"], json!(crate::about::version()));
+        assert_eq!(props["channel"], json!(crate::about::channel(crate::about::version())));
         assert!(props.contains_key("os"));
         assert!(props.contains_key("arch"));
     }
