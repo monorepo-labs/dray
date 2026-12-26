@@ -42,7 +42,7 @@ fn app() -> (App, Calls) {
     let calls = Calls::default();
     let log = calls.clone();
     let cmds = ["list_dir", "read_file", "search_files", "warm_file_index", "watch_docs"];
-    app.answer_with(&cmds, move |cmd, args| {
+    app.answer_everywhere(&cmds, move |cmd, args| {
         log.lock().unwrap().push((cmd.into(), args.clone()));
         answer(cmd, args)
     });
@@ -481,4 +481,63 @@ fn a_bots_lit_pick_is_the_files_on_screen_off_its_own_tasks_folder() {
     assert_eq!(here(&app), Some((pick.into(), CWD.into())));
     leave(&mut app, pick);
     assert_eq!(here(&app), None);
+}
+
+/// Not as React's, which opens it over the task.
+#[test]
+fn a_link_in_a_bots_task_opens_a_tab_in_the_bots_row_on_any_machine() {
+    let machines = ["/home/ada/out/run.mp4", "dray://mini/home/ada/out/run.mp4"];
+    for (clip, card) in machines.into_iter().flat_map(|clip| [(clip, false), (clip, true)]) {
+        let (mut app, _) = app();
+        // The task lit in the bot's row, or in a card beside the bot's chat.
+        let step_in = |app: &mut App| {
+            app.nav.view = Tab::Chat;
+            app.nav.session = Some(if card { "bot-chat" } else { "working" }.into());
+            app.nav.row = (!card).then(|| "bot-chat".into());
+        };
+        if card {
+            let splits = app.part_mut::<ui_splits::Splits>();
+            splits
+                .panes
+                .add("bot-chat", "chat", "task:working", ui_splits::panes::Side::Right);
+        }
+        let press = |app: &mut App, path: &str| {
+            step_in(app);
+            let (session, path, line) = ("working".into(), path.into(), None);
+            app.act(Action::OpenFile { session, path, line }, &mut Tx::default());
+            assert_eq!(app.nav.session.as_deref(), Some("bot-chat"), "{clip} {card}");
+            assert_eq!(app.nav.view, Tab::Files, "{clip} {card}");
+        };
+        press(&mut app, clip);
+        press(&mut app, "/home/ada/out/notes.txt");
+        press(&mut app, clip);
+        let files = app.store.files.of("bot-chat");
+        let open: Vec<_> = files.open.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(open, [clip, "/home/ada/out/notes.txt"], "one tab each");
+        assert_eq!(files.active.as_deref(), Some(clip), "the open one in front");
+        assert!(app.store.files.of("working").open.is_empty());
+    }
+}
+
+#[test]
+fn a_file_picked_in_a_bots_tasks_own_files_view_stays_in_it() {
+    let (mut app, _) = shown();
+    app.nav.row = Some("bot-chat".into());
+    app.nav.view = Tab::Files;
+    press_open(&mut app, "a.txt", None);
+    assert_eq!(app.nav.session.as_deref(), Some("working"));
+    assert_eq!(active(&app), Some(at("a.txt").as_str()));
+}
+
+#[test]
+fn a_file_from_another_machine_is_read_again_as_that_machine_comes_back() {
+    let (mut app, calls) = shown();
+    let far = "dray://mini/home/ada/out/notes.txt";
+    press_open(&mut app, "a.txt", None);
+    let (session, path, line) = ("working".into(), far.into(), None);
+    app.act(Action::OpenFile { session, path, line }, &mut Tx::default());
+    let reads = count(&calls, "read_file");
+    back(&mut app, "mini");
+    assert_eq!(count(&calls, "read_file"), reads + 1, "its own file alone");
+    assert_eq!(last(&calls, "read_file"), json!({ "path": "/home/ada/out/notes.txt" }));
 }
