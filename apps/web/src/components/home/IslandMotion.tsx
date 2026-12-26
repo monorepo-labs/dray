@@ -2,6 +2,7 @@
 
 import { type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
 import { IslandOrb } from "@/components/home/IslandOrb";
+import { LiveText } from "@/components/LiveText";
 
 /// True while the element is on screen.
 function useInView(ref: RefObject<HTMLElement | null>) {
@@ -85,7 +86,7 @@ export function MessagesPanel() {
             <div className="min-w-0 grow truncate text-[13px] leading-[18px]">
               {draft ? (
                 <span className="text-[#FFFFFFF2]">
-                  {draft}
+                  <LiveText>{draft}</LiveText>
                   <span className="ml-px inline-block h-[15px] w-px translate-y-[3px] bg-white" />
                 </span>
               ) : (

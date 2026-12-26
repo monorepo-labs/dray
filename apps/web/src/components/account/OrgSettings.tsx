@@ -60,7 +60,7 @@ function LeaveOrg({ org }: { org: Org }) {
 
   return (
     <section className={`${BOX} flex flex-col gap-3 p-4`}>
-      <h2 className="text-[15px]">Leave {org.name}</h2>
+      <h2 className="text-[15px]">{`Leave ${org.name}`}</h2>
       <p className={`text-[13px] ${MUTED}`}>You lose access to its servers.</p>
       {error && <p className={ERROR}>{error}</p>}
       <div>
@@ -91,7 +91,7 @@ function DeleteOrg({ org }: { org: Org }) {
 
   return (
     <section className={`border border-[#FF5A4E]/40 flex flex-col gap-3 p-4`}>
-      <h2 className="text-[15px]">Delete {org.name}</h2>
+      <h2 className="text-[15px]">{`Delete ${org.name}`}</h2>
       <p className={`text-[13px] ${MUTED}`}>
         Unlinks every server in it and removes its members. Type <strong>{org.name}</strong> to confirm.
       </p>
