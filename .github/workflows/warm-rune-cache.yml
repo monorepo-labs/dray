@@ -16,7 +16,7 @@ name: Warm Rune cache
 # Third-party actions are pinned to commits, for release.yml's reason.
 on:
   push:
-    branches: [main, worktree-ivory-topaz-lagoon]
+    branches: [main, worktree-ivory-topaz-lagoon, worktree-amber-umber-lagoon-rune]
     # What cache.sh's keys are made of. Most pushes move none, and stop in `plan`.
     paths:
       - "apps/rune/Cargo.lock"
@@ -104,7 +104,7 @@ jobs:
       # The runners are release-rune.yml's.
       - id: matrix
         env:
-          ONLY: ${{ inputs.only }}
+          ONLY: ${{ inputs.only || 'x86_64-unknown-linux-gnu' }}
           FOUND: |
             x86_64-unknown-linux-gnu ubuntu-22.04 ${{ steps.linux-x64.outputs.key }} ${{ steps.linux-x64.outputs.hit }}
             aarch64-unknown-linux-gnu ubuntu-22.04-arm ${{ steps.linux-arm64.outputs.key }} ${{ steps.linux-arm64.outputs.hit }}
