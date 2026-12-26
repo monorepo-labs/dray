@@ -176,19 +176,21 @@ fn kin(a: &Ask, b: &Ask) -> bool {
     std::mem::discriminant(a) == std::mem::discriminant(b)
 }
 
-/// Answers for the agent whose verb is running, which can neither see a question
-/// nor go on until it is answered. And turns down a page that wants to notify:
-/// the React app never asks for one, and nobody would see its notices. Whether a
-/// tab may close is the reader's to say, whoever closes it.
+/// Turns down what a page wants while an agent's verb runs: a permission or a
+/// password, which the agent can't see. Its `alert`, `confirm`, `prompt` and
+/// "Leave site?" are the reader's to answer, in a browser signed in as them; the
+/// verb fails by its own limit meanwhile. And turns down a page that wants to
+/// notify: the React app never asks for one, and nobody would see its notices.
 pub fn settle(app: &mut App) {
     let w = web(app);
-    let settled = |(tab, open): (&i64, &Open)| (w.driving(*tab) || notifies(&open.asked.ask)).then_some(*tab);
-    let mut tabs: Vec<i64> = w.prompts.iter().filter_map(settled).collect();
-    tabs.retain(|tab| !(web(app).prompts[tab].asked.ask.leaves() && engine::closing(app, *tab)));
+    let refused = |(tab, open): (&i64, &Open)| {
+        let ask = &open.asked.ask;
+        let agents = w.driving(*tab) && !matches!(ask, Ask::Dialog { .. });
+        (agents || notifies(ask)).then_some(*tab)
+    };
+    let tabs: Vec<i64> = w.prompts.iter().filter_map(refused).collect();
     for tab in tabs {
-        let ask = &web(app).prompts[&tab].asked.ask;
-        let yes = matches!(ask, Ask::Dialog { .. });
-        answer(app, tab, yes, None);
+        answer(app, tab, false, None);
     }
 }
 
@@ -707,22 +709,79 @@ mod tests {
         assert_eq!(web(&mut window.state).prompts[&7].form.text.text, "z");
     }
 
+    fn drive(app: &mut App, verb: Option<&str>) {
+        let payload = json!({ "run": 1, "tab": 7, "verb": verb });
+        crate::Browser.event("browser_driven", &payload, app, &mut Tx::default());
+    }
+
+    const DIALOGS: [DialogKind; 4] = [
+        DialogKind::Alert,
+        DialogKind::Confirm,
+        DialogKind::Prompt,
+        DialogKind::Leave,
+    ];
+
+    /// "Delete this project?", in a browser signed in as the reader.
     #[test]
-    fn an_agent_is_never_left_waiting() {
-        let mut app = App::bare();
-        app.use_parts(&[&crate::Browser]);
-        tell(&mut app, &page(&[DialogKind::Alert]));
-        assert_eq!(web(&mut app).prompts.len(), 1);
-        let drive = |app: &mut App, payload| crate::Browser.event("browser_driven", &payload, app, &mut Tx::default());
-        drive(&mut app, json!({ "run": 1, "tab": 7, "verb": "click" }));
-        assert!(web(&mut app).prompts.is_empty(), "the one it met");
-        tell(&mut app, &page(&[DialogKind::Confirm]));
-        assert!(web(&mut app).prompts.is_empty(), "the one its verb raised");
-        // The mark outlasts the verb. The reader's own question must not.
-        drive(&mut app, json!({ "run": 1, "tab": 7, "verb": null }));
-        assert!(web(&mut app).driven(7).is_some());
-        tell(&mut app, &page(&[DialogKind::Confirm]));
-        assert_eq!(web(&mut app).prompts.len(), 1);
+    fn an_agent_never_answers_the_question_its_verb_raised() {
+        for kind in DIALOGS {
+            let mut app = App::bare();
+            app.use_parts(&[&crate::Browser]);
+            drive(&mut app, Some("click"));
+            tell(&mut app, &page(&[kind]));
+            assert_eq!(web(&mut app).prompts.len(), 1, "{kind:?} while the verb runs");
+            drive(&mut app, None);
+            assert_eq!(web(&mut app).prompts.len(), 1, "{kind:?} once it ended");
+            web(&mut app).prompts.get_mut(&7).unwrap().asked.live = true;
+            answered(&mut app, 7, false, &Tx::default());
+            assert!(web(&mut app).prompts.is_empty(), "{kind:?} by the reader");
+        }
+    }
+
+    #[test]
+    fn an_agent_never_answers_a_question_that_was_up() {
+        for kind in DIALOGS {
+            let mut app = App::bare();
+            app.use_parts(&[&crate::Browser]);
+            tell(&mut app, &page(&[kind]));
+            for verb in ["snapshot", "click", "open"] {
+                drive(&mut app, Some(verb));
+                tell(&mut app, &page(&[kind]));
+                assert_eq!(web(&mut app).prompts.len(), 1, "{kind:?} at {verb}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_agent_is_given_no_permission_or_password() {
+        let asks = [
+            Ask::Permission {
+                origin: "https://acme.dev".into(),
+                kinds: vec![PermissionKind::Camera],
+            },
+            Ask::Password {
+                host: "acme.dev".into(),
+                realm: String::new(),
+                again: false,
+            },
+        ];
+        for ask in asks {
+            let mut app = App::bare();
+            app.use_parts(&[&crate::Browser]);
+            let asked = Asked { id: 1, ask, live: true };
+            let tell = |app: &mut App| told(app, [(7, asked.clone())].into(), &mut Tx::default());
+            tell(&mut app);
+            assert_eq!(web(&mut app).prompts.len(), 1, "the reader's own");
+            drive(&mut app, Some("click"));
+            assert!(web(&mut app).prompts.is_empty(), "the one it met");
+            tell(&mut app);
+            assert!(web(&mut app).prompts.is_empty(), "the one its verb raised");
+            // The mark outlasts the verb. The reader's own question must not.
+            drive(&mut app, None);
+            assert!(web(&mut app).driven(7).is_some());
+            tell(&mut app);
+            assert_eq!(web(&mut app).prompts.len(), 1);
+        }
     }
 
     #[test]

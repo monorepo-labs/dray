@@ -1,4 +1,5 @@
 use dray_core::apps::app_selection;
+use dray_core::transcription::HOSTED;
 use rune::Tx;
 use serde_json::Value;
 use ui_machines::Net;
@@ -43,17 +44,21 @@ impl Drop for HostCall {
 
 impl App {
     /// Offers to answer what the server asks of an app, `browser` steps among
-    /// it or not. Each question goes round [`crate::Part::host`]. Once a run: the
-    /// first offer stands, so one without the browser keeps it from being lent.
-    pub fn host(&self, browser: bool) {
+    /// it or not. Each question goes round [`crate::Part::host`]. Said as the
+    /// app starts, with the browser where a part [`crate::Part::browses`].
+    pub(crate) fn host(&self, browser: bool) {
         if let Some(handle) = self.handle() {
             self.wire().host(browser, move |cmd, args, done| {
+                // The Island asks for its microphone's level 20 times a second,
+                // and nothing of its dictation is drawn here.
+                let drawn = !HOSTED.contains(&cmd);
                 let call = HostCall::new(cmd, args, done);
-                handle.update(move |app, tx| {
+                handle.update_if(move |app, tx| {
                     let parts = app.parts;
                     if let Some(call) = parts.iter().try_fold(call, |call, p| p.host(call, app, tx)) {
                         app.asked(call, tx);
                     }
+                    drawn
                 });
             });
         }

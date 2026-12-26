@@ -220,7 +220,7 @@ Three ways to fix sizing. **The second is in, and works** on their published eng
 | Pick element | Needs a change | `toggle_inspect`, `drain_picked_elements`. Gives less than Dray's struct: no tag, attributes or styles. Dray's button is parked today, so low priority |
 | Downloads | Works, needs UI | They ask the app for a save place. Dray has no download handler today |
 | File inputs | Partly known | Agent uploads exist, at most 8 files of 5 MiB. No `dray browser` upload verb exists. How a person's file chooser opens was not traced |
-| Page dialogs (alert, confirm, prompt, leave) | Needs a change | The app must draw and answer them, or the page hangs. Agent tabs need an auto-answer |
+| Page dialogs (alert, confirm, prompt, leave) | Needs a change | The app must draw them, or the page hangs. The reader answers, on an agent's tab too |
 | Permission and password prompts | Needs a change | Same, `answer_permission` and `answer_auth` |
 | Right-click menu, find in page | Works, needs UI | Data comes from the engine, drawing is ours |
 | `window.open` popups | Needs a change | A step back from today. They always cancel the popup and send `PopupOpen{url}`. The page gets `null`, so sign-in popups that talk to `opener` break. Dray returns a real window |
@@ -258,16 +258,15 @@ These are the browser entries of `APP_COMMANDS` in `DR/src/lib/transport.ts`.
 ### The hello
 
 - The app connects with `{"v":1,"token":...,"host":{"browser":true},"client":"desktop"}` (`DR/src-tauri/src/servers.rs`).
-- Today `browser` is true when built with the `cef` feature. In the Rune app it should be true only when the engine can run on this machine.
-- With `browser` false the server uses headless Chromium (`host_browser` check in `DR/src-tauri/src/orchestration.rs`). That is the fallback for the first releases.
+- Today `browser` is true when built with the `cef` feature. In the Rune app it is true where the build has an engine, from launch.
+- With `browser` false the server uses headless Chromium (`host_browser` check in `DR/src-tauri/src/orchestration.rs`).
 - The newest host answers. When a host drops, every waiting call gets an error.
 
 ### Which server can call back
 
-- Only the app's own server can: `dray --serve`, through `run_mac` in `DR/src-tauri/src/serve.rs`. It calls `listen` with `hosts` true.
+- Only the app's own server can: `dray --serve`, through `run_mac` in `DR/src-tauri/src/serve.rs`, or `run_beside_app` for this app's. Both call `listen` with `hosts` true.
 - `dray-serve` passes `hosts` false, so it ignores the host part of a hello. So does Remote access.
-- The code is also behind the `desktop` feature, which brings Tauri with it. `apps/rune` depends on `dray_core` without it.
-- So one of two things is needed: ship the current `dray` binary as the server, or move the host path out from behind `desktop`. The second is an edit to the core. Decide it for the whole port, since dictation and machines need it too.
+- `run_beside_app` has dictation, the island, the machines and the browser (`ask_app` in `orchestration.rs`) out from behind the `desktop` feature, asking `serve::beside_app()` as it runs.
 
 ### The backend
 

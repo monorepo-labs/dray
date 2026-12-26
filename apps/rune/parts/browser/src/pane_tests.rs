@@ -201,6 +201,31 @@ fn the_profile_and_size_in_use_are_not_picked_again() {
     assert_eq!(web(&mut window.state).viewport(ID), Some(&turned));
 }
 
+/// The recording's cover lies over the page, and an agent under it can't answer.
+#[test]
+fn a_page_being_recorded_still_asks_the_reader() {
+    use crate::prompts::{Ask, Asked, DialogKind, told};
+
+    let mut window = browser();
+    window.update(|app, tx| {
+        let recording = json!({ "sessionId": ID, "tab": 1 });
+        Browser.event("browser_recording", &recording, app, tx);
+        let ask = Ask::Dialog {
+            kind: DialogKind::Confirm,
+            origin: "https://acme.dev".into(),
+            message: "Delete this project?".into(),
+            given: String::new(),
+            repeat: false,
+        };
+        told(app, [(1, Asked { id: 1, ask, live: true })].into(), tx);
+    });
+    settle(&mut window);
+    assert!(web(&mut window.state).recorded(ID).is_some());
+    window.click("ask/1/yes");
+    settle(&mut window);
+    assert!(web(&mut window.state).prompts.is_empty());
+}
+
 #[test]
 fn a_delete_question_stays_with_its_task() {
     let mut window = browser();

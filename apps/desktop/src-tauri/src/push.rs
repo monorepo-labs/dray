@@ -119,13 +119,21 @@ pub async fn push_unregister(handle: String) -> Result<(), String> {
     update(|phones| phones.retain(|p| p.handle != handle)).await
 }
 
-/// The Mac's server leaves an alert to the desktop while someone used it in
+/// An app's own server leaves an alert to the desktop while someone used it in
 /// the last two minutes. A headless server has nobody at it, so it always pushes.
+#[cfg(any(feature = "serve", feature = "desktop"))]
 fn at_the_computer() -> bool {
-    #[cfg(feature = "desktop")]
-    return crate::apps::idle_seconds().is_some_and(|s| s < 120.0);
-    #[allow(unreachable_code)]
+    crate::serve::beside_app() && used_lately(crate::apps::idle_seconds())
+}
+
+#[cfg(not(any(feature = "serve", feature = "desktop")))]
+fn at_the_computer() -> bool {
     false
+}
+
+/// Not where the system can't say, or a phone would never hear from it.
+fn used_lately(idle: Option<f64>) -> bool {
+    idle.is_some_and(|seconds| seconds < 120.0)
 }
 
 /// How long a client's word that it shows a chat holds unless said again. A
@@ -590,6 +598,20 @@ mod tests {
         set_present(912, true);
         connection_closed(912);
         assert!(!someone_present(), "a closed connection is not there");
+    }
+
+    #[test]
+    fn two_minutes_without_input_is_away() {
+        assert!(used_lately(Some(0.0)) && used_lately(Some(119.9)));
+        assert!(!used_lately(Some(120.0)));
+        assert!(!used_lately(None), "a system that can't say holds nothing");
+    }
+
+    /// Whatever this machine's own idle time is.
+    #[cfg(all(feature = "serve", not(feature = "desktop")))]
+    #[test]
+    fn a_server_with_no_app_has_nobody_at_it() {
+        assert!(!at_the_computer());
     }
 
     fn phone(handle: &str, tag: &str, device: Option<&str>) -> Phone {

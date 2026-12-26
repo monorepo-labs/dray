@@ -254,13 +254,16 @@ async fn close_tab(session: &str, id: i32) -> Result<(), String> {
     ask(move |pages| pages.close(id)).await?;
     let start = Instant::now();
     while start.elapsed() < CLOSES_WITHIN {
-        match tab(id).map(|t| (t.closing, t.asks)) {
+        match tab(id) {
             None => return Ok(()),
-            Some((_, true)) => {
-                return Err(asking(id));
+            Some(t) if t.asks => return Err(asking(id)),
+            Some(t) if t.closing => tokio::time::sleep(Duration::from_millis(25)).await,
+            Some(t) if t.dialog => {
+                return Err(format!(
+                    "tab {id} is still open: its page is asking the user something, and only they can answer"
+                ));
             }
-            Some((false, _)) => return Err(format!("tab {id} is still open: the user chose to keep it")),
-            Some((true, false)) => tokio::time::sleep(Duration::from_millis(25)).await,
+            Some(_) => return Err(format!("tab {id} is still open: the user chose to keep it")),
         }
     }
     Err(format!(
@@ -508,8 +511,8 @@ fn sweep(pages: &mut dyn Pages, now: Instant) {
 }
 
 /// Tabs due a discard by themselves. A failed load is kept: its page costs
-/// little and the reader may be waiting on it. So is one that asks whether to
-/// leave, and either half of a live pop-up pair, which talk through `window.opener`.
+/// little and the reader may be waiting on it. So is one whose page asks the
+/// reader something, and either half of a live pop-up pair, which talk through `window.opener`.
 fn idle<'a>(tabs: &'a [Tab], seen: &HashMap<i32, Instant>, now: Instant) -> impl Iterator<Item = &'a Tab> {
     let ids: HashSet<i32> = tabs.iter().map(|t| t.id).collect();
     let openers: HashSet<i32> = tabs.iter().filter_map(|t| t.opener).collect();
@@ -519,7 +522,7 @@ fn idle<'a>(tabs: &'a [Tab], seen: &HashMap<i32, Instant>, now: Instant) -> impl
     };
     let due: HashSet<i32> = tabs.iter().filter(|t| stale(t)).map(|t| t.id).collect();
     tabs.iter()
-        .filter(|t| !t.discarded && !t.loading && !t.failed && !t.shown && !t.asks)
+        .filter(|t| !t.discarded && !t.loading && !t.failed && !t.shown && !t.asks && !t.dialog)
         .filter(move |t| due.contains(&t.id))
         .filter(move |t| t.opener.is_none_or(|o| !ids.contains(&o)) && !openers.contains(&t.id))
 }

@@ -12,6 +12,7 @@ use crate::App;
 /// Holds the agents turned *off*, so one a later build adds starts on.
 const OFF: &str = "ade.disabledAgents";
 const AUTO_UPDATE: &str = "ade.autoUpdateAgents";
+const CHANNEL: &str = "ade.updateChannel";
 
 /// Dray's own agents, as every list of them is ordered.
 pub const AGENTS: [Harness; 8] = [
@@ -106,19 +107,32 @@ pub fn auto_update_agents(app: &App) -> bool {
 /// Turns that on or off, here and on every server.
 pub fn set_auto_update_agents(app: &mut App, on: bool) {
     app.prefs.set(AUTO_UPDATE, on);
-    tell_auto_update(app, ui_store::LOCAL);
+    tell_servers(app);
+}
+
+/// Moves this app to another release channel, `beta` or `stable`.
+pub fn set_update_channel(app: &mut App, channel: &str) {
+    app.prefs.set(CHANNEL, channel);
+    tell_servers(app);
+}
+
+fn tell_servers(app: &mut App) {
+    tell_server(app, ui_store::LOCAL);
     let servers = app.cloud.servers().into_iter();
     for server in servers.filter(|s| s.status == ui_cloud::ServerStatus::Connected) {
-        tell_auto_update(app, &server.id);
+        tell_server(app, &server.id);
     }
 }
 
-/// Each server updates its own agents with this app closed, so each keeps a copy
-/// of the switch. Told as it moves, and again on every connect.
-pub fn tell_auto_update(app: &mut App, server: &str) {
+/// Each server updates its own agents, and its sandbox bases' agents and Dray,
+/// with this app closed, so each keeps a copy of the switch and of this app's
+/// release channel. Told as either moves, and again on every connect.
+pub fn tell_server(app: &mut App, server: &str) {
     let on = json!({ "on": auto_update_agents(app) });
     // An older server refuses it, and updates nothing by itself.
     app.call_to(Some(server), "set_auto_update_agents", on, |_, _, _| {});
+    let beta = json!({ "on": app.prefs.str(CHANNEL) == Some("beta") });
+    app.call_to(Some(server), "set_dray_beta", beta, |_, _, _| {});
 }
 
 #[cfg(test)]

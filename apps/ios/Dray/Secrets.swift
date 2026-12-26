@@ -85,9 +85,7 @@ struct SecretAsk: View {
                             if pasting { share }
                         }
                     }
-                    if let error {
-                        Text(error).font(Theme.Font.footnote).foregroundStyle(Theme.destructive)
-                    }
+                    if let error { CardError(error) }
                 }
             }
             .padding(.top, 14)
@@ -118,15 +116,7 @@ struct SecretAsk: View {
                     .padding(.leading, -Theme.Space.s)
                     .accessibilityLabel("Use saved")
             }
-            // Not a password field's content type: no password manager offers to fill or save it.
-            SecureField("", text: $value, prompt: Text("Paste the value").foregroundStyle(Theme.tertiary))
-                .textContentType(.oneTimeCode)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .submitLabel(.send)
-                .onSubmit { send(.paste) }
-                .font(Theme.Font.body)
-                .foregroundStyle(Theme.text)
+            HeldField(prompt: "Paste the value", text: $value) { send(.paste) }
                 .padding(.horizontal, Theme.Space.m)
                 .frame(height: 40)
                 .background(Theme.raised, in: .rect(cornerRadius: Theme.Radius.md, style: .continuous))
@@ -393,7 +383,7 @@ struct SignInAsk: View {
                 actions
             }
             if let error {
-                Text(error).font(Theme.Font.footnote).foregroundStyle(Theme.destructive)
+                CardError(error)
                     .padding(.horizontal, signIn.paste == true ? Theme.Space.m : 0)
                     .padding(.bottom, signIn.paste == true ? Theme.Space.m : 0)
                     .padding(.top, signIn.paste == true ? -6 : 0)
@@ -482,14 +472,7 @@ struct SignInAsk: View {
             HStack(spacing: Theme.Space.s) {
                 step(2)
                 // Hidden like a secret's value: it signs the agent in, so it must not show in a screen share.
-                SecureField("", text: $value, prompt: Text("Paste the code").foregroundStyle(Theme.tertiary))
-                    .textContentType(.oneTimeCode)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .submitLabel(.send)
-                    .onSubmit { send(.send) }
-                    .font(Theme.Font.body)
-                    .foregroundStyle(Theme.text)
+                HeldField(prompt: "Paste the code", text: $value) { send(.send) }
                     .padding(.horizontal, Theme.Space.m)
                     .frame(height: 40)
                     .background(Theme.well, in: .rect(cornerRadius: Theme.Radius.md, style: .continuous))
@@ -634,9 +617,7 @@ struct SecretGroupAsk: View {
                 }
                 .buttonStyle(FilledStyle())
                 .disabled(busy || !ready)
-                if let error {
-                    Text(error).font(Theme.Font.footnote).foregroundStyle(Theme.destructive)
-                }
+                if let error { CardError(error) }
             }
             .padding(.top, 14)
             .padding([.horizontal, .bottom], Theme.Space.l)
@@ -720,16 +701,8 @@ struct SecretGroupAsk: View {
     }
 
     private func paste(_ ask: SecretRequest, _ f: Binding<Field>) -> some View {
-        // Not a password field's content type: no password manager offers to fill or save it.
-        SecureField("", text: f.value, prompt: Text("Paste the value").foregroundStyle(Theme.tertiary))
-            .textContentType(.oneTimeCode)
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-            .submitLabel(.next)
+        HeldField(prompt: "Paste the value", text: f.value, returnKey: .next) { send(decline: false) }
             .focused($focus, equals: ask.requestId)
-            .onSubmit { send(decline: false) }
-            .font(Theme.Font.body)
-            .foregroundStyle(Theme.text)
             .padding(.horizontal, Theme.Space.m)
             .frame(height: 40)
             .background(Theme.raised, in: .rect(cornerRadius: Theme.Radius.md, style: .continuous))

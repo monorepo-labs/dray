@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
-# Today's shipped Dray updates into this one, this one into the next, and back to
-# Stable, from the real files over the real addresses, on a Mac to throw away:
-# it trusts a certificate of its own and takes over two hosts.
+# The Beta that is out updates into this one with a page open. Then, on a clean
+# slate, today's shipped Dray into this one, this one into the next, and back to
+# Stable. From the real files over the real addresses, on a Mac to throw away: it
+# trusts a certificate of its own and takes over two hosts.
 #
 #   mac.sh <app-mac> <beta.json> <shots> <engines>
 #
 # <app-mac> is release-rune.yml's artifact, <beta.json> its feed, <engines> a
-# folder of the browser's archives and their index.json. The next
-# version is this one again, signed as the next, which wants
-# TAURI_SIGNING_PRIVATE_KEY; it never leaves the machine.
+# folder of the browser's archives and their index.json, or of the index alone
+# where that engine is out. The next version is this one again, signed as the
+# next with TAURI_SIGNING_PRIVATE_KEY; it never leaves the machine. Where this one
+# is the Beta that is out, that one goes into the next.
 set -euo pipefail
 # The org's own runners are someone's real Mac, and Actions run there too.
 [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] || { echo "only on a Mac of GitHub's, which is thrown away" >&2; exit 1; }
@@ -41,6 +43,8 @@ up() { [ -n "$(window)" ] && serving; }
 # The app that swapped the bundle runs on under the same path until it has quit.
 reopened() { up && [ "$(window)" != "$1" ]; }
 quit() { kill "$(window)"; within 15 eval '! window | grep -q .' || fail "the app did not quit"; }
+# Changes this app's settings while it is closed.
+settings() { jq "$@" ~/.dray/rune-ui.json > "$work/ui.json" && cp "$work/ui.json" ~/.dray/rune-ui.json; }
 place() { stat -f '%d:%i' "$app"; }
 page() { # <seconds>
   "$work/see" "new task" 20 click
@@ -53,18 +57,120 @@ page() { # <seconds>
 engines_log() { cat ~/.dray/pages/state/engine/browser-profile-*/engine-host.log; }
 # The browser's engine last started.
 engine_pid() { engines_log | sed -n 's/.* pid=\([0-9]*\) listening.*/\1/p' | tail -1; }
+# Whether anything of the engine of version $1 runs.
+engine_runs() { pgrep -f "/browser-engine/$1/" >/dev/null; }
+fetched() { grep -q "GET /browser-engine/$1/.*-macos-" "$shots/requests.log"; }
+
+# Today's Dray, installed as a reader has it and on Beta, up to its offer of $1.
+shipped_offers() {
+  hdiutil attach -nobrowse -readonly -mountpoint "$work/image" "$work/shipped.dmg" >/dev/null
+  ditto "$work/image/Dray.app" "$app"
+  hdiutil detach "$work/image" >/dev/null
+  open "$app"
+  within 60 up || fail "today's app did not open"
+  sleep 10
+  shot shipped
+  quit
+  store=$(find ~/Library/WebKit/com.yogesh.dray -name localstorage.sqlite3 | head -1)
+  [ -n "$store" ] || fail "no store of today's app"
+  python3 "$here/seed.py" "$store" dray.onboarded=1 dray.signInSkipped=1 'ade.updateChannel="beta"' ade.zoom=1.1
+  echo kept > ~/.dray/marker
+  open "$app"
+  within 60 up || fail "today's app did not open again"
+  old=$(server)
+  "$work/see" "restart to update" 180 || fail "$stable was not offered $1"
+  shot offered-by-stable
+}
+
+# Takes the offer of $1, which the app on screen makes.
+take() {
+  was=$(window)
+  "$work/see" "restart to update" 10 click
+  within 90 is "$1" || fail "still $(installed)"
+  within 60 reopened "$was" || fail "$1 did not open by itself"
+}
+
+# This app with a page open, from the engine $1, into what the feed offers, whose
+# engine is $2. $3 names the screenshots.
+under_a_page() {
+  quit
+  # What's New lies over the button that updates.
+  settings --arg v "$next" '.["ade.changelogSeenOwn"] = $v'
+  open "$app"
+  before=$(place)
+  "$work/see" "restart to update" 180 || fail "nothing was offered"
+  page 60
+  shot "$3-offered"
+  was=$(window) ran=$(engine_pid)
+  kill -0 "$ran" || fail "no engine runs the page"
+  engine_runs "$1" || fail "the page is not in engine $1"
+  "$work/see" "restart to update" 10 click
+  within 90 eval '[ "$(place)" != '"$before"' ]' || fail "the app was not replaced"
+  within 60 reopened "$was" || fail "it did not open again"
+  # At once: the engine from before the update lives up to 15 seconds.
+  page 150
+  shot "$3-updated"
+  [ "$(engine_pid)" != "$ran" ] || fail "the page runs in the engine from before the update"
+  ! engines_log | grep attach-existing || fail "the app joined an engine it did not start"
+  within 20 eval '! kill -0 '"$ran" || fail "the engine from before the update stayed"
+  engine_runs "$2" || fail "the page is not in engine $2"
+  if [ "$1" = "$2" ]; then
+    echo "both have engine $1, so none was fetched"
+  else
+    fetched "$2" || fail "engine $2 was not fetched"
+    ! engine_runs "$1" || fail "engine $1 still runs"
+    echo "engine $1 ran before, $2 was fetched and runs now, and nothing of $1 does"
+    ls ~/.dray/pages/state/engine/browser-engine
+  fi
+  spctl --assess --type exec "$app"
+}
+
+# As a Mac that never had Dray.
+clean() {
+  quit
+  launchctl bootout "gui/$UID/com.yogesh.dray.server" 2>/dev/null || true
+  within 20 eval '! serving' || fail "the server did not stop"
+  # It outlives the app by 15 seconds, and writes to its profile as it ends.
+  within 30 eval '! pgrep -f /browser-engine/' || fail "the engine did not end"
+  rm -rf "$app" ~/.dray ~/Library/WebKit/com.yogesh.dray ~/Library/LaunchAgents/com.yogesh.dray.server.plist
+}
 
 say "a feed of our own"
 curl -fsS -o "$feeds/stable.json" https://monorepo-labs.github.io/dray/stable.json
 stable=$(jq -r .version "$feeds/stable.json")
-mkdir -p "$downloads/v$stable" "$downloads/rune-v$version" "$downloads/rune-v$next"
+curl -fsS -o "$work/out.json" https://monorepo-labs.github.io/dray/beta.json
+out=$(jq -r .version "$work/out.json")
+[[ "$out" == 1.* ]] || fail "the Beta that is out is $out, which is not this app"
+mkdir -p "$downloads/v$stable" "$downloads/rune-v$out" "$downloads/rune-v$version" "$downloads/rune-v$next"
+curl -fsS -o "$downloads/rune-v$out/Dray_universal.app.tar.gz" "$(jq -r '.platforms["darwin-aarch64"].url' "$work/out.json")"
 curl -fsS -o "$downloads/v$stable/Dray_universal.app.tar.gz" "$(jq -r '.platforms["darwin-aarch64"].url' "$feeds/stable.json")"
 curl -fsSL -o "$work/shipped.dmg" "https://github.com/monorepo-labs/dray/releases/download/v$stable/Dray_${stable}_universal.dmg"
-cp "$made/Dray_universal.app.tar.gz" "$downloads/rune-v$version/"
-cp "$feed" "$feeds/beta.json"
-engine=$downloads/browser-engine/$("$here/../../../crates/pages/engine/version.sh")
-mkdir -p "$engine"
-cp "$engines"/Dray-Browser-*-macos-* "$engines/index.json" "$engine/"
+cp "$work/out.json" "$feeds/beta.json"
+# Not over the one that is out, which the feed out there signs.
+[ "$out" = "$version" ] || cp "$made/Dray_universal.app.tar.gz" "$downloads/rune-v$version/"
+# The engine's folder on our own address, with what is out there under its number.
+engine_out() {
+  local dir=$downloads/browser-engine/$1 from=https://downloads.drayhq.com/browser-engine/$1 file
+  mkdir -p "$dir"
+  curl -fsS -o "$dir/index.json" "$from/index.json"
+  for file in $(jq -r '.release.targets | to_entries[] | select(.key | startswith("macos")) | .value.url' "$dir/index.json"); do
+    curl -fsS -o "$dir/$file" "$from/$file"
+  done
+}
+# What an app was built with is in the program itself.
+engine_of() { # <app.tar.gz>
+  tar -xOzf "$1" Dray.app/Contents/MacOS/dray | LC_ALL=C grep -aoE 'browser-engine/[0-9.]+/index.json' | cut -d/ -f2 | sort -u
+}
+engine=$(engine_of "$made/Dray_universal.app.tar.gz") engine_was=$(engine_of "$downloads/rune-v$out/Dray_universal.app.tar.gz")
+[ -n "$engine" ] && [ -n "$engine_was" ] || fail "an app names no engine"
+echo "out: $out with engine $engine_was; this: $version with engine $engine"
+if ls "$engines"/Dray-Browser-*-macos-* >/dev/null 2>&1; then
+  mkdir -p "$downloads/browser-engine/$engine"
+  cp "$engines"/Dray-Browser-*-macos-* "$engines/index.json" "$downloads/browser-engine/$engine/"
+else
+  engine_out "$engine"
+fi
+[ "$engine_was" = "$engine" ] || engine_out "$engine_was"
 (
   cd "$certs"
   printf '[req]\ndistinguished_name=d\n[d]\n[ca]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\nsubjectKeyIdentifier=hash\n' > ca.conf
@@ -80,31 +186,34 @@ sudo python3 "$here/serve.py" "$site" "$certs" "$shots/requests.log" > "$shots/s
 within 20 curl -fsS https://monorepo-labs.github.io/dray/beta.json || fail "the feed does not answer"
 xcrun swiftc -O -o "$work/see" "$here/see.swift"
 
-say "today's Dray, $stable, on Beta"
+say "the next version, for this one to go into"
+cp "$made/Dray_universal.app.tar.gz" "$downloads/rune-v$next/"
+file=$downloads/rune-v$next/Dray_universal.app.tar.gz
+node "$repo/apps/desktop/node_modules/@tauri-apps/cli/tauri.js" signer sign --app-version "$next" "$file" >/dev/null
+jq --arg v "$next" --arg sig "$(cat "$file.sig")" --arg url "https://downloads.drayhq.com/rune-v$next/Dray_universal.app.tar.gz" \
+  '.version = $v | .platforms |= with_entries(select(.key | startswith("darwin")) | .value = {signature: $sig, url: $url})' "$feed" > "$work/next.json"
 launchctl setenv DRAY_NO_ANALYTICS 1
-hdiutil attach -nobrowse -readonly -mountpoint "$work/image" "$work/shipped.dmg" >/dev/null
-ditto "$work/image/Dray.app" "$app"
-hdiutil detach "$work/image" >/dev/null
-open "$app"
-within 60 up || fail "today's app did not open"
-sleep 10
-shot shipped
-quit
-store=$(find ~/Library/WebKit/com.yogesh.dray -name localstorage.sqlite3 | head -1)
-[ -n "$store" ] || fail "no store of today's app"
-python3 "$here/seed.py" "$store" dray.onboarded=1 dray.signInSkipped=1 'ade.updateChannel="beta"' ade.zoom=1.1
-echo kept > ~/.dray/marker
-open "$app"
-within 60 up || fail "today's app did not open again"
-old=$(server)
-"$work/see" "restart to update" 180 || fail "$stable was not offered $version"
-shot offered-by-stable
-was=$(window)
-"$work/see" "restart to update" 10 click
 
-say "into $version"
-within 90 is "$version" || fail "still $(installed)"
-within 60 reopened "$was" || fail "$version did not open by itself"
+say "the Beta that is out, $out, into $version with a page open"
+shipped_offers "$out"
+take "$out"
+sleep 12
+page 150
+fetched "$engine_was" || fail "engine $engine_was did not come from our own address"
+if [ "$out" = "$version" ]; then cp "$work/next.json" "$feeds/beta.json"; else cp "$feed" "$feeds/beta.json"; fi
+under_a_page "$engine_was" "$engine" from-the-beta-out
+is "$version" || fail "still $(installed)"
+[ -f ~/.dray/marker ] || fail "~/.dray did not survive"
+jq -e '.["ade.updateChannel"] == "beta" and .["ade.zoom"] == 1.1' ~/.dray/rune-ui.json || fail "the settings did not survive"
+clean
+cat "$shots/requests.log" > "$shots/requests-from-beta.log"
+: > "$shots/requests.log"
+
+say "today's Dray, $stable, into $version"
+cp "$made/Dray_universal.app.tar.gz" "$downloads/rune-v$version/"
+cp "$feed" "$feeds/beta.json"
+shipped_offers "$version"
+take "$version"
 sleep 12
 shot updated
 codesign --verify --deep --strict "$app"
@@ -121,39 +230,17 @@ cp ~/.dray/rune-ui.json "$shots/ui-after-update.json"
 say "a page in its own browser"
 page 150
 shot browser
-grep -q 'GET /browser-engine/.*-macos-' "$shots/requests.log" || fail "the engine did not come from our own address"
+fetched "$engine" || fail "the engine did not come from our own address"
+engine_runs "$engine" || fail "the page is not in engine $engine"
 
-if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
-  say "into the version after"
-  cp "$made/Dray_universal.app.tar.gz" "$downloads/rune-v$next/"
-  file=$downloads/rune-v$next/Dray_universal.app.tar.gz
-  node "$repo/apps/desktop/node_modules/@tauri-apps/cli/tauri.js" signer sign --app-version "$next" "$file" >/dev/null
-  jq --arg v "$next" --arg sig "$(cat "$file.sig")" --arg url "https://downloads.drayhq.com/rune-v$next/Dray_universal.app.tar.gz" \
-    '.version = $v | .platforms |= with_entries(select(.key | startswith("darwin")) | .value = {signature: $sig, url: $url})' "$feed" > "$feeds/beta.json"
-  quit
-  open "$app"
-  before=$(place)
-  "$work/see" "restart to update" 180 || fail "$version was not offered $next"
-  page 60
-  shot offered-the-next
-  was=$(window) ran=$(engine_pid)
-  kill -0 "$ran" || fail "no engine runs the page"
-  "$work/see" "restart to update" 10 click
-  within 90 eval '[ "$(place)" != '"$before"' ]' || fail "the app was not replaced"
-  within 60 reopened "$was" || fail "it did not open again"
-  # At once: the engine from before the update lives up to 15 seconds.
-  page 60
-  shot the-next
-  [ "$(engine_pid)" != "$ran" ] || fail "the page runs in the engine from before the update"
-  ! engines_log | grep attach-existing || fail "the app joined an engine it did not start"
-  within 20 eval '! kill -0 '"$ran" || fail "the engine from before the update stayed"
-  spctl --assess --type exec "$app"
-  cp "$feed" "$feeds/beta.json"
-fi
+say "into the version after"
+cp "$work/next.json" "$feeds/beta.json"
+under_a_page "$engine" "$engine" the-next
+cp "$feed" "$feeds/beta.json"
 
 say "back to Stable"
 quit
-jq '.["ade.updateChannel"] = "stable"' ~/.dray/rune-ui.json > "$work/ui.json" && cp "$work/ui.json" ~/.dray/rune-ui.json
+settings '.["ade.updateChannel"] = "stable"'
 open "$app"
 "$work/see" "restart to update" 180 || fail "Stable was not offered"
 shot offered-stable

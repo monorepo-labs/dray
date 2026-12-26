@@ -22,6 +22,7 @@ What the React app does here. Paths are under `apps/desktop/src` unless they say
 - Tree states: "Reading the directory…", "This directory is empty."
 - Open-file tabs: labels add " — parent" for equal names; active tab always shows its close cross, others on hover; tooltip "Close" (⌘W on the active one); middle-click closes; drag reorders; active scrolls into view.
 - ⌘⇧←/→ steps file tabs, clamped, skipping split panes and text fields.
+- A file clicked in a bot's task opens over the task, with no tab. **Not ported, on purpose**: ours opens a tab in the bot's row.
 - Closing the active tab picks the left neighbour, else right. ⌘⇧T reopens without bringing Files forward.
 - Open paths and the active one persist per session (`ade.openFiles` in localStorage). The doc file says memory only; the code persists.
 - Files are read lazily, re-read on turn end and on becoming active; stale reads are dropped by sequence.

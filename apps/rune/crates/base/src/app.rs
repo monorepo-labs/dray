@@ -130,6 +130,10 @@ pub struct WindowFacts {
     pub reduced_motion: bool,
     /// The window is drawn on the CPU: every frame costs dear. `None` until that is known.
     pub software: Option<bool>,
+    /// What Rune settled on drawing the window with, `None` while it is still choosing.
+    pub tier: Option<rune::RenderTier>,
+    /// This one frame is drawn by the CPU, which can show no surface of the GPU's.
+    pub cpu_frame: bool,
     /// Device pixels to a point.
     pub scale: f32,
     /// It is the front window. Taken to be until the system says otherwise. What
@@ -146,6 +150,8 @@ impl Default for WindowFacts {
             system_dark: false,
             reduced_motion: false,
             software: None,
+            tier: None,
+            cpu_frame: false,
             scale: 0.0,
             focused: true,
         }
@@ -352,6 +358,9 @@ impl App {
         });
         app.batch = Some(batch.clone());
         app.wire = Wire::attach(move |signal| batch.hear(signal));
+        // Ahead of the slower things below, so the first hello has it: a second
+        // one costs a connection, and until it lands agents' pages open elsewhere.
+        app.host(parts.iter().any(|p| p.browses()));
         app.net = Some(Net::start(&app.wire));
         app.wire.on_failure(move |cmd, args, server, error| {
             let (cmd, args, server, error) = (cmd.to_string(), args.clone(), server.to_string(), error.clone());

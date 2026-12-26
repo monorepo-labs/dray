@@ -3,7 +3,7 @@
 What the React app does here. Paths are under `apps/desktop/src` unless they say otherwise, sizes are CSS px, "cmd" is the platform's modifier. Where this and the code disagree, the code is right.
 
 **What it is.** The composer's model, agent, effort, fast mode and permission controls, the shortlist dialog and the agent update line.
-**Commands and events.** `list_models`, `refresh_models`, `set_fx_provider`, `switch_agent`, `agent_availability`, `recheck_agent`, `check_agent_updates`, `update_agent`, `update_agent_in_terminal` (app), `set_auto_update_agents`, `acp_agents`, `acp_agent_adopt`; events `live_state`, `acp_agents_changed`. The list commands are called from `useSessions`.
+**Commands and events.** `list_models`, `refresh_models`, `set_fx_provider`, `switch_agent`, `agent_availability`, `recheck_agent`, `check_agent_updates`, `update_agent`, `update_agent_in_terminal` (app), `set_auto_update_agents`, `set_dray_beta`, `acp_agents`, `acp_agent_adopt`; events `live_state`, `acp_agents_changed`. The list commands are called from `useSessions`.
 **Needs.** kit (menu, submenu, switch, dialog, segmented control, tooltip); composer (toolbar host); settings (enabled agents); terminal (run update there).
 **Cases to match.**
 - Trigger: 14px brand icon, model label (or "Select Model"; unknown id shows last path segment), effort and "Fast" muted at 60%. Tooltip "Switch model" plus chord.

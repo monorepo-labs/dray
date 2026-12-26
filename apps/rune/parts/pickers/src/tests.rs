@@ -3,7 +3,8 @@
 use std::sync::{Arc, Mutex};
 
 use rune::{Key, KeyEvent, Mods, Tx, col, el};
-use ui_base::agents::set_agent_enabled;
+use ui_base::agents::{set_agent_enabled, set_update_channel};
+use ui_base::cloud::{Server, ServerStatus};
 use ui_base::dray_core::harness::Harness::{self, ClaudeCode, Codex, Fx, Pi};
 use ui_base::dray_core::models::{Effort, ModelId};
 use ui_base::kit::{At, Input};
@@ -61,6 +62,7 @@ const CMDS: &[&str] = &[
     "check_agent_updates",
     "update_agent",
     "set_auto_update_agents",
+    "set_dray_beta",
 ];
 
 fn row(id: &str, provider: &str, efforts: &[&str], fast: bool) -> Value {
@@ -697,4 +699,49 @@ fn a_model_its_own_server_has_not_listed_goes_by_this_macs_name() {
     });
     assert!(app.store.models().is_empty());
     assert_eq!(words(&app), "Opus the Great");
+}
+
+/// Its sandbox bases' Dray follows this app's channel with the app closed.
+#[test]
+fn every_server_hears_the_release_channel_on_connect_and_as_it_moves() {
+    let mut app = App::with_parts(&[&Pickers]);
+    let asked = Asked::default();
+    let heard = asked.clone();
+    app.answer_with(CMDS, move |cmd, args| {
+        heard.lock().unwrap().push((format!("local {cmd}"), args.clone()));
+        Ok(Value::Null)
+    });
+    let heard = asked.clone();
+    app.answer_elsewhere(move |server, cmd, args| {
+        heard.lock().unwrap().push((format!("{server} {cmd}"), args.clone()));
+        Ok(Value::Null)
+    });
+    let told = |server: &str| {
+        let said = calls(&asked, &format!("{server} set_dray_beta"));
+        said.iter().map(|args| args["on"].as_bool()).collect::<Vec<_>>()
+    };
+    let server = |id: &str, status| Server {
+        id: id.into(),
+        on: true,
+        status,
+        ..Server::default()
+    };
+
+    updates::connected(&mut app);
+    assert_eq!(told(LOCAL), [Some(false)], "stable until a reader picks beta");
+
+    app.prefs.set("ade.updateChannel", "beta");
+    updates::connected(&mut app);
+    app.cloud.set_servers(vec![
+        server("box", ServerStatus::Connected),
+        server("off", ServerStatus::Connecting),
+    ]);
+    updates::servers_moved(&mut app);
+    assert_eq!(told(LOCAL), [Some(false), Some(true)]);
+    assert_eq!(told("box"), [Some(true)]);
+
+    set_update_channel(&mut app, "stable");
+    assert_eq!(told(LOCAL).last(), Some(&Some(false)));
+    assert_eq!(told("box"), [Some(true), Some(false)]);
+    assert!(told("off").is_empty(), "it hears on connecting");
 }

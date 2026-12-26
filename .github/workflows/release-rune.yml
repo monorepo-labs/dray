@@ -479,6 +479,8 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
+          # A run that used an engine already out has none of its own.
+          mkdir -p "$RUNNER_TEMP/made/engine-mac"
           mv "$RUNNER_TEMP"/made/index/* "$RUNNER_TEMP/made/engine-mac/"
           apps/rune/packaging/bundle/try/mac.sh "$RUNNER_TEMP/made/app-mac" "$RUNNER_TEMP/made/feed/beta.json" \
             "$RUNNER_TEMP/shots" "$RUNNER_TEMP/made/engine-mac"
