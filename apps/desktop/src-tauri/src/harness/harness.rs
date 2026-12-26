@@ -28,6 +28,7 @@ pub mod opencode;
 pub mod antigravity;
 
 pub mod rpc;
+pub mod start_error;
 
 pub mod acp;
 
@@ -260,12 +261,22 @@ async fn record(
 
 /// Copies the child's stderr to this process's, for logging only.
 pub async fn read_stderr(harness: Harness, stderr: tokio::process::ChildStderr) -> anyhow::Result<()> {
+    read_stderr_into(harness, stderr, Default::default()).await
+}
+
+/// [`read_stderr`], holding the end of it in `tail` for a start that fails.
+pub async fn read_stderr_into(
+    harness: Harness,
+    stderr: tokio::process::ChildStderr,
+    tail: start_error::StderrTail,
+) -> anyhow::Result<()> {
     let name = harness.wire_name();
     let mut lines = rpc::AgentLines::new(stderr);
 
     while let Some(line) = lines.next_line().await? {
         if !line.trim().is_empty() {
             eprintln!("[{name} stderr] {line}");
+            tail.push(&line);
         }
     }
 
