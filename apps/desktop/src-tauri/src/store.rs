@@ -2365,6 +2365,12 @@ pub async fn get_session_by_id(
         return Ok(None);
     };
 
+    if bot != Some(true) && lite == Some(true) && part == Some(true) {
+        if let Some(SessionPage { events, older_before }) = read_part(session_id).await? {
+            return Ok(Some(SessionSnapshot { index_item, events, older_before, lite: true }));
+        }
+    }
+
     let page = match turns {
         Some(turns) => read_session_page(session_id, None, turns).await?,
         None => SessionPage {
@@ -2376,22 +2382,17 @@ pub async fn get_session_by_id(
     let (events, older_before, lite) = match (bot, lite) {
         (Some(true), _) => (crate::thin::chat(page.events), page.older_before, false),
         (_, Some(true)) => {
-            let mut thin = crate::thin::thin(page.events);
-            let inside = match part == Some(true) && thin.over {
-                true => begin_inside(session_id, &mut thin.events).await?,
-                false => None,
-            };
+            let thin = crate::thin::thin(page.events);
             // The frame is the page of the turns it kept, so what is above it
             // is read like any page's. Read again rather than reckoned: the
             // offset is the log's and the events here are parsed. A turn
             // landing between the two reads moves this later, which overlaps
             // the page above and never leaves a gap.
-            let older_before = match (inside, thin.turns) {
-                (Some(begins), _) => Some(begins),
-                (None, Some(turns)) => read_session_page(session_id, None, turns).await?.older_before,
-                (None, None) => page.older_before,
+            let older_before = match thin.turns {
+                Some(turns) => read_session_page(session_id, None, turns).await?.older_before,
+                None => page.older_before,
             };
-            (thin.events, older_before, thin.lost || inside.is_some())
+            (thin.events, older_before, thin.lost)
         }
         _ => (page.events, page.older_before, false),
     };
@@ -2404,18 +2405,30 @@ pub async fn get_session_by_id(
     }))
 }
 
-/// Cuts a turn too big for a first frame to its newest, answering where in the
-/// log that begins. One that can't be found there stays whole: without the
-/// place to read on from, the rest of it would be lost to the reader.
-async fn begin_inside(session_id: &str, events: &mut Vec<AgentEvent>) -> Result<Option<u64>> {
-    let Some(from) = crate::thin::newest(events) else { return Ok(None) };
-    let mut log = fs::File::open(get_session_path(session_id).await?).await?;
+/// The newest stretch of the newest turn, where that turn is too big for a
+/// first frame, read off the end of the log with no more of it than that takes:
+/// a turn of a thousand calls is megabytes to parse. `None` where the turn fits.
+async fn read_part(session_id: &str) -> Result<Option<SessionPage>> {
+    let mut log = match fs::File::open(get_session_path(session_id).await?).await {
+        Ok(log) => log,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).context("could not open session file"),
+    };
     let end = log.metadata().await?.len();
-    let begins = begins_at(&mut log, end, &events[from].id, 256 * 1024).await?;
-    if begins.is_some() {
-        events.drain(..from);
-    }
-    Ok(begins)
+    part_before(session_id, &mut log, end, 256 * 1024).await
+}
+
+async fn part_before(
+    session_id: &str,
+    log: &mut (impl tokio::io::AsyncRead + tokio::io::AsyncSeek + Unpin),
+    end: u64,
+    chunk: u64,
+) -> Result<Option<SessionPage>> {
+    let part = read_back(session_id, log, end, chunk, part_cut).await?;
+    Ok(part.filter(|(events, _)| !events.is_empty()).map(|(events, begins)| SessionPage {
+        events: crate::thin::cut(events).0,
+        older_before: Some(begins),
+    }))
 }
 
 /// The `turns` turns written before byte `before`, for paging a transcript
@@ -3239,23 +3252,6 @@ async fn read_page(
     Ok(SessionPage { events, older_before: (begins > 0).then_some(begins) })
 }
 
-/// Where the line of the event `id` begins, looking back from byte `end`.
-async fn begins_at(
-    file: &mut (impl tokio::io::AsyncRead + tokio::io::AsyncSeek + Unpin),
-    end: u64,
-    id: &str,
-    chunk: u64,
-) -> Result<Option<u64>> {
-    // How every event opens, and quotes inside a string are escaped.
-    let opening = format!("{{\"id\":{},", serde_json::to_string(id)?);
-    let cut = |buf: &[u8], at_top: bool| {
-        let at = memchr::memmem::rfind(buf, opening.as_bytes())?;
-        let line = memchr::memrchr(b'\n', &buf[..at]).map(|newline| newline + 1);
-        line.or(at_top.then_some(0))
-    };
-    Ok(read_back_bytes(file, end, chunk, cut).await?.map(|(_, begins)| begins))
-}
-
 /// Reads backwards from byte `end` in doubling chunks until `cut` names where
 /// in what is in hand to start, and parses only from there. `None` where `cut`
 /// finds nothing all the way to the top.
@@ -3369,6 +3365,31 @@ fn turn_cut(buf: &[u8], at_top: bool, turns: u32) -> Option<usize> {
         found == turns
     })
     .map(|(start, _)| start)
+}
+
+/// Where in `buf` the newest stretch of the newest turn that fills a first
+/// frame begins, or its end where all of that turn fits. `None` until `buf`
+/// reaches back far enough to say.
+fn part_cut(buf: &[u8], at_top: bool) -> Option<usize> {
+    let opens = turn_cut(buf, at_top, 1);
+    let whole = opens.is_some() || at_top;
+    let mut at = opens.unwrap_or(0);
+    if !whole {
+        at = memchr::memchr(b'\n', buf)? + 1;
+    }
+    let mut starts = Vec::new();
+    let mut events = Vec::new();
+    for line in buf[at..].split_inclusive(|&b| b == b'\n') {
+        if let Some(event) = parse_line(line.trim_ascii()) {
+            starts.push(at);
+            events.push(event);
+        }
+        at += line.len();
+    }
+    match crate::thin::newest(&crate::thin::cut(events).0) {
+        Some(from) => Some(starts[from]),
+        None => whole.then_some(buf.len()),
+    }
 }
 
 /// Just past the newest line whose event id is in `held`.
@@ -5488,22 +5509,25 @@ mod page_tests {
         // Words that deflate can't fold away, or the turn would fit.
         let words = |seq: u64| (0..4).map(|n| uuid::Uuid::from_u64_pair(seq.wrapping_mul(0x9e37_79b9_7f4a_7c15), n).to_string()).collect::<String>();
         log.extend((5..900u64).map(|seq| line(seq, seq % 3 == 0, serde_json::json!({ "type": "assistant_text", "text": words(seq) }))));
-        // As an event is written, its id first.
-        let written = |line: &str| serde_json::to_string(&serde_json::from_str::<AgentEvent>(line).unwrap()).unwrap() + "\n";
-        let log: String = log.lines().map(written).collect();
         let mut file = std::io::Cursor::new(log.clone().into_bytes());
         let end = log.len() as u64;
 
-        let whole = read_page("s", &mut file, end, 1, 7).await.unwrap().events;
-        let from = crate::thin::newest(&whole).unwrap();
-        let begins = begins_at(&mut file, end, &whole[from].id, 7).await.unwrap().unwrap();
-        let above = read_page("s", &mut file, begins, 1, 7).await.unwrap();
+        let part = part_before("s", &mut file, end, 7).await.unwrap().unwrap();
+        let above = read_page("s", &mut file, part.older_before.unwrap(), 1, 7).await.unwrap();
 
         let seqs = |events: &[AgentEvent]| events.iter().map(|e| e.seq).collect::<Vec<_>>();
-        assert_eq!([seqs(&above.events), seqs(&whole[from..])].concat(), (4..900).collect::<Vec<_>>());
+        assert!(part.events.len() < 800, "{}", part.events.len());
+        assert_eq!([seqs(&above.events), seqs(&part.events)].concat(), (4..900).collect::<Vec<_>>());
         let older = read_page("s", &mut file, above.older_before.unwrap(), 9, 7).await.unwrap();
         assert_eq!(seqs(&older.events), [0, 1, 2, 3]);
-        assert!(begins_at(&mut file, end, "none", 7).await.unwrap().is_none());
+
+        // Read from the start of the log or from a little of its end, it is the same.
+        let at_once = part_before("s", &mut file, end, end).await.unwrap().unwrap();
+        assert_eq!((seqs(&at_once.events), at_once.older_before), (seqs(&part.events), part.older_before));
+        // The turns before it are small ones.
+        let small = above.older_before.unwrap();
+        assert!(part_before("s", &mut file, small, 7).await.unwrap().is_none());
+        assert!(part_before("s", &mut file, 0, 7).await.unwrap().is_none());
     }
 
     /// Pages walked back from the end, through chunks far smaller than a line,

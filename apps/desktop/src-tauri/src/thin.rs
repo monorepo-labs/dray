@@ -45,8 +45,6 @@ pub struct Thinned {
     /// How many turns were kept, where older ones were dropped: the page the
     /// frame now is, for the caller to find where it begins.
     pub turns: Option<u32>,
-    /// Whether the newest turn weighs more than the budget by itself.
-    pub over: bool,
 }
 
 /// The fewest events of the chat's own that [`newest`] keeps, a call being
@@ -85,16 +83,19 @@ pub fn thin(events: Vec<AgentEvent>) -> Thinned {
     let starts: Vec<usize> = std::iter::once(0)
         .chain(events.iter().enumerate().skip(1).filter(|(_, e)| opens_turn(e)).map(|(at, _)| at))
         .collect();
-    let fits = starts.iter().copied().find(|&at| deflated(&lines[at..]) <= BUDGET);
-    let over = fits.is_none();
-    let from = fits.or(starts.last().copied()).unwrap_or(0);
+    let from = starts
+        .iter()
+        .copied()
+        .find(|&at| deflated(&lines[at..]) <= BUDGET)
+        .or(starts.last().copied())
+        .unwrap_or(0);
     let mut turns = None;
     if from > 0 {
         events.drain(..from);
         lost = true;
         turns = Some(events.iter().filter(|e| opens_turn(e)).count() as u32);
     }
-    Thinned { events, lost, turns, over }
+    Thinned { events, lost, turns }
 }
 
 /// Where in one turn's `events` the newest that fit [`BUDGET`] begin, or `None`
@@ -376,7 +377,7 @@ mod tests {
             event(1, json!({ "type": "tool_call_started", "callId": "c", "name": "Bash", "toolType": "shell", "input": { "command": "ls" }, "rawInput": null, "title": null })),
             event(2, json!({ "type": "tool_call_completed", "callId": "c", "result": { "text": "a.txt", "isError": false, "structured": { "stdout": "a.txt" }, "exitCode": 0, "durationMs": 1 } })),
         ];
-        let Thinned { events: kept, lost, turns, .. } = thin(log);
+        let Thinned { events: kept, lost, turns } = thin(log);
         assert!(!lost && turns.is_none());
         let AgentEventPayload::ToolCallStarted { input, .. } = &kept[1].payload else { panic!() };
         assert!(input.get(CUT).is_none());
@@ -389,7 +390,7 @@ mod tests {
         let mut log = turn(0, 60);
         log.extend(turn(1000, 60));
         log.extend(turn(2000, 10));
-        let Thinned { events: kept, lost, turns, .. } = thin(log);
+        let Thinned { events: kept, lost, turns } = thin(log);
         assert!(lost);
         // Every turn kept opens on its prompt and holds all its calls.
         assert!(matches!(kept[0].payload, AgentEventPayload::UserMessage { .. }));
@@ -405,7 +406,7 @@ mod tests {
     fn the_newest_turn_is_kept_whatever_it_weighs() {
         let mut log = turn(0, 2);
         log.extend(turn(1000, 400));
-        let Thinned { events: kept, lost, turns, .. } = thin(log);
+        let Thinned { events: kept, lost, turns } = thin(log);
         assert!(lost);
         assert_eq!(kept[0].id, "e1000");
         assert_eq!(kept.len(), 801);
@@ -416,8 +417,7 @@ mod tests {
     fn a_long_turn_is_cut_to_its_newest_only_when_asked() {
         let mut log = turn(0, 2);
         log.extend(turn(1000, 400));
-        let Thinned { events, over, .. } = thin(log);
-        assert!(over);
+        let events = thin(log).events;
         assert_eq!(events.len(), 801, "whole for a client that does not ask");
         let kept = &events[newest(&events).unwrap()..];
         assert!(matches!(kept[0].payload, AgentEventPayload::ToolCallStarted { .. }), "no result without its call");
@@ -428,9 +428,8 @@ mod tests {
     }
 
     #[test]
-    fn a_turn_that_fits_is_not_over() {
-        let Thinned { events, over, .. } = thin(turn(0, 3));
-        assert!(!over && newest(&events).is_none());
+    fn a_turn_that_fits_is_sent_whole() {
+        assert!(newest(&thin(turn(0, 3)).events).is_none());
     }
 
     #[test]
