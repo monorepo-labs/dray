@@ -3884,7 +3884,7 @@ async fn update_base_agents(c: &Conn, repo: &str, asked: bool, dray: Option<&Dra
         Ok(done) => done,
         // Dray was fine: it goes again at the next check, without what broke.
         Err(e) if dray_moved => {
-            edit_base(p, repo, |b| b.dray_tried = None).await?;
+            forget_tries(p, repo, true, &[]).await?;
             return Err(e);
         }
         Err(e) => return Err(e),
@@ -3908,7 +3908,27 @@ async fn update_base_agents(c: &Conn, repo: &str, asked: bool, dray: Option<&Dra
 
     step_to(p, repo, at + 1, StepState::Running, None).await?;
     phase(SandboxPhase::Save);
-    save(c, repo, &base, &id, awake).await
+    let saved = save(c, repo, &base, &id, awake).await;
+    if saved.is_err() {
+        // Nothing failed but the save, so tomorrow's check takes them again.
+        forget_tries(p, repo, dray_moved, &done.moved).await?;
+    }
+    saved
+}
+
+/// Forgets that `agents`, and Dray where `dray`, were tried on `repo`'s base:
+/// each updated fine on a copy that was then not saved.
+async fn forget_tries(p: Account, repo: &str, dray: bool, agents: &[String]) -> Result<(), String> {
+    edit_base(p, repo, |b| {
+        if dray {
+            b.dray_tried = None;
+        }
+        if let Some(on) = &mut b.agents {
+            on.tried.retain(|a, _| !agents.contains(a));
+        }
+    })
+    .await
+    .map(drop)
 }
 
 /// Updates the agents behind on `id`, a copy of `repo`'s base. `Err` where one
@@ -3926,12 +3946,7 @@ async fn agents_on_copy(c: &Conn, repo: &str, id: &str, base: &BoatBase, asked: 
         return Ok(done);
     }
     // Only what broke is held back: the rest go again at the next check.
-    edit_base(p, repo, |b| {
-        if let Some(agents) = &mut b.agents {
-            agents.tried.retain(|a, _| !done.moved.contains(a));
-        }
-    })
-    .await?;
+    forget_tries(p, repo, false, &done.moved).await?;
     let lost: Vec<&str> = done.broken.iter().map(|a| agents::label(a)).collect();
     Err(format!("{} stopped running, so the base was left as it was.", lost.join(", ")))
 }
@@ -4007,7 +4022,8 @@ async fn bring_dray_to(c: &Conn, id: &str, due: &DrayDue) -> Result<DrayRan, Str
 /// Runs `dray update` on a sandbox, restarts its server onto the new binary
 /// and waits for it, then prints the release now there. A server writes
 /// `serve-port` once it listens, so its coming back is the check that the
-/// new one started. Where it doesn't, the binaries there before are put back:
+/// new one started. `@RESTART@` is [`RESTART_SH`]: an old server left up
+/// holds the port and fails a good release. Where it doesn't start, the binaries there before are put back:
 /// on the sign-ins sandbox this is no copy.
 const UPDATE_SH: &str = r#"export PATH="$HOME/.local/bin:$PATH"
 bin="$HOME/.local/bin"; mkdir -p "$HOME/.cache"
@@ -4017,7 +4033,8 @@ done_with() { rm -rf "$log" "$was"; exit "$1"; }
 restart() {
   rm -f "$HOME/.dray/serve-port"
   systemctl --user daemon-reload 2>/dev/null
-  systemctl --user restart dray 2>/dev/null || { dray server stop; dray server start; } >/dev/null 2>&1
+  { @RESTART@
+  } >/dev/null 2>&1
 }
 put_back() {
   for f in dray dray-serve; do [ -e "$was/$f" ] && mv -f "$was/$f" "$bin/$f"; done
@@ -4033,7 +4050,8 @@ done_with 0"#;
 /// Updates Dray on sandbox `id` on `channel` and answers the release it
 /// landed, which must reach `at_least` where one is named.
 async fn update_dray_on(c: &Conn, id: &str, channel: &str, at_least: Option<&str>) -> Result<String, String> {
-    let ran = exec(c, id, UPDATE_SH, json!({ "DRAY_CHANNEL": channel }), 420).await?;
+    let script = UPDATE_SH.replace("@RESTART@", RESTART_SH);
+    let ran = exec(c, id, &script, json!({ "DRAY_CHANNEL": channel }), 420).await?;
     let said = ran.stdout.trim();
     if ran.exit != 0 {
         return Err(if said.is_empty() { "Couldn't update Dray.".into() } else { format!("Couldn't update Dray: {said}") });

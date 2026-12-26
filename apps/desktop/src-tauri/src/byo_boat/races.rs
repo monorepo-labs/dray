@@ -275,8 +275,10 @@ fn with_dray(fake: &Fake, id: &str, has: &str, lands: &str, starts_not: &str) {
         "" => "echo no network; exit 1".to_string(),
         v => format!("echo \"$3\" >~/channel; printf '#!/bin/sh\\necho dray-serve {v}\\n' >~/new; chmod +x ~/new; mv ~/new ~/.local/bin/dray-serve"),
     };
-    put("dray", &format!("[ \"$1\" = update ] || exit 0\n{update}"));
-    put("systemctl", &format!("case \"$*\" in *restart*) dray-serve | grep -q ' {starts_not}$' || echo 1 >~/.dray/serve-port ;; esac"));
+    // By hand it starts only once the old server is gone, which holds the port.
+    let serve = format!("dray-serve | grep -q ' {starts_not}$' || echo 1 >~/.dray/serve-port");
+    put("dray", &format!("[ \"$2\" = start ] && [ -e ~/.fake-stopped ] && {{ {serve}; }}\n[ \"$1\" = update ] || exit 0\n{update}"));
+    put("systemctl", &format!("[ -e ~/no-systemd ] && exit 1\ncase \"$*\" in *restart*) {serve} ;; esac"));
     // Nothing here is worth a real wait.
     put("sleep", "exit 0");
     // Every agent, or a host that has one would have its own updater run.
@@ -383,6 +385,24 @@ fn a_dray_that_wont_start_leaves_the_base_as_it_was() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn a_save_that_failed_is_tried_again_the_day_after() {
+    alone("a_save_that_failed_is_tried_again_the_day_after", |fake| async move {
+        let c = on(Provider::Boat);
+        releases("0.36.3", "0.36.3").await;
+        let kept = old_base(&fake, "0.36.3", "never").await;
+        edit_base(c.account, REPO, |b| b.agents.as_mut().unwrap().latest = agents_on("9999.0.0").unwrap().on).await.unwrap();
+        fake.fault("POST", "/boat/saved-snapshots", fakes::Fault::Refused);
+        assert!(a_day_on(&c).await);
+        let base = the_base(&c).await;
+        assert_eq!((base.status, base.kept.as_deref(), base.dray.as_deref()), (BaseStatus::Ready, Some(kept.as_str()), Some("0.32.0")));
+        assert!(a_day_on(&c).await, "neither release failed");
+        let base = the_base(&c).await;
+        assert_eq!((base.dray.as_deref(), base.agents.unwrap().on["claude_code"].as_str()), (Some("0.36.3"), "9999.0.0"));
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn a_good_dray_goes_the_day_after_without_the_agent_that_broke() {
     alone("a_good_dray_goes_the_day_after_without_the_agent_that_broke", |fake| async move {
         let c = on(Provider::Boat);
@@ -425,6 +445,14 @@ fn the_daily_check_updates_dray_on_a_resting_sign_ins_sandbox() {
         let home = read_home(c.account).await;
         assert_eq!((home.dray.as_deref(), home.dray_tried), (Some("0.37.0-beta.1"), None));
         assert_eq!(std::fs::read_to_string(fake.home(&id).join("channel")).unwrap().trim(), "beta");
+        soon("it rests again", async || c.get(&id).await.unwrap().stopped()).await;
+
+        // With no systemd, and the old server up again with the sandbox.
+        with_dray(&fake, &id, "0.32.0", "0.37.0-beta.1", "never");
+        std::fs::write(fake.home(&id).join("no-systemd"), "").unwrap();
+        edit_home(c.account, |h| h.dray = Some("0.32.0".into())).await.unwrap();
+        a_day_on(&c).await;
+        assert_eq!(read_home(c.account).await.dray.as_deref(), Some("0.37.0-beta.1"));
         soon("it rests again", async || c.get(&id).await.unwrap().stopped()).await;
 
         // One that won't start is no copy to throw away: the old Dray goes back.
