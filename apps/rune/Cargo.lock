@@ -3288,7 +3288,6 @@ name = "part-breaks"
 version = "0.1.0"
 dependencies = [
  "dray",
- "libc",
  "rune",
  "ui-base",
  "ui-breaks",

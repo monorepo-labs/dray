@@ -353,6 +353,28 @@ fn a_bots_task_opens_as_a_tab_and_keeps_the_bots_row() {
 }
 
 #[test]
+fn a_file_from_a_task_is_a_tab_beside_it_on_any_machine() {
+    for clip in ["/home/ada/dray/run.mp4", "dray://mini/home/ada/dray/run.mp4"] {
+        let mut app = bot();
+        let (id, alone) = ("task-a".to_string(), false);
+        app.act(Action::OpenTask { id, alone }, &mut tx());
+        assert_eq!(drawn(&app), ["chat", "task:task-a"]);
+        // As `files` answers a link in the task.
+        app.store.files.open("bot-chat", clip, None);
+        app.act(Action::Open("bot-chat".into()), &mut tx());
+        app.nav.view = View::Files;
+        let tab = format!("file:{clip}");
+        assert_eq!(drawn(&app), ["chat", "task:task-a", &tab]);
+        assert_eq!(lit(&app).as_deref(), Some(tab.as_str()));
+        press(&mut app, "task:task-a");
+        assert_eq!(drawn(&app), ["chat", "task:task-a", &tab]);
+        assert_eq!(lit(&app).as_deref(), Some("task:task-a"));
+        press(&mut app, &tab);
+        assert_eq!(lit(&app), Some(tab));
+    }
+}
+
+#[test]
 fn a_task_opened_alone_has_a_row_of_its_own() {
     let mut app = bot();
     app.act(

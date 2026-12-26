@@ -3,7 +3,6 @@
 //! Its cards and settings are in `ui-breaks`, which Settings' Breaks tab draws too.
 
 mod clock;
-mod idle;
 mod screen;
 
 use std::hash::{BuildHasher, RandomState};

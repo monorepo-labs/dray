@@ -5,8 +5,9 @@
 //! raises, as the React app knows Tauri's. Where the build has no engine none of
 //! this is made, and those commands stay refused.
 //!
-//! It is held on the app until Chromium is ready, and from then on is what was
-//! lent to `browser-control`: see [`find`].
+//! It is held on the app until every part has started, and from then on is what
+//! was lent to `browser-control`: see [`find`]. Agents who ask for a page before
+//! Chromium is ready are told so, as in the Tauri app.
 
 mod answer;
 #[allow(dead_code, clippy::all)]
@@ -35,7 +36,7 @@ use rune::{AppHandle, ClipboardContent, ClipboardImage, Tx, Waker};
 use serde_json::{Value, json};
 use ui_base::dray_core::store::home_override;
 use ui_base::pages::{Done, Lent, Said, Size};
-use ui_base::{App, Chromium};
+use ui_base::{App, Chromium, WindowFacts};
 use ui_pages::browser_pane::policy::{self, Refusal};
 use ui_pages::browser_pane::{BrowserHost, PageContextMenu};
 use ui_pages::{Event, Pages};
@@ -134,7 +135,8 @@ pub struct Engine {
     unswept: Vec<String>,
 }
 
-/// The engine while Chromium is on its way.
+/// The engine until it is lent, which tells every part: some have not started
+/// when it is made.
 #[derive(Default)]
 struct Kept(Option<Box<Engine>>);
 
@@ -225,6 +227,13 @@ fn saved() -> Vec<String> {
     names.filter(|n| uuid::Uuid::parse_str(n).is_ok()).collect()
 }
 
+/// Lends the engine to `browser-control`, the first time.
+pub fn lend(app: &mut App, tx: &mut Tx) {
+    if let Some(engine) = app.part_mut::<Kept>().0.take() {
+        app.lend_browser(engine, tx);
+    }
+}
+
 /// Asks for one look at what changed, however often it is called before that.
 fn waker(handle: &AppHandle<App>, due: &Arc<AtomicBool>) -> Waker {
     let (handle, due) = (handle.clone(), due.clone());
@@ -247,13 +256,22 @@ pub fn quit(app: &mut App) {
 /// moves. Rune rests between two pictures of a page, and waking takes it longer than a frame lasts:
 /// a page at 60 a second showed 40, late.
 pub fn frame(app: &mut App, tx: &mut Tx) {
-    let (dark, seen) = (app.look().dark, !app.out_of_sight());
+    let (dark, seen, window) = (app.look().dark, !app.out_of_sight(), app.window.get());
     if let Some(engine) = find_mut(app) {
         engine.pages.host().set_color_scheme(dark);
+        // The engine is started for it, whatever tab is on screen.
+        tell_tier(engine, window);
         if seen && engine.pages.painting() {
             tx.wake_after(Duration::ZERO);
         }
     }
+}
+
+/// Tells the pages how this frame is drawn. With no GPU to draw it, a page has to come as a plain
+/// picture: Rune holds back a whole frame that has a GPU's surface in it, and the window looks
+/// frozen on the last one.
+fn tell_tier(engine: &Engine, window: WindowFacts) {
+    engine.pages.host().set_render_tier(window.tier, window.cpu_frame);
 }
 
 /// Takes in what the engine said, and tells the app what moved. Answers whether
@@ -312,9 +330,7 @@ fn look(app: &mut App, tx: &mut Tx) -> bool {
         page_menu::open(app, asked, at);
         moved = true;
     }
-    if came && let Some(engine) = app.part_mut::<Kept>().0.take() {
-        app.lend_browser(engine, tx);
-    }
+    lend(app, tx);
     said.into_iter().for_each(|said| app.browser_said(said, tx));
     if !sessions.is_empty() {
         app.browser_said(Said::Changed, tx);
@@ -387,12 +403,6 @@ pub fn leave(app: &mut App, tab: i64) {
     if let Some((engine, id)) = find_mut(app).zip(i32::try_from(tab).ok()) {
         engine.closing.entry(id).and_modify(|c| c.step = Step::Goes);
     }
-}
-
-/// Whether the tab was told to close and its page asks about that.
-pub fn closing(app: &App, tab: i64) -> bool {
-    let closing = |id| find(app).is_some_and(|e| e.closing.contains_key(&id));
-    i32::try_from(tab).is_ok_and(closing)
 }
 
 /// Opens a link of a tab's page in a new one, behind it.
@@ -793,6 +803,12 @@ impl Engine {
         let Some(Ok(call)) = call else { return self.close(id) };
         self.closing.insert(id, Closing { call, step: Step::Told });
         self.soon();
+    }
+
+    /// Whether a page's own question is up, whatever raised it.
+    fn dialog_up(&self, id: i32) -> bool {
+        let page = self.page_of(id).and_then(|p| self.pages.tab(p));
+        page.is_some_and(|p| p.prompts.dialog.open().is_some())
     }
 
     /// Whether a closing tab waits on the reader.

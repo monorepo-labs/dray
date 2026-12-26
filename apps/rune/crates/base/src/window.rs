@@ -115,6 +115,7 @@ pub fn run_with(parts: &'static [&'static dyn Part], ready: impl FnOnce(&mut Pre
     });
     let pointer = host.handle();
     let host = host.on_window_pointer(move |e| {
+        parts.iter().for_each(|p| p.pointer(e, &pointer));
         if e.kind() == WindowPointerKind::Up {
             pointer.update(|app, tx| app.released(tx));
         }
@@ -208,6 +209,8 @@ pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
         system_dark: cx.system_dark(),
         reduced_motion: cx.system_reduced_motion(),
         software: draws_in_software(cx),
+        tier: cx.render_tier(),
+        cpu_frame: cx.renderer_kind().is_cpu(),
         scale: cx.env().scale,
         // As `App::window_focus` was last told: Rune's own says no until the first focus.
         focused: app.window.get().focused,

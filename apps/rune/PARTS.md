@@ -13,10 +13,10 @@ Every screen and behaviour of the React app (`apps/desktop/src`), cut into jobs 
 
 | | Jobs | React lines |
 |---|---|---|
-| Wave 1 | 26 | 44,865 |
-| Wave 2 | 38 | 50,796 |
-| Wave 3 | 24 | 22,299 |
-| All | 88 | 118,410 in 558 files |
+| Wave 1 | 26 | 44,903 |
+| Wave 2 | 38 | 50,825 |
+| Wave 3 | 24 | 22,304 |
+| All | 88 | 118,482 in 558 files |
 
 <!-- /totals -->
 
@@ -334,7 +334,7 @@ Files: `components/settings/SettingRow.tsx` `components/settings/SettingsCard.ts
 
 ### signin
 
-`crates/signin` · needs `kit-controls` `wire` `term` · [cases](port/accounts.md) · 761 lines
+`crates/signin` · needs `kit-controls` `wire` `term` · [cases](port/accounts.md) · 789 lines
 
 Signing an agent in: the dialog, the method picker, the account list behind it. Five screens open it. **Done.** A screen calls `dialog::open` from a handler and `dialog::float` while drawing. It runs on whichever machine it is opened for, through `Machines`, whose default is the app's own list; a test puts its own there. `ServerUpdateLine.tsx`'s lines are here too (`failure`), since a part can't draw another's.
 
@@ -356,7 +356,7 @@ Files: `components/chat/VaultUnlock.tsx` `lib/serverSecrets.ts` `lib/serverVault
 
 ### cloud
 
-`crates/cloud` · needs `wire` · [cases](port/sandboxes.md) · 1,866 lines
+`crates/cloud` · needs `wire` · [cases](port/sandboxes.md) · 1,876 lines
 
 Which machine a task runs on: Dray Cloud, Boat and the other providers. Data only. **Done**, as `app.cloud`: a view reads it, a handler asks it, `app.wait(…)` hands back what a call answers.
 
@@ -405,6 +405,8 @@ Files: `lib/chromium.ts`
 What only the OS does: the native menu, single instance, deep links, dock badge, banners, idle, window place, quitting, telling the server which chat is on screen. **Works.** The notes list all 111 app-only commands with their owners. It hears the window through `Part::window` and answers its commands through `Part::answer`; copy that for yours.
 
 It only stops the server, for *Quit and stop sessions*; `packaging` starts it. The server's calls back into the app (`show_session`, `selected_session`) are `App::asked`'s. A window place carried over from today's Mac app is read at the scale of the display it was on; that wants a look on a Mac with two.
+
+On Wayland nothing tells the app of input in other apps: X's idle clock is off there. So the reader counts as at the computer, for phone alerts, only from what this window hears (`viewing.rs`). What an input method composes is not heard yet, only its keys that reach the window. `ext-idle-notify` and GNOME's idle monitor would say the rest.
 
 To settle before Rune ships: a `dray-serve` built by `release-cli.yml` has no analytics key, so what `telemetry` sends through one is lost. The app's own server has it.
 
@@ -518,7 +520,7 @@ Files: `components/composer/AttachmentTray.tsx` `hooks/useAttachments.ts` `hooks
 
 ### pickers
 
-`parts/pickers` · needs `kit-lists` · [cases](port/pickers.md) · 2,425 lines
+`parts/pickers` · needs `kit-lists` · [cases](port/pickers.md) · 2,428 lines
 
 Model, effort, fast, agent and stance, and the agents' own updates. **Done**: `./snap pickers`, 16 scenes.
 
@@ -653,6 +655,8 @@ Files: `components/ChangesPanel.tsx` `components/changes/ChangesView.tsx` `compo
 
 The Files view. **Works**: list, filter, tree, resize, code, pictures, video, folders, rendered markdown, saved tabs, live re-reads. The viewer is `virtual_rows` over `ui_code::FileColours`, the diffs' own colours, not `rune-kit-core`'s `CodeView`, which leaves windowing a long file to its caller. `App::files_shown` is the files on the main sheet, a bot row's lit pick too. The open files are `store.files`: read them there, change them with `Action::File` and `Action::OpenFile`. Left to others: editing (`docs`, at `Place::FileDoc`), the tab row (`tabs`), a file in a split (`splits`), file icons (`icons`).
 
+**Not as the React app, on purpose**: a plain click on a file in a bot's task, lit in the bot's row or in a card there, opens a tab in that row beside the task, as one in the bot's own chat does. A markdown file goes to the Docs panel from either. Going to the file and back is a change of session, so the task's opened rows fold and a video starts over. 0.52.3 opens it over the task, with no tab. The machine has no say. With ⌘ or Ctrl a file here goes to the reader's editor, and one on another machine still opens in Dray, as in the React app. A video that won't play logs the player's own error. On a Mac that is any webm, ogg or mkv, which AVFoundation refuses.
+
 Left here: a code file's scrolled spot is kept per session and not per file, so one opened over another that was scrolled can start part way down; code has no sideways bar; a new task does not end the view, so its video keeps playing; `watch_docs` is never sent an empty list; a markdown file goes through `ui_markdown::markdown_doc`.
 
 A pick in a split card has a `scope()` of its own, `pick:<id>`, so two on screen keep their trees and watches apart; `turn()` stops one reading while its group is not lit. For `bot-panel`: ⌘⇧←/→ reads only the session on screen.
@@ -689,8 +693,8 @@ The browser's own chrome: tabs, address bar, start page, device bar, Settings' t
 
 - `src/calls.rs` is every call and `src/web.rs` what is remembered: tabs, blanks, sizes, shares.
 - **`src/engine.rs` answers those calls**, as Tauri does in the React app: `browser_*` and `chromium_*` through `Part::answer`, and the same events back. `strip.rs` is every session's tabs, `page.rs` a tab's page in its pane, `lend.rs` what agents drive it through. `history.rs` and `profiles.rs` are the Tauri app's own, compiled in by path. Everything is under `<Dray's home>/pages`, beside the Tauri app's `browser` and never in it.
-- The engine is held on the app until Chromium is ready, then lent to `browser-control`. `engine::find` has it either way.
-- `src/prompts.rs` draws `alert`, `confirm`, `prompt`, "Leave site?", a site's password and its permissions over the page alone. Chromium draws the dialogs in the React app and this engine draws none. An answer counts once the question was up for half a second. While an agent's verb runs, a dialog is accepted and the rest turned down, or the verb would never end. A page that wants to notify is turned down: the React app never asks, and nothing here would show it.
+- The engine is lent to `browser-control` right after launch, not once Chromium is ready: until then an agent is told how far the download is, as in the Tauri app. `engine::find` has it either way.
+- `src/prompts.rs` draws `alert`, `confirm`, `prompt`, "Leave site?", a site's password and its permissions over the page alone. Chromium draws the dialogs in the React app and this engine draws none. An answer counts once the question was up for half a second. An agent never answers a dialog: it stays up for the reader, as in the Tauri app, and the verb under it fails after its own 30 seconds. Nor can it close the tab meanwhile, which would answer for them, and such a tab is never discarded. A password or a permission wanted while a verb runs is turned down. A page that wants to notify is turned down: the React app never asks, and nothing here would show it.
 - **A tab whose page asks before leaving stays until the reader answers**, whoever closes it: the ×, ⌘W or an agent. `engine::ask_to_close` asks the page, `browser_asks` puts the tab back in its row, and Leave closes it. Cancel says `browser_kept`. After an agent's close the question waits in its own tab, the reader is not moved, and every verb on that tab says at once that the page is asking. Once the reader answers Leave the tab counts as closed by the agent, so its next verb doesn't bring it back; Cancel takes that back (`automation::kept`). Settling a task closes its tabs unasked.
 - **A link clicked with the middle button, Ctrl or ⌘ opens in a tab behind**, with Shift in front (`popped_up`). The page opens it, in our engine's `open_link`: an address the app loaded would count as typed, and send another site its `SameSite=Strict` cookies and no `Referer`. One opened behind has no opener, so either tab may sleep. An engine built before this shows it in front, loaded as typed.
 - That close is `Page.close`, which our engine passes on. An engine built before it refuses, and the tab then closes unasked.
@@ -698,6 +702,7 @@ The browser's own chrome: tabs, address bar, start page, device bar, Settings' t
 - `src/engine/purge.rs` deletes the folders of sessions: 5 seconds after a settle, and at launch those of no active session, once `store.lists_read` has every server. `machines` must fill `servers.remotes` before the first list lands, or a task on a machine nobody named yet loses its own profile.
 - The engine opens http(s) without a password in the address, and `about:blank`. `refused` in `engine.rs` says so for the rest, ahead of the client, which would only drop them.
 - **While a page keeps painting, `Part::frame` asks for the next frame at once** (`Pages::painting`): the window's clock otherwise stops after each picture and starts again a frame late, so a film lost one picture in three. A caret, a still page, a tab off screen or a covered window lets it stop.
+- **`tell_tier` tells the engine how the window is drawn**, before each frame and again as a page is drawn. On a machine with no graphics driver a page then comes as a plain picture; as a GPU's surface, Rune holds back the whole frame and the tab stays blank. Left: with no driver Rune takes a minute to settle, and an engine started before that keeps its slower start-up flags, though its pages show. And a window that loses its GPU for good starts the engine again once, which reloads open pages by address.
 - `src/icons.rs` loads a page's icon as it comes on screen, off the UI thread, and keeps 128.
 - Its tabs reach the titlebar through `Part::tabs` and `Part::tab`; the row owns their order, ⌘W, ⌘⇧T and the Duplicate menu. A new tab's cards are `app.turns()`, pressed as `Action::Turn`.
 - `Browser` sits above `Tabs` in `PARTS`, so it can keep ⌘T from the row while there is no engine.
@@ -715,13 +720,13 @@ Files: `components/browser/*` `components/settings/BrowserSettings.tsx` `lib/bro
 
 What agents drive: the `dray browser` verbs, screenshots, recording. **Done**, on the tabs `browser` lends. The verbs are the Tauri app's own `automation.rs`, compiled in by path and never copied, over [`Pages`](crates/base/src/pages.rs): what it asks of the browser, in 13 calls.
 
-- **`browser` lends its tabs** with `app.lend_browser` once Chromium is ready, which offers the server our browser. A server that has a host asks it more than that, and what no part keeps is an error rather than the server's own answer. `App::asked` answers those about servers, `show_session` and `selected_session`; `dictation` answers the Island's. Only `dray --serve` asks its app: a `dray-serve`, which `./scratch` runs, ignores the offer and uses headless Chromium.
+- **`browser` lends its tabs** with `app.lend_browser` at launch. In a build with no engine the server runs headless Chromium. A server that has a host asks it more than that, and what no part keeps is an error rather than the server's own answer. `App::asked` answers those about servers, `show_session` and `selected_session`; `dictation` answers the Island's. Only `dray --serve` asks its app: a `dray-serve`, which `./scratch` runs, ignores the offer and uses headless Chromium.
 - **What the engine did by itself** goes to `app.browser_said`: a tab changed, a new document, a console line. The verbs wait on these.
 - **The pane listens for** `browser_driven`, `browser_shooting` and `browser_recording` in `Part::event`, shaped as React's are. A shot asks `Pages` to hold the frame on screen, so there is no still to draw and nothing to acknowledge.
 - **It discards idle tabs too**, since only it knows which are driven or filmed. The pane must not.
 - **Try it on a real page** with [`examples/drive.rs`](parts/browser-control/examples/drive.rs), a small `Pages` over OpenCode's engine.
 - Left: in `screenshot --full`, an open `<dialog>` or popover hangs off the screen and not the page, so it shows in every screenful. No test runs the capture's JavaScript; `drive.rs` does, by hand.
-- **The app offers to host from launch**, without the browser. `lend_browser` offers again with it, on the same connection, so the Island keeps its other machines.
+- **The app offers to host from its first hello**, with the browser where a part says it `browses`: `browser`, in a build with an engine.
 
 Files: none
 
@@ -798,7 +803,7 @@ Files: `lib/botMove.ts` `components/NewBotDialog.tsx`
 
 ### updates
 
-`parts/updates` `crates/updates` · needs `kit-controls` `markdown` `cloud` `faces` `pictures` · [cases](port/updates.md) · 1,524 lines
+`parts/updates` `crates/updates` · needs `kit-controls` `markdown` `cloud` `faces` `pictures` · [cases](port/updates.md) · 1,541 lines
 
 The app's and servers' updates, What's New, the star card, the quit dialog. `crates/updates` holds what other screens read or drive: the updater's state and channel, the changelog, servers behind on theirs. The part draws, and takes `Action::Quit`, `CheckForUpdates`, `CheckUpdates`, `InstallUpdate` and `Merged`. `desktop` does the quitting: the dialog answers it with `confirm_quit` or `dismiss_quit`.
 
@@ -814,7 +819,7 @@ Files: `components/UpdateRow.tsx` `components/ServerUpdateDialog.tsx` `component
 
 The microphone button, its beam, dictating into the composer. The engine is Rust in `src-tauri`, app-only.
 
-The button and the shortcut are `parts/dictation`. What they do is `crates/dictation`, which the composer reads too: `recorder` is `useRecorder`, and `engine` compiles the desktop's own capture, live decode and model by path. The part answers the app's own transcription commands (`Part::answer`), so `dictation-settings` asks with a plain `app.call`. Dray Island dictates through `Part::host` and `engine::answer_host`: one recorder, two clients, and neither may stop the other's. The beam is `ui_kit::{voice_beam, agent_beam}`; `tabs` and `pages` want the second. Left: transcribing on another server, which waits on `servers`.
+The button and the shortcut are `parts/dictation`. What they do is `crates/dictation`, which the composer reads too: `recorder` is `useRecorder`, and `engine` compiles the desktop's own capture, live decode and model by path. The part answers the app's own transcription commands (`Part::answer`), so `dictation-settings` asks with a plain `app.call`. Dray Island dictates through `Part::host` and `engine::answer_host`: one recorder, two clients, and neither may stop the other's. The beam is `ui_kit::{voice_beam, agent_beam}`; `tabs` and `pages` want the second.
 
 The composer hides Send while `Part::dictating` says so and offers Esc through `Part::typing_key`; the draft is followed by its `Typed` and `Compose`.
 
@@ -846,13 +851,11 @@ Done. The break screen, over the whole window, and the clock that raises it.
 
 `crates/breaks` holds what Settings' Breaks tab (`settings-extras`) draws too: `CARDS`, `tile`, `BreakSettings`, `INTERVALS`; its Preview is `ui_breaks::set_due(app, true)`. The browser hides its page while `ui_breaks::is_due(app)`.
 
-Left: `x11_idle.rs` and `parts/desktop/src/idle.rs` ask X11 the same thing. Keep one, once `apps::x11_idle` in `apps/desktop` is open to a build without its `desktop` feature.
-
 Files: `components/BreakOverlay.tsx` `components/breakScenes.tsx` `lib/breaks.ts`
 
 ### telemetry
 
-`parts/telemetry` · needs `base` · [cases](port/desktop.md) · 336 lines
+`parts/telemetry` · needs `base` · [cases](port/desktop.md) · 345 lines
 
 Analytics and error reports. **Works**, and draws nothing. Count something with `App::report` (`crates/base/src/report.rs`), never by calling the server: that would go round `DRAY_NO_ANALYTICS`. It covers `trackFeature`, `trackSignInGate` and `trackOnboarding`; the part that owns the moment asks. Failed calls and a day of use are heard here on their own. `trackRenderError` and the script errors are one panic hook, the core's.
 
@@ -1086,7 +1089,7 @@ Files: `components/settings/PluginMarket.tsx` `components/InstallCount.tsx` `lib
 
 ### onboarding
 
-`parts/onboarding` · needs `sign-in` `signin` · [cases](port/onboarding.md) · 1,382 lines
+`parts/onboarding` · needs `sign-in` `signin` · [cases](port/onboarding.md) · 1,387 lines
 
 First launch: the welcome, agents, tools, a project. **Done**: the welcome, setup's cards, the music and its mute button (`Place::MuteButton`). `./snap onboarding` draws them.
 

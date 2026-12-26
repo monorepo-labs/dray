@@ -24,7 +24,6 @@
 //! ```text
 //! ← {"call":1,"cmd":"request","args":{…}}       the server asking the app
 //! → {"reply":1,"ok":…}  or  {"reply":1,"err":"…"}
-//! → {"host":{"browser":true}}  a host's offer, moved since its hello
 //! ```
 
 use crate::{
@@ -202,6 +201,9 @@ pub fn beside_app() -> bool {
     cfg!(feature = "desktop") || BESIDE_APP.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// The listener that takes hosts, in [`run_beside_app`] alone.
+static HOSTS_ON: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
+
 /// Runs the server until the process ends.
 pub async fn run(port: u16) -> Result<()> {
     run_as(port, false).await
@@ -255,8 +257,11 @@ async fn run_as(port: u16, beside_app: bool) -> Result<()> {
     // Remote access fronts this listener rather than binding one of its own,
     // unless it takes hosts: a client from outside could then say it is the
     // island, and be given other machines' tokens.
-    if !beside_app {
-        crate::remote_access::fronts(listener.local_addr()?.port());
+    let port = listener.local_addr()?.port();
+    if beside_app {
+        let _ = HOSTS_ON.set(port);
+    } else {
+        crate::remote_access::fronts(port);
     }
     tokio::spawn(crate::remote_access::start(sink.clone()));
     tokio::spawn(crate::share::warm());
@@ -677,8 +682,9 @@ fn restart_now() {
 /// the session map alone, whose locks a stuck send can hold forever.
 async fn shut_down(code: i32) -> ! {
     crate::session::hold_sends();
-    #[cfg(feature = "desktop")]
-    crate::remote_access::stop_on_exit();
+    if beside_app() {
+        crate::remote_access::stop_on_exit();
+    }
     let me = std::process::id();
     let walk = move || tokio::task::spawn_blocking(move || crate::local_servers::descendants(me));
     let mut tree = walk().await.unwrap_or_default();
@@ -1236,17 +1242,6 @@ impl Hosts {
 
     fn offer(&mut self, host: Host) {
         self.0.push(host);
-    }
-
-    /// Changes `connection`'s offer, the newest again as a hello would make it.
-    /// Whether another was being asked until now.
-    fn offer_again(&mut self, connection: u64, browser: bool) -> bool {
-        let Some(at) = self.0.iter().position(|h| h.connection == connection) else { return false };
-        let was_current = at + 1 == self.0.len();
-        let mut host = self.0.remove(at);
-        host.browser = browser;
-        self.0.push(host);
-        !was_current
     }
 
     /// Drops `connection`'s offer, answering every call waiting on it.
@@ -2106,6 +2101,13 @@ async fn connection(
         return relay(write, read, relayed).await;
     }
     if let Some(port) = serde_json::from_str::<Hello>(&hello).ok().and_then(|h| h.forward) {
+        // The app's listener takes no forwarded client.
+        if !hosts && HOSTS_ON.get() == Some(&port) {
+            let refusal = format!("port {port} is Dray's own");
+            write.send(Message::text(json!({ "err": refusal }).to_string())).await.ok();
+            write.close().await.ok();
+            return Ok(());
+        }
         // `localhost` rather than 127.0.0.1: every address it resolves to is
         // tried, and Vite binds `::1` alone on some machines. Any port is
         // allowed, since this token already runs shells here.
@@ -2286,13 +2288,6 @@ async fn connection(
         let frame: Value = serde_json::from_str(&text).unwrap_or_default();
         if frame.get("reply").is_some() {
             answered(connection, frame);
-            continue;
-        }
-        if let Some(offer) = frame.get("host") {
-            if offered_again(connection, offer) {
-                let _ = sink.emit("host_changed", Value::Null);
-                tokio::spawn(host_call("reload_servers", Value::Null));
-            }
             continue;
         }
         if let Some(id) = frame.get("cancel") {
@@ -2595,12 +2590,6 @@ fn island_used(cmd: &str) {
     };
     crate::analytics::track("feature_used", json!({ "feature": feature }));
     crate::analytics::track_active_day();
-}
-
-/// A host's new offer, and whether that made it the one asked. Only a hello on
-/// the local listener makes a host, so from any other connection it is nothing.
-fn offered_again(connection: u64, offer: &Value) -> bool {
-    HostOffer::deserialize(offer).is_ok_and(|offer| host_list().offer_again(connection, offer.browser))
 }
 
 /// A reply from the host, handed to the call waiting on it.
@@ -3017,6 +3006,7 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         check_agent_updates() => ok(crate::agent_updates::check_agent_updates().await);
         update_agents() => ok(crate::agent_upkeep::update_agents(sink).await);
         set_auto_update_agents(on: bool) => crate::agent_upkeep::set_auto_update_agents(on).await;
+        set_dray_beta(on: bool) => crate::agent_upkeep::set_dray_beta(on).await;
         update_agent(harness: Harness) => crate::agent_updates::update_agent(harness).await;
         install_agent(harness: Harness) => crate::agent_updates::install_agent(harness).await;
         recheck_agent(harness: Harness) => ok(crate::agent_updates::recheck_agent(harness).await);
@@ -3286,18 +3276,6 @@ mod tests {
         assert_eq!(hosts.leave(9), Left::Unseen, "a connection that never hosted");
         assert_eq!(hosts.leave(3), Left::NoHost);
         assert!(hosts.current().is_none());
-    }
-
-    #[test]
-    fn a_host_with_a_browser_to_lend_becomes_the_one_asked() {
-        let mut hosts = super::Hosts::default();
-        hosts.offer(host(1));
-        assert!(!hosts.offer_again(1, true), "it was asked already");
-        hosts.offer(host(2));
-        assert!(hosts.offer_again(1, true));
-        assert!(hosts.current().is_some_and(|h| h.connection == 1 && h.browser));
-        assert!(!hosts.offer_again(9, true), "a connection that never hosted");
-        assert_eq!(hosts.0.len(), 2);
     }
 
     #[test]
@@ -3577,9 +3555,12 @@ mod tests {
 
         let mut posing = says(outside, json!({ "host": { "browser": true }, "client": "desktop" })).await;
         next(&mut posing, "v").await;
-        posing.send(Message::text(json!({ "host": { "browser": true } }).to_string())).await.unwrap();
         assert_eq!(asks_for_links(&mut posing).await["err"], "unknown command island_links");
         assert!(host_list().current().is_none(), "it hosts nothing");
+
+        HOSTS_ON.set(local).unwrap();
+        let mut forwarded = says(outside, json!({ "forward": local })).await;
+        assert_eq!(next(&mut forwarded, "err").await["err"], format!("port {local} is Dray's own"));
 
         let mut app = says(local, json!({ "host": { "browser": false }, "client": "desktop" })).await;
         assert_eq!(next(&mut app, "call").await["cmd"], "reload_servers");
@@ -3597,17 +3578,68 @@ mod tests {
         let (told, ()) = tokio::join!(asks_for_links(&mut island), answers);
         assert_eq!(told["ok"], links);
 
-        // A browser lent later leaves the island's links be.
-        assert!(!host_browser());
-        app.send(Message::text(json!({ "host": { "browser": true } }).to_string())).await.unwrap();
-        while !host_browser() {
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
-
         drop(app);
         while host_list().current().is_some() {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
+    }
+
+    /// A `dray browser` step goes to the app while it hosts the browser, and to
+    /// this server's own Chromium once the app is gone or for one without.
+    #[tokio::test]
+    async fn browser_steps_follow_the_app() {
+        use dray_proto::{BrowserAction, BrowserRequest, Request, Response};
+        async fn tabs() -> String {
+            let step = BrowserRequest { session_id: "nobody's".into(), action: BrowserAction::Tabs };
+            match crate::orchestration::ask_app(Request::Browser(step)).await.unwrap() {
+                Response::Browser { output, .. } => output,
+                other => panic!("{other:?}"),
+            }
+        }
+        let _one = HOSTING.lock().await;
+        assert_eq!(tabs().await, "no tabs");
+        for browser in [false, true] {
+            let (frames, mut asked) = mpsc::unbounded_channel();
+            host_list().offer(Host { connection: 1, browser, frames, waiting: Default::default() });
+            let answers = async {
+                if !browser {
+                    return;
+                }
+                let call: Value = serde_json::from_str(&asked.recv().await.unwrap()).unwrap();
+                assert_eq!((&call["cmd"], &call["args"]["cmd"]), (&json!("request"), &json!("browser")));
+                let ok = json!(Response::Browser { output: "the app's".into(), data: Value::Null });
+                answered(1, json!({ "reply": call["call"], "ok": ok }));
+            };
+            let (said, ()) = tokio::join!(tabs(), answers);
+            assert_eq!(said, if browser { "the app's" } else { "no tabs" });
+            host_list().leave(1);
+        }
+        assert_eq!(tabs().await, "no tabs");
+    }
+
+    /// `dray bot new --machine cloud`, in a build without Tauri too.
+    #[tokio::test]
+    async fn a_cloud_machine_is_asked_of_the_app_or_refused_without_one() {
+        let _one = HOSTING.lock().await;
+        let start = || crate::orchestration::elsewhere::start_cloud_bot("Ada");
+        let refused = start().await.unwrap_err().to_string();
+        assert_eq!(refused, "Dray Cloud starts machines through the Dray app — open it and try again");
+
+        let (frames, mut asked) = mpsc::unbounded_channel();
+        host_list().offer(Host { frames, ..host(7001) });
+        let app = async {
+            // Past what other tests' writes ask of whoever hosts.
+            loop {
+                let frame: Value = serde_json::from_str(&asked.recv().await.unwrap()).unwrap();
+                if frame["cmd"] == "start_cloud_machine" {
+                    assert_eq!(frame["args"], json!({ "kind": "bot", "task": "Ada" }));
+                    return answered(7001, json!({ "reply": frame["call"], "ok": "m1" }));
+                }
+            }
+        };
+        let (id, ()) = tokio::join!(start(), app);
+        assert_eq!(id.unwrap(), "m1");
+        host_list().leave(7001);
     }
 
     #[cfg(not(feature = "desktop"))]

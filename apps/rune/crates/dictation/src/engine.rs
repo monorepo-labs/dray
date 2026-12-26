@@ -200,13 +200,13 @@ pub async fn answer(cmd: &str, args: Value) -> Reply {
             }
             reply(open(Client::Window, None).await)
         }
-        "stop_transcription" => reply(finish(Client::Window, "app").await),
+        "stop_transcription" => reply(finish(Client::Window).await),
         "cancel_transcription" => {
             cancel(RECORDER.recording.lock().await).await;
             reply(Ok(()))
         }
         "retry_transcription" => match named("path") {
-            Ok(path) => reply(retry(path, Client::Window, "app").await),
+            Ok(path) => reply(retry(path, Client::Window).await),
             Err(e) => Err(Value::String(e)),
         },
         "discard_recording" => match named("path") {
@@ -257,6 +257,11 @@ pub async fn answer_host(cmd: &str, args: &Value) -> Option<Reply> {
     if !HOSTED.contains(&cmd) {
         return None;
     }
+    // Set by the server off the connection that asked, never by the caller. The
+    // server may be another build's, so it is asked for here too.
+    if args["via"] != "island" {
+        return Some(Err(Value::String(format!("unknown command {cmd}"))));
+    }
     if cmd == "start_transcription" {
         // Before the wait, so a cancel landing during it counts too.
         let given_up = GIVEN_UP.subscribe();
@@ -269,11 +274,6 @@ pub async fn answer_host(cmd: &str, args: &Value) -> Option<Reply> {
         return Some(reply(open(Client::Island, Some(given_up)).await));
     }
     let owns = HOST_OWNS.load(SeqCst);
-    // Set by the server off the connection that asked, never by the caller.
-    let via = match args["via"] == "island" {
-        true => Client::Island.via(),
-        false => Client::Window.via(),
-    };
     Some(match cmd {
         // Ahead of who owns it: the window may have started since the sleep, and
         // the Island's interrupted words are still the Island's.
@@ -282,11 +282,11 @@ pub async fn answer_host(cmd: &str, args: &Value) -> Option<Reply> {
             None if !owns => Err(MOVED.into()),
             None => {
                 HOST_OWNS.store(false, SeqCst);
-                reply(finish(Client::Island, via).await)
+                reply(finish(Client::Island).await)
             }
         },
         "cut_transcription" if !owns => Err(MOVED.into()),
-        "cut_transcription" => reply(cut(via).await),
+        "cut_transcription" => reply(cut().await),
         "transcription_level" if !owns => Ok(json!(0.0)),
         "transcription_level" => {
             let recording = RECORDER.recording.lock().await;
@@ -303,7 +303,7 @@ pub async fn answer_host(cmd: &str, args: &Value) -> Option<Reply> {
             Ok(Value::Null)
         }
         _ => match args["path"].as_str() {
-            Some(path) => reply(retry(path.into(), Client::Island, via).await),
+            Some(path) => reply(retry(path.into(), Client::Island).await),
             None => Err("retry_transcription wants a path".into()),
         },
     })
@@ -450,7 +450,7 @@ async fn interrupted(client: Client) -> Option<TranscribeOutcome> {
     }))
 }
 
-async fn finish(client: Client, via: &'static str) -> Result<TranscribeOutcome, String> {
+async fn finish(client: Client) -> Result<TranscribeOutcome, String> {
     if let Some(outcome) = interrupted(client).await {
         return Ok(outcome);
     }
@@ -485,13 +485,13 @@ async fn finish(client: Client, via: &'static str) -> Result<TranscribeOutcome, 
         Some(pending) => pending.heard().await,
         None => None,
     };
-    Ok(words_of(remote, audio, saved, heard, client, via).await)
+    Ok(words_of(remote, audio, saved, heard, client).await)
 }
 
 /// Transcribes what has been said so far and leaves the microphone open: the
 /// Island's screenshot, taken mid-sentence, lands between the words before it
 /// and the words after. Nothing recording, or only silence, is `Empty`.
-async fn cut(via: &'static str) -> Result<TranscribeOutcome, String> {
+async fn cut() -> Result<TranscribeOutcome, String> {
     let (captured, pending, remote) = {
         let recording = RECORDER.recording.lock().await;
         let Some(recording) = recording.as_ref() else {
@@ -521,13 +521,13 @@ async fn cut(via: &'static str) -> Result<TranscribeOutcome, String> {
         Some(pending) => pending.heard().await,
         None => None,
     };
-    Ok(words_of(remote, audio, saved, heard, Client::Island, via).await)
+    Ok(words_of(remote, audio, saved, heard, Client::Island).await)
 }
 
-async fn retry(path: String, client: Client, via: &'static str) -> Result<TranscribeOutcome, String> {
+async fn retry(path: String, client: Client) -> Result<TranscribeOutcome, String> {
     let path = PathBuf::from(path);
     let audio = recordings::read(&path).await.map_err(|e| format!("{e:#}"))?;
-    Ok(words_of(picked_server().await, audio, Some(path), None, client, via).await)
+    Ok(words_of(picked_server().await, audio, Some(path), None, client).await)
 }
 
 /// Where a parked recording's words come from: the server it was pinned to, else
@@ -538,11 +538,10 @@ async fn words_of(
     saved: Option<PathBuf>,
     heard: Option<Heard>,
     client: Client,
-    via: &'static str,
 ) -> TranscribeOutcome {
     let outcome = match remote {
         Some(server) => away::transcribe(&Core, &server, saved.as_deref()).await,
-        None => transcribe(audio, saved, heard, via).await,
+        None => transcribe(audio, saved, heard, client.via()).await,
     };
     match client {
         Client::Window => outcome,
@@ -628,6 +627,8 @@ async fn transcribe(
 /// A recording held open across sleeps once kept the built-in mic for thirteen
 /// hours and took the Mac's audio daemon down with it (#582).
 pub(crate) fn close_for_sleep(parked: impl FnOnce() + Send + 'static) {
+    // The one word of a sleep there is, and a phone should hear from now on.
+    dray_core::presence::going_to_sleep();
     // Counted before the lock, so a start between its open and its store either
     // sees the count or leaves its recording here to be taken.
     SLEEPS.fetch_add(1, SeqCst);
@@ -674,13 +675,17 @@ mod tests {
     /// for it later, and end the start with nothing the Island would report.
     #[tokio::test]
     async fn a_start_given_up_opens_nothing() {
+        let island = json!({ "via": "island" });
         let held = RECORDER.starting.lock().await;
-        let start = tokio::spawn(answer_host("start_transcription", &Value::Null));
+        let start = tokio::spawn({
+            let island = island.clone();
+            async move { answer_host("start_transcription", &island).await }
+        });
         while GIVEN_UP.receiver_count() == 0 {
             tokio::task::yield_now().await;
         }
         assert_eq!(
-            answer_host("cancel_transcription", &Value::Null).await,
+            answer_host("cancel_transcription", &island).await,
             Some(Ok(Value::Null))
         );
         drop(held);

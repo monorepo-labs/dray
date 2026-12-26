@@ -5,7 +5,7 @@ use std::cell::OnceCell;
 use std::rc::Rc;
 use std::sync::LazyLock;
 
-use rune::{App as Host, Chord, KeyEvent, MenuItem, QuitReason, Tx, WindowHandle};
+use rune::{App as Host, AppHandle, Chord, KeyEvent, MenuItem, QuitReason, Tx, WindowHandle, WindowPointerEvent};
 use serde::Serialize;
 use serde_json::{Value, json};
 use ui_base::dray_core::{self, apps};
@@ -18,7 +18,6 @@ mod attention;
 mod banner;
 #[cfg(target_os = "linux")]
 mod cover;
-mod idle;
 mod island;
 mod place;
 mod quit;
@@ -165,6 +164,10 @@ impl Part for Desktop {
         false
     }
 
+    fn pointer(&self, event: &WindowPointerEvent, handle: &AppHandle<App>) {
+        viewing::pointed(event, handle);
+    }
+
     fn focus(&self, on: bool, app: &mut App, tx: &mut Tx) {
         focused(app, on, tx);
     }
@@ -213,7 +216,7 @@ impl Part for Desktop {
                 apps::set_app_selection(args["sessionId"].as_str().map(str::to_string));
                 work(|| Ok(()))
             }
-            "idle_seconds" => work(|| Ok(idle::seconds())),
+            "idle_seconds" => work(|| Ok(apps::idle_seconds())),
             "machine_name" => work(|| Ok(rt().block_on(apps::machine_name()))),
             "configure_island" => {
                 let key = text("key");

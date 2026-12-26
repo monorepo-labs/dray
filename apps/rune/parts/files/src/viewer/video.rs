@@ -2,7 +2,7 @@
 //! drag and mute.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rune::{Color, Cursor, Drag, El, Icon, Key, Phase, Player, PlayerState, SurfaceFit, Tx, col, el, icon, row, text};
 use serde_json::json;
@@ -21,6 +21,16 @@ static VOLUME: Icon = Icon::svg(
 const BAR: f32 = 40.0;
 /// How often the bar moves while one plays.
 const TICK: Duration = Duration::from_millis(200);
+/// How long one seek may hold up the next: off screen it never says it landed,
+/// and one far away on a slow link takes its time.
+const PATIENCE: Duration = Duration::from_secs(10);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Spot {
+    at: f64,
+    /// Or the keyframe before it, which is quicker to draw as the bar is dragged.
+    exact: bool,
+}
 
 pub struct Video {
     path: String,
@@ -31,7 +41,16 @@ pub struct Video {
     asking: bool,
     started: bool,
     ticking: bool,
-    drag: Option<f64>,
+    drag: Option<Spot>,
+    /// Where it is to go once it is done going somewhere else: Rune's player on
+    /// Linux can drop a seek sent on top of another.
+    owed: Option<Spot>,
+    /// When the last seek was sent.
+    sent: Option<Instant>,
+    /// It played when the reader sought, so it plays on, past an end the drag touched too.
+    plays_on: bool,
+    /// As last known, in seconds: a player on Linux forgets it while it seeks.
+    length: f64,
 }
 
 impl Video {
@@ -51,6 +70,18 @@ impl Video {
     pub fn plays(&self, path: &str) -> bool {
         self.path == path && self.failed.is_none()
     }
+
+    /// How long it is, or 0 while nothing has said.
+    fn length(&self) -> f64 {
+        let told = self.player.as_ref().and_then(Player::duration);
+        told.filter(|d| d.is_finite() && *d > 0.0).unwrap_or(self.length)
+    }
+
+    /// [`Self::length`], kept: asked before each seek, after which the player may not know.
+    fn learn(&mut self) -> f64 {
+        self.length = self.length();
+        self.length
+    }
 }
 
 /// Opens the video at `at`, on whichever machine it is.
@@ -63,6 +94,10 @@ pub fn make(app: &mut App, key: &str, path: &str, at: &str) {
         started: false,
         ticking: false,
         drag: None,
+        owed: None,
+        sent: None,
+        plays_on: false,
+        length: 0.0,
     };
     put(app, key, path, Body::Video(video));
     let (key, path, of) = (key.to_string(), path.to_string(), at.to_string());
@@ -100,8 +135,11 @@ fn of<'a>(app: &'a mut App, key: &str, path: &str) -> Option<&'a mut Video> {
 }
 
 fn check(app: &mut App, key: &str, path: &str) {
-    let state = of(app, key, path).and_then(|v| Some(v.player.as_ref()?.state()));
-    if matches!(state, Some(PlayerState::Failed(_))) {
+    let state = of(app, key, path).filter(|v| !v.asking);
+    let state = state.and_then(|v| Some(v.player.as_ref()?.state()));
+    if let Some(PlayerState::Failed(e)) = state {
+        // The reader is told only that it won't play here, so this is the one place that says why.
+        log::warn!("{path} would not play: {e}");
         ask_why(app, key, path);
     }
 }
@@ -137,23 +175,48 @@ fn ask(app: &mut App, key: &str, path: &str, else_: String) {
 fn toggle(app: &mut App, key: &str, path: &str) {
     let Some(video) = of(app, key, path) else { return };
     let Some(player) = video.player.clone() else { return };
+    video.learn();
+    video.plays_on = !player.is_playing();
     if player.is_playing() {
         return player.pause();
     }
     video.started = true;
     if player.state() == PlayerState::Ended {
-        player.seek(0.0);
+        video.sent = Some(Instant::now());
     }
     player.play();
     tick(app, key, path);
 }
 
-/// Draws again while one plays, so the time and the bar move.
+/// Draws again while one plays, so the time and the bar move, and while one
+/// owes a seek, which it makes.
 fn tick(app: &mut App, key: &str, path: &str) {
     let handle = app.handle();
     let Some(video) = of(app, key, path) else { return };
-    let playing = video.player.as_ref().is_some_and(Player::is_playing);
-    let (Some(handle), true, false) = (handle, playing, video.ticking) else {
+    video.learn();
+    let Some(player) = &video.player else { return };
+    // Elsewhere the newest seek overtakes the one before.
+    let held_up =
+        cfg!(target_os = "linux") && player.is_seeking() && video.sent.is_some_and(|sent| sent.elapsed() < PATIENCE);
+    if !held_up && let Some(to) = video.owed.take() {
+        video.sent = Some(Instant::now());
+        let ended = player.state() == PlayerState::Ended;
+        if to.exact {
+            player.seek(to.at);
+        } else {
+            player.seek_fast(to.at);
+        }
+        if ended || (video.plays_on && !player.is_playing()) {
+            player.play();
+        }
+        // GStreamer's pipeline is never told to stop at the end, so a seek back from
+        // there would run on. Rune passes a pause on only from a player that plays.
+        if ended && !video.plays_on {
+            player.pause();
+        }
+    }
+    let goes_on = player.is_playing() || video.owed.is_some();
+    let (Some(handle), true, false) = (handle, goes_on, video.ticking) else {
         return;
     };
     video.ticking = true;
@@ -170,10 +233,21 @@ fn tick(app: &mut App, key: &str, path: &str) {
 }
 
 fn seek(app: &mut App, key: &str, path: &str, by: f64) {
-    if let Some(player) = of(app, key, path).and_then(|v| v.player.clone()) {
-        let end = player.duration().unwrap_or(0.0);
-        player.seek((player.time() + by).clamp(0.0, end));
-    }
+    let Some(video) = of(app, key, path) else { return };
+    let end = video.learn();
+    let Some(player) = &video.player else { return };
+    video.plays_on = player.is_playing();
+    let from = video.owed.map_or_else(|| player.time(), |to| to.at);
+    let at = (from + by).clamp(0.0, end);
+    video.owed = Some(Spot { at, exact: true });
+    tick(app, key, path);
+}
+
+/// Where a press, a move or a letting go at `at` sends it, if that isn't asked already.
+fn sought(held: Option<Spot>, phase: Phase, at: f64) -> Option<Spot> {
+    let exact = phase != Phase::Move;
+    let asked = held.is_some_and(|held| held.at == at && (held.exact || !exact));
+    (!asked).then_some(Spot { at, exact })
 }
 
 /// `0:07`, or `1:02:07` for a long one.
@@ -226,8 +300,9 @@ fn owned(key: &str, path: &str) -> (String, String) {
 
 fn bar(key: &str, path: &str, video: &Video, player: &Player, width: f32) -> El {
     let white = Color::srgb(0xffffff);
-    let end = player.duration().unwrap_or(0.0);
-    let now = video.drag.unwrap_or_else(|| player.time()).clamp(0.0, end.max(0.0));
+    let end = video.length();
+    let now = video.drag.or(video.owed).map_or_else(|| player.time(), |to| to.at);
+    let now = now.clamp(0.0, end);
     let playing = player.is_playing();
     let muted = player.muted();
     let button = |id: &str, name: &str, glyph| {
@@ -291,22 +366,43 @@ fn scrub(key: &str, path: &str, now: f64, end: f64, width: f32) -> El {
         .child(line(done, white))
         .on_drag(move |app: &mut App, event: &mut Drag, tx: &mut Tx| {
             let Some(video) = of(app, &at.0, &at.1) else { return };
-            let Some(player) = video.player.clone() else { return };
-            let to = f64::from((event.x / width).clamp(0.0, 1.0)) * player.duration().unwrap_or(0.0);
+            let to = f64::from((event.x / width).clamp(0.0, 1.0)) * video.learn();
             tx.instant();
+            if event.phase == Phase::Down {
+                video.plays_on = video.player.as_ref().is_some_and(Player::is_playing);
+            }
+            // Held still while it plays, it has gone on from where it was pressed.
+            let gone_on =
+                |p: &Player| matches!(p.state(), PlayerState::Playing | PlayerState::Ended) && !p.is_seeking();
+            let gone_on = video.owed.is_none() && video.player.as_ref().is_some_and(gone_on);
+            let held = video.drag.filter(|_| event.phase != Phase::Up || !gone_on);
+            if let Some(to) = sought(held, event.phase, to) {
+                video.owed = Some(to);
+                video.drag = Some(to);
+            }
             if event.phase == Phase::Up {
                 video.drag = None;
-                player.seek(to);
-            } else {
-                video.drag = Some(to);
-                player.seek_fast(to);
             }
+            tick(app, &at.0, &at.1);
         })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::clock;
+    use super::{Spot, clock, sought};
+    use rune::Phase;
+
+    #[test]
+    fn a_click_seeks_once_and_a_drag_lands_exactly_where_it_is_let_go() {
+        let spot = |at, exact| Some(Spot { at, exact });
+        assert_eq!(sought(None, Phase::Down, 8.0), spot(8.0, true));
+        assert_eq!(sought(spot(8.0, true), Phase::Move, 8.0), None);
+        assert_eq!(sought(spot(8.0, true), Phase::Up, 8.0), None);
+        assert_eq!(sought(spot(8.0, true), Phase::Move, 5.0), spot(5.0, false));
+        assert_eq!(sought(spot(5.0, false), Phase::Move, 5.0), None);
+        assert_eq!(sought(spot(5.0, false), Phase::Up, 5.0), spot(5.0, true));
+        assert_eq!(sought(spot(5.0, false), Phase::Up, 2.0), spot(2.0, true));
+    }
 
     #[test]
     fn a_clock_reads_as_a_browsers_does() {
