@@ -85,7 +85,6 @@ Running both at once on one home (this `.dmg` opened from Downloads, say) is saf
 
 The core knows an app's own server from a `dray-serve` by its `desktop` feature, which brings Tauri with it. Built without, this server is told apart in two ways. `run_beside_app` starts it, which `serve::beside_app()` answers for as it runs. And two features of their own are on: `keyring`, so it opens the vault today's app made, and `dray-bot`, so a new home starts with one. The rest needs the core to ask `beside_app()` too.
 
-- Dray Island can't dictate.
 - An agent's `dray browser` drives a headless Chromium and not the app's tabs.
 - Phone alerts are not held back while the reader is at the computer.
 - Signing in to an agent goes the way of a machine with no browser: a code to type.
@@ -95,7 +94,7 @@ The core knows an app's own server from a `dray-serve` by its `desktop` feature,
 
 **It listens twice.** The listener in `serve-port` is for this machine alone: a client there may be the app, which the server asks things of, or Dray Island, which is given the other machines' addresses and tokens. Remote access has one of its own that takes nobody for either (`remote_access::own_listener`), as `run_mac` has it. Never front the first with it.
 
-**Dray Island** gets those machines through the app: the server passes the question on. On Linux and Windows the island shows this computer's tasks alone, with today's app as with this one.
+**Dray Island** gets those machines, and dictates, through the app: the server passes both questions on. On Linux and Windows the island shows this computer's tasks alone, with today's app as with this one.
 
 ## Versions
 

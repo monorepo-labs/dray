@@ -2517,9 +2517,8 @@ async fn island_links(island: bool) -> Result<Value, Value> {
 /// Dictation forwarded to the app carries `via`, set here off the hello and
 /// never taken from the caller, so only the island's connection counts as the
 /// island in `transcribe_audio`'s report.
-#[cfg(feature = "desktop")]
 fn tag_dictation(cmd: &str, args: Value, island: bool) -> Value {
-    if !crate::transcription::HOSTED.contains(&cmd) {
+    if !beside_app() || !crate::transcription::HOSTED.contains(&cmd) {
         return args;
     }
     let mut args = match args {
@@ -2531,11 +2530,6 @@ fn tag_dictation(cmd: &str, args: Value, island: bool) -> Value {
         args.insert("via".into(), json!("island"));
     }
     Value::Object(args)
-}
-
-#[cfg(not(feature = "desktop"))]
-fn tag_dictation(_: &str, args: Value, _: bool) -> Value {
-    args
 }
 
 /// What the island did, counted off its connection rather than a per-call
@@ -2739,8 +2733,7 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
     }
     // The recorder and model live in the app, so a client with no microphone
     // of its own — the Island — dictates through the app's.
-    #[cfg(feature = "desktop")]
-    if crate::transcription::HOSTED.contains(&cmd) {
+    if beside_app() && crate::transcription::HOSTED.contains(&cmd) {
         return host_call(cmd, args).await.unwrap_or_else(|| Err(json!("Open Dray to dictate."))).into_reply();
     }
     // The Island's title opens its session in the app's window, which only the

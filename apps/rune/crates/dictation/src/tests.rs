@@ -468,6 +468,44 @@ fn a_sleep_stops_a_recording_and_nothing_else() {
     assert_eq!(asked(&mut app), said("Transcription failed: the Mac went to sleep"));
 }
 
+#[tokio::test]
+async fn the_island_is_answered_for_dictation_and_for_its_own_recording_alone() {
+    let ask = async |cmd: &str| crate::engine::answer_host(cmd, &json!({})).await;
+    assert_eq!(ask("list_projects").await, None);
+    assert_eq!(
+        ask("select_transcription_model").await,
+        None,
+        "a setting is the window's"
+    );
+    // It holds none, as when the window has started since.
+    let moved = Some(Err(json!("Dictation moved to Dray's window.")));
+    assert_eq!(ask("stop_transcription").await, moved);
+    assert_eq!(ask("cut_transcription").await, moved);
+    assert_eq!(ask("transcription_level").await, Some(Ok(json!(0.0))));
+    assert_eq!(ask("cancel_transcription").await, Some(Ok(Value::Null)));
+    let pathless = Some(Err(json!("retry_transcription wants a path")));
+    assert_eq!(ask("retry_transcription").await, pathless);
+}
+
+#[tokio::test]
+async fn the_islands_words_let_their_recording_go() {
+    use dray_core::transcription::TranscribeOutcome::{Failed, Text, TextKept};
+    let parked = || async { crate::engine::recordings::save(&[0.1; 1_600]).await.unwrap() };
+    let path = parked().await;
+    let audio_path = path.to_string_lossy().into_owned();
+    let text = "hello".to_string();
+    let words = crate::engine::handed_over(TextKept { text, audio_path }).await;
+    assert_eq!((words, path.exists()), (Text("hello".into()), false));
+
+    let path = parked().await;
+    let audio_path = Some(path.to_string_lossy().into_owned());
+    let message = "no memory".to_string();
+    let failed = Failed { message, audio_path };
+    assert_eq!(crate::engine::handed_over(failed.clone()).await, failed);
+    assert!(path.exists(), "Retry reads it again");
+    crate::engine::recordings::discard(&path).await;
+}
+
 /// Any of these left to the wire would reach a server, which knows none of the
 /// writes and would answer the rest for itself.
 #[test]
