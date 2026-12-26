@@ -2084,7 +2084,7 @@ fn dispatch(request: Request, app: &Sink) -> Job<'_> {
 /// app holds that list in memory and rewrites the file whole. See
 /// MAC-SERVER-PLAN.md.
 #[cfg(any(feature = "serve", feature = "desktop"))]
-async fn ask_app(request: Request) -> Result<Response> {
+pub(crate) async fn ask_app(request: Request) -> Result<Response> {
     let browser = match &request {
         Request::Browser(browser) => Some(browser.clone()),
         _ => None,

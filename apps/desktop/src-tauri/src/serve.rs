@@ -3435,6 +3435,39 @@ mod tests {
         }
     }
 
+    /// A `dray browser` step goes to the app while it hosts the browser, and to
+    /// this server's own Chromium once the app is gone or for one without.
+    #[tokio::test]
+    async fn browser_steps_follow_the_app() {
+        use dray_proto::{BrowserAction, BrowserRequest, Request, Response};
+        async fn tabs() -> String {
+            let step = BrowserRequest { session_id: "nobody's".into(), action: BrowserAction::Tabs };
+            match crate::orchestration::ask_app(Request::Browser(step)).await.unwrap() {
+                Response::Browser { output, .. } => output,
+                other => panic!("{other:?}"),
+            }
+        }
+        let _one = HOSTING.lock().await;
+        assert_eq!(tabs().await, "no tabs");
+        for browser in [false, true] {
+            let (frames, mut asked) = mpsc::unbounded_channel();
+            host_list().offer(Host { connection: 1, browser, frames, waiting: Default::default() });
+            let answers = async {
+                if !browser {
+                    return;
+                }
+                let call: Value = serde_json::from_str(&asked.recv().await.unwrap()).unwrap();
+                assert_eq!((&call["cmd"], &call["args"]["cmd"]), (&json!("request"), &json!("browser")));
+                let ok = json!(Response::Browser { output: "the app's".into(), data: Value::Null });
+                answered(1, json!({ "reply": call["call"], "ok": ok }));
+            };
+            let (said, ()) = tokio::join!(tabs(), answers);
+            assert_eq!(said, if browser { "the app's" } else { "no tabs" });
+            host_list().leave(1);
+        }
+        assert_eq!(tabs().await, "no tabs");
+    }
+
     #[cfg(feature = "desktop")]
     #[test]
     fn dictation_via_comes_from_the_connection() {
