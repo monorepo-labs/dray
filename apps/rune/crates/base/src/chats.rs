@@ -11,7 +11,7 @@ use ui_store::servers::LOCAL;
 use ui_store::{Effect, Looking, Read, Store, Then, time};
 use ui_wire::{Cancel, Reply, error_text};
 
-use crate::{Action, App, Cover, Notice, NoticeKind, Page, heap};
+use crate::{Action, App, Cover, Notice, NoticeKind, Page};
 
 const WAKE: WakeKey = WakeKey::new(0x6368_6174);
 
@@ -130,10 +130,8 @@ impl App {
                     Some(handle) => {
                         let life = self.life;
                         std::thread::spawn(move || {
-                            let job = heap::job();
                             let then = work();
                             handle.update(move |app, _| app.of(life, |app| app.chats(then)));
-                            job.done();
                         });
                     }
                     None => {

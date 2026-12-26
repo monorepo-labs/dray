@@ -483,20 +483,12 @@ impl Store {
     /// Whether a flag write is still out to `machine`, putting the check off
     /// until it answers: it says `session_changed` before it does, and
     /// deleting it then turns a settle that landed into an error.
-    /// Nor may the copy its task is read from afterwards still be on its way.
     fn writing_to(&mut self, machine: &str) -> bool {
-        let writing = self.acts.writes.contains_key(machine) || self.cloud.keeping(|id| self.servers.of(id) == machine);
+        let writing = self.acts.writes.contains_key(machine);
         if writing {
             self.acts.deferred.insert(machine.into());
         }
         writing
-    }
-
-    /// A copy of one of `machine`'s tasks is made, or will not be.
-    pub(crate) fn kept_whole(&mut self, machine: &str) {
-        if self.acts.deferred.remove(machine) {
-            self.retire_if_done(machine);
-        }
     }
 
     /// One write to `machine` answered, failed ones too: a reply lost with the

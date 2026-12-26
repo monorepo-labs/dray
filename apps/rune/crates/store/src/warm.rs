@@ -745,7 +745,7 @@ mod tests {
                 call.answers(&mut store, json!([]));
             }
         }
-        assert!(store.cloud.keeping(|id| id == "a"));
+        assert!(store.cloud.is_kept("a"));
     }
 
     #[test]
