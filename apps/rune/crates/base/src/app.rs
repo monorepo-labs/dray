@@ -463,6 +463,7 @@ impl App {
         let open = self.store.asks_of(id).cloned().map(Arc::new);
         let log: Vec<_> = chat.events.iter().cloned().chain(open).collect();
         let mut transcript = Transcript::build(&log, live, &tasks);
+        transcript.begins_inside = chat.begins_inside();
         // A prompt the server logged keeps the row it was drawn in as it was
         // sent. Keyed on its own id it would remount, its pictures blank again.
         for turn in &mut transcript.turns {

@@ -147,6 +147,12 @@ pub fn said(session: &str, id: &str, seq: u64) -> Value {
     event_json(session, id, seq, json!({ "type": "assistant_text", "text": id }))
 }
 
+/// A prompt whose words are its id: what a turn opens on.
+#[cfg(test)]
+pub fn asks(session: &str, id: &str, seq: u64) -> Value {
+    event_json(session, id, seq, json!({ "type": "user_message", "text": id }))
+}
+
 /// The ids a session's transcript holds, in order.
 #[cfg(test)]
 pub fn ids(store: &crate::Store, session: &str) -> String {

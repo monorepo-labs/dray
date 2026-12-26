@@ -62,6 +62,8 @@ thread_local! {
     /// Reads of the working tree so far.
     static TREES: Cell<usize> = const { Cell::new(0) };
     static DRAWN: Cell<u64> = const { Cell::new(0) };
+    /// Whether the chat begins inside its turn.
+    static CUT: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Sixty files of two hundred lines, every one new but the second, whose hundredth changed.
@@ -89,6 +91,11 @@ fn many(cmd: &str, args: &Value) -> Reply {
             let prompt = json!({ "type": "user_message", "text": "Go", "baseline": "tree" });
             tail["events"] = json!([event_json("working", "p", 1, prompt)]);
             tail["olderBefore"] = Value::Null;
+            if CUT.get() {
+                let said = json!({ "type": "assistant_text", "text": "Still at it" });
+                tail["events"] = json!([event_json("working", "q", 2, said)]);
+                tail["olderBefore"] = json!(40);
+            }
             tail
         }
         _ => json!([]),
@@ -175,6 +182,15 @@ fn the_panel_comes_back_where_it_was_left() {
     show(&mut window, &[]);
     show(&mut window, &["panel"]);
     assert!((left - at(&window, list)).abs() < 1.0);
+}
+
+#[test]
+fn a_turn_still_missing_its_prompt_is_not_said_to_have_no_snapshot() {
+    CUT.set(true);
+    let window = window(&["panel"]);
+    CUT.set(false);
+    assert!(window.state.store.chats["working"].begins_inside());
+    assert_eq!(says(&window, "Reading the working tree…"), 1);
 }
 
 /// `right-panel` keeps a tab it leaves drawn, and only hides it.

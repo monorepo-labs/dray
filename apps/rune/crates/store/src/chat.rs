@@ -103,6 +103,12 @@ impl Chat {
         self.moved();
     }
 
+    /// Whether these begin inside a turn, one still running being too long to
+    /// read at once: what it did so far can't be told until the rest is here.
+    pub fn begins_inside(&self) -> bool {
+        self.older_before.is_some() && self.events.first().is_some_and(|e| !crate::keep::opens(e))
+    }
+
     /// What a read would have said, or `None` for one no read has landed on.
     pub(crate) fn into_snapshot(self) -> Option<SessionSnapshot> {
         Some(SessionSnapshot {

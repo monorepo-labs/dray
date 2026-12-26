@@ -135,6 +135,8 @@ pub struct Transcript {
     /// Permission, question, secret and vault cards still open, oldest first.
     /// Kept out of the turns: a subagent's has no turn, and a fold must not hide one.
     pub asks: Vec<Event>,
+    /// Its first turn is only the newest part of one, the rest still to be read.
+    pub begins_inside: bool,
     runs: Vec<Run>,
     run_at: HashMap<String, usize>,
     results: HashMap<String, CallResult>,
