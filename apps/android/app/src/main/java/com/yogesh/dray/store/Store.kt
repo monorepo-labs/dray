@@ -1137,7 +1137,7 @@ class Store(private val context: Context) {
         val box = drafts[key]?.trim()
         if (box == text) drafts.remove(key) else if (box?.startsWith("$text\n") == true) drafts[key] = box.removePrefix("$text\n")
         if (replies[key] == replyTo) replies.remove(key)
-        if (files.isNotEmpty()) trays.wentOut(key, key.server, files, queued[key].orEmpty().flatMap { it.attachmentPaths }.toSet())
+        if (files.isNotEmpty()) trays.wentOut(key, files)
     }
 
     /** Chats with a send out, kept here since a chat left and opened again must not offer the same words to send. */

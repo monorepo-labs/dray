@@ -118,6 +118,11 @@ class SentFilesTest {
         assertTrue(server.uploaded.isEmpty())
     }
 
+    @Test fun `one its own app is still describing holds Send`() {
+        phone.onMain { store.trays.set(chat, listOf(Picked(null))) }
+        assertFalse(phone.onMain { store.trays.ready(chat, "box") })
+    }
+
     @Test fun `a queued message taken back brings its files with it`() {
         val p = picked("a.jpg")
         phone.onMain { store.trays.set(chat, listOf(p)); store.trays.start("box", listOf(p)) }
@@ -125,12 +130,13 @@ class SentFilesTest {
         val path = phone.onMain { p.landedOn("box")!! }
         phone.onMain {
             store.queued[chat] = listOf(Queued("q1", "look", attachmentPaths = listOf(path, "/up/other.pdf")))
-            store.trays.wentOut(chat, "box", listOf(p), setOf(path))
+            store.trays.wentOut(chat, listOf(p))
         }
         server.says["cancel_queued"] = { jsonOf("id" to "q1", "text" to "look", "attachmentPaths" to listOf(path, "/up/other.pdf")) }
         phone.onMain { store.cancelQueued(chat) }
         val back = phone.onMain { store.trays[chat] }
-        assertTrue(back[0] === p && back[1].name == "other.pdf")
+        assertEquals(listOf("a.jpg", "other.pdf"), back.map { it.name })
+        assertEquals(path, phone.onMain { back[0].landedOn("box") })
         assertTrue(phone.onMain { store.trays.ready(chat, "box") })
         assertEquals("look", phone.onMain { store.drafts[chat] })
     }

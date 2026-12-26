@@ -2,6 +2,7 @@ package com.yogesh.dray.store
 
 import android.content.Context
 import android.net.Uri
+import android.provider.MediaStore
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -57,8 +58,11 @@ sealed interface TileState {
 }
 
 /** One thing attached to a message not yet sent. Read into a file of the app's own first, since the app it came from lends it only briefly. */
-class Picked internal constructor(val source: Uri?, name: String, size: Long, /** A picture or a video, known before it is read. */ val visual: Boolean = false) {
+class Picked internal constructor(val source: Uri?, name: String = "", size: Long = 0, visual: Boolean = false) {
     val id: String = UUID.randomUUID().toString()
+    /** A picture or a video, known before it is read. */
+    var visual by mutableStateOf(visual)
+        internal set
     /** A photo turned into a JPEG takes that name and weight. */
     var name by mutableStateOf(name)
         internal set
@@ -107,9 +111,6 @@ class Trays(private val store: Store, private val context: Context) {
     private val held = mutableStateMapOf<SessionKey, List<Picked>>()
     /** Files the app was handed by another one (the share menu), waiting for the list to bring New Task forward. */
     var shared by mutableStateOf(false)
-
-    /** Sent files a queue may still give back, by server and the path they landed at. */
-    private val sent = mutableMapOf<Pair<String, String>, Picked>()
     private val root by lazy { File(context.filesDir, FOLDER) }
 
     init {
@@ -132,12 +133,10 @@ class Trays(private val store: Store, private val context: Context) {
 
     /** Attaches what the photo picker, the camera, Files, a paste or another app handed over. */
     fun add(draft: SessionKey, uris: List<Uri>) {
-        store.scope.launch {
-            // Asked off the main thread: a cloud drive's own app can take its time to answer.
-            val new = withContext(Dispatchers.IO) { uris.filter { readable(context, it) }.distinct().map { describe(context, it) } }
-            set(draft, get(draft) + new)
-            new.forEach(::read)
-        }
+        // In the tray before anything is asked of them, so Send waits for one whose own app is slow to answer.
+        val new = uris.filter { readable(context, it) }.distinct().map { Picked(it, visual = it.authority == MediaStore.AUTHORITY) }
+        set(draft, get(draft) + new)
+        new.forEach(::read)
     }
 
     private fun read(p: Picked) {
@@ -146,6 +145,11 @@ class Trays(private val store: Store, private val context: Context) {
         p.unread = false
         p.reading = store.scope.launch {
             try {
+                val about = withContext(Dispatchers.IO) { describe(context, source) }
+                p.name = about.name
+                p.size = about.size
+                p.visual = about.visual
+                if (p.large) return@launch
                 val got = withContext(Dispatchers.IO) { copyIn(context, source, p.name, File(root, p.id)) }
                 p.thumb = got.thumb
                 p.length = got.length
@@ -192,21 +196,16 @@ class Trays(private val store: Store, private val context: Context) {
         set(to, files)
     }
 
-    /** They went out: gone from the box, any added since staying. One still queued is kept for its Cancel. */
-    internal fun wentOut(draft: SessionKey, server: String, files: List<Picked>, queued: Set<String>) {
+    /** They went out: gone from the box, any added since staying. The server has them now, so this phone's copies go. */
+    internal fun wentOut(draft: SessionKey, files: List<Picked>) {
         if (files.isEmpty()) return
         set(draft, get(draft) - files.toSet())
-        for (p in files) {
-            val path = p.landedOn(server)
-            if (path != null && path in queued) sent[server to path] = p else discard(p)
-        }
+        files.forEach(::discard)
     }
 
-    /** Files of a message taken back off `server`'s queue, back in its box. One another device sent is drawn from the server's copy. */
+    /** Files of a message taken back off a queue, back in its box, drawn from the server's copies. */
     internal fun putBack(draft: SessionKey, paths: List<String>) {
-        val back = paths.map { path ->
-            sent.remove(draft.server to path) ?: Picked(null, path.substringAfterLast('/'), 0).also { it.uploads[draft.server] = Upload.Landed(path) }
-        }
+        val back = paths.map { path -> Picked(null, path.substringAfterLast('/')).also { it.uploads[draft.server] = Upload.Landed(path) } }
         set(draft, get(draft) + back)
     }
 

@@ -438,7 +438,7 @@ suspend fun Store.startBotChat(server: String, bot: Bot, words: String, files: L
         decodeOrNull<SessionItem>(reply["snapshot"])
     }
     drafts.remove(botStartDraft(server, bot))
-    if (files.isNotEmpty()) trays.wentOut(botStartDraft(server, bot), server, files, emptySet())
+    if (files.isNotEmpty()) trays.wentOut(botStartDraft(server, bot), files)
     key
 }
 

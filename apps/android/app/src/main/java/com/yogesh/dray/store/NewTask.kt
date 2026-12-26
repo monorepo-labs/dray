@@ -498,7 +498,7 @@ class NewTask(private val store: Store, context: Context) {
             dropDraft(opened)
             // Words added while the start was out were never sent, so they stay.
             if (text == sent) text = ""
-            store.trays.wentOut(NEW_SESSION, key.server, files, emptySet())
+            store.trays.wentOut(NEW_SESSION, files)
             return key
         }
         return try {

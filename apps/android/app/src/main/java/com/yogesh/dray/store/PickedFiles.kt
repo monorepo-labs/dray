@@ -34,13 +34,17 @@ private const val MAX_SIDE = 4096
  * its private files out for whoever named them, and the share menu takes addresses from anyone.
  */
 internal fun readable(context: Context, uri: Uri): Boolean =
-    uri.scheme == ContentResolver.SCHEME_CONTENT && (uri.authority != "${context.packageName}.files" || uri.pathSegments.firstOrNull() == CAMERA)
+    // Android drops a `<user>@` before the authority, so it is dropped here too.
+    uri.scheme == ContentResolver.SCHEME_CONTENT &&
+        (uri.authority?.substringAfterLast('@') != "${context.packageName}.files" || uri.pathSegments.firstOrNull() == CAMERA)
 
 /** The FileProvider's name for the folder the camera writes into. */
 const val CAMERA = "camera"
 
+internal class Described(val name: String, val size: Long, val visual: Boolean)
+
 /** Its name and weight as its own app gives them; 0 where it won't say, and the copy then counts. */
-internal fun describe(context: Context, uri: Uri): Picked {
+internal fun describe(context: Context, uri: Uri): Described {
     var name: String? = null
     var size = 0L
     runCatching {
@@ -54,7 +58,7 @@ internal fun describe(context: Context, uri: Uri): Picked {
     val type = runCatching { context.contentResolver.getType(uri) }.getOrNull()
     val picture = type?.startsWith("image/") == true
     val called = fileName(name, type?.let { MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }, picture)
-    return Picked(uri, called, size, visual = picture || type?.startsWith("video/") == true)
+    return Described(called, size, visual = picture || type?.startsWith("video/") == true)
 }
 
 /** A plain file name: no folders, and an extension, which is what the server tells a picture by. */
@@ -120,7 +124,8 @@ private fun turned(file: File): Int = runCatching {
 private fun toJpeg(raw: File): File {
     val picture = decode(raw, MAX_SIDE)
     val out = File(raw.parentFile, "${raw.nameWithoutExtension}.jpg")
-    val made = File(raw.parentFile, "making.jpg")
+    // No picked file starts with a dot, so this is never `raw` itself.
+    val made = File(raw.parentFile, ".making")
     for (quality in listOf(92, 80, 60, 40)) {
         made.outputStream().use { picture.compress(Bitmap.CompressFormat.JPEG, quality, it) }
         if (made.length() <= MAX_PICTURE_BYTES) break
