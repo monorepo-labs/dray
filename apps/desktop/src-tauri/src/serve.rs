@@ -676,8 +676,9 @@ fn restart_now() {
 /// the session map alone, whose locks a stuck send can hold forever.
 async fn shut_down(code: i32) -> ! {
     crate::session::hold_sends();
-    #[cfg(feature = "desktop")]
-    crate::remote_access::stop_on_exit();
+    if beside_app() {
+        crate::remote_access::stop_on_exit();
+    }
     let me = std::process::id();
     let walk = move || tokio::task::spawn_blocking(move || crate::local_servers::descendants(me));
     let mut tree = walk().await.unwrap_or_default();

@@ -8,9 +8,9 @@ use std::path::Path;
 #[cfg(unix)]
 use std::time::Duration;
 
-#[cfg(unix)]
-use ui_base::dray_core::session;
 use ui_base::dray_core::{analytics, heap, install_tls, platform, serve, store};
+#[cfg(unix)]
+use ui_base::dray_core::{remote_access, session};
 
 /// Past this the log starts over: whoever opened it only ever appends.
 const LOG_LIMIT: u64 = 10 << 20;
@@ -84,7 +84,7 @@ fn trim(log: &Path) {
 /// with it, as a settle ends them, and what outlasts that is killed: a dev
 /// server, or an agent the next launch would resume a second copy of. Walked
 /// before the agents go too, or what they started no longer says whose it was
-/// (`serve.rs`'s `shut_down`).
+/// (`serve.rs`'s `shut_down`). Remote access's address goes too.
 #[cfg(unix)]
 async fn stop_when_told() {
     use tokio::signal::unix::{SignalKind, signal};
@@ -96,6 +96,7 @@ async fn stop_when_told() {
         _ = int.recv() => {}
     }
     session::hold_sends();
+    remote_access::stop_on_exit();
     let walk = || tokio::task::spawn_blocking(|| under(std::process::id(), &processes()));
     let mut tree = walk().await.unwrap_or_default();
     let _ = tokio::time::timeout(Duration::from_secs(3), session::manager().stop_all()).await;
