@@ -176,7 +176,7 @@ impl Pages for Fake {
             (tab.closing, tab.asks) = (!kept, !kept);
             return;
         }
-        self.tabs.retain(|t| t.id != id);
+        self.tabs.retain(|t| t.id != id || t.dialog);
     }
 
     fn activate(&mut self, id: i32) {
@@ -459,6 +459,24 @@ fn a_close_the_page_asks_about_is_never_called_closed() {
     assert_eq!(close(id), Ok(format!("closed tab {id}")));
 }
 
+/// "Delete this project?", or "Leave site?" over a half-filled form: gone with
+/// the tab, it would be answered for the reader.
+#[test]
+fn a_tab_whose_page_has_a_question_up_is_not_closed() {
+    let s = session();
+    let id = WORLD.tab(&s, |t| t.dialog = true);
+    for action in [BrowserAction::TabClose { id: Some(id) }, BrowserAction::Close] {
+        let said = step(&s, action).unwrap_err();
+        assert!(said.contains("asking the user something"), "{said}");
+    }
+    assert_eq!(tabs_of(&s).len(), 1);
+    WORLD.with(move |fake| fake.tabs.iter_mut().for_each(|t| t.dialog &= t.id != id));
+    assert_eq!(
+        step(&s, BrowserAction::TabClose { id: Some(id) }),
+        Ok(format!("closed tab {id}"))
+    );
+}
+
 /// Leave makes it the agent's own close, and Cancel leaves a tab it may lose like any other.
 #[test]
 fn a_close_the_reader_agreed_to_is_the_agents_own() {
@@ -583,6 +601,10 @@ fn only_a_quiet_tab_long_unseen_is_discarded() {
         },
         tab(9),
         Tab { asks: true, ..tab(10) },
+        Tab {
+            dialog: true,
+            ..tab(11)
+        },
     ];
     let mut seen: HashMap<i32, Instant> = tabs.iter().map(|t| (t.id, start)).collect();
     seen.insert(9, start + Duration::from_secs(1));

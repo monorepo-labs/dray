@@ -805,6 +805,12 @@ impl Engine {
         self.soon();
     }
 
+    /// Whether a page's own question is up, whatever raised it.
+    fn dialog_up(&self, id: i32) -> bool {
+        let page = self.page_of(id).and_then(|p| self.pages.tab(p));
+        page.is_some_and(|p| p.prompts.dialog.open().is_some())
+    }
+
     /// Whether a closing tab waits on the reader.
     fn asks(&self, id: i32) -> bool {
         self.closing.get(&id).is_some_and(|c| c.step == Step::Asks)

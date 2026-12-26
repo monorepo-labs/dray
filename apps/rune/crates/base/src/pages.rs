@@ -32,6 +32,9 @@ pub struct Tab {
     pub closing: bool,
     /// Its page is asking the reader whether that close may go on.
     pub asks: bool,
+    /// Its page has an `alert`, `confirm`, `prompt` or "Leave site?" up, which
+    /// is the reader's to answer. To close it is an answer too.
+    pub dialog: bool,
 }
 
 /// What an agent is told of a tab that `asks`.
