@@ -975,10 +975,6 @@ jobs:
   # where they are. `!cancelled()` is what runs this past a skipped `linux`; with no
   # status function the implicit `success()` would skip it too. A dry run's
   # `bundle` succeeds too, which is why the event is checked as well.
-  #
-  # release-cli's publish gate (.github/scripts/cli-publish-gate.sh) finds this
-  # job by the file name `release.yml` and the job name `manifest`; rename
-  # either and it waits out its 45-minute cap.
   manifest:
     needs: [bundle, linux, windows]
     if: ${{ !cancelled() && needs.bundle.result == 'success' && github.event_name == 'push' }}
