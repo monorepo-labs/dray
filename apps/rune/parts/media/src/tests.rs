@@ -351,6 +351,28 @@ fn a_recording_written_late_plays_on_the_next_look() {
     assert_eq!(plays(&w, &inline()), Some(false));
 }
 
+#[test]
+fn a_recording_that_stopped_reading_is_asked_for_again() {
+    let mut w = window(alone);
+    wait(&mut w);
+    let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let heard = asked.clone();
+    w.state.answer_with(&["read_file"], move |_, args| {
+        heard.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(file(args["path"].as_str().unwrap()))
+    });
+    let look = |w: &mut Window| {
+        crate::clips::hide(&mut w.state, &inline());
+        crate::clips::mount(&mut w.state, &inline(), &item(CLIP).src);
+        asked.load(std::sync::atomic::Ordering::Relaxed)
+    };
+    assert_eq!(look(&mut w), 0, "let through once is let through");
+    let clips = &w.state.part::<State>().unwrap().clips;
+    clips.player(&inline()).unwrap().fail();
+    assert_eq!(look(&mut w), 1, "its server may have started again");
+    assert_eq!(plays(&w, &inline()), Some(false));
+}
+
 /// A white PNG, `high` pixels tall, in stored blocks.
 fn tall_png(high: u32) -> Vec<u8> {
     let crc = |bytes: &[u8]| {

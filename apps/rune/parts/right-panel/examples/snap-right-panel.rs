@@ -1,5 +1,7 @@
 //! `./snap right-panel`
 
+use base64::Engine;
+use base64::prelude::BASE64_STANDARD;
 use ui_base::rune::{El, Tx, col, el, row, text};
 use ui_base::store::fixture::event_json;
 use ui_base::{Action, App, Page, PanelTab, Part, Place, TabFacts, Value, View, fixture, json, kit, snapshot, type_};
@@ -121,23 +123,24 @@ fn open(app: &mut App, id: &'static str, payloads: Vec<Value>, older: Option<u64
     let mut item = serde_json::to_value(app.store.session(id)).expect("an entry");
     item["events"] = json!(events);
     item["olderBefore"] = json!(older);
-    let apps = include_str!("../../../crates/open-with/fixtures/apps.json");
-    app.answers(&[
-        ("get_session_by_id", item),
-        ("mark_session_read", Value::Null),
-        (
-            "list_open_apps",
-            serde_json::from_str(apps).expect("the fixture is JSON"),
-        ),
-    ]);
+    let apps: Value = serde_json::from_str(include_str!("../../../crates/open-with/fixtures/apps.json")).expect("JSON");
+    let reads = ["get_session_by_id", "mark_session_read", "list_open_apps", "read_file"];
+    app.answer_with(&reads, move |cmd, args| match cmd {
+        "get_session_by_id" => Ok(item.clone()),
+        "list_open_apps" => Ok(apps.clone()),
+        "read_file" => {
+            let bytes = std::fs::read(args["path"].as_str().unwrap_or_default()).map_err(|e| e.to_string())?;
+            let body = BASE64_STANDARD.encode(bytes);
+            Ok(json!({ "kind": "image", "dataUrl": format!("data:image/png;base64,{body}") }))
+        }
+        _ => Ok(Value::Null),
+    });
     app.open(id);
     part_right_panel::RightPanel.frame(0.0, app, &mut Tx::default());
     if let Some(tab) = tab {
         app.act(Action::Panel(Some(tab)), &mut Tx::default());
     }
     part_right_panel::RightPanel.frame(0.0, app, &mut Tx::default());
-    // The pictures are read on another thread, which a snapshot's one frame outruns.
-    std::thread::sleep(std::time::Duration::from_millis(400));
     app.stage((512.0, 640.0), sheet);
 }
 

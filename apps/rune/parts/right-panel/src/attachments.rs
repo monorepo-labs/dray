@@ -8,13 +8,15 @@ use ui_base::icons::lucide;
 use ui_base::store::time;
 use ui_base::turns::media::{Media, SessionMedia};
 use ui_base::{App, Place, Reply, Shown, error_text, fade, kit, type_};
+use ui_pictures::small_thumb;
 
 use crate::State;
 use crate::older::{Held, Loading, OlderBy, all_media, cursor, src};
-use crate::thumbs::{self, Thumbs};
 
 /// How many the list opens on, and how many each Load more adds.
 const PAGE: usize = 10;
+/// A row's square of picture.
+const THUMB: f32 = 24.0;
 /// Lucide's `play`, which the badge fills in.
 const PLAY: &str = "M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z";
 /// Turns a server from before `list_attachments` sends in its place.
@@ -45,7 +47,6 @@ pub struct Attachments {
     /// The picture the viewer is on, by its source: a new one landing would shift
     /// every place in the list.
     pub open: Option<String>,
-    pub thumbs: Thumbs,
     /// How often it was put away: a read from before belongs to no list now.
     run: u32,
 }
@@ -183,7 +184,7 @@ pub fn section(app: &App, state: &Attachments) -> El {
         rows = rows.child(el().px(6.0).py(4.0).child(text(note).font(type_::UI).color(muted)));
     }
     let rows = rows
-        .children(list.visible.iter().map(|m| media_row(app, state, m)))
+        .children(list.visible.iter().map(|m| media_row(app, m)))
         .children(list.more.then(|| load_more_row(app, state)));
     col().key("attachments").w_full().child(heading).child(rows)
 }
@@ -246,7 +247,7 @@ fn hairline(app: &App, e: El) -> El {
     })
 }
 
-fn media_row(app: &App, state: &Attachments, m: &SessionMedia) -> El {
+fn media_row(app: &App, m: &SessionMedia) -> El {
     let look = app.look();
     let video = matches!(m.media, Media::Video(_));
     let (src, name) = (src(m).to_string(), name(m));
@@ -257,7 +258,7 @@ fn media_row(app: &App, state: &Attachments, m: &SessionMedia) -> El {
     shape(app, format!("media/{src}"))
         .label(label)
         .hover_fill(fade(look.var("--sidebar-accent"), 0.5))
-        .child(thumb(app, &state.thumbs, &src, video))
+        .child(thumb(app, m))
         .child(
             text(name)
                 .font(type_::UI)
@@ -277,11 +278,13 @@ fn media_row(app: &App, state: &Attachments, m: &SessionMedia) -> El {
         .on_press(move |app: &mut App| app.part_mut::<State>().attachments.open = Some(src.clone()))
 }
 
-fn thumb(app: &App, thumbs: &Thumbs, src: &str, video: bool) -> El {
+fn thumb(app: &App, m: &SessionMedia) -> El {
     let look = app.look();
-    let (picture, pending) = thumbs.draw(src);
-    let mut tile = hairline(app, el().size(thumbs::SIZE, thumbs::SIZE).radius(4.0)).children(picture);
-    if video {
+    let still = ui_pictures::Media::of(&m.media).map(|media| small_thumb(app, "attachments", &media, THUMB));
+    let pending = still.as_ref().is_some_and(|(_, done)| !done);
+    let still = still.map(|(still, _)| still.absolute(0.0, 0.0).radius(4.0));
+    let mut tile = hairline(app, el().size(THUMB, THUMB).radius(4.0)).children(still);
+    if matches!(m.media, Media::Video(_)) {
         // A stroke keeps its points where the drawing is scaled down.
         let play = Shape::new()
             .fill_svg(PLAY, Color::WHITE)
@@ -313,7 +316,7 @@ fn load_more_row(app: &App, state: &Attachments) -> El {
             .color(c.muted_foreground)
             .group_color(c.foreground)
     };
-    let tile = row().size(thumbs::SIZE, thumbs::SIZE).center().radius(4.0).child(glyph);
+    let tile = row().size(THUMB, THUMB).center().radius(4.0).child(glyph);
     let tile = if look.dark { tile.fill(c.card) } else { tile };
     let words = if state.failed {
         "Couldn't load more. Try again"

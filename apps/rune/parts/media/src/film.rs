@@ -8,6 +8,17 @@ pub use rune::Player;
 pub use stand_in::Player;
 
 use rune::{El, SurfaceFit};
+use ui_pictures::Clip;
+
+#[cfg(not(test))]
+pub fn open(clip: Clip) -> Player {
+    clip.player()
+}
+
+#[cfg(test)]
+pub fn open(_: Clip) -> Player {
+    Player::new()
+}
 
 /// `e` with the player's picture in it.
 #[cfg(not(test))]
@@ -25,7 +36,7 @@ pub fn show(e: El, _: &Player, _: SurfaceFit) -> El {
 mod stand_in {
     use std::sync::{Arc, Mutex, MutexGuard};
 
-    use rune::{MediaSource, PlayerState, Waker};
+    use rune::{PlayerState, Waker};
 
     const LENGTH: f64 = 2.0;
 
@@ -41,7 +52,7 @@ mod stand_in {
     }
 
     impl Player {
-        pub fn new(_: MediaSource) -> Self {
+        pub fn new() -> Self {
             Self(Arc::new(Mutex::new(Tape {
                 state: PlayerState::Ready,
                 at: 0.0,
@@ -90,6 +101,11 @@ mod stand_in {
             } else {
                 PlayerState::Ready
             };
+        }
+
+        /// As a file it can't read any more leaves it.
+        pub fn fail(&self) {
+            self.tape().state = PlayerState::Failed("gone".into());
         }
 
         pub fn state(&self) -> PlayerState {

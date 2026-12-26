@@ -11,16 +11,13 @@ mod plan;
 mod tabs;
 #[cfg(test)]
 mod tests;
-mod thumbs;
 mod titlebar;
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 
 use rune::{El, KeyEvent, Tx};
 use ui_base::dray_core::events::AgentEventPayload as P;
 use ui_base::store::Load;
-use ui_base::turns::media::Media;
 use ui_base::turns::todos::{Todo, current_todos, starts_new_list};
 use ui_base::{Action, App, Page, PanelTab, Part, Place, Shortcut, View, kit, pressed};
 
@@ -288,7 +285,8 @@ fn read_log(app: &mut App, session: &str) {
         Some((id, ..)) => chat(id).and_then(|events| current_todos(events)),
         None => None,
     };
-    let held = |(id, _, older): &(String, u64, Option<u64>)| Held::new(id, chat(id)?, *older).into();
+    let held =
+        |(id, _, older): &(String, u64, Option<u64>)| Held::new(id, app.store.server_of(id), chat(id)?, *older).into();
     let held: Vec<Held> = reads.logs.iter().filter_map(held).collect();
     let any = held.iter().any(|l| l.older_before.is_some() || !l.media.is_empty());
     let state = app.part_mut::<State>();
@@ -339,7 +337,7 @@ fn move_with_view(app: &mut App, key: String) {
     set_open(app, moved == Some(Move::Restore));
 }
 
-/// Says what is on screen, for the parts whose tab it is, and readies its pictures.
+/// Says what is on screen, for the parts whose tab it is.
 fn show(app: &mut App, session: &str) {
     let state = std::mem::take(app.part_mut::<State>());
     let tabs = tabs::tabs(app, &state, session);
@@ -350,21 +348,5 @@ fn show(app: &mut App, session: &str) {
     let shown = is_open(app).then_some(active);
     app.nav.panel = shown;
     app.nav.panel_foot = if dots { frame::FOOT } else { 0.0 };
-    let wake = app.handle();
-    let state = app.part_mut::<State>();
-    state.visited.extend(shown);
-    let media = &mut state.attachments;
-    if shown != Some(PanelTab::More) {
-        return media.thumbs.clear();
-    }
-    let list = media.list().visible.into_iter();
-    let wanted: Vec<_> = list
-        .map(|m| (older::src(m).to_string(), matches!(m.media, Media::Video(_))))
-        .collect();
-    let wake = move || {
-        if let Some(handle) = &wake {
-            handle.wake();
-        }
-    };
-    media.thumbs.keep(&wanted, Arc::new(wake));
+    app.part_mut::<State>().visited.extend(shown);
 }
