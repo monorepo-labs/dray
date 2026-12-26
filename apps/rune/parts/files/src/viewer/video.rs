@@ -100,8 +100,11 @@ fn of<'a>(app: &'a mut App, key: &str, path: &str) -> Option<&'a mut Video> {
 }
 
 fn check(app: &mut App, key: &str, path: &str) {
-    let state = of(app, key, path).and_then(|v| Some(v.player.as_ref()?.state()));
-    if matches!(state, Some(PlayerState::Failed(_))) {
+    let state = of(app, key, path).filter(|v| !v.asking);
+    let state = state.and_then(|v| Some(v.player.as_ref()?.state()));
+    if let Some(PlayerState::Failed(e)) = state {
+        // The reader is told only that it won't play here, so this is the one place that says why.
+        log::warn!("{path} would not play: {e}");
         ask_why(app, key, path);
     }
 }
