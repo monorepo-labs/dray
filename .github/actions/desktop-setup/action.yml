@@ -1,19 +1,8 @@
 name: Desktop build setup
 description: >
-  pnpm, Rust with both Apple targets, the cargo cache and the CEF build tools.
-  One place, so release.yml and warm-cache.yml meet on the same cache key —
-  runner, toolchain and target list all feed it.
-
-outputs:
-  cache-key:
-    description: The exact key this run looked for, for warm-cache to save under.
-    value: ${{ steps.cache.outputs.cache-primary-key }}
-  cache-hit:
-    description: Whether that exact key already exists.
-    value: ${{ steps.cache.outputs.cache-hit }}
-  cache-path:
-    description: Every path the key covers.
-    value: ${{ steps.paths.outputs.paths }}
+  pnpm, Rust with both Apple targets and the CEF build tools, for release.yml.
+  No cargo cache: this app gets no more releases of its own, and its caches
+  took the room Rune's need (warm-rune-cache.yml).
 
 runs:
   using: composite
@@ -23,77 +12,26 @@ runs:
       # share a home, and one job reinstalling it pulled pnpm from the other.
       with:
         dest: ${{ runner.tool_cache }}/setup-pnpm
-    # No pnpm store cache: restoring it was 25s ahead of everything else,
-    # where the install fetching its packages afresh runs hidden behind the
-    # cargo cache below.
+    # No pnpm store cache: restoring it took 25s, as long as the install.
     - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
       with:
         node-version: 22
 
-    # Started here and waited for at the end, so it runs while the cargo cache
-    # below downloads: 26s on its own, measured on v0.30.6. The desktop app's
-    # dependencies alone, since nothing here builds the site or the docs —
-    # 588 packages of the workspace's 1112.
+    # The desktop app's dependencies alone, since nothing here builds the site
+    # or the docs: 588 packages of the workspace's 1112.
     - shell: bash
-      run: |
-        nohup sh -c 'pnpm install --frozen-lockfile --filter dray > "$RUNNER_TEMP/pnpm-install.log" 2>&1; echo $? > "$RUNNER_TEMP/pnpm-install.status"' >/dev/null 2>&1 &
+      run: pnpm install --frozen-lockfile --filter dray
 
-    - id: rust
-      uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+    - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
       with:
         targets: aarch64-apple-darwin,x86_64-apple-darwin
 
-    # Plain `actions/cache` rather than `swatinem/rust-cache`, for one path in
-    # this list: `registry/src`. rust-cache deletes it before saving, since
-    # cargo can re-extract it from the `.crate` archives beside it — true, and
-    # it halves the cache. But re-extraction stamps every source file with the
-    # restore time, *newer* than the `target` artifacts restored alongside, and
-    # build scripts are mtime-checked: every crate carrying one reruns and
-    # everything downstream rebuilds. Measured with rust-cache reporting `full
-    # match: true`: 40 crates per target for ~8 minutes a target. Tar restores
-    # mtimes as saved, so keeping `src` keeps the order. The cost is a larger
-    # entry and a target dir nothing prunes but GitHub's 10 GB LRU eviction.
-    - id: paths
-      shell: bash
-      run: |
-        {
-          echo 'paths<<EOF'
-          printf '%s\n' '~/.cargo/registry/index' '~/.cargo/registry/cache' \
-            '~/.cargo/registry/src' '~/.cargo/git/db' '~/.cache/cef' \
-            'apps/desktop/src-tauri/target'
-          echo 'EOF'
-        } >> "$GITHUB_OUTPUT"
-
-    # Restore only. Saving is warm-cache.yml's, on `main` — the one scope a tag
-    # build can read from; a tag build saving would write under its own ref
-    # that nothing reads again. The version bump in every release changes
-    # Cargo.lock, so the exact key misses once per release by design and the
-    # prefix restore carries the tree across; only `dray` itself moved.
-    # Skipped on the release Mac. Its runners set CARGO_BUILD_BUILD_DIR to a
-    # folder outside the checkout, so checkout's `git clean` never reaches the
-    # intermediates and they persist between runs; a restore would only lay
-    # older artifacts over them.
-    - id: cache
-      if: runner.environment == 'github-hosted'
-      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-      with:
-        path: ${{ steps.paths.outputs.paths }}
-        key: darwin-cargo-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('apps/desktop/src-tauri/Cargo.lock') }}
-        restore-keys: darwin-cargo-${{ steps.rust.outputs.cachekey }}-
-
-    # Capped, so an install that hangs fails the job rather than holding it.
-    - shell: bash
-      run: |
-        for _ in $(seq 300); do [ -s "$RUNNER_TEMP/pnpm-install.status" ] && break; sleep 1; done
-        cat "$RUNNER_TEMP/pnpm-install.log"
-        exit "$(cat "$RUNNER_TEMP/pnpm-install.status" 2>/dev/null || echo 1)"
-
     # The browser's bindings compile against the CEF SDK: headers plus a C++
     # wrapper that `cef-dll-sys`'s build script builds with CMake and Ninja,
-    # downloading the SDK into CEF_PATH first (one per target), where the cache
-    # above keeps it. The framework inside is never copied anywhere — the app
-    # fetches its own after install, see chromium.rs. The runner image carries
-    # ninja already; `brew install` spent 7s saying so.
+    # downloading the SDK into CEF_PATH first (one per target). The framework
+    # inside is never copied anywhere — the app fetches its own after install,
+    # see chromium.rs. The runner image carries ninja already; `brew install`
+    # spent 7s saying so.
     - shell: bash
       run: |
         command -v ninja >/dev/null || brew install ninja

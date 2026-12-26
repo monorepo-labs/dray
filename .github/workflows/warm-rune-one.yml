@@ -1,0 +1,91 @@
+name: Warm one Rune cache
+
+# One system of warm-rune-cache.yml, which says what it is for. A file of its
+# own so that the entry it replaces goes as soon as this one is there: the five
+# are 6 of the repo's 10 GB, and with old and new side by side GitHub makes room
+# by itself, as likely out of the CLI's.
+on:
+  workflow_call:
+    inputs:
+      target: { type: string, required: true }
+      os: { type: string, required: true }
+      sha: { type: string, required: true }
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: never
+  TARGET: ${{ inputs.target }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # From nothing, so an entry holds one build and never the ones before it too.
+  build:
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 180
+    permissions:
+      contents: read
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - if: runner.os != 'Linux'
+        uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        with:
+          targets: ${{ inputs.target }}
+      - if: runner.os == 'macOS'
+        run: |
+          for t in cmake ninja; do command -v "$t" >/dev/null || brew install "$t"; done
+          (cd apps/rune && rustup toolchain install && rustup target add "$TARGET")
+      - if: runner.os == 'Windows'
+        run: command -v ninja >/dev/null || choco install ninja -y --no-progress
+      # The release's own scripts, so its flags and features are these.
+      - name: Compile
+        run: |
+          case "$TARGET" in
+            *-linux-*) apps/rune/packaging/linux/build.sh --compile "$RUNNER_TEMP/out" ;;
+            *) apps/rune/packaging/bundle/build.sh --compile "$TARGET" ;;
+          esac
+      - name: Keep only what is not ours
+        run: apps/rune/packaging/cache.sh trim "$TARGET"
+      - id: key
+        run: |
+          set -euo pipefail
+          echo "key=rune-$TARGET-$(apps/rune/packaging/cache.sh key "$TARGET")" >> "$GITHUB_OUTPUT"
+          { echo 'paths<<EOF'; apps/rune/packaging/cache.sh paths "$TARGET"; echo EOF; } >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        env:
+          # A tenth smaller than its own 3, for ten seconds more.
+          ZSTD_CLEVEL: 9
+        with:
+          path: ${{ steps.key.outputs.paths }}
+          key: ${{ steps.key.outputs.key }}
+          enableCrossOsArchive: true
+
+  # Apart from the build, which runs other people's code and has no token to
+  # delete with.
+  tidy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          KEY: ${{ needs.build.outputs.key }}
+        run: |
+          set -euo pipefail
+          have=$(gh cache list --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF" --key "rune-$TARGET-" --limit 100 --json id,key)
+          # A save that failed only warns, and then the last one still serves.
+          jq -e --arg key "$KEY" 'any(.key == $key)' <<< "$have" >/dev/null || { echo "$KEY was not saved" >&2; exit 1; }
+          jq -r --arg key "$KEY" '.[] | select(.key != $key) | .id' <<< "$have" | while read -r id; do
+            gh cache delete --repo "$GITHUB_REPOSITORY" "$id"
+          done

@@ -10,6 +10,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.offset
 import androidx.compose.runtime.rememberUpdatedState
@@ -36,7 +37,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowUpward
@@ -65,13 +65,11 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -112,7 +110,9 @@ fun VoiceDock(
     failure: String?,
     clearFailure: () -> Unit,
     start: () -> Unit,
-    picks: @Composable (edit: (() -> Unit)?) -> Unit,
+    picks: @Composable (DockTools) -> Unit,
+    /** Where attached files go as they are picked; null while that is not known. */
+    uploadTo: String?,
     modifier: Modifier = Modifier,
     saveDraft: (() -> Unit)? = null,
     /** Whose words: the new task's, or a session's reply. */
@@ -133,12 +133,17 @@ fun VoiceDock(
     suggestion: String? = null,
     /** The keyboard changed the words, unlike dictation or a draft filling them in. */
     typed: () -> Unit = {},
+    /** How long a pick of `uploadTo` stands before files go there. */
+    uploadWait: Long = 0,
 ) {
     val store = LocalStore.current
     val haptics = LocalHapticFeedback.current
     val dictation = Dictations.state(draft)
     val text = store.drafts[draft].orEmpty()
     val hasText = text.isNotBlank()
+    val files = store.trays[draft]
+    val attach = rememberAttach(draft)
+    KeepUploading(draft, uploadTo, uploadWait)
     val ghost = suggestion?.takeIf { text.isEmpty() }
     val change = { s: String -> store.drafts[draft] = s; typed() }
     // The phone's Tab: the words become the draft, ready to send or edit.
@@ -152,7 +157,7 @@ fun VoiceDock(
         typing -> DockPhase.Rest
         dictation == Dictation.Starting || dictation == Dictation.Recording -> DockPhase.Recording
         dictation == Dictation.Transcribing -> DockPhase.Transcribing
-        hasText -> DockPhase.Ready
+        hasText || files.isNotEmpty() -> DockPhase.Ready
         else -> DockPhase.Rest
     }
     val open = phase != DockPhase.Rest
@@ -211,7 +216,9 @@ fun VoiceDock(
     ) {
         header?.invoke()
         if (phase == DockPhase.Ready) {
-            if (covers) SpokenText(text, Modifier.weight(1f)) { edit() } else WaitingBubble(text) { edit() }
+            if (covers) SpokenText(text, Modifier.weight(1f), low = files.isNotEmpty()) { edit() }
+            Tray(draft, uploadTo, Modifier.padding(top = if (covers) 10.dp else 0.dp, bottom = 14.dp))
+            if (!covers && hasText) WaitingBubble(text) { edit() }
         } else if (open && covers) {
             Spacer(Modifier.weight(1f))
         }
@@ -226,7 +233,9 @@ fun VoiceDock(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             if (typing) {
-                ChatField(words.field, text, change, sending, sendable = ready && !sending, send = start, menu = menu, ghost = ghost) { ghost?.let(accept) }
+                ChatField(words.field, text, change, sending, sendable = ready && !sending, send = start, menu = menu, attach = attach, ghost = ghost, tray = if (files.isEmpty()) null else ({
+                    Tray(draft, uploadTo, Modifier.padding(top = 10.dp), Dray.raised, 10.dp, 10.dp)
+                })) { ghost?.let(accept) }
             } else {
                 DockOrb(draft, if (open && phase != DockPhase.Ready) 120.dp else 76.dp, ::tapped)
             }
@@ -236,19 +245,21 @@ fun VoiceDock(
                     onConfirm = { confirming = it },
                     onStart = start,
                     onDiscard = {
-                        if (phase == DockPhase.Ready) { store.drafts.remove(draft); clearFailure(); discarded() } else Dictations.cancel(draft)
+                        if (phase == DockPhase.Ready) { store.drafts.remove(draft); store.trays.clear(draft); clearFailure(); discarded() } else Dictations.cancel(draft)
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     },
-                    saveDraft = saveDraft,
-                    discardAsks = phase != DockPhase.Ready || hasText,
+                    saveDraft = saveDraft?.takeIf { hasText },
+                    discardAsks = phase != DockPhase.Ready || hasText || files.isNotEmpty(),
                     words = words,
                     modifier = Modifier.padding(top = 24.dp),
                 )
             }
-            Box(Modifier.padding(top = if (open) 18.dp else 14.dp)) { picks(if (typing || busy) null else ::edit) }
+            Box(Modifier.padding(top = if (open) 18.dp else 14.dp)) {
+                picks(DockTools(if (busy) null else ({ AttachButton(attach) }), if (typing || busy) null else ({ KeyboardIcon(::edit) }), start = typing))
+            }
         }
     }
-    if (editing) TextSheet(sheetTitle, text, change, menu, ghost) { editing = false }
+    if (editing) TextSheet(sheetTitle, text, change, attach, { Tray(draft, uploadTo, fill = Dray.raised, bleedStart = 0.dp, bleedEnd = 31.dp) }, menu, ghost) { editing = false }
 }
 
 /** What the open dock's buttons say: Cancel and Done while recording, Cancel and Start once words are in, and the discard question. */
@@ -315,7 +326,8 @@ internal fun DockButton(
         DockKind.Plain -> Dray.text
     }
     Row(
-        Modifier.height(48.dp).clip(RoundedCornerShape(24.dp)).background(fill).alpha(if (enabled) 1f else 0.4f)
+        // A layer that stays: `alpha` drops its own at 1, and the fill beside it was then left undrawn.
+        Modifier.graphicsLayer { alpha = if (enabled) 1f else 0.4f }.height(48.dp).clip(RoundedCornerShape(24.dp)).background(fill)
             .clickable(enabled = enabled, onClick = onClick).padding(horizontal = 22.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -336,18 +348,18 @@ internal fun StopTimer(since: Long?) {
         style = Dray.Font.footnoteStrong.copy(color = Dray.onPrimary.copy(alpha = 0.6f), fontFeatureSettings = "tnum"))
 }
 
-/** The words so far, large and dim at the top of the open dock, the newest in view, a tap away from editing. */
+/** The words so far, large and dim at the top of the open dock, the newest in view, a tap away from editing. `low` rests them on what is attached. */
 @Composable
-private fun SpokenText(text: String, modifier: Modifier, edit: () -> Unit) {
+private fun SpokenText(text: String, modifier: Modifier, low: Boolean, edit: () -> Unit) {
     val scroll = rememberScrollState()
     LaunchedEffect(text) { scroll.scrollTo(scroll.maxValue) }
-    Box(modifier.fillMaxWidth()) {
+    Box(modifier.fillMaxWidth(), contentAlignment = if (low) Alignment.BottomStart else Alignment.TopStart) {
         Text(
             text,
-            Modifier.fillMaxWidth().verticalScroll(scroll).padding(top = 140.dp, bottom = 24.dp).clickable(onClickLabel = "Edit", onClick = edit),
+            Modifier.fillMaxWidth().verticalScroll(scroll).padding(top = 140.dp, bottom = if (low) 4.dp else 24.dp).clickable(onClickLabel = "Edit", onClick = edit),
             style = Dray.Font.title.copy(fontSize = 28.sp, lineHeight = 34.sp, fontWeight = FontWeight.Normal, color = Dray.text.copy(alpha = 0.7f)),
         )
-        Box(Modifier.fillMaxWidth().height(180.dp).background(Brush.verticalGradient(listOf(Dray.page, Color.Transparent))))
+        Box(Modifier.align(Alignment.TopStart).fillMaxWidth().height(180.dp).background(Brush.verticalGradient(listOf(Dray.page, Color.Transparent))))
     }
 }
 
@@ -367,60 +379,67 @@ internal fun KeptNote(line: String, draft: SessionKey, modifier: Modifier = Modi
 /** The orb's place where nothing can transcribe: a field growing to five lines, with its send beside it. */
 @Composable
 private fun ChatField(
-    placeholder: String, text: String, change: (String) -> Unit, sending: Boolean, sendable: Boolean, send: () -> Unit, menu: MenuSource?,
+    placeholder: String, text: String, change: (String) -> Unit, sending: Boolean, sendable: Boolean, send: () -> Unit, menu: MenuSource?, attach: Attach, tray: (@Composable () -> Unit)?,
     ghost: String? = null, accept: () -> Unit = {},
 ) {
-    val (value, setValue) = rememberCaretValue(text)
-    val edit = { v: TextFieldValue -> setValue(v); if (v.text != text) change(v.text) }
+    val words = rememberWords(text, change)
     // Over the keyboard only for its own words: a card's keyboard would lift it onto the card.
     var typing by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().onFocusChanged { typing = it.hasFocus }.then(if (typing) Modifier.imePadding() else Modifier)) {
-        ComposerMenu(menu, value, pick = edit)
-        Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(Dray.Radius.xl)).background(Dray.card),
-            verticalAlignment = Alignment.Bottom,
-        ) {
-            val take = if (text.isEmpty() && ghost != null) accept else null
-            val (swipe, follow) = rememberDraftSwipe(take)
-            Box(Modifier.weight(1f).heightIn(min = 44.dp).then(swipe).padding(start = 16.dp, top = 11.dp, bottom = 11.dp)) {
-                if (take != null) GhostText(ghost!!, follow, maxLines = 5)
-                else if (text.isEmpty()) Text(placeholder, style = Dray.Font.body.copy(color = Dray.tertiary))
-                BasicTextField(value, edit, Modifier.fillMaxWidth().heightIn(max = 120.dp), textStyle = Dray.Font.body, cursorBrush = SolidColor(Dray.text))
-                if (take != null) SparkleHit(follow, take)
-            }
-            Box(
-                Modifier.padding(6.dp).size(32.dp).clip(RoundedCornerShape(16.dp)).background(Dray.text).alpha(if (sendable) 1f else 0.3f)
-                    .clickable(enabled = sendable, onClickLabel = "Send", onClick = send),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (sending) CircularProgressIndicator(Modifier.size(14.dp), color = Dray.page, strokeWidth = 2.dp)
-                else Icon(Icons.Filled.ArrowUpward, null, Modifier.size(18.dp), tint = Dray.page)
+        ComposerMenu(menu, words)
+        val shape = RoundedCornerShape(Dray.Radius.xl)
+        Column(Modifier.fillMaxWidth().clip(shape).background(Dray.card).border(1.dp, Dray.border, shape)) {
+            tray?.invoke()
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
+                val take = if (text.isEmpty() && ghost != null) accept else null
+                val (swipe, follow) = rememberDraftSwipe(take)
+                Box(Modifier.weight(1f).heightIn(min = 44.dp).then(swipe).padding(start = 16.dp, top = 11.dp, bottom = 11.dp)) {
+                    if (take != null) GhostText(ghost!!, follow, maxLines = 5)
+                    else if (text.isEmpty()) Text(placeholder, style = Dray.Font.body.copy(color = Dray.tertiary))
+                    WordsField(words, attach, Modifier.fillMaxWidth().heightIn(max = 120.dp))
+                    if (take != null) SparkleHit(follow, take)
+                }
+                Box(
+                    Modifier.padding(6.dp).graphicsLayer { alpha = if (sendable) 1f else 0.3f }.size(32.dp).clip(RoundedCornerShape(16.dp)).background(Dray.text)
+                        .clickable(enabled = sendable, onClickLabel = "Send", onClick = send),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (sending) CircularProgressIndicator(Modifier.size(14.dp), color = Dray.page, strokeWidth = 2.dp)
+                    else Icon(Icons.Filled.ArrowUpward, null, Modifier.size(18.dp), tint = Dray.page)
+                }
             }
         }
     }
 }
 
-/** The keyboard's way into the same text: a sheet holding it whole. */
+/** The keyboard's way into the same text: a sheet holding it whole, what is attached beside the plus under it. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun TextSheet(title: String, text: String, change: (String) -> Unit, menu: MenuSource? = null, ghost: String? = null, dismiss: () -> Unit) {
+internal fun TextSheet(
+    title: String, text: String, change: (String) -> Unit, attach: Attach, tray: @Composable () -> Unit,
+    menu: MenuSource? = null, ghost: String? = null, dismiss: () -> Unit,
+) {
     val focus = remember { FocusRequester() }
-    val (value, setValue) = rememberCaretValue(text)
-    val edit = { v: TextFieldValue -> setValue(v); if (v.text != text) change(v.text) }
+    val words = rememberWords(text, change)
     ModalBottomSheet(dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Dray.card) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 16.dp).imePadding(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 12.dp).imePadding(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(title, Modifier.weight(1f), style = Dray.Font.headline)
                 Text("Done", Modifier.clickable(onClick = dismiss).padding(8.dp), style = Dray.Font.pill)
             }
-            ComposerMenu(menu, value, Dray.raised, pick = edit)
+            ComposerMenu(menu, words, Dray.raised)
             val take = ghost?.takeIf { text.isEmpty() }?.let { g -> { change(g) } }
             val (swipe, follow) = rememberDraftSwipe(take)
-            Box(Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 360.dp).then(swipe)) {
+            Box(Modifier.fillMaxWidth().heightIn(min = 132.dp, max = 360.dp).then(swipe)) {
                 if (take != null) GhostText(ghost!!, follow)
                 else if (text.isEmpty()) Text("What should it do?", style = Dray.Font.body.copy(color = Dray.tertiary))
-                BasicTextField(value, edit, Modifier.fillMaxWidth().focusRequester(focus), textStyle = Dray.Font.body, cursorBrush = SolidColor(Dray.text))
+                WordsField(words, attach, Modifier.fillMaxWidth().focusRequester(focus))
                 if (take != null) SparkleHit(follow, take)
+            }
+            // The plus's 44dp hangs over the sheet's edge, so its icon sits in line with the words.
+            Row(Modifier.offset(x = (-11).dp).height(56.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                AttachButton(attach, room = 44.dp)
+                Box(Modifier.weight(1f)) { tray() }
             }
         }
     }

@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -19,7 +18,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Check
@@ -103,6 +101,8 @@ fun ReplyDock(key: SessionKey) {
     val sendable = connected || store.canWake(key.server)
     val away = key.server in store.lost
     val draft = store.drafts[key].orEmpty()
+    val files = store.trays[key]
+    val written = (draft.isNotBlank() || files.isNotEmpty()) && store.trays.ready(key, key.server)
     // What a Reply put here, sent with the next message.
     val reply = store.replies[key]
     // The agent and model picked for this reply. Another agent moves the chat: a task in place
@@ -135,7 +135,7 @@ fun ReplyDock(key: SessionKey) {
     fun send() {
         val text = draft.trim()
         // Spoken words still on their way would land after this send, as a reply of their own.
-        if (text.isEmpty() || sending || !sendable || Dictations.state(key) != Dictation.Idle) return
+        if (!written || sending || !sendable || Dictations.state(key) != Dictation.Idle) return
         tapped = true
         failed = null
         scope.launch {
@@ -144,11 +144,11 @@ fun ReplyDock(key: SessionKey) {
             val level = if (moved) model?.let { Picks.usableEffort(it, effort) } ?: effort else null
             val chosen = if (moving) modelId else picks.model ?: pick?.model
             val ok = if (store.bot(key) != null) {
-                store.botSend(key, text, pick?.harness, chosen, level, picks.stance, picks.fast, reply) != null
+                store.botSend(key, text, pick?.harness, chosen, level, picks.stance, picks.fast, reply, files) != null
             } else {
                 // Another agent starts without a fast mode it may not have, as iOS sends it.
                 val fast = if (moving) (picks.fast ?: item.fast ?: false) && Picks.offersFast(harness, model) else picks.fast
-                store.send(key, text, chosen, level, picks.stance, fast, effortMoved = moved, harness = pick?.harness, replyTo = reply)
+                store.send(key, text, chosen, level, picks.stance, fast, effortMoved = moved, harness = pick?.harness, replyTo = reply, files = files)
             }
             tapped = false
             if (ok) {
@@ -169,22 +169,21 @@ fun ReplyDock(key: SessionKey) {
 
     VoiceDock(
         sending = sending,
-        ready = draft.isNotBlank() && sendable && !sending,
+        ready = written && sendable && !sending,
         failure = failed?.takeIf { lost?.landed != true }?.let { "Couldn't send. ${sentence(it)}" },
         clearFailure = { failed = null },
         start = ::send,
-        picks = { edit ->
-            Row(Modifier.height(28.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                Row(Modifier.clickable { sheet = true }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        picks = { tools ->
+            PicksRow(tools) {
+                Row(Modifier.weight(1f, fill = false).clickable { sheet = true }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     AgentMark(harness, 13.dp)
-                    Text(model?.label ?: modelId.ifEmpty { Picks.label(harness) }, style = Dray.Font.footnoteStrong)
-                    effort?.takeIf { model?.efforts?.isNotEmpty() == true }?.let { Text(Picks.effortLabels[it] ?: it, style = Dray.Font.footnote.copy(color = Dray.tertiary)) }
+                    Text(model?.label ?: modelId.ifEmpty { Picks.label(harness) }, Modifier.weight(1f, fill = false), style = Dray.Font.footnoteStrong, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    effort?.takeIf { model?.efforts?.isNotEmpty() == true }?.let { Text(Picks.effortLabels[it] ?: it, style = Dray.Font.footnote.copy(color = Dray.tertiary), maxLines = 1) }
                 }
-                Text("···", Modifier.clickable { sheet = true }, style = Dray.Font.footnoteStrong.copy(color = Dray.secondary))
-                edit?.let { Icon(Icons.Outlined.Keyboard, "Type", Modifier.clip(CircleShape).clickable(onClick = it).padding(2.dp).size(20.dp), tint = Dray.secondary) }
+                tools.keyboard?.invoke()
                 if (item.busy) {
                     Box(
-                        Modifier.size(28.dp).clip(CircleShape).background(Dray.raised).clickable {
+                        Modifier.size(28.dp).clip(CircleShape).background(Dray.raised).clickable(onClickLabel = "Stop") {
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                             store.interrupt(key)
                         },
@@ -193,6 +192,7 @@ fun ReplyDock(key: SessionKey) {
                 }
             }
         },
+        uploadTo = key.server,
         modifier = Modifier.alpha(if (away) 0.4f else 1f),
         draft = key,
         words = DockWords.Reply,
