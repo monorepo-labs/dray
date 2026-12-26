@@ -32,6 +32,11 @@ pub struct Video {
     started: bool,
     ticking: bool,
     drag: Option<f64>,
+    /// Where it is to go once it is done going somewhere else: Rune's player on
+    /// Linux can drop a seek sent on top of another.
+    owed: Option<f64>,
+    /// As last known, in seconds: a player on Linux forgets it while it seeks.
+    length: f64,
 }
 
 impl Video {
@@ -51,6 +56,18 @@ impl Video {
     pub fn plays(&self, path: &str) -> bool {
         self.path == path && self.failed.is_none()
     }
+
+    /// How long it is, or 0 while nothing has said.
+    fn length(&self) -> f64 {
+        let told = self.player.as_ref().and_then(Player::duration);
+        told.filter(|d| d.is_finite() && *d > 0.0).unwrap_or(self.length)
+    }
+
+    /// [`Self::length`], kept: asked before each seek, after which the player may not know.
+    fn learn(&mut self) -> f64 {
+        self.length = self.length();
+        self.length
+    }
 }
 
 /// Opens the video at `at`, on whichever machine it is.
@@ -63,6 +80,8 @@ pub fn make(app: &mut App, key: &str, path: &str, at: &str) {
         started: false,
         ticking: false,
         drag: None,
+        owed: None,
+        length: 0.0,
     };
     put(app, key, path, Body::Video(video));
     let (key, path, of) = (key.to_string(), path.to_string(), at.to_string());
@@ -145,18 +164,26 @@ fn toggle(app: &mut App, key: &str, path: &str) {
     }
     video.started = true;
     if player.state() == PlayerState::Ended {
+        video.learn();
         player.seek(0.0);
     }
     player.play();
     tick(app, key, path);
 }
 
-/// Draws again while one plays, so the time and the bar move.
+/// Draws again while one plays, so the time and the bar move, and while one
+/// owes a seek, which it makes.
 fn tick(app: &mut App, key: &str, path: &str) {
     let handle = app.handle();
     let Some(video) = of(app, key, path) else { return };
-    let playing = video.player.as_ref().is_some_and(Player::is_playing);
-    let (Some(handle), true, false) = (handle, playing, video.ticking) else {
+    let Some(player) = &video.player else { return };
+    if !player.is_seeking()
+        && let Some(to) = video.owed.take()
+    {
+        player.seek(to);
+    }
+    let goes_on = player.is_playing() || video.owed.is_some();
+    let (Some(handle), true, false) = (handle, goes_on, video.ticking) else {
         return;
     };
     video.ticking = true;
@@ -173,10 +200,12 @@ fn tick(app: &mut App, key: &str, path: &str) {
 }
 
 fn seek(app: &mut App, key: &str, path: &str, by: f64) {
-    if let Some(player) = of(app, key, path).and_then(|v| v.player.clone()) {
-        let end = player.duration().unwrap_or(0.0);
-        player.seek((player.time() + by).clamp(0.0, end));
-    }
+    let Some(video) = of(app, key, path) else { return };
+    let end = video.learn();
+    let Some(player) = &video.player else { return };
+    let from = video.owed.unwrap_or_else(|| player.time());
+    video.owed = Some((from + by).clamp(0.0, end));
+    tick(app, key, path);
 }
 
 /// `0:07`, or `1:02:07` for a long one.
@@ -229,8 +258,12 @@ fn owned(key: &str, path: &str) -> (String, String) {
 
 fn bar(key: &str, path: &str, video: &Video, player: &Player, width: f32) -> El {
     let white = Color::srgb(0xffffff);
-    let end = player.duration().unwrap_or(0.0);
-    let now = video.drag.unwrap_or_else(|| player.time()).clamp(0.0, end.max(0.0));
+    let end = video.length();
+    let now = video
+        .drag
+        .or(video.owed)
+        .unwrap_or_else(|| player.time())
+        .clamp(0.0, end);
     let playing = player.is_playing();
     let muted = player.muted();
     let button = |id: &str, name: &str, glyph| {
@@ -294,16 +327,14 @@ fn scrub(key: &str, path: &str, now: f64, end: f64, width: f32) -> El {
         .child(line(done, white))
         .on_drag(move |app: &mut App, event: &mut Drag, tx: &mut Tx| {
             let Some(video) = of(app, &at.0, &at.1) else { return };
-            let Some(player) = video.player.clone() else { return };
-            let to = f64::from((event.x / width).clamp(0.0, 1.0)) * player.duration().unwrap_or(0.0);
+            let to = f64::from((event.x / width).clamp(0.0, 1.0)) * video.learn();
             tx.instant();
-            if event.phase == Phase::Up {
-                video.drag = None;
-                player.seek(to);
-            } else {
-                video.drag = Some(to);
-                player.seek_fast(to);
+            // Letting go where it already went asks for nothing more.
+            if video.drag != Some(to) {
+                video.owed = Some(to);
             }
+            video.drag = (event.phase != Phase::Up).then_some(to);
+            tick(app, &at.0, &at.1);
         })
 }
 
