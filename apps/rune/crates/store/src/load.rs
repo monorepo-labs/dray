@@ -49,6 +49,9 @@ pub(crate) struct Loads {
     reads: HashMap<String, TailRead>,
     tickets: u64,
     pages: HashSet<String>,
+    /// Where older turns were asked for while a turn's own rest was being read.
+    /// A pane that turn does not fill asks once.
+    further: HashSet<String>,
     /// Per session, the byte each event a page was read above begins at. True
     /// for the life of the log, which only grows.
     starts: HashMap<String, HashMap<String, u64>>,
@@ -395,6 +398,9 @@ impl Store {
 
     fn page(&mut self, id: &str, turns: u32, attempt: u32) {
         if self.loads.pages.contains(id) {
+            if self.chats.get(id).is_some_and(Chat::begins_inside) {
+                self.loads.further.insert(id.into());
+            }
             return;
         }
         let Some(chat) = self.chats.get_mut(id).filter(|c| c.load == Load::Ready) else {
@@ -424,6 +430,9 @@ impl Store {
                         chat.land_older(page);
                     }
                     store.follow_writes();
+                    if store.loads.further.remove(&session) {
+                        store.page(&session, PAGE_TURNS, 0);
+                    }
                 }
                 Err(e) => {
                     log::warn!("could not read further back in {session}: {e}");
@@ -1002,6 +1011,25 @@ mod tests {
         Asked::next(&mut store).answers(&mut store, page(vec![asks("far", "a", 1)], None));
         store.drop_older("far", None);
         assert_eq!(ids(&store, "far"), "c d e f");
+    }
+
+    #[test]
+    fn older_turns_asked_for_while_a_turn_is_finished_are_read_after_it() {
+        let mut store = with_box();
+        store.ensure_loaded("far", true);
+        Asked::next(&mut store).answers(&mut store, far_tail(vec![said("far", "e", 5)], Some(40)));
+        store.load_older("far", None);
+        let rest = Asked::next(&mut store);
+        assert!(Asked::all(&mut store).is_empty(), "one page at a time");
+        rest.answers(&mut store, page(vec![asks("far", "c", 3)], Some(20)));
+        let older = Asked::next(&mut store);
+        assert_eq!(
+            (&older.args["before"], &older.args["turns"]),
+            (&json!(20), &json!(PAGE_TURNS))
+        );
+        older.answers(&mut store, page(vec![asks("far", "a", 1)], Some(4)));
+        assert_eq!(ids(&store, "far"), "a c e");
+        assert!(Asked::all(&mut store).is_empty(), "asked for once");
     }
 
     #[test]
