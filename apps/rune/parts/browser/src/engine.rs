@@ -396,12 +396,6 @@ pub fn leave(app: &mut App, tab: i64) {
     }
 }
 
-/// Whether the tab was told to close and its page asks about that.
-pub fn closing(app: &App, tab: i64) -> bool {
-    let closing = |id| find(app).is_some_and(|e| e.closing.contains_key(&id));
-    i32::try_from(tab).is_ok_and(closing)
-}
-
 /// Opens a link of a tab's page in a new one, behind it.
 pub fn open_beside(app: &mut App, session: &str, tab: i64, url: &str) {
     let Some(engine) = find_mut(app) else { return };

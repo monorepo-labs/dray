@@ -420,7 +420,6 @@ fn pane(app: &App, pane: &Pane) -> El {
                 Some(size) => stage.child(device::framed(look, size, app.zoom() as f32, page)),
                 None => stage.child(page),
             }
-            .children(prompts::over(app, tab.id))
         }
     };
     let recorded = w
@@ -430,6 +429,8 @@ fn pane(app: &App, pane: &Pane) -> El {
         let secs = (calls::now(app) - since).max(0) / 1000;
         marks::recording(look, secs)
     });
+    // Over a recording's cover too: nobody but the reader answers it.
+    let question = shown.and_then(|t| prompts::over(app, t.id));
     let bar = shown.filter(|_| main).and_then(|_| device::bar(app, &pane.session));
     let of = pane.session.clone();
     col()
@@ -439,7 +440,7 @@ fn pane(app: &App, pane: &Pane) -> El {
         .min_h(0.0)
         .child(chrome::chrome(app, pane, tab))
         .children(bar)
-        .child(device::measured(stage.children(notice), pane))
+        .child(device::measured(stage.children(notice).children(question), pane))
         .children(main.then(|| calls::typing(w, &pane.session)))
         .child(start::unseen(format!("fetch/{of}")).on_mount(move |app: &mut App, _| calls::fetch_tabs(app, &of)))
 }

@@ -220,7 +220,7 @@ Three ways to fix sizing. **The second is in, and works** on their published eng
 | Pick element | Needs a change | `toggle_inspect`, `drain_picked_elements`. Gives less than Dray's struct: no tag, attributes or styles. Dray's button is parked today, so low priority |
 | Downloads | Works, needs UI | They ask the app for a save place. Dray has no download handler today |
 | File inputs | Partly known | Agent uploads exist, at most 8 files of 5 MiB. No `dray browser` upload verb exists. How a person's file chooser opens was not traced |
-| Page dialogs (alert, confirm, prompt, leave) | Needs a change | The app must draw and answer them, or the page hangs. Agent tabs need an auto-answer |
+| Page dialogs (alert, confirm, prompt, leave) | Needs a change | The app must draw them, or the page hangs. The reader answers, on an agent's tab too |
 | Permission and password prompts | Needs a change | Same, `answer_permission` and `answer_auth` |
 | Right-click menu, find in page | Works, needs UI | Data comes from the engine, drawing is ours |
 | `window.open` popups | Needs a change | A step back from today. They always cancel the popup and send `PopupOpen{url}`. The page gets `null`, so sign-in popups that talk to `opener` break. Dray returns a real window |
