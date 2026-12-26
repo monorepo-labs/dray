@@ -424,6 +424,7 @@ The window's frame. **Done.** What other jobs hang on it:
 
 - The frame is `ui_kit::frame` and draggable widths are `ui_base::resize`, for Settings, splits and Files to draw with too.
 - **The main column keeps the views a task has been on, hidden** (`main_column`), so each has its scroll place on the way back. They go when another task opens. A kept view is drawn while it is off screen and its `on_unmount` never fires, so ask `app.nav` before acting on a key or a timer. Terminal and Files are left out (`keeps`), since they start and stop their work on mounting, and so are the pages: Issues puts its own scroll back.
+- **What `Place::AboveComposer` answers lies straight in the main column**, over the composer's row, as in React. A task's card takes at most 70% of the column and scrolls past that: in a wrapper of its own it lifted the composer over its buttons (#2780). One taller than its room opens on its question. `app/src/foot.rs` holds every card to it.
 - The new task has a view of its own, `app.new_task_view()`: a terminal lit in its row, or the browser. `Action::Show` sets it while the new task is up, and a task's view otherwise.
 - `app.nav.main()` is the page the frame shows, under New bot and Settings. Ask it, not `nav.page`, for what is on screen.
 - On glass the frame's own pieces wear `Theme::frame_scrim`. `DRAY_UI_GLASS=1 ./snap <part>` draws a Mac's window.
