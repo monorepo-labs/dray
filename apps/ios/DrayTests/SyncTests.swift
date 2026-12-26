@@ -199,6 +199,26 @@ final class SyncTests: XCTestCase {
         XCTAssertEqual(server.sends, 1, "the agent was asked twice")
     }
 
+    /// The server names a file after the words, so the logged message is not the words alone.
+    func testAMessageWithAFileWhoseReplyWasLostGoesOnce() async throws {
+        await store.open(key("one"))
+        server.onSend = { [server] in
+            server!.log("one", #"{"type":"user_message","text":"hi\n@\"/up/1/a b.log\""}"#)
+            server!.drop()
+            return nil
+        }
+        let first = await store.send(key("one"), "hi", attachments: ["/up/1/a b.log"])
+        XCTAssertNil(first)
+        try await until("the reconnect") { self.store.serverState[self.id] == .connected }
+        let again = await store.send(key("one"), "hi", attachments: ["/up/1/a b.log"])
+        XCTAssertEqual(again, key("one"))
+        XCTAssertEqual(server.sends, 1, "the agent was asked twice")
+        server.onSend = nil
+        let other = await store.send(key("one"), "hi", attachments: ["/up/2/c.log"])
+        XCTAssertNotNil(other)
+        XCTAssertEqual(server.sends, 2, "another file is another message")
+    }
+
     func testAMessageSentBeforeItsChatLoadedGoesOnce() async throws {
         server.logs["one"] = [server.entry("one", #"{"type":"user_message","text":"hi"}"#)]
         server.onSend = { [server] in
@@ -341,6 +361,60 @@ final class SyncTests: XCTestCase {
         let saved = await task.saveDraft()
         XCTAssertTrue(saved)
         XCTAssertEqual(server.drafts.count, 1, "the draft was saved twice")
+    }
+
+    // MARK: Attachments
+
+    private func attach(_ draft: SessionKey) async throws -> Attached {
+        let file = try Attachments.place("a.txt")
+        try Data("a".utf8).write(to: file)
+        Attachments.shared.add(draft, name: "a.txt", kind: .file) { file }
+        try await until("the file") { Attachments.shared.items(draft).last?.file != nil }
+        return Attachments.shared.items(draft).last!
+    }
+
+    func testADraftsFilesStayWithIt() async throws {
+        defer { Attachments.shared.clear(.newSession) }
+        let task = NewTask(store: store)
+        task.pick(ProjectChoice(name: "p", path: nil))
+        task.text = "one"
+        let mine = try await attach(.newSession)
+        let saved = await task.saveDraft()
+        XCTAssertTrue(saved)
+        XCTAssertTrue(Attachments.shared.items(.newSession).isEmpty, "the next task has the last one's file")
+        func draft(_ id: String) throws -> DraftItem { try JSONDecoder().decode(DraftItem.self, from: Data(#"{"id":"\#(id)","prompt":"p"}"#.utf8)) }
+        let first = try XCTUnwrap(server.drafts.first)
+        task.open(try draft(first), on: id)
+        XCTAssertEqual(Attachments.shared.items(.newSession).map(\.id), [mine.id])
+        task.open(try draft("other"), on: id)
+        XCTAssertTrue(Attachments.shared.items(.newSession).isEmpty, "one draft opened with another's file")
+        task.open(try draft(first), on: id)
+        XCTAssertEqual(Attachments.shared.items(.newSession).map(\.id), [mine.id])
+    }
+
+    func testFilesWaitWhileAnotherMachineStandsIn() {
+        let task = NewTask(store: store)
+        task.pick(server: id)
+        XCTAssertEqual(task.uploadServer, id)
+        store.addServer(name: "Away", url: "ws://127.0.0.1:1", token: String(repeating: "c", count: 64))
+        task.pick(server: store.servers.last!.id)
+        XCTAssertEqual(task.server, id)
+        XCTAssertNil(task.uploadServer, "files went to a machine nobody picked")
+    }
+
+    func testASendTriesAFailedUploadAgain() async throws {
+        let draft = key("one"), item = try await attach(draft)
+        defer { Attachments.shared.clear(draft) }
+        store.setServerOn(id, false)
+        do { _ = try await Attachments.shared.paths([item], on: id, store); XCTFail("sent") } catch {
+            XCTAssertTrue(error.localizedDescription.contains("Not connected"))
+        }
+        store.setServerOn(id, true)
+        // Nothing listens now, so what tells the two apart is which failure it is.
+        server.stop()
+        do { _ = try await Attachments.shared.paths([item], on: id, store); XCTFail("sent") } catch {
+            XCTAssertFalse(error.localizedDescription.contains("Not connected"), "the first failure was sent again")
+        }
     }
 
     // MARK: Helpers

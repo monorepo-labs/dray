@@ -44,7 +44,7 @@ targets:
         # The `dray://` scheme a pairing QR opens, and the launch screen's page colour and
         # white mark, which no INFOPLIST_KEY can say.
         INFOPLIST_FILE: Dray/Info.plist
-        INFOPLIST_KEY_NSCameraUsageDescription: Dray scans the QR code a Mac or server shows, to add it.
+        INFOPLIST_KEY_NSCameraUsageDescription: Dray scans the QR code a Mac or server shows, to add it, and takes photos you attach to a message.
         INFOPLIST_KEY_CFBundleDisplayName: Dray
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.developer-tools
         INFOPLIST_KEY_NSMicrophoneUsageDescription: Dray records your dictation and turns it into text, on this device or on your Mac.

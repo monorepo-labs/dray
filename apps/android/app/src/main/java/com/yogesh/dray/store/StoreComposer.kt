@@ -31,7 +31,7 @@ private suspend fun Store.takeBack(key: SessionKey): Boolean {
             false
         } else {
             queued[key] = queued[key].orEmpty().filter { it.id != cancelled.id }
-            putBack(key, cancelled.text)
+            putBack(key, cancelled.text, cancelled.attachmentPaths)
             true
         }
     } catch (e: Exception) {

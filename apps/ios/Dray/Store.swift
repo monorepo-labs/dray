@@ -206,7 +206,7 @@ final class Store {
     /// held as its last background task ended: the list says whether a turn still waits on them.
     @ObservationIgnored private var unlisted: [UUID: [SessionKey: Set<String>]] = [:]
     /// The last send in each chat while nothing has said it landed, with the messages held before it.
-    @ObservationIgnored private var unsure: [SessionKey: (text: String, held: Set<String>)] = [:]
+    @ObservationIgnored private var unsure: [SessionKey: (text: String, files: [String], held: Set<String>)] = [:]
     /// Queued prompts taken back whose answers were lost with the socket, with the messages held before.
     @ObservationIgnored private var takenBack: [SessionKey: [(prompt: Queued, held: Set<String>)]] = [:]
     /// Live events of a chat whose first read is still out, with how many reads are: nothing else holds them yet.
@@ -1500,7 +1500,7 @@ final class Store {
             serverRead.insert(key)
             // Neither waiting nor sent: the take-back worked, and only its answer was lost.
             for (q, held) in takenBack.removeValue(forKey: key) ?? [] where queued[key]?.contains(where: { $0.id == q.id }) != true
-                && !logged(q.text, in: t.events, since: held) { putBack(key, q.text) }
+                && !logged(q.text, q.attachmentPaths, in: t.events, since: held) { putBack(key, q) }
         } catch {
             transcriptErrors[key] = error.localizedDescription
         }
@@ -1605,10 +1605,10 @@ final class Store {
             store(key, item, asked: asked)
             let moving = harness.map { $0 != item.harness } ?? false
             // The same words again after a send whose reply was lost: they may have landed all the same.
-            if !moving, let last = unsure[key], last.text == text {
+            if !moving, let last = unsure[key], last.text == text, last.files == attachments {
                 let log: Snapshot? = try await c.call("get_session_by_id", ["sessionId": .string(key.id), "turns": 8].merging(readAs(key)) { $1 })
                 if queued[key]?.contains(where: { $0.text == text && !last.held.contains($0.id) }) == true
-                    || logged(text, in: log?.events ?? [], since: last.held) {
+                    || logged(text, attachments, in: log?.events ?? [], since: last.held) {
                     unsure[key] = nil
                     sends[key, default: 0] += 1
                     return key
@@ -1685,7 +1685,7 @@ final class Store {
                     let log: Snapshot? = try await c.call("get_session_by_id", ["sessionId": .string(key.id), "turns": 1].merging(readAs(key)) { $1 })
                     ids = Set((log?.events ?? []).map(\.id))
                 }
-                unsure[key] = (text, (ids ?? []).union((queued[key] ?? []).map(\.id)))
+                unsure[key] = (text, attachments, (ids ?? []).union((queued[key] ?? []).map(\.id)))
             }
             asked = newsHeard
             out = true
@@ -1742,7 +1742,7 @@ final class Store {
                 return
             }
             queued[key]?.removeAll { $0.id == cancelled.id }
-            putBack(key, cancelled.text)
+            putBack(key, cancelled)
         } catch {
             // The server refuses none, so the answer was lost; the reconnect's read says whether it let go of it.
             if let newest { takenBack[key, default: []].append((newest, held)) }
@@ -1758,13 +1758,21 @@ final class Store {
     }
 
     /// Whether a message with these words landed after the ones held.
-    private func logged(_ text: String, in events: [AgentEvent], since held: Set<String>) -> Bool {
-        events[((events.lastIndex { held.contains($0.id) } ?? -1) + 1)...].contains { $0.payload.prompt == text }
+    /// A file is named after the words in the logged message, a picture is not.
+    private func logged(_ text: String, _ files: [String], in events: [AgentEvent], since held: Set<String>) -> Bool {
+        events[((events.lastIndex { held.contains($0.id) } ?? -1) + 1)...].contains {
+            guard let said = $0.payload.prompt else { return false }
+            return said == text || said.hasPrefix(text) && files.contains(where: said.contains)
+        }
     }
 
-    private func putBack(_ key: SessionKey, _ text: String) {
+    private func putBack(_ key: SessionKey, _ q: Queued) {
+        #if os(iOS)
+        Attachments.shared.putBack(key, q.attachmentPaths)
+        #endif
+        guard !q.text.isEmpty else { return }
         let before = drafts[key] ?? ""
-        drafts[key] = before.isEmpty ? text : before + "\n" + text
+        drafts[key] = before.isEmpty ? q.text : before + "\n" + q.text
     }
 
     /// The auto-continue after a usage limit, off or back on. `session_changed` brings the row back.
