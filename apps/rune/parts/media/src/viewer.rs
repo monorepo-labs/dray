@@ -17,7 +17,7 @@ use ui_pictures::{Media, viewed_around};
 use crate::{Spot, State, button, clips, player, pulse, solid, state, thumb};
 
 const PAD: f32 = 40.0;
-const THUMB: f32 = 48.0;
+pub const THUMB: f32 = 48.0;
 /// A thumb and the gap after it.
 const STRIDE: f32 = THUMB + 8.0;
 /// Thumbs in view at most. Past this the strip scrolls.
@@ -183,8 +183,8 @@ fn want(app: &mut App, i: usize) {
     viewer.near.insert(i);
     let item = &viewer.items[i];
     let (key, src) = (thumb::clip_key("strip", &item.src), item.src.clone());
-    if item.video && state.clips.get(&key).is_none() {
-        clips::mount(app, &key, &src);
+    if item.video && !state.clips.holds(&key) {
+        clips::mount_thumb(app, &key, &src, THUMB);
     }
 }
 

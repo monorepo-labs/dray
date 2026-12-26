@@ -364,6 +364,7 @@ fn a_recording_that_stopped_reading_is_asked_for_again() {
     let look = |w: &mut Window| {
         crate::clips::hide(&mut w.state, &inline());
         crate::clips::mount(&mut w.state, &inline(), &item(CLIP).src);
+        crate::clips::laid_out(&mut w.state, &inline(), [0.0, 0.0, 600.0, 300.0], (600.0, 300.0), 1.0);
         asked.load(std::sync::atomic::Ordering::Relaxed)
     };
     assert_eq!(look(&mut w), 0, "let through once is let through");
@@ -619,4 +620,186 @@ fn closing_a_trays_pictures_focuses_the_composer() {
     press(&mut w, Key::Escape);
     assert_eq!(at(&w), None);
     assert_eq!(focused(&w).as_deref(), Some("editor"));
+}
+
+/// Thirty recordings down a page, each named once.
+fn page_of_thirty(app: &mut App) {
+    setup(app);
+    app.stage((720.0, 700.0), thirty);
+}
+
+fn thirty(app: &App) -> rune::El {
+    if app.nav.session.as_deref() == Some("other") {
+        return col();
+    }
+    let players = (0..30).map(|i| {
+        let row = col().key(format!("row/{i}")).h(400.0);
+        row.children(app.draw(Place::Player(&i.to_string(), &[item(CLIP)], 0)))
+    });
+    let page = col().key("thirty").size(720.0, 700.0);
+    page.scroll(rune::ScrollSpec::default()).child(col().children(players))
+}
+
+fn nth(i: usize) -> String {
+    format!("player/{i}/{}", item(CLIP).src)
+}
+
+/// How many of the page's recordings have a player, and how many a still.
+fn held(w: &Window) -> (usize, usize) {
+    let clips = &w.state.part::<State>().unwrap().clips;
+    let views: Vec<_> = (0..30).filter_map(|i| clips.view(&nth(i))).collect();
+    let count = |of: fn(&crate::clips::View) -> bool| views.iter().filter(|v| of(v)).count();
+    (count(|v| v.player.is_some()), count(|v| v.still.is_some()))
+}
+
+fn scroll_to(w: &mut Window, y: f32) {
+    w.update(move |_, tx| tx.scroll_to_instant("thirty", 0.0, y));
+    wait(w);
+    let row = w.find(&format!("row/{}", (y / 400.0) as usize)).unwrap();
+    assert!((0.0..700.0).contains(&row.1), "it scrolled");
+}
+
+#[test]
+fn only_what_is_on_screen_or_near_it_keeps_a_player() {
+    let mut w = window(page_of_thirty);
+    wait(&mut w);
+    let (open, _) = held(&w);
+    assert!((1..=4).contains(&open), "{open} open");
+    for i in 0..28 {
+        scroll_to(&mut w, 400.0 * i as f32);
+        let (open, _) = held(&w);
+        assert!((1..=5).contains(&open), "{open} open at row {i}");
+    }
+    let (_, stills) = held(&w);
+    assert!(stills >= 20, "{stills} stills stand in for the rest");
+}
+
+#[test]
+fn one_scrolled_past_is_where_it_was_on_the_way_back() {
+    let mut w = window(page_of_thirty);
+    wait(&mut w);
+    let first = nth(0);
+    w.update({
+        let first = first.clone();
+        move |app, _| crate::clips::seek(app, &first, 1.25)
+    });
+    scroll_to(&mut w, 6000.0);
+    assert_eq!(plays(&w, &first), None, "its player went");
+    let clips = |w: &Window| w.state.part::<State>().unwrap().clips.times(&first);
+    assert_eq!(clips(&w), (1.25, 2.0), "but not its place");
+    scroll_to(&mut w, 0.0);
+    assert_eq!(plays(&w, &first), Some(false));
+    assert_eq!(clips(&w), (1.25, 2.0));
+}
+
+#[test]
+fn one_that_plays_goes_on_off_screen_and_rests_once_it_ends() {
+    let mut w = window(page_of_thirty);
+    wait(&mut w);
+    let first = nth(0);
+    let press = |w: &mut Window, first: &str| {
+        let first = first.to_string();
+        w.update(move |app, _| crate::clips::toggle(app, &first));
+    };
+    press(&mut w, &first);
+    scroll_to(&mut w, 6000.0);
+    assert_eq!(plays(&w, &first), Some(true));
+    run(&mut w, &first, 5.0);
+    w.update(|app, _| crate::clips::settle(app));
+    assert_eq!(plays(&w, &first), None);
+    scroll_to(&mut w, 0.0);
+    press(&mut w, &first);
+    assert_eq!(plays(&w, &first), Some(true));
+    let at = w.state.part::<State>().unwrap().clips.times(&first).0;
+    assert_eq!(at, 0.0, "from its start, as one at its end does");
+}
+
+#[test]
+fn leaving_a_chat_lets_go_of_what_was_scrolled_past() {
+    let mut w = window(page_of_thirty);
+    wait(&mut w);
+    scroll_to(&mut w, 2000.0);
+    scroll_to(&mut w, 6000.0);
+    assert!(held(&w).1 > 0);
+    w.update(|app, _| app.nav.session = Some("other".into()));
+    wait(&mut w);
+    assert_eq!(w.state.part::<State>().unwrap().clips.len(), 0);
+}
+
+#[test]
+fn a_strip_of_recordings_keeps_stills_and_no_players() {
+    let mut w = window(openers);
+    let sources = ["normal", "late-start"].map(|n| item(&format!("video-thumbs/{n}.mp4")));
+    show(&mut w, sources.to_vec(), 0);
+    let clips = &w.state.part::<State>().unwrap().clips;
+    for item in &sources {
+        let view = clips.view(&crate::thumb::clip_key("strip", &item.src)).unwrap();
+        assert!(view.player.is_none() && view.still.is_some());
+    }
+}
+
+#[test]
+fn one_that_ended_starts_over_however_often_it_was_scrolled_past() {
+    let mut w = window(page_of_thirty);
+    wait(&mut w);
+    let first = nth(0);
+    let press = |w: &mut Window| {
+        let first = nth(0);
+        w.update(move |app, _| crate::clips::toggle(app, &first));
+    };
+    press(&mut w);
+    run(&mut w, &first, 5.0);
+    for _ in 0..2 {
+        scroll_to(&mut w, 6000.0);
+        assert_eq!(plays(&w, &first), None);
+        scroll_to(&mut w, 0.0);
+    }
+    press(&mut w);
+    assert_eq!(w.state.part::<State>().unwrap().clips.times(&first).0, 0.0);
+}
+
+/// Its server is gone, say.
+#[test]
+fn one_that_will_not_open_again_keeps_its_still() {
+    let mut w = window(page_of_thirty);
+    wait(&mut w);
+    let first = nth(0);
+    scroll_to(&mut w, 6000.0);
+    scroll_to(&mut w, 600.0);
+    w.state.answer_with(&["read_file"], |_, _| Err("gone".into()));
+    let view = |w: &Window| {
+        let clips = &w.state.part::<State>().unwrap().clips;
+        clips.view(&first).map(|v| (v.player.is_some(), v.still.is_some()))
+    };
+    crate::clips::lose(&mut w.state, &first);
+    wait(&mut w);
+    assert_eq!(view(&w), Some((false, true)));
+    scroll_to(&mut w, 6000.0);
+    w.state
+        .answer_with(&["read_file"], |_, args| Ok(file(args["path"].as_str().unwrap())));
+    scroll_to(&mut w, 0.0);
+    assert_eq!(view(&w).map(|v| v.0), Some(true), "asked for anew on coming back");
+}
+
+#[test]
+fn a_taller_window_brings_what_it_now_shows() {
+    let mut w = window(page_of_thirty);
+    wait(&mut w);
+    let fifth = nth(5);
+    assert_eq!(plays(&w, &fifth), None);
+    w.update(|app, _| app.stage((720.0, 1600.0), thirty));
+    wait(&mut w);
+    assert_eq!(plays(&w, &fifth), Some(false));
+}
+
+#[test]
+fn opening_the_viewer_stops_a_recording_yet_to_open() {
+    let mut w = window(page_of_thirty);
+    wait(&mut w);
+    scroll_to(&mut w, 6000.0);
+    let first = nth(0);
+    crate::clips::toggle(&mut w.state, &first);
+    w.state.part_mut::<State>().clips.pause(&first);
+    scroll_to(&mut w, 0.0);
+    assert_eq!(plays(&w, &first), Some(false));
 }

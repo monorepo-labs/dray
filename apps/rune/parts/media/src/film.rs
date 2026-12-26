@@ -8,7 +8,22 @@ pub use rune::Player;
 pub use stand_in::Player;
 
 use rune::{El, SurfaceFit};
+#[cfg(test)]
+pub use stand_in::{has_frame, rest};
 use ui_pictures::Clip;
+#[cfg(not(test))]
+pub use ui_pictures::{has_frame, rest};
+
+/// Whether both are handles on one player.
+#[cfg(not(test))]
+pub fn same(a: &Player, b: &Player) -> bool {
+    a.surface().key() == b.surface().key()
+}
+
+#[cfg(test)]
+pub fn same(a: &Player, b: &Player) -> bool {
+    a.is(b)
+}
 
 #[cfg(not(test))]
 pub fn open(clip: Clip) -> Player {
@@ -38,6 +53,9 @@ mod stand_in {
 
     use rune::{PlayerState, Waker};
 
+    use ui_base::App;
+    use ui_pictures::Rested;
+
     const LENGTH: f64 = 2.0;
 
     /// Loaded at once, two seconds long. Its time moves only by [`Player::run`].
@@ -51,7 +69,19 @@ mod stand_in {
         turning: bool,
     }
 
+    pub fn has_frame(_: &Player) -> bool {
+        true
+    }
+
+    pub fn rest(app: &mut App, _: &Player, size: (u32, u32), then: impl FnOnce(&mut App, Option<Rested>)) {
+        then(app, Some(Rested::blank(size)));
+    }
+
     impl Player {
+        pub fn is(&self, other: &Player) -> bool {
+            Arc::ptr_eq(&self.0, &other.0)
+        }
+
         pub fn new() -> Self {
             Self(Arc::new(Mutex::new(Tape {
                 state: PlayerState::Ready,
