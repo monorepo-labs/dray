@@ -83,18 +83,19 @@ Running both at once on one home (this `.dmg` opened from Downloads, say) is saf
 
 ### What it can't do yet
 
-The core knows an app's own server from a `dray-serve` by its `desktop` feature, which brings Tauri with it. Built without, this server takes itself for a `dray-serve` on some remote machine, but for two features of their own that it turns on: `keyring`, so it opens the vault today's app made, and `dray-bot`, so a new home starts with one. The rest needs the core to ask at run time instead.
+The core knows an app's own server from a `dray-serve` by its `desktop` feature, which brings Tauri with it. Built without, this server is told apart in two ways. `run_beside_app` starts it, which `serve::beside_app()` answers for as it runs. And two features of their own are on: `keyring`, so it opens the vault today's app made, and `dray-bot`, so a new home starts with one. The rest needs the core to ask `beside_app()` too.
 
-1. Dray Island can't dictate.
-2. An agent's `dray browser` drives a headless Chromium and not the app's tabs. The server can't ask the app to show a session, or which one is up.
-3. Phone alerts are not held back while the reader is at the computer.
-4. Signing in to an agent goes the way of a machine with no browser: a code to type.
-5. It updates this machine's agents by itself, where today the app does.
-6. `tunnel-url`, the address of Remote access, is left behind when it stops.
-7. Starting a Dray Cloud task from the CLI or a bot fails, saying to open Dray, though it is open.
-8. Dray Island on a Mac shows no other machine's tasks, and no Boat alerts.
+- Dray Island can't dictate.
+- An agent's `dray browser` drives a headless Chromium and not the app's tabs.
+- Phone alerts are not held back while the reader is at the computer.
+- Signing in to an agent goes the way of a machine with no browser: a code to type.
+- It updates this machine's agents by itself, where today the app does.
+- `tunnel-url`, the address of Remote access, is left behind when it stops.
+- Starting a Dray Cloud task from the CLI or a bot has not been tried.
 
-2, 7 and 8 are one cause: `serve::run` lets no client be the app or the island. Don't cure it by turning its `hosts` on. Remote access can front that same listener, so a client from outside could then claim to be either, and the island is given other machines' tokens. `run_mac` keeps a second listener for this machine alone.
+**It listens twice.** The listener in `serve-port` is for this machine alone: a client there may be the app, which the server asks things of, or Dray Island, which is given the other machines' addresses and tokens. Remote access has one of its own that takes nobody for either (`remote_access::own_listener`), as `run_mac` has it. Never front the first with it.
+
+**Dray Island** gets those machines through the app: the server passes the question on. On Linux and Windows the island shows this computer's tasks alone, with today's app as with this one.
 
 ## Versions
 
