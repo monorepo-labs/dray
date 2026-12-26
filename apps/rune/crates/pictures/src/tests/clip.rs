@@ -56,8 +56,14 @@ fn reach(app: &mut App) -> Asked {
             let path = head.split([' ', '&']).nth(1).unwrap().replace("%2f", "/");
             let span = head.lines().find_map(|l| l.strip_prefix("range: ")).unwrap_or("whole");
             heard.lock().unwrap().push(span.into());
-            let own = path.split_once("path=/own/").map(|(_, name)| fixture(name));
-            let answer = match own.and_then(|path| std::fs::read(path).ok()) {
+            let own = path.split_once("path=/own/").map(|(_, name)| name);
+            let answer = match own.and_then(|name| {
+                if name == LONG {
+                    Some(long())
+                } else {
+                    std::fs::read(fixture(name)).ok()
+                }
+            }) {
                 Some(body) => given(&body, span),
                 None => b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".to_vec(),
             };
@@ -76,6 +82,13 @@ fn reach_at(app: &mut App, at: std::net::SocketAddr) -> Asked {
     };
     app.wire().reach(Arc::new(far));
     asked
+}
+
+/// A clip of several of the blocks a far file is read in.
+const LONG: &str = "long.mp4";
+
+fn long() -> Vec<u8> {
+    (0..5_700_000_u32).map(|i| (i / 251) as u8 ^ i as u8).collect()
 }
 
 fn given(body: &[u8], span: &str) -> Vec<u8> {
@@ -118,6 +131,38 @@ fn a_clip_on_another_machine_is_read_there_as_the_player_asks() {
     assert_eq!(read[..10], whole[whole.len() - 10..]);
     assert_eq!(clip.read_at(whole.len() as u64, &mut read).unwrap(), 0);
     assert_eq!(asked.lock().unwrap().len(), 1, "the block it opened with had it all");
+}
+
+/// As a Mac's player reads one whose index is at its end: the first bytes, the
+/// index, then the film from wherever it is played.
+#[test]
+fn a_long_clip_on_another_machine_is_read_from_its_end_and_its_middle() {
+    let mut app = App::bare();
+    let asked = reach(&mut app);
+    let Ok(MediaSource::Stream(clip)) = opened(&mut app, "dray://box/own/long.mp4") else {
+        panic!("it opens");
+    };
+    let whole = long();
+    let len = whole.len() as u64;
+    let read = |from: u64, count: usize| {
+        let mut read = vec![0; count];
+        let got = clip.read_at(from, &mut read).unwrap();
+        assert!(
+            read[..got] == whole[from as usize..][..got],
+            "{count} bytes from {from}"
+        );
+        got
+    };
+    assert_eq!(read(0, 2), 2);
+    assert_eq!(read(len - 12_000, 12_000), 12_000);
+    assert_eq!(read(3_100_000, 128 << 10), 128 << 10);
+    let mut at = 0;
+    while at < len {
+        at += read(at, 128 << 10) as u64;
+    }
+    assert_eq!(at, len);
+    let asked = asked.lock().unwrap();
+    assert!(asked.len() <= 6, "a block is asked for once: {asked:?}");
 }
 
 #[test]

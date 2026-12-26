@@ -352,6 +352,32 @@ fn a_bots_task_opens_as_a_tab_and_keeps_the_bots_row() {
     assert_eq!(drawn(&app), ["chat", "task:task-a"]);
 }
 
+/// As React's row does: a link in a task's chat opens over the task, one in the
+/// bot's own chat gets a tab, and the machine it is on has no say.
+#[test]
+fn a_tasks_file_opens_over_it_and_the_bots_own_as_a_tab_on_any_machine() {
+    for cwd in ["/home/ada/dray", "dray://mini/home/ada/dray"] {
+        let mut app = bot();
+        let mut sessions = holder::bot_sessions();
+        sessions[1]["cwd"] = json!(cwd);
+        sessions[1]["projectPath"] = json!(cwd);
+        app.store.land_sessions(sessions);
+        let clip = format!("{cwd}/run.mp4");
+        let (id, alone) = ("task-a".to_string(), false);
+        app.act(Action::OpenTask { id, alone }, &mut tx());
+        app.store.files.open("task-a", &clip, None);
+        app.nav.view = View::Files;
+        assert_eq!(drawn(&app), ["chat", "task:task-a"], "{cwd}");
+        assert_eq!(lit(&app).as_deref(), Some("task:task-a"), "{cwd}");
+        press(&mut app, "chat");
+        app.store.files.open("bot-chat", &clip, None);
+        app.nav.view = View::Files;
+        let tab = format!("file:{clip}");
+        assert!(drawn(&app).contains(&tab), "{cwd}");
+        assert_eq!(lit(&app), Some(tab), "{cwd}");
+    }
+}
+
 #[test]
 fn a_task_opened_alone_has_a_row_of_its_own() {
     let mut app = bot();
