@@ -4,7 +4,7 @@
 
 use rune::Tx;
 use ui_base::dray_core::analytics::{OnboardingFailure, OnboardingStep};
-use ui_base::{App, Detail, Outcome, Value, error_text, json};
+use ui_base::{App, Detail, Outcome, Value, error_text, json, onboarding_failure};
 use ui_signin::{Failure, LOCAL, SignInAgent, dialog};
 
 use crate::agents::{Os, State, os};
@@ -82,12 +82,31 @@ fn sign_in(app: &mut App) {
             let it = github(app);
             it.doing = None;
             it.signing_in = false;
-            track::failed(app, step, Detail::default(), &error_text(&error));
+            track::failed_as(app, step, Detail::default(), &error_text(&error));
         });
     }
-    dialog::open(app, DIALOG, LOCAL, SignInAgent::Gh, |app, signed_in, failure, _| {
-        closed(app, signed_in, failure)
-    });
+    dialog::open_telling(
+        app,
+        DIALOG,
+        LOCAL,
+        SignInAgent::Gh,
+        |app, signed_in, failure, _| closed(app, signed_in, failure),
+        sign_in_failed,
+    );
+}
+
+/// Told as it fails and again as the dialog closes on it, which counts once.
+fn sign_in_failed(app: &mut App, failure: &Failure) {
+    let error = failure.words(app);
+    let reason = match failure {
+        Failure::NoBrowser(_) => OnboardingFailure::NoBrowser,
+        _ => onboarding_failure(&error),
+    };
+    let outcome = Outcome::Failed {
+        reason,
+        error: Some(error),
+    };
+    track::report(app, OnboardingStep::GithubSignIn, outcome, Detail::default());
 }
 
 fn closed(app: &mut App, signed_in: bool, failure: Option<Failure>) {
@@ -99,7 +118,7 @@ fn closed(app: &mut App, signed_in: bool, failure: Option<Failure>) {
     it.signing_in = false;
     let step = OnboardingStep::GithubSignIn;
     match failure {
-        Some(failure) => track::failed(app, step, Detail::default(), &failure.words(app)),
+        Some(failure) => sign_in_failed(app, &failure),
         None => {
             let reason = OnboardingFailure::Cancelled;
             track::report(app, step, Outcome::Failed { reason, error: None }, Detail::default());

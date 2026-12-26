@@ -17,6 +17,8 @@ pub enum Failure {
     TooOld {
         server: String,
     },
+    /// Nothing here could open the sign-in's page, in the system's own words.
+    NoBrowser(String),
 }
 
 impl Failure {
@@ -36,7 +38,7 @@ impl Failure {
     /// It in words, for a sentence of the caller's own.
     pub fn words(&self, app: &App) -> String {
         match self {
-            Failure::Said(said) => said.clone(),
+            Failure::Said(said) | Failure::NoBrowser(said) => said.clone(),
             Failure::TooOld { server } => format!("{} needs an update", name(app, server)),
         }
     }
@@ -64,7 +66,7 @@ pub fn failure_line(
 ) -> Option<El> {
     match failure? {
         Failure::Said(said) if said.is_empty() => None,
-        Failure::Said(said) => Some(
+        Failure::Said(said) | Failure::NoBrowser(said) => Some(
             // On one line, as HTML folds a newline.
             text(said.split_whitespace().collect::<Vec<_>>().join(" "))
                 .key(key.to_string())

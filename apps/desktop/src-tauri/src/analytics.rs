@@ -1016,7 +1016,8 @@ static DAILY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// what was counted meanwhile.
 async fn add_daily(file: &'static str, props: Value, n: u64, at: String) {
     // Kept on disk until the day is sent, so an added agent's id never lands.
-    let Value::Object(props) = without_acp_ids(props) else { return };
+    let Value::Object(mut props) = without_acp_ids(props) else { return };
+    props.extend(app_properties());
     let _held = DAILY.lock().await;
     let Ok(home) = crate::store::get_home_app_dir().await else { return };
     let path = home.join(file);
@@ -1847,6 +1848,15 @@ fn event_properties(properties: Value) -> Map<String, Value> {
     props
 }
 
+/// Which app this is. One project hears from more than one over this core, and
+/// their versions alone would have to be told apart by hand. A day's turns are
+/// saved with it: the other app may be the one that sends them.
+fn app_properties() -> Map<String, Value> {
+    let version = crate::about::version();
+    let said = [("app", crate::about::app()), ("app_version", version), ("channel", crate::about::channel(version))];
+    said.into_iter().map(|(key, word)| (key.into(), word.into())).collect()
+}
+
 /// What every event carries, built once.
 ///
 /// Deliberately short. The OS *version* is absent because nothing in the tree
@@ -1859,11 +1869,7 @@ fn base_properties() -> &'static Map<String, Value> {
 
     BASE.get_or_init(|| {
         let mut props = Map::new();
-        // One project hears from more than one app over this core, and their
-        // versions alone would have to be told apart by hand.
-        props.insert("app".into(), crate::about::app().into());
-        props.insert("app_version".into(), crate::about::version().into());
-        props.insert("channel".into(), crate::about::channel(crate::about::version()).into());
+        props.extend(app_properties());
         props.insert("os".into(), std::env::consts::OS.into());
         props.insert("arch".into(), std::env::consts::ARCH.into());
         // Only reachable by a debug build compiled *with* a key, which is not
