@@ -171,6 +171,10 @@ pub fn panel(app: &App, id: &str) -> El {
     let effects = effects.children(rows);
     let error = shown.and_then(|r| r.error.as_ref());
     let body = match (changes, error) {
+        // Its snapshot is on the turn's prompt, which is still to come.
+        _ if range.shown.is_none() && app.store.chats.get(id).is_some_and(|c| c.begins_inside()) => {
+            centred(look, "Reading the working tree…", false, 32.0)
+        }
         // A directory that is no repository records no snapshot.
         _ if range.shown.is_none() => centred(
             look,

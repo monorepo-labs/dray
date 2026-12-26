@@ -210,6 +210,15 @@ fn older_turns_landing_open_nothing() {
 }
 
 #[test]
+fn a_list_ticked_before_its_turn_is_whole_opens_nothing() {
+    let mut app = app();
+    let said = json!({ "type": "assistant_text", "text": "on it" });
+    open(&mut app, "idle", &[said], Some(100));
+    live(&mut app, "idle", 5, list(&["a", "b"]));
+    assert_eq!(app.nav.panel, None);
+}
+
+#[test]
 fn a_full_width_view_borrows_the_panels_room() {
     let mut app = app();
     open(&mut app, "idle", &[], None);

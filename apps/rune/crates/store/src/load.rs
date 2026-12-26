@@ -397,14 +397,14 @@ impl Store {
     /// Reads the turns above what is held. `turns` widens the page, for a
     /// reader hunting further back than a scroll.
     pub fn load_older(&mut self, id: &str, turns: Option<u32>) {
+        if self.loads.pages.contains(id) && self.chats.get(id).is_some_and(Chat::begins_inside) {
+            self.loads.further.insert(id.into());
+        }
         self.page(id, turns.unwrap_or(PAGE_TURNS), 0);
     }
 
     fn page(&mut self, id: &str, turns: u32, attempt: u32) {
         if self.loads.pages.contains(id) {
-            if self.chats.get(id).is_some_and(Chat::begins_inside) {
-                self.loads.further.insert(id.into());
-            }
             return;
         }
         let Some(chat) = self.chats.get_mut(id).filter(|c| c.load == Load::Ready) else {
@@ -430,12 +430,14 @@ impl Store {
             match parse::<SessionPage>(reply) {
                 // Evicted or read again meanwhile, it no longer ends where this page does.
                 Ok(page) => {
-                    if let Some(chat) = store.chat(&session).filter(|c| c.older_before == Some(before)) {
-                        chat.land_older(page);
-                    }
+                    let ends_here = store.chat(&session).filter(|c| c.older_before == Some(before));
+                    let landed = ends_here.map(|chat| chat.land_older(page)).is_some();
                     store.follow_writes();
                     if store.loads.further.remove(&session) {
                         store.page(&session, PAGE_TURNS, 0);
+                    } else if !landed {
+                        // Read again meanwhile, it could not ask with this one out.
+                        store.finish_turn(&session);
                     }
                 }
                 Err(e) => {
@@ -1034,6 +1036,33 @@ mod tests {
         older.answers(&mut store, page(vec![asks("far", "a", 1)], Some(4)));
         assert_eq!(ids(&store, "far"), "a c e");
         assert!(Asked::all(&mut store).is_empty(), "asked for once");
+    }
+
+    #[test]
+    fn a_turn_being_finished_as_its_chat_catches_up_brings_no_older_ones() {
+        let mut store = with_box();
+        store.ensure_loaded("far", true);
+        Asked::next(&mut store).answers(&mut store, far_tail(vec![said("far", "e", 5)], Some(40)));
+        let rest = Asked::next(&mut store);
+        store.refresh_held("far");
+        Asked::next(&mut store).answers(&mut store, json!([]));
+        rest.answers(&mut store, page(vec![asks("far", "c", 3)], Some(20)));
+        assert!(Asked::all(&mut store).is_empty(), "nobody asked for them");
+    }
+
+    #[test]
+    fn a_chat_read_again_with_a_page_out_has_its_turn_finished_after_it() {
+        let mut store = with_box();
+        store.ensure_loaded("far", true);
+        Asked::next(&mut store).answers(&mut store, far_tail(vec![asks("far", "c", 3)], Some(20)));
+        store.load_older("far", None);
+        let old = Asked::next(&mut store);
+        store.chats.remove("far");
+        store.ensure_loaded("far", true);
+        Asked::next(&mut store).answers(&mut store, far_tail(vec![said("far", "z", 9)], Some(80)));
+        assert!(Asked::all(&mut store).is_empty(), "one page at a time");
+        old.answers(&mut store, page(vec![asks("far", "a", 1)], None));
+        assert_eq!(Asked::next(&mut store).args["before"], 80);
     }
 
     #[test]

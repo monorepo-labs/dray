@@ -298,7 +298,12 @@ fn read_log(app: &mut App, session: &str) {
 /// Whether the agent has started a list the reader was not shown. A session's
 /// first reading is no news, and nor is a page of its older turns landing.
 fn new_list(app: &mut App, session: &str) -> bool {
-    let older = app.store.chats.get(session).and_then(|c| c.older_before);
+    let chat = app.store.chats.get(session);
+    // The list may be in the part of the turn still to come.
+    if chat.is_some_and(|c| c.begins_inside()) {
+        return false;
+    }
+    let older = chat.and_then(|c| c.older_before);
     let state = app.part_mut::<State>();
     let seen = state.seen.get(session);
     if seen.is_some_and(|(todos, held)| (todos, *held) == (&state.todos, older)) {
