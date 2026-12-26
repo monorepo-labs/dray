@@ -7,12 +7,12 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use tauri::{AppHandle, State};
-use tokio::sync::Mutex;
+use tokio::sync::{watch, Mutex, MutexGuard};
 use ts_rs::TS;
 
 use super::audio::{self, Recording};
 use super::live::Live;
-use super::{engine, ready_model, recordings, transcribe_audio, unsupported, TranscribeOutcome};
+use super::{engine, ready_model, recordings, transcribe_audio, unsupported, TranscribeOutcome, TranscriptionModel};
 use crate::settings;
 
 /// The recorder, held for the process. The model lives in [`engine`].
@@ -38,6 +38,10 @@ type Interruption = tauri::async_runtime::JoinHandle<TranscribeOutcome>;
 /// Bumped by each sleep, so a start that was opening the microphone as the
 /// Mac went down drops it rather than holding it through the sleep.
 static SLEEPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Told of each cancel for the Island, so a start of its still waiting on
+/// another machine stops there and opens no microphone.
+static GIVEN_UP: std::sync::LazyLock<watch::Sender<()>> = std::sync::LazyLock::new(|| watch::channel(()).0);
 
 /// What went to sleep, in the sentences that say so.
 const MACHINE: &str = if cfg!(target_os = "macos") { "the Mac" } else { "the computer" };
@@ -240,27 +244,22 @@ pub async fn start_transcription(
     if HOST_OWNS.load(std::sync::atomic::Ordering::SeqCst) && state.recording.lock().await.is_some() {
         return Err("The Island is dictating. Stop it there first.".into());
     }
-    open_recorder(&state, false).await
+    open_recorder(&state, None).await
 }
 
-/// Opens the microphone for the window, or for the Island where `host`.
-async fn open_recorder(
-    state: &TranscriptionState,
-    host: bool,
-) -> Result<Option<StartRefusal>, String> {
-    use std::sync::atomic::Ordering::SeqCst;
-    let sleeps = SLEEPS.load(SeqCst);
-    // Whoever starts last owns the recorder; `answer_host` claims it back after this.
-    HOST_OWNS.store(false, SeqCst);
-    // A sleep this client never stopped for is not its answer to a new recording.
-    *state.interrupted[host as usize].lock().await = None;
+/// Where a recording about to open goes: another machine, or this one's model.
+type Picked = (Option<String>, Option<&'static TranscriptionModel>);
+
+/// All a start waits on before the microphone opens, which leaves nothing
+/// behind if it is dropped halfway.
+async fn ready_to_open() -> Result<Result<Picked, StartRefusal>, String> {
     let remote = picked_server().await;
     // Asked before the microphone opens, so a missing model sends the reader to
     // settings rather than after a sentence spoken for nothing.
     let model = match &remote {
         Some(server) => {
             if server_ready(server).await? == Some(false) {
-                return Ok(Some(StartRefusal::NeedsModel));
+                return Ok(Err(StartRefusal::NeedsModel));
             }
             None
         }
@@ -269,15 +268,45 @@ async fn open_recorder(
                 return Err(message);
             }
             let Some(model) = ready_model().await else {
-                return Ok(Some(StartRefusal::NeedsModel));
+                return Ok(Err(StartRefusal::NeedsModel));
             };
             Some(model)
         }
     };
 
     if !microphone_permitted().await {
-        return Ok(Some(StartRefusal::NeedsPermission));
+        return Ok(Err(StartRefusal::NeedsPermission));
     }
+    Ok(Ok((remote, model)))
+}
+
+/// Opens the microphone for the window, or for the Island where `given_up` is
+/// there to hear that it wants this start no more. The start then ends as one
+/// that opened nothing, at once, so the window's own is not kept waiting behind it.
+async fn open_recorder(
+    state: &TranscriptionState,
+    mut given_up: Option<watch::Receiver<()>>,
+) -> Result<Option<StartRefusal>, String> {
+    use std::sync::atomic::Ordering::SeqCst;
+    let host = given_up.is_some();
+    let sleeps = SLEEPS.load(SeqCst);
+    // A sleep this client never stopped for is not its answer to a new recording.
+    *state.interrupted[host as usize].lock().await = None;
+    let gone = async {
+        match &mut given_up {
+            Some(told) => drop(told.changed().await),
+            None => std::future::pending().await,
+        }
+    };
+    let ready = tokio::select! {
+        biased;
+        () = gone => return Ok(None),
+        ready = ready_to_open() => ready?,
+    };
+    let (remote, model) = match ready {
+        Ok(picked) => picked,
+        Err(refusal) => return Ok(Some(refusal)),
+    };
 
     let stored = settings::read().await.transcription;
     // `{:#}`, or the reader sees "could not open the microphone" with the
@@ -300,7 +329,12 @@ async fn open_recorder(
     if SLEEPS.load(SeqCst) != sleeps {
         return Err(if cfg!(target_os = "macos") { "The Mac went to sleep." } else { "The computer went to sleep." }.into());
     }
+    // Under the lock the Island's cancel takes after saying so, for the same reason.
+    if given_up.is_some_and(|told| told.has_changed().unwrap_or(false)) {
+        return Ok(None);
+    }
     *slot = Some(recording);
+    HOST_OWNS.store(host, SeqCst);
     *state.live.lock().await = live;
     *state.remote.lock().await = remote;
     // Armed before the slot opens: a stop or sleep taking the recording then
@@ -347,7 +381,7 @@ pub fn app() -> Option<&'static AppHandle> {
 
 /// Whether the recorder holds the Island's recording rather than the app's own.
 /// There is one recorder and two clients, so neither may stop or read the
-/// other's: a start from the app hands it back to the app.
+/// other's. Set as a recording opens, under its lock.
 static HOST_OWNS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Dictation asked for through the server rather than the webview — the
@@ -365,19 +399,16 @@ pub async fn answer_host(cmd: &str, args: &serde_json::Value) -> Option<Result<s
     let Some(app) = APP.get() else { return Some(Err("Dictation is not ready yet.".into())) };
     let state = app.state::<TranscriptionState>();
     if cmd == "start_transcription" {
+        // Before the wait, so a cancel landing during it counts too.
+        let given_up = GIVEN_UP.subscribe();
         // Held across the check and the open; see `start_transcription`.
         let _starting = state.starting.lock().await;
-        let owns = HOST_OWNS.load(SeqCst);
         // An Island recording found here is one the Island lost — it starts only
         // when idle, so a restarted Island would otherwise be locked out for good.
-        if !owns && state.recording.lock().await.is_some() {
+        if state.recording.lock().await.is_some() && !HOST_OWNS.load(SeqCst) {
             return Some(Err("Dray is already dictating.".into()));
         }
-        let started = open_recorder(&state, true).await;
-        // A refused start replaced nothing, so a lost recording it found is
-        // still the Island's to stop.
-        HOST_OWNS.store(owns || matches!(started, Ok(None)), SeqCst);
-        return Some(started.and_then(json));
+        return Some(open_recorder(&state, Some(given_up)).await.and_then(json));
     }
     let owns = HOST_OWNS.load(SeqCst);
     // Set by the server off the connection that asked, never by the caller.
@@ -397,10 +428,15 @@ pub async fn answer_host(cmd: &str, args: &serde_json::Value) -> Option<Result<s
         "cut_transcription" => cut_transcription(&state, via).await.and_then(json),
         "transcription_level" if !owns => json(0.0),
         "transcription_level" => transcription_level(state).await.and_then(json),
-        "cancel_transcription" if !owns => json(()),
         "cancel_transcription" => {
-            HOST_OWNS.store(false, SeqCst);
-            cancel_transcription(state).await.and_then(json)
+            // Told before the lock: a start past its last look holds the lock
+            // until its recording is there to be taken.
+            GIVEN_UP.send_replace(());
+            let slot = state.recording.lock().await;
+            if HOST_OWNS.swap(false, SeqCst) {
+                drop_recording(&state, slot).await;
+            }
+            json(())
         }
         _ => match args["path"].as_str() {
             Some(path) => retry(path.to_string(), via, false).await.and_then(json),
@@ -485,7 +521,7 @@ async fn finish_recording(
 /// the two. Nothing recording, or only silence, answers `Empty` — a cut with no
 /// words before it is ordinary, not a microphone fault.
 async fn cut_transcription(state: &TranscriptionState, via: &'static str) -> Result<TranscribeOutcome, String> {
-    let (captured, pending) = {
+    let (captured, pending, remote) = {
         let recording = state.recording.lock().await;
         let Some(recording) = recording.as_ref() else {
             return Ok(TranscribeOutcome::Empty);
@@ -495,7 +531,9 @@ async fn cut_transcription(state: &TranscriptionState, via: &'static str) -> Res
         // to the worker — lands after this cut's, never between the two.
         // Told even about a silent stretch, so the next starts a fresh stream.
         let pending = state.live.lock().await.as_ref().map(|live| live.cut(unpulled, captured.is_some()));
-        (captured, pending)
+        // Here, since a stop right after this takes it.
+        let remote = state.remote.lock().await.clone();
+        (captured, pending, remote)
     };
     let Some(audio) = captured else {
         return Ok(TranscribeOutcome::Empty);
@@ -513,7 +551,6 @@ async fn cut_transcription(state: &TranscriptionState, via: &'static str) -> Res
         None => None,
     };
 
-    let remote = state.remote.lock().await.clone();
     Ok(transcribe_parked(remote, audio, saved, heard, via, false).await)
 }
 
@@ -560,12 +597,19 @@ pub async fn transcription_level(state: State<'_, TranscriptionState>) -> Result
 /// Drops a recording without transcribing it.
 #[tauri::command]
 pub async fn cancel_transcription(state: State<'_, TranscriptionState>) -> Result<(), String> {
-    state.recording.lock().await.take();
-    state.live.lock().await.take();
-    state.remote.lock().await.take();
-    restore_other_audio().await;
+    drop_recording(&state, state.recording.lock().await).await;
 
     Ok(())
+}
+
+/// Drops the recording in `slot`, held until all of it is gone so no start
+/// opens another in between.
+async fn drop_recording(state: &TranscriptionState, mut slot: MutexGuard<'_, Option<Recording>>) {
+    slot.take();
+    state.live.lock().await.take();
+    state.remote.lock().await.take();
+    drop(slot);
+    restore_other_audio().await;
 }
 
 /// Closes the recording as the machine goes to sleep, and parks what was said.
@@ -751,6 +795,17 @@ async fn restore_other_audio() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An Island that quits as its start waits must find no microphone opened
+    /// for it later, and end the start with nothing the Island would report.
+    #[tokio::test]
+    async fn a_start_given_up_opens_nothing() {
+        let state = TranscriptionState::default();
+        let given_up = GIVEN_UP.subscribe();
+        GIVEN_UP.send_replace(());
+        assert!(matches!(open_recorder(&state, Some(given_up)).await, Ok(None)));
+        assert!(state.recording.lock().await.is_none());
+    }
 
     /// Retry reads the path a failure hands out, here, so a server's own path
     /// must never reach the reader: it names a file on another machine.
