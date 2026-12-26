@@ -131,6 +131,10 @@ pub fn lines(transcript: &Transcript, open: &HashMap<String, bool>, held: &dyn F
             held,
         };
         rows.build(transcript, open);
+        if t == 0 && transcript.begins_inside {
+            // It would count a part of the work as all of it.
+            rows.out.retain(|row| !matches!(row, Row::Fold { .. }));
+        }
         lines.extend(rows.out.into_iter().map(|row| Line { row, gap: GAP }));
         if let Some(first) = lines.get_mut(from) {
             first.gap = if from == 0 { 0.0 } else { TURN_GAP };
@@ -412,6 +416,19 @@ mod tests {
         };
         assert_eq!(shape(&turn(1), &[]), ["prompt", "row", "row"]);
         assert_eq!(shape(&turn(4), &[]), ["prompt", "4 tool calls", "final"]);
+    }
+
+    #[test]
+    fn the_newest_part_of_a_turn_is_not_counted_as_all_of_it() {
+        let part = |more: Vec<Value>, live| {
+            let mut t = built(work(9).into_iter().chain(more).collect(), live);
+            t.begins_inside = true;
+            shape(&t, &[])
+        };
+        assert_eq!(part(vec![], true), ["live 9"]);
+        assert_eq!(part(vec![said("Done."), done()], false), ["final"]);
+        let next = vec![said("Done."), done(), asked("go"), said("Sure."), done()];
+        assert_eq!(part(next, false), ["final", "prompt", "row"]);
     }
 
     #[test]
