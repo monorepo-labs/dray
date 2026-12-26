@@ -432,8 +432,10 @@ impl Store {
     /// All of them: a copy has no places to read on from.
     fn page_kept(&mut self, server: &str, id: String, first: String, before: u64, turns: u32, attempt: u32) {
         self.kept_cloud(server, &id.clone(), move |store, copy| {
-            // A row of a chat held cut asks for its call.
-            let lite = store.chats.get(&id).is_some_and(|c| c.lite);
+            // A row of a chat held cut asks for its call. A bot's asks for none, and
+            // reads its messages to its tasks off theirs.
+            let bot = store.session(&id).is_some_and(|i| store.bot_at(&i.cwd).is_some());
+            let lite = !bot && store.chats.get(&id).is_some_and(|c| c.lite);
             store.ask(Effect::Aside(Box::new(move || {
                 let kept = copy.and_then(|copy| parse::<SessionSnapshot>(Ok(copy)).ok());
                 let above = kept.and_then(|kept| over_kept(&first, kept)).map(|events| SessionPage {
@@ -1086,6 +1088,44 @@ mod tests {
             "get_session_page",
             "no copy: as any other server's"
         );
+    }
+
+    #[test]
+    fn a_stopped_bots_older_messages_come_whole_and_a_tasks_calls_cut() {
+        let long = "x".repeat(4000);
+        let sent = json!({ "type": "tool_call_started", "callId": "t", "name": "Bash", "toolType": "other",
+            "input": { "command": format!("dray session send t1 '{long}'") }, "rawInput": null, "title": null });
+        let kept = |bot: bool| {
+            let mut store = with_box();
+            if bot {
+                let bots = json!([{ "id": "b", "name": "Bot", "path": "dray://box/repo", "created": "" }]);
+                store.land_bots_of("box", bots);
+            }
+            let newest = far_tail(vec![asks("far", "c", 3)], Some(40));
+            store.ensure_loaded("far", true);
+            Asked::next(&mut store).answers(&mut store, newest);
+            store.take_effects();
+            store.chats.get_mut("far").unwrap().lite = true;
+            let there = store.servers.remotes.get_mut("box").unwrap();
+            (there.cloud, there.connected) = (true, false);
+            store.load_older("far", None);
+            let copy = far_tail(
+                vec![
+                    asks("far", "a", 1),
+                    event_json("far", "b", 2, sent.clone()),
+                    asks("far", "c", 3),
+                ],
+                None,
+            );
+            Asked::next(&mut store).answers(&mut store, copy);
+            assert!(Asked::all(&mut store).is_empty());
+            assert_eq!(ids(&store, "far"), "a b c");
+            serde_json::to_string(&*store.chats["far"].events[1])
+                .unwrap()
+                .contains(&long)
+        };
+        assert!(kept(true), "nothing in its chat asks for the rest");
+        assert!(!kept(false));
     }
 
     #[test]
