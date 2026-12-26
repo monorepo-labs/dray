@@ -11,7 +11,7 @@ use rune::{
 };
 use ui_base::store::place::{LOCAL, qualify, server_of, split};
 use ui_base::{Action, App, Place as Spot, Shown};
-use ui_pictures::Picture;
+use ui_pictures::{Picture, Room};
 use ui_text::borrowed::{MediaKind, media_kind};
 use ui_text::file_path::absolute_path;
 use ui_text::highlight::Kind;
@@ -26,7 +26,10 @@ use crate::{Named, Swaps};
 /// Something shown that has to be read first.
 #[derive(Clone, PartialEq)]
 pub enum Ask {
+    /// A picture drawn by a copy that keeps itself read ([`ui_pictures::placed`]).
     Picture(Picture),
+    /// One that is drawn only once it is in, so it is read for as long as it is asked for.
+    Whole(Picture),
     /// The path of what may be a recording.
     Film(String),
 }
@@ -227,6 +230,9 @@ fn is_block(tag: &str) -> bool {
     )
 }
 
+/// The most room a picture in a message is drawn in. Its width is the column's.
+const ROOM: Room = Room::Within(f32::INFINITY, 288.0);
+
 impl<'a> Draw<'a> {
     /// The whole message, its first and last margins dropped. With `hug` it
     /// takes only what its widest line asks for, up to that.
@@ -237,7 +243,8 @@ impl<'a> Draw<'a> {
         // to the words round it, and must go on being watched.
         let asks = self.asks.take().into_iter().map(|ask| {
             let ask = match ask {
-                Ask::Picture(picture) => ui_pictures::watch(self.key, None, &picture),
+                Ask::Picture(picture) => ui_pictures::ask(self.key, &picture, ROOM),
+                Ask::Whole(picture) => ui_pictures::watch(self.key, None, &picture),
                 Ask::Film(path) => el()
                     .key(format!("{}/film/{path}", self.key))
                     .on_mount(move |app: &mut App, _: &mut Tx| state::admit(app, &path)),
@@ -445,13 +452,13 @@ impl<'a> Draw<'a> {
         }
     }
 
-    /// The picture at the address `src`, asked for.
-    fn web_picture(&self, src: &str) -> Come {
+    /// The picture at the address `src`, asked for as `ask` says.
+    fn web_picture(&self, src: &str, ask: fn(Picture) -> Ask) -> Come {
         // A path is on nobody's web, and is what a file is known by.
         if !src.starts_with("http") {
             return Come::Failed;
         }
-        self.ask(Ask::Picture(Picture::url(src)));
+        self.ask(ask(Picture::url(src)));
         self.picture(src)
     }
 
@@ -1098,7 +1105,8 @@ impl<'d, 'a> Flow<'d, 'a> {
         self.close(ink);
         let size = fit(size, (draw.room() - 2.0, 288.0));
         draw.widen(|| size.0 + 2.0);
-        let picture = framed(pixels.as_ref(), size, radius::XL, draw.look).key(key);
+        let picture = framed(pixels.as_ref(), size, radius::XL, draw.look);
+        let picture = ui_pictures::placed(picture, &key, &Picture::file(path), ROOM).key(key);
         let picture = draw.opens(picture, set, name_of(path), alt.into());
         self.blocks.push(Block::new(row().w_full().child(picture), 6.0, 0.0));
         true
@@ -1138,7 +1146,7 @@ impl<'d, 'a> Flow<'d, 'a> {
                     draw.ask_file(&src);
                     draw.picture(&src)
                 }
-                None => draw.web_picture(&src),
+                None => draw.web_picture(&src, Ask::Picture),
             };
             let name = match file {
                 Some(path) => name_of(path),
@@ -1151,6 +1159,11 @@ impl<'d, 'a> Flow<'d, 'a> {
                     let size = fit(size, (draw.room().min(576.0) - 2.0, 286.0));
                     wide += size.0 + 8.0;
                     let picture = framed(pixels.as_ref(), size, radius::LG, draw.look).group_opacity(1.0, 0.9);
+                    let of = match file {
+                        Some(_) => Picture::file(src.as_str()),
+                        None => Picture::url(&src),
+                    };
+                    let picture = ui_pictures::placed(picture, &key, &of, ROOM);
                     let picture = draw.opens(picture, set, name, alt.clone());
                     col().max_w_full().hover_group().child(picture)
                 }
@@ -1180,7 +1193,7 @@ impl<'d, 'a> Flow<'d, 'a> {
             return self.stand((192.0, 96.0), self.arriving(), margin);
         }
         self.draw.fits.set(true);
-        let come = self.draw.web_picture(src);
+        let come = self.draw.web_picture(src, Ask::Whole);
         let Come::In(size, Some(pixels)) = come else {
             if matches!(come, Come::Failed) {
                 if self.spot != In::Line {
@@ -1209,7 +1222,7 @@ impl<'d, 'a> Flow<'d, 'a> {
     fn bare(&mut self, e: &Element, src: &str, ink: Ink) {
         let key = self.draw.next_picture();
         let alt = e.attr("alt").unwrap_or_default();
-        match self.draw.web_picture(src) {
+        match self.draw.web_picture(src, Ask::Whole) {
             Come::In(size, Some(pixels)) => {
                 let picture = el().w_full().max_w(size.0).aspect_ratio(size.0 / size.1);
                 let picture = picture.key(key).pixels(&pixels).label(alt);

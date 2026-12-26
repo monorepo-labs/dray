@@ -101,3 +101,24 @@ fn remembers_sizes_of_paths_alone_across_launches() {
     let rows = ui_base::json!([["/a.png", 1, 2], ["data:ff", 3, 4], ["https://x/y.png", 5, 6]]);
     assert_eq!(paths_only(rows), ui_base::json!([["/a.png", 1, 2]]));
 }
+
+#[test]
+fn an_animation_is_known_by_what_its_header_says() {
+    let chunk = |kind: &[u8], long: u32| [&long.to_be_bytes()[..], kind, &vec![0; long as usize + 4]].concat();
+    let png = |kinds: &[(&[u8], u32)]| {
+        let chunks = kinds.iter().flat_map(|(kind, long)| chunk(kind, *long));
+        b"\x89PNG\r\n\x1a\n".iter().copied().chain(chunks).collect::<Vec<_>>()
+    };
+    assert!(moves(&png(&[
+        (b"IHDR", 13),
+        (b"iCCP", 300),
+        (b"acTL", 8),
+        (b"IDAT", 5)
+    ])));
+    assert!(!moves(&png(&[(b"IHDR", 13), (b"IDAT", 5), (b"acTL", 8)])));
+    assert!(!moves(&png(&[(b"IHDR", 13)])[..30]), "cut short");
+    let webp = |flags: u8| [b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0".as_slice(), &[flags, 0, 0, 0]].concat();
+    assert!(moves(&webp(0x22)));
+    assert!(!moves(&webp(0x20)));
+    assert!(moves(b"GIF89a"));
+}

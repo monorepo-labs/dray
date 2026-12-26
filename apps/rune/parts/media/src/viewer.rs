@@ -17,7 +17,7 @@ use ui_pictures::{Media, viewed_around};
 use crate::{Spot, State, button, clips, player, pulse, solid, state, thumb};
 
 const PAD: f32 = 40.0;
-const THUMB: f32 = 48.0;
+pub const THUMB: f32 = 48.0;
 /// A thumb and the gap after it.
 const STRIDE: f32 = THUMB + 8.0;
 /// Thumbs in view at most. Past this the strip scrolls.
@@ -183,8 +183,8 @@ fn want(app: &mut App, i: usize) {
     viewer.near.insert(i);
     let item = &viewer.items[i];
     let (key, src) = (thumb::clip_key("strip", &item.src), item.src.clone());
-    if item.video && state.clips.get(&key).is_none() {
-        clips::mount(app, &key, &src);
+    if item.video && !state.clips.holds(&key) {
+        clips::mount_thumb(app, &key, &src, THUMB);
     }
 }
 
@@ -334,7 +334,7 @@ fn shown(app: &App, item: &Shown, media: &Media, area: (f32, f32), window: (f32,
             .child(player::viewed(app, &key, item, room));
     };
     let drawn = ui_pictures::shown(app, &picture.key);
-    let image = drawn.image.and_then(|image| Some((image, image.intrinsic_size()?)));
+    let image = drawn.image.zip(drawn.size);
     match image {
         None if !drawn.failed => {
             let side = window.0.min(window.1) * 0.6;
@@ -352,8 +352,8 @@ fn shown(app: &App, item: &Shown, media: &Media, area: (f32, f32), window: (f32,
             })
             .color(app.look().c.foreground)
             .transition(Transition::none()),
-        Some((image, [w, h])) => {
-            let (w, h) = player::fit((w, h), (area.0 * 0.8, area.1 * 0.8));
+        Some((image, size)) => {
+            let (w, h) = player::fit((size.w as f32, size.h as f32), (area.0 * 0.8, area.1 * 0.8));
             solid(el())
                 .size(w, h)
                 .key(format!("whole/{}", item.src))

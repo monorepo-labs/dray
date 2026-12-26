@@ -15,13 +15,11 @@ use ui_base::{App, json};
 
 use crate::clip::{clip_now, source_now};
 use crate::load::{Pictures, background, decoder};
+use crate::rested::{self, FIRST_FRAME, has_frame, still_of};
 use crate::{Media, source};
 
 /// How long one may take before it is given up.
 const GIVE_UP: Duration = Duration::from_secs(8);
-/// Past a recording's start, where its first frame is: an iOS simulator
-/// recording's lands at about 0.095s, behind an empty edit.
-const FIRST_FRAME: f64 = 0.1;
 /// Stills are made for a display of two pixels a point.
 const SCALE: f32 = 2.0;
 
@@ -52,8 +50,8 @@ struct Thumb {
 enum Still {
     Picture(Image),
     Frame(Pixels),
-    /// Rune draws no stills of a video on Linux, so there a player stands paused
-    /// on its first frame, as React's `<video>` does.
+    /// Rune makes no stills of a video on Linux, so there a player stands paused
+    /// on its first frame, as React's `<video>` does, till one is made of that.
     Paused(Player),
 }
 
@@ -190,11 +188,11 @@ fn make(app: &mut App, name: String) {
                     return Some(Still::Paused(clip_now(&wire, path, wanted.clone()).ok()?.silent()));
                 }
                 let file = source_now(&wire, path, wanted.clone()).ok()?;
-                let ends = MediaInfo::probe(file.clone()).ok().and_then(|info| info.duration);
+                let info = MediaInfo::probe(file.clone()).ok();
+                let ends = info.as_ref().and_then(|info| info.duration);
                 let at = ends.map_or(FIRST_FRAME, |end| FIRST_FRAME.min(end / 2.0));
-                // The short side has to reach the box, and `max_size` caps the long one.
-                let px = (side * SCALE * 2.0) as u32;
-                let frames = Thumbnails::request(file).at(at).max_size(px).start();
+                let (w, h) = covering(info.and_then(|info| info.natural_size).unwrap_or((2, 1)), side);
+                let frames = Thumbnails::request(file).at(at).max_size(w.max(h)).start();
                 let drawn = wait(&|| frames.is_done());
                 let frame = frames.frame(0).filter(|f| drawn && f.error().is_none())?;
                 Some(Still::Frame(frame.pixels().clone()))
@@ -227,7 +225,7 @@ fn make(app: &mut App, name: String) {
         }
         pictures.touch();
         if let Some(player) = paused {
-            stop_pulsing(app, player, mine);
+            let_go(app, name, player, side, mine);
         }
         make_next(app);
     });
@@ -258,17 +256,42 @@ fn read_file(app: &mut App, name: String, path: String, dropped: Arc<AtomicBool>
     });
 }
 
-/// Draws again once `player`, now on the page, has opened its file or could not.
-fn stop_pulsing(app: &App, player: Player, dropped: Arc<AtomicBool>) {
+/// The size of a picture of shape `of` that just covers a box `side` points
+/// square: its short side reaches across, and `max_size` caps the long one.
+fn covering((w, h): (u32, u32), side: f32) -> (u32, u32) {
+    let k = side * SCALE / w.min(h).max(1) as f32;
+    let px = |n: u32| (n as f32 * k).ceil() as u32;
+    (px(w), px(h))
+}
+
+/// Puts a still in the place of `player`, now on the page, once it has its first
+/// frame. One that has none stops pulsing.
+fn let_go(app: &App, name: String, player: Player, side: f32, dropped: Arc<AtomicBool>) {
     let Some(handle) = app.handle() else { return };
     std::thread::spawn(move || {
-        while player.state() == PlayerState::Loading {
+        let mut opened = None;
+        // One with sound alone opens, and never has a frame.
+        let mut waits = || match player.state() {
+            PlayerState::Loading => true,
+            PlayerState::Failed(_) => false,
+            _ => !has_frame(&player) && opened.get_or_insert_with(Instant::now).elapsed() < GIVE_UP,
+        };
+        while waits() {
             if dropped.load(Ordering::Relaxed) {
                 return;
             }
             std::thread::sleep(Duration::from_millis(30));
         }
-        handle.update(|app, _| app.part_mut::<Pictures>().touch());
+        let known = player.natural_size().map(|of| (of, None));
+        let still = known.and_then(|_| still_of(&player, move |of| covering(of, side), known)());
+        handle.update(move |app, _| {
+            let pictures = app.part_mut::<Pictures>();
+            let thumb = pictures.thumbs.held.get_mut(&name);
+            if let (Some(thumb), Some(still)) = (thumb.filter(|t| Arc::ptr_eq(&t.dropped, &dropped)), still) {
+                thumb.done = Some(Some(Still::Frame(rested::pixels(&still.0))));
+            }
+            pictures.touch();
+        });
     });
 }
 

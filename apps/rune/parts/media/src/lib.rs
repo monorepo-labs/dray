@@ -57,6 +57,12 @@ impl Part for Media {
         viewer::key(key, app, tx)
     }
 
+    fn frame(&self, _: f64, app: &mut App, tx: &mut Tx) -> bool {
+        clips::frame(app);
+        player::frame(app, tx);
+        false
+    }
+
     fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
         match action {
             Action::ViewMedia { items, at } => viewer::open(app, items.clone(), *at, By::Message, tx),
@@ -87,7 +93,7 @@ fn tile(app: &App, item: &Shown) -> El {
     whole
         .key(key.clone())
         .child(thumb::film(app, "thumb", item, 0.0))
-        .on_mount(move |app: &mut App, _: &mut Tx| clips::mount(app, &key, &src))
+        .on_mount(move |app: &mut App, _: &mut Tx| clips::mount_thumb(app, &key, &src, viewer::THUMB))
         .on_unmount(move |app: &mut App, _: &mut Tx| clips::hide(app, &gone))
 }
 
@@ -99,7 +105,7 @@ fn state(app: &App) -> &State {
 fn waker(app: &App) -> Waker {
     match app.handle() {
         Some(handle) => std::sync::Arc::new(move || {
-            handle.update(|app, _| app.part_mut::<State>().clips.learn());
+            handle.update(|app, _| clips::settle(app));
         }),
         None => std::sync::Arc::new(|| {}),
     }
@@ -138,6 +144,9 @@ impl Spot {
 
     /// Settings hides the page behind it; any other takes its place.
     fn still(&self, app: &App) -> bool {
-        self.session == app.nav.session && (self.page == app.nav.page || app.nav.page == Page::Settings)
+        // Another pane of a split has the focus, with this one beside it.
+        let beside = || self.session.as_ref().is_some_and(|id| app.store.on_screen(id));
+        let here = self.page == app.nav.page || app.nav.page == Page::Settings;
+        here && (self.session == app.nav.session || beside())
     }
 }

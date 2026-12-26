@@ -18,14 +18,20 @@ use ui_base::{App, json};
 
 use crate::cache::{Cache, REFUSED_KEY, Source, View};
 use crate::near::{self, Root};
-use crate::size::{STORE_KEY, Sizes};
-use crate::source::{self, Picture};
+use crate::size::{STORE_KEY, Seen, Sizes};
+use crate::source::{self, Need, Picture, SPARE};
 use crate::thumbnail::Thumbs;
 use crate::viewer::{self, Viewer};
-use crate::{Size, header_size};
+use crate::{Room, Size, header_size};
 
 /// Sizes learned within this of each other are saved once.
 const SAVE_AFTER_MS: u64 = 1000;
+/// How long a copy that only asks goes on doing so once the size is known: what
+/// draws the picture comes in the next frame, and it would be read twice between.
+const HANDS_OVER_MS: i64 = 1000;
+/// How long a picture's room has to stay as it is for it to be decoded again: a
+/// pane being dragged asks for another size with every frame.
+const HOLDS_STILL_MS: i64 = 250;
 
 /// What this app remembers of its pictures, held by `App::part_mut`.
 #[derive(Default)]
@@ -38,7 +44,7 @@ pub struct Pictures {
     pub(crate) kept: HashMap<&'static str, HashSet<String>>,
     /// Each scroller's box, by its key.
     pub(crate) roots: HashMap<String, [f32; 4]>,
-    copies: HashMap<String, Copy>,
+    copies: Copies,
     /// Pictures just sent, oldest first, by where they were archived ([`carry`]).
     carried: VecDeque<(String, Image)>,
     pics: HashMap<String, Pic>,
@@ -60,15 +66,72 @@ pub struct Pictures {
 #[cfg(test)]
 type Work = Box<dyn FnOnce(&mut App)>;
 
+/// Every mounted copy, by its id, and what the window draws them with.
+struct Copies {
+    all: HashMap<String, Copy>,
+    seen: Seen,
+}
+
+impl Default for Copies {
+    fn default() -> Copies {
+        let seen = Seen {
+            density: 2.0,
+            window: (0.0, 0.0),
+        };
+        let all = HashMap::new();
+        Copies { all, seen }
+    }
+}
+
+impl Copies {
+    /// The room of each copy of `key`, once laid out no wider than that made it.
+    /// What only asks draws none, so it counts where nothing else does.
+    fn rooms(&self, key: &str) -> Vec<Room> {
+        let of = |asks: bool| {
+            let of = self.all.values().filter(move |c| c.key == key && c.asks == asks);
+            of.map(Copy::laid_room).collect::<Vec<_>>()
+        };
+        let drawn = of(false);
+        if drawn.is_empty() { of(true) } else { drawn }
+    }
+
+    /// What `key` has to be for the copies of it there are. `None` while its size
+    /// is unknown, or with no copy to say.
+    fn need(&self, sizes: &Sizes, key: &str) -> Option<Need> {
+        let rooms = self.rooms(key);
+        let size = sizes.known(key).filter(|_| !rooms.is_empty())?;
+        Some(source::needed(&rooms, size, self.seen))
+    }
+}
+
 /// One mounted copy of a picture.
 pub(crate) struct Copy {
     pub(crate) key: String,
     pub(crate) root: Option<String>,
     rect: Option<[f32; 4]>,
     view: View,
+    room: Room,
+    /// Asks for the picture and draws none: what does has a copy of its own as
+    /// soon as the size is known.
+    asks: bool,
+    /// For one that asks: when the size came. `None` till then.
+    told: Option<i64>,
+    /// Drawn round the picture, inside its box.
+    border: f32,
     /// Neither route found it a picture. Its own, since a file named before it
     /// was written is asked for afresh where it is named again.
     failed: bool,
+}
+
+impl Copy {
+    fn laid_room(&self) -> Room {
+        match (self.room, self.rect) {
+            (Room::Within(w, h), Some([_, _, laid, _])) if laid > self.border * 2.0 => {
+                Room::Within(w.min(laid - self.border * 2.0), h)
+            }
+            (room, _) => room,
+        }
+    }
 }
 
 /// What is held of one picture, whatever shows it.
@@ -78,15 +141,76 @@ struct Pic {
     /// What came from its web address, kept so going far and coming back does
     /// not download it again.
     body: Option<Arc<[u8]>>,
-    /// The pixels on screen, and what they were decoded from. The old ones stay
-    /// until new ones have decoded.
-    image: Option<(Source, Image)>,
+    /// The pixels on screen. The old ones stay until new ones have decoded.
+    image: Option<Pixels>,
     decoding: Option<Source>,
+    /// It comes in its own size alone, as an animation does.
+    one_size: bool,
+    resizing: Resizing,
     /// A read of its file, or of its web address, is on its way.
     reading: bool,
     /// It drew since anything last failed to find it. A copy that failed before
     /// then says so of itself alone.
     came: bool,
+}
+
+/// A picture's pixels, with what they were decoded from and how large beside it.
+struct Pixels {
+    of: Source,
+    image: Image,
+    scale: Option<f32>,
+    mips: bool,
+    /// What it was decoded from, for another size of it.
+    bytes: Arc<[u8]>,
+    /// What it could not be decoded again for, so what there is has to do.
+    stuck: Option<Need>,
+}
+
+impl Pixels {
+    /// Whether they do for `need`. A little too many do, so a copy coming and
+    /// going has none decoded again for it.
+    fn does(&self, need: Option<Need>) -> bool {
+        let (Some(has), Some(needs)) = (self.scale, need) else {
+            return true;
+        };
+        let enough = has >= needs.scale * 0.99 && has <= needs.scale * SPARE;
+        self.stuck == need || enough && (self.mips || !needs.varied)
+    }
+}
+
+/// When a picture on screen is decoded again for another size.
+#[derive(Default)]
+struct Resizing {
+    /// What it was last asked to be, when, and whether that was at rest before.
+    asked: Option<(Option<Need>, i64, bool)>,
+}
+
+#[derive(Debug, PartialEq)]
+enum When {
+    Now,
+    /// In this many ms, should nothing change again.
+    In(i64),
+    /// Once the time already set for it comes.
+    Then,
+}
+
+impl Resizing {
+    /// At once for the first change, as when a viewer opens, then only once the
+    /// changes stop.
+    fn when(&mut self, need: Option<Need>, now: i64) -> When {
+        let rested = |at: i64| now - at >= HOLDS_STILL_MS;
+        match self.asked {
+            Some((asked, at, first)) if asked == need => match first || rested(at) {
+                true => When::Now,
+                false => When::Then,
+            },
+            last => {
+                let first = last.is_none_or(|(_, at, _)| rested(at));
+                self.asked = Some((need, now, first));
+                if first { When::Now } else { When::In(HOLDS_STILL_MS) }
+            }
+        }
+    }
 }
 
 impl Pic {
@@ -109,7 +233,7 @@ pub struct Drawn<'a> {
 /// What to draw for picture `key`.
 pub fn shown<'a>(app: &'a App, key: &str) -> Drawn<'a> {
     let held = app.part::<Pictures>();
-    let decoded = held.and_then(|p| Some(&p.pics.get(key)?.image.as_ref()?.1));
+    let decoded = held.and_then(|p| Some(&p.pics.get(key)?.image.as_ref()?.image));
     let carried = || {
         held?
             .carried
@@ -132,7 +256,7 @@ pub(crate) fn copy_id(id: &str, key: &str) -> String {
 
 /// Whether copy `id` found no picture.
 pub(crate) fn copy_failed(app: &App, id: &str) -> bool {
-    let copy = app.part::<Pictures>().and_then(|p| p.copies.get(id));
+    let copy = app.part::<Pictures>().and_then(|p| p.copies.all.get(id));
     copy.is_some_and(|c| c.failed)
 }
 
@@ -143,14 +267,37 @@ pub fn version(app: &App) -> u64 {
 
 impl Pictures {
     fn plan(&mut self, now: i64) -> Vec<String> {
-        let sizes = &self.sizes;
-        self.cache.plan(now, |key| sizes.known(key))
+        let Pictures {
+            cache,
+            sizes,
+            pics,
+            copies,
+            ..
+        } = self;
+        cache.plan(now, |key| drawn_size(sizes, pics, copies, key))
     }
 
     /// Copies' distances as they are now: they move with every scroll, which
     /// changes no picture's tier by itself.
     fn measure(&mut self, now: i64) {
-        for (id, copy) in &mut self.copies {
+        let handing = |c: &Copy| c.asks && c.told.is_none_or(|at| now - at < HANDS_OVER_MS);
+        // Only these need to know what draws them.
+        let drawn: HashSet<String> = match self.copies.all.values().any(handing) {
+            true => {
+                let laid = self.copies.all.values().filter(|c| !c.asks && c.rect.is_some());
+                laid.map(|c| c.key.clone()).collect()
+            }
+            false => HashSet::new(),
+        };
+        for (id, copy) in &mut self.copies.all {
+            if copy.asks {
+                if copy.told.is_none() && self.sizes.known(&copy.key).is_some() {
+                    copy.told = Some(now);
+                }
+                let done = copy.told.is_some() && (!handing(copy) || drawn.contains(&copy.key));
+                copy.view = if done { View::Far } else { View::Visible };
+                self.cache.see(&copy.key, id, copy.view, 0.0, now);
+            }
             let root = copy.root.as_ref().and_then(|root| self.roots.get(root));
             if let (Some(rect), Some(root)) = (copy.rect, root) {
                 let (view, off) = near::place(rect, *root, copy.view);
@@ -179,9 +326,21 @@ impl Pictures {
         if self.pics.get(key).is_some_and(|p| p.came) {
             return false;
         }
-        let mut copies = self.copies.values().filter(|c| c.key == key).peekable();
+        let mut copies = self.copies.all.values().filter(|c| c.key == key).peekable();
         copies.peek().is_some() && copies.all(|c| c.failed)
     }
+}
+
+/// The size `key` is held at, or would be.
+fn drawn_size(sizes: &Sizes, pics: &HashMap<String, Pic>, copies: &Copies, key: &str) -> Option<Size> {
+    let pic = pics.get(key);
+    let held = pic.and_then(|pic| pic.image.as_ref()?.scale);
+    // Whether it is held or not: at another price it would come and go.
+    let whole = pic.is_some_and(|pic| pic.one_size).then_some(1.0);
+    let need = copies.need(sizes, key).map(|need| need.scale);
+    let scale = [need, held, whole].into_iter().flatten().reduce(f32::max);
+    let scale = scale.unwrap_or(1.0);
+    sizes.known(key).map(|size| size.scaled(scale))
 }
 
 /// Gives the GPU room for every drawn picture. Rune's own cap is 48MB, two Retina
@@ -193,7 +352,9 @@ fn make_room(app: &App) {
     let Some(pictures) = app.handle().and(app.part::<Pictures>()) else {
         return;
     };
-    let drawn = pictures.cache.drawn_bytes(|key| pictures.sizes.known(key));
+    let drawn = pictures
+        .cache
+        .drawn_bytes(|key| drawn_size(&pictures.sizes, &pictures.pics, &pictures.copies, key));
     // A picture's smaller copies of itself come to a third of it.
     let resident = (drawn + drawn / 3 + OTHERS) as u64;
     ImageCache::set_gpu_budget(Some(GpuBudget { resident, volatile: 0 }));
@@ -259,39 +420,89 @@ fn load_saved(app: &mut App) {
     pictures.touch();
 }
 
-/// Copy `id` of `picture` came on the page, `view` saying where until a layout
-/// in `root` does. `probe` asks its size while it is unknown, for one whose
-/// place on the page depends on it.
+/// How a copy is drawn.
+#[derive(Clone, Copy)]
+pub(crate) struct Drawing {
+    pub room: Room,
+    /// Asks its size while it is unknown, for one whose place on the page
+    /// depends on it.
+    pub probe: bool,
+    /// Draws none itself ([`Copy::asks`]).
+    pub asks: bool,
+    /// Drawn round the picture, inside its box.
+    pub border: f32,
+}
+
+/// [`mount_in`], for one drawn whole.
+#[cfg(test)]
 pub(crate) fn mount(app: &mut App, picture: &Picture, id: &str, root: Option<&Root>, view: View, probe: bool) {
+    let (room, asks, border) = (Room::Whole, false, 0.0);
+    mount_in(
+        app,
+        picture,
+        id,
+        root,
+        view,
+        Drawing {
+            room,
+            probe,
+            asks,
+            border,
+        },
+    );
+}
+
+/// Copy `id` of `picture` came on the page, `view` saying where until a layout
+/// in `root` does.
+pub(crate) fn mount_in(app: &mut App, picture: &Picture, id: &str, root: Option<&Root>, view: View, drawing: Drawing) {
     load_saved(app);
     let key = &picture.key;
     // One read through `read_file` may have been rewritten since.
     let recheck = app.part_mut::<Pictures>().cache.cached(key).is_some_and(|c| c.recheck);
-    hold(app, picture, id, root, view, probe);
+    hold(app, picture, id, root, view, drawing);
     if recheck && app.part_mut::<Pictures>().cache.wants_bytes(key) {
         read(app, key);
     }
 }
 
-/// [`mount`], without asking again for a file already read: the viewer's copies
+/// [`mount_in`], without asking again for a file already read: the viewer's copies
 /// are of what the page shows.
-pub(crate) fn hold(app: &mut App, picture: &Picture, id: &str, root: Option<&Root>, view: View, probe: bool) {
+pub(crate) fn hold(
+    app: &mut App,
+    picture: &Picture,
+    id: &str,
+    root: Option<&Root>,
+    view: View,
+    Drawing {
+        room,
+        probe,
+        asks,
+        border,
+    }: Drawing,
+) {
     load_saved(app);
+    see_display(app);
     let now = now(app);
     let key = &picture.key;
     let pictures = app.part_mut::<Pictures>();
     pictures.pic(key).url = picture.url.clone();
     pictures.cache.hold(key, id, now);
     pictures.cache.see(key, id, view, 0.0, now);
+    let known = pictures.sizes.known(key).is_some();
     let copy = Copy {
         key: key.clone(),
+        // Known all along, it has nothing to hand over.
+        told: known.then_some(now - HANDS_OVER_MS),
         root: root.map(|r| r.0.clone()),
         rect: None,
         view,
+        room,
+        asks,
+        border,
         failed: false,
     };
     let failed = pictures.all_failed(key);
-    pictures.copies.insert(id.into(), copy);
+    pictures.copies.all.insert(id.into(), copy);
     if failed {
         pictures.touch();
     }
@@ -309,10 +520,12 @@ pub(crate) fn hold(app: &mut App, picture: &Picture, id: &str, root: Option<&Roo
 pub(crate) fn unmount(app: &mut App, id: &str) {
     let now = now(app);
     let pictures = app.part_mut::<Pictures>();
-    let Some(copy) = pictures.copies.get(id) else { return };
+    let Some(copy) = pictures.copies.all.get(id) else {
+        return;
+    };
     let key = copy.key.clone();
     let failed = pictures.all_failed(&key);
-    pictures.copies.remove(id);
+    pictures.copies.all.remove(id);
     if pictures.all_failed(&key) != failed {
         pictures.touch();
     }
@@ -328,19 +541,46 @@ pub(crate) fn unmount(app: &mut App, id: &str) {
 
 /// Copy `id` was laid out at `rect`. True where that changed any picture.
 pub(crate) fn laid_out(app: &mut App, id: &str, rect: [f32; 4]) -> bool {
-    let Some(copy) = app.part_mut::<Pictures>().copies.get_mut(id) else {
+    let Some(copy) = app.part_mut::<Pictures>().copies.all.get_mut(id) else {
         return false;
     };
-    copy.rect = Some(rect);
-    moved(app, |of, _| of == id)
+    let wide = |rect: Option<[f32; 4]>| rect.map(|[_, _, w, _]| w);
+    let resized = wide(copy.rect.replace(rect)) != wide(copy.rect);
+    let key = resized.then(|| copy.key.clone());
+    let changed = moved(app, |of, _| of == id);
+    if let Some(key) = key {
+        advance(app, &key);
+    }
+    changed
+}
+
+/// Takes in what the window draws with, and decodes each picture again that needs
+/// more or fewer of its pixels for it.
+pub(crate) fn see_display(app: &mut App) {
+    let facts = app.window.get();
+    let pictures = app.part_mut::<Pictures>();
+    let mut seen = pictures.copies.seen;
+    // Not known until the first frame.
+    if facts.scale > 0.0 {
+        (seen.density, seen.window) = (facts.scale, facts.size);
+    }
+    if std::mem::replace(&mut pictures.copies.seen, seen) == seen {
+        return;
+    }
+    let mounted = pictures.pics.keys().filter(|key| pictures.cache.is_mounted(key));
+    let mounted: Vec<_> = mounted.cloned().collect();
+    mounted.iter().for_each(|key| advance(app, key));
 }
 
 /// Judges the copies `which` picks again, after they or their scroller moved.
 /// True where that changed any picture.
 pub(crate) fn moved(app: &mut App, which: impl Fn(&str, &Copy) -> bool) -> bool {
+    let before = app.part_mut::<Pictures>().version;
+    see_display(app);
     let pictures = app.part_mut::<Pictures>();
     let crossed = pictures
         .copies
+        .all
         .iter()
         .filter(|(id, copy)| which(id, copy))
         .any(|(_, copy)| {
@@ -350,7 +590,6 @@ pub(crate) fn moved(app: &mut App, which: impl Fn(&str, &Copy) -> bool) -> bool 
             };
             near::place(rect, *root, copy.view).0 != copy.view
         });
-    let before = pictures.version;
     if crossed {
         settle(app);
     }
@@ -361,7 +600,7 @@ pub(crate) fn moved(app: &mut App, which: impl Fn(&str, &Copy) -> bool) -> bool 
 pub(crate) fn see(app: &mut App, id: &str, view: View) {
     let now = now(app);
     let pictures = app.part_mut::<Pictures>();
-    if let Some(copy) = pictures.copies.get_mut(id) {
+    if let Some(copy) = pictures.copies.all.get_mut(id) {
         copy.view = view;
         pictures.cache.see(&copy.key, id, view, 0.0, now);
     }
@@ -433,6 +672,7 @@ fn sweep(app: &mut App, now: i64) {
 /// Takes `key` one step towards what the budget says it should hold: lets its
 /// pixels go, reads it, or decodes what was read.
 fn advance(app: &mut App, key: &str) {
+    let now = now(app);
     let pictures = app.part_mut::<Pictures>();
     #[cfg(test)]
     if pictures.held_reads {
@@ -445,6 +685,7 @@ fn advance(app: &mut App, key: &str) {
     let mounted = pictures.cache.is_mounted(key);
     let wants = pictures.cache.wants_bytes(key);
     let failed = pictures.all_failed(key);
+    let needs = pictures.copies.need(&pictures.sizes, key);
     let Some(pic) = pictures.pics.get_mut(key) else { return };
     if !drawn {
         pic.image = None;
@@ -470,19 +711,41 @@ fn advance(app: &mut App, key: &str) {
     let Some(source) = cached.or(direct.then_some(Source::File)) else {
         return;
     };
-    let has = pic.image.as_ref().is_some_and(|(of, _)| *of == source);
-    if drawn && !has && pic.decoding.as_ref() != Some(&source) {
-        decode(app, key, source);
+    let held = pic.image.as_ref().filter(|p| p.of == source);
+    if !drawn || held.is_some_and(|p| p.does(needs)) || pic.decoding.as_ref() == Some(&source) {
+        return;
+    }
+    let when = match held {
+        Some(_) => pic.resizing.when(needs, now),
+        None => When::Now,
+    };
+    match when {
+        When::Then => {}
+        // A snapshot has no later.
+        When::In(ms) if app.handle().is_some() => {
+            let key = key.to_string();
+            later(app, ms as u64 + 20, move |app| {
+                advance(app, &key);
+                false
+            });
+        }
+        When::Now | When::In(_) => decode(app, key, source),
     }
 }
 
 /// Decodes `key` from `source`, off the UI thread.
 fn decode(app: &mut App, key: &str, source: Source) {
+    // It may take more room than it did, drawn all the while.
+    make_room(app);
     let (decoder, wire) = (decoder(app), app.wire().clone());
     let pictures = app.part_mut::<Pictures>();
     let held = pictures.cache.bytes(&source);
+    let (rooms, seen) = (pictures.copies.rooms(key), pictures.copies.seen);
     let pic = pictures.pic(key);
-    let held = held.or_else(|| pic.body.clone());
+    let again = pic.image.as_ref().filter(|p| p.of == source);
+    let held = held
+        .or_else(|| pic.body.clone())
+        .or_else(|| again.map(|p| p.bytes.clone()));
     pic.decoding = Some(source.clone());
     let (path, url) = (key.to_string(), pic.url.clone());
     let work = move || {
@@ -491,13 +754,13 @@ fn decode(app: &mut App, key: &str, source: Source) {
             (None, Some(url)) => source::data_url_bytes(&url)?.into(),
             (None, None) => source::read_own(&wire, &path, || true)?,
         };
-        source::decode(&decoder, bytes)
+        source::decode(&decoder, bytes, &rooms, seen)
     };
     let key = key.to_string();
     background(app, work, move |app, image, _| decoded(app, &key, source, image));
 }
 
-fn decoded(app: &mut App, key: &str, source: Source, image: Option<Image>) {
+fn decoded(app: &mut App, key: &str, source: Source, image: Option<source::Decoded>) {
     let pictures = app.part_mut::<Pictures>();
     let pic = pictures.pic(key);
     if pic.decoding.as_ref() != Some(&source) {
@@ -508,6 +771,13 @@ fn decoded(app: &mut App, key: &str, source: Source, image: Option<Image>) {
     let known = pictures.cache.cached(key).map(|c| c.source);
     let mounted = pictures.cache.is_mounted(key);
     let Some(image) = image else {
+        let needs = pictures.copies.need(&pictures.sizes, key);
+        let held = pictures.pics.get_mut(key).and_then(|pic| pic.image.as_mut());
+        // Asked for only at another scale.
+        if let Some(held) = held.filter(|held| held.of == source) {
+            held.stuck = needs;
+            return;
+        }
         pictures.touch();
         return match source {
             Source::File if from_url => fail(app, key),
@@ -528,18 +798,33 @@ fn decoded(app: &mut App, key: &str, source: Source, image: Option<Image>) {
             }
         };
     };
-    if let Some([w, h]) = image.intrinsic_size() {
-        note(app, key, Size::new(w.round() as u32, h.round() as u32));
-    }
+    note(app, key, image.size);
     let pictures = app.part_mut::<Pictures>();
-    pictures.pic(key).came = true;
+    let pic = pictures.pic(key);
+    (pic.came, pic.one_size) = (true, image.scale.is_none());
     if source == Source::File {
         pictures.cache.remember(key);
     }
     if pictures.cache.is_drawn(key) && pictures.cache.is_live(key, &source) {
-        pictures.pic(key).image = Some((source, image));
+        let source::Decoded {
+            image,
+            scale,
+            mips,
+            bytes,
+            ..
+        } = image;
+        let of = source;
+        pictures.pic(key).image = Some(Pixels {
+            of,
+            image,
+            scale,
+            mips,
+            bytes,
+            stuck: None,
+        });
         pictures.carried.retain(|(path, _)| path != key);
         pictures.touch();
+        make_room(app);
     }
     settle(app);
     // A newer read may have landed while this one decoded.
@@ -603,7 +888,7 @@ fn fail(app: &mut App, key: &str) {
     let pictures = app.part_mut::<Pictures>();
     let pic = pictures.pic(key);
     (pic.image, pic.came) = (None, false);
-    for copy in pictures.copies.values_mut().filter(|c| c.key == key) {
+    for copy in pictures.copies.all.values_mut().filter(|c| c.key == key) {
         copy.failed = true;
     }
     pictures.touch();
@@ -626,6 +911,14 @@ fn note(app: &mut App, key: &str, size: Option<Size>) {
         return;
     }
     pictures.touch();
+    // What asked lets go, should nothing come to draw it.
+    if pictures.copies.all.values().any(|c| c.asks && c.key == key) {
+        later(app, HANDS_OVER_MS as u64 + 50, |app| {
+            let before = version(app);
+            settle(app);
+            version(app) != before
+        });
+    }
     make_room(app);
     let pictures = app.part_mut::<Pictures>();
     if source::is_path(key) && !std::mem::replace(&mut pictures.saving, true) {

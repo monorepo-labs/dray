@@ -255,8 +255,8 @@ fn a_file_named_on_another_machine_is_asked_for_there() {
     let mut w = offscreen(app);
     wait(&mut w);
     for asked in [
-        "picture/m/dray://box/tmp/a.png",
-        "picture/m/dray://box/srv/dray/out/b.png",
+        "picture/m/ask/dray://box/tmp/a.png",
+        "picture/m/ask/dray://box/srv/dray/out/b.png",
         "m/film/dray://box/tmp/c.mp4",
     ] {
         assert!(w.find(asked).is_some(), "{asked}");

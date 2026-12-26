@@ -15,7 +15,8 @@ use ui_wire::Wire;
 use crate::cache::fingerprint;
 use crate::clip::is_far;
 use crate::media_path::basename;
-use crate::{Size, header_size};
+use crate::size::Seen;
+use crate::{Room, Size, header_size};
 
 /// One picture a message shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -298,27 +299,93 @@ pub(crate) fn read_url(url: &str, patience: Duration, stop: impl Fn() -> bool) -
 /// Rune takes no texture longer than this a side.
 const MAX_SIDE: u32 = 8192;
 
-/// What a picture is decoded within: Rune's own limits on what it makes, and
-/// room for a long page's screenshot to be made it from.
+/// How a picture is decoded: within Rune's own limits on what it makes, with
+/// room for a long page's screenshot to be made it from. Its pixels go once the
+/// graphics card has them, and are decoded again should that lose them. An
+/// animation keeps its own.
 pub(crate) fn limits() -> ImageLimits {
     let pixels = u64::from(MAX_SIDE) * u64::from(MAX_SIDE) * 2;
     ImageLimits::new()
         .with_max_source_side(MAX_SIDE * 8)
         .with_max_source_pixels(pixels)
         .with_max_source_alloc(pixels * 4)
+        .with_gpu_only(true)
 }
 
-/// Decodes `bytes` whole, or as large as a texture goes where they are longer.
-pub(crate) fn decode(decoder: &ImageCache, bytes: Arc<[u8]>) -> Option<Image> {
-    let long = upright(&bytes).is_some_and(|size| size.w.max(size.h) > MAX_SIDE);
-    let image = if long {
-        let side = MAX_SIDE as f32;
-        decoder.load_resized_with_limits(bytes, [side, side], 1.0, SurfaceFit::Fit, limits())
-    } else {
-        decoder.load(bytes)
-    };
-    image.wait().is_ok().then_some(image)
+/// A picture's pixels, as many as its rooms need.
+pub(crate) struct Decoded {
+    pub image: Image,
+    /// Its own size, whatever that of `image`.
+    pub size: Option<Size>,
+    /// How large `image` is beside that. `None` where it comes in no other size.
+    pub scale: Option<f32>,
+    /// Whether smaller copies of it come along.
+    pub mips: bool,
+    /// What it was decoded from, which Rune keeps as well.
+    pub bytes: Arc<[u8]>,
 }
+
+/// Decodes `bytes` for `rooms`, and no larger than a texture goes. An animation
+/// and a drawing have one size alone.
+///
+/// One size is all it comes in for one room: with smaller ones beside it, a pane
+/// dragged narrower would ask for the next, which draws nothing till it is
+/// decoded again. For rooms far apart it has them, and keeps its pixels.
+pub(crate) fn decode(decoder: &ImageCache, bytes: Arc<[u8]>, rooms: &[Room], seen: Seen) -> Option<Decoded> {
+    let large = |size: &Size| size.w.max(size.h) > MAX_SIDE;
+    let size = upright(&bytes).filter(|size| large(size) || !moves(&bytes));
+    let needed = size.map(|size| (size, needed(rooms, size, seen)));
+    // How large that is drawn is not known, so it keeps all it may need.
+    let mips = rooms.contains(&Room::Whole) || needed.is_some_and(|(_, need)| need.varied);
+    let limits = match mips {
+        true => limits().with_gpu_only(false),
+        false => limits().with_mips(false),
+    };
+    let image = match needed {
+        Some((size, Need { scale, .. })) if scale < 1.0 || large(&size) => {
+            let Size { w, h } = size.scaled(scale);
+            let side = |n: u32| n.min(MAX_SIDE) as f32;
+            decoder.load_resized_with_limits(bytes.clone(), [side(w), side(h)], 1.0, SurfaceFit::Fit, limits)
+        }
+        Some(_) => decoder.load_with_limits(bytes.clone(), limits),
+        None => decoder.load(bytes.clone()),
+    };
+    image.wait().ok()?;
+    let whole = || {
+        let [w, h] = image.intrinsic_size()?;
+        Size::new(w.round() as u32, h.round() as u32)
+    };
+    Some(Decoded {
+        size: size.or_else(whole),
+        scale: needed.map(|(_, need)| need.scale),
+        mips,
+        bytes,
+        image,
+    })
+}
+
+/// What a picture has to be for every place it is drawn in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Need {
+    /// How large beside its own size.
+    pub scale: f32,
+    /// Whether one of them is so much smaller than another that it would be
+    /// jagged drawn from the same pixels.
+    pub varied: bool,
+}
+
+/// What a picture of `size` has to be for every one of `rooms`.
+pub(crate) fn needed(rooms: &[Room], size: Size, seen: Seen) -> Need {
+    let scales = || rooms.iter().map(|room| room.scale(size, seen));
+    let scale = scales().reduce(f32::max).unwrap_or(1.0);
+    Need {
+        scale,
+        varied: scales().any(|small| small * SPARE < scale),
+    }
+}
+
+/// How much larger than it is drawn a picture may be.
+pub(crate) const SPARE: f32 = 1.25;
 
 pub(crate) fn data_url_bytes(url: &str) -> Option<Vec<u8>> {
     let (head, body) = url.strip_prefix("data:")?.split_once(',')?;
@@ -350,8 +417,31 @@ fn unescape(body: &str) -> Vec<u8> {
 
 /// Whether `bytes` are an animation, which a still would stop.
 pub(crate) fn moves(bytes: &[u8]) -> bool {
-    let head = &bytes[..bytes.len().min(64)];
-    head.starts_with(b"GIF8") || (head.starts_with(b"RIFF") && head.windows(4).any(|w| w == b"ANIM"))
+    let webp = || bytes.starts_with(b"RIFF") && bytes.get(12..16) == Some(b"VP8X");
+    let told = || bytes.get(20).is_some_and(|flags| flags & 0x02 != 0);
+    bytes.starts_with(b"GIF8") || (webp() && told()) || png_moves(bytes)
+}
+
+/// Whether a PNG says, ahead of its pixels, that it has more than one frame.
+fn png_moves(bytes: &[u8]) -> bool {
+    let Some(mut rest) = bytes.strip_prefix(b"\x89PNG\r\n\x1a\n") else {
+        return false;
+    };
+    while let Some((head, after)) = rest.split_first_chunk::<8>() {
+        let [a, b, c, d, kind @ ..] = *head;
+        match &kind {
+            b"acTL" => return true,
+            b"IDAT" | b"IEND" => return false,
+            _ => {}
+        }
+        // Its bytes, and a checksum.
+        let long = u32::from_be_bytes([a, b, c, d]) as usize;
+        let Some(next) = long.checked_add(4).and_then(|long| after.get(long..)) else {
+            return false;
+        };
+        rest = next;
+    }
+    false
 }
 
 /// The size in a `data:` URL's header.
