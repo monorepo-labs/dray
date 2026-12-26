@@ -7,7 +7,7 @@ publish.workspace = true
 [dependencies]
 base64 = "0.23"
 dray_core.workspace = true
-rune.workspace = true
+rune = { workspace = true, features = ["jpeg-encode"] }
 tokio.workspace = true
 ui-base.workspace = true
 ui-text.workspace = true
