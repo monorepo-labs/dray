@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use rune::{El, Side, TextStyle, Tx, icon, row, text};
 use serde::Deserialize;
-use ui_base::agents::{auto_update_agents, enabled_agents, tell_auto_update};
+use ui_base::agents::{auto_update_agents, enabled_agents, tell_server};
 use ui_base::cloud::ServerStatus;
 use ui_base::dray_core::harness::Harness;
 use ui_base::icons::lucide;
@@ -65,9 +65,10 @@ fn overwrites_in_place(harness: Harness) -> bool {
     matches!(harness, Harness::Pi | Harness::Omp | Harness::Fx | Harness::OpenCode)
 }
 
-/// The link is up: This Mac hears the switch, and the first time the checks begin.
+/// The link is up: This Mac hears the switch and the channel, and the first
+/// time the checks begin.
 pub fn connected(app: &mut App) {
-    tell_auto_update(app, LOCAL);
+    tell_server(app, LOCAL);
     if !std::mem::replace(&mut updates(app).started, true) {
         app.after(FIRST_CHECK, |app, _| check(app));
         again(app);
@@ -81,13 +82,13 @@ fn again(app: &App) {
     });
 }
 
-/// A server that just came up hears it too.
+/// A server that just came up hears them too.
 pub fn servers_moved(app: &mut App) {
     let servers = app.cloud.servers().into_iter();
     let up = servers.filter(|s| s.status == ServerStatus::Connected);
     let up: HashSet<_> = up.map(|s| s.id).collect();
     let was = std::mem::replace(&mut updates(app).told, up.clone());
-    up.difference(&was).for_each(|s| tell_auto_update(app, s));
+    up.difference(&was).for_each(|s| tell_server(app, s));
 }
 
 pub fn check(app: &mut App) {

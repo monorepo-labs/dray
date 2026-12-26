@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { onFocusChange } from "@/lib/focus";
 import { invoke, listen, LOCAL, serverOfSession, type ServerId } from "@/lib/transport";
 
+import { tellServers } from "@/hooks/useAgentUpdates";
 import { useLocalStorage } from "@/hooks/useLocalStorage";
 import type { InstallError, SessionStatus, UpdateChannel, UpdateStatus } from "@/types/events";
 
@@ -185,6 +186,9 @@ export function useUpdater() {
       clearInterval(timer);
     };
   }, [channel]);
+
+  // The servers' sandbox bases follow this app's channel.
+  useEffect(() => tellServers(), [channel]);
 
   // Both verdicts retire themselves. Neither is a state the app should still be
   // in when the reader next looks at the sidebar.

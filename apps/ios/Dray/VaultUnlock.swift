@@ -56,19 +56,13 @@ private struct PassphraseField: View {
     /// Why it reads as wrong, named on its red mark.
     var problem: String?
     var fill = Theme.raised
+    var returnKey = UIReturnKeyType.send
     let onSubmit: () -> Void
 
     var body: some View {
         HStack(spacing: Theme.Space.s) {
             Image(systemName: "lock.fill").font(.system(size: 13)).foregroundStyle(Theme.secondary).accessibilityHidden(true)
-            // Not a password field's content type: no password manager offers to fill or save it.
-            SecureField("", text: $text, prompt: Text(prompt).foregroundStyle(Theme.tertiary))
-                .textContentType(.oneTimeCode)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .onSubmit(onSubmit)
-                .font(Theme.Font.body)
-                .foregroundStyle(Theme.text)
+            HeldField(prompt: prompt, text: $text, returnKey: returnKey, onSubmit: onSubmit)
                 .accessibilityLabel(label ?? prompt)
             if let problem {
                 Image(systemName: "exclamationmark.circle.fill").font(.system(size: 16)).foregroundStyle(Theme.destructive)
@@ -96,8 +90,7 @@ struct PassphraseFields<After: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.s) {
             if need == .new {
-                PassphraseField(prompt: "New passphrase", label: "New vault passphrase", text: $entry.passphrase, fill: fill) { repeating = true }
-                    .submitLabel(.next)
+                PassphraseField(prompt: "New passphrase", label: "New vault passphrase", text: $entry.passphrase, fill: fill, returnKey: .next) { repeating = true }
             }
             HStack(spacing: Theme.Space.s) {
                 switch need {
@@ -106,12 +99,10 @@ struct PassphraseFields<After: View>: View {
                     PassphraseField(prompt: "Repeat", label: "Repeat passphrase", text: $entry.again,
                                     problem: entry.again.isEmpty || entry.again == entry.passphrase ? nil : "Passphrases differ", fill: fill, onSubmit: onSubmit)
                         .focused($repeating)
-                        .submitLabel(.send)
                 case .unlock:
                     PassphraseField(prompt: prompt, label: "Vault passphrase",
                                     text: Binding(get: { entry.passphrase }, set: { entry = PassphraseEntry(passphrase: $0) }),
                                     problem: entry.wrong ? "Wrong passphrase" : nil, fill: fill, onSubmit: onSubmit)
-                        .submitLabel(.send)
                 }
                 after
             }
@@ -155,7 +146,7 @@ private struct UnlockVaultForm: View {
                 .buttonStyle(FilledStyle())
                 .disabled(!entry.ready(need))
             }
-            if let error { Text(error).font(Theme.Font.footnote).foregroundStyle(Theme.destructive) }
+            if let error { CardError(error) }
         }
         .disabled(busy)
     }

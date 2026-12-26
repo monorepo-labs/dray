@@ -114,3 +114,18 @@ fn every_tab_leads_with_this_parts_cards() {
         assert_eq!(page::cards(&app, tab).len(), cards, "{tab}");
     }
 }
+
+#[test]
+fn moving_channel_tells_the_server() {
+    let mut app = app();
+    let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let heard = told.clone();
+    app.answer_with(&["set_dray_beta"], move |_, args| {
+        heard.lock().unwrap().push(args.clone());
+        Ok(json!(null))
+    });
+    app.part_mut::<State>().channel = Some("beta");
+    about::move_channel(&mut app, &mut Tx::default());
+    assert_eq!(app.prefs.str("ade.updateChannel"), Some("beta"));
+    assert_eq!(*told.lock().unwrap(), [json!({ "on": true })]);
+}

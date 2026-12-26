@@ -2385,6 +2385,7 @@ async fn connection(
             let args = tag_dictation(&call.cmd, call.args, island);
             let answer = match call.cmd.as_str() {
                 "island_links" => island_links(island).await.into_reply(),
+                cmd if !may_dictate(cmd, island) => Err(Json::text(format!("unknown command {cmd}"))),
                 "watch_docs" => {
                     let answer = watch_docs(connection, args, sink).await;
                     // Armed after the client left, so nothing else drops it.
@@ -2528,12 +2529,17 @@ async fn island_links(island: bool) -> Result<Value, Value> {
     host_call("island_links", Value::Null).await.unwrap_or_else(|| Ok(json!([])))
 }
 
+/// Whether this connection may send `cmd`, where it is a dictation command.
+/// Beside a Rune app those are the island's alone.
+fn may_dictate(cmd: &str, island: bool) -> bool {
+    island || cfg!(feature = "desktop") || !beside_app() || !crate::transcription::HOSTED.contains(&cmd)
+}
+
 /// Dictation forwarded to the app carries `via`, set here off the hello and
 /// never taken from the caller, so only the island's connection counts as the
 /// island in `transcribe_audio`'s report.
-#[cfg(feature = "desktop")]
 fn tag_dictation(cmd: &str, args: Value, island: bool) -> Value {
-    if !crate::transcription::HOSTED.contains(&cmd) {
+    if !beside_app() || !crate::transcription::HOSTED.contains(&cmd) {
         return args;
     }
     let mut args = match args {
@@ -2545,11 +2551,6 @@ fn tag_dictation(cmd: &str, args: Value, island: bool) -> Value {
         args.insert("via".into(), json!("island"));
     }
     Value::Object(args)
-}
-
-#[cfg(not(feature = "desktop"))]
-fn tag_dictation(_: &str, args: Value, _: bool) -> Value {
-    args
 }
 
 /// What the island did, counted off its connection rather than a per-call
@@ -2753,8 +2754,7 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
     }
     // The recorder and model live in the app, so a client with no microphone
     // of its own — the Island — dictates through the app's.
-    #[cfg(feature = "desktop")]
-    if crate::transcription::HOSTED.contains(&cmd) {
+    if beside_app() && crate::transcription::HOSTED.contains(&cmd) {
         return host_call(cmd, args).await.unwrap_or_else(|| Err(json!("Open Dray to dictate."))).into_reply();
     }
     // The Island's title opens its session in the app's window, which only the
@@ -2987,6 +2987,7 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         check_agent_updates() => ok(crate::agent_updates::check_agent_updates().await);
         update_agents() => ok(crate::agent_upkeep::update_agents(sink).await);
         set_auto_update_agents(on: bool) => crate::agent_upkeep::set_auto_update_agents(on).await;
+        set_dray_beta(on: bool) => crate::agent_upkeep::set_dray_beta(on).await;
         update_agent(harness: Harness) => crate::agent_updates::update_agent(harness).await;
         install_agent(harness: Harness) => crate::agent_updates::install_agent(harness).await;
         recheck_agent(harness: Harness) => ok(crate::agent_updates::recheck_agent(harness).await);
@@ -3521,6 +3522,20 @@ mod tests {
         let (id, ()) = tokio::join!(start(), app);
         assert_eq!(id.unwrap(), "m1");
         host_list().leave(7001);
+    }
+
+    #[cfg(not(feature = "desktop"))]
+    #[tokio::test]
+    async fn only_the_island_may_use_the_apps_microphone() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let _one = HOSTING.lock().await;
+        assert!(super::may_dictate("start_transcription", false), "a dray-serve has no app's to use");
+        super::BESIDE_APP.store(true, Relaxed);
+        let island = crate::transcription::HOSTED.map(|cmd| super::may_dictate(cmd, true));
+        let others = crate::transcription::HOSTED.map(|cmd| super::may_dictate(cmd, false));
+        let else_ = super::may_dictate("send_msg", false);
+        super::BESIDE_APP.store(false, Relaxed);
+        assert_eq!((island, others, else_), ([true; 6], [false; 6], true));
     }
 
     #[cfg(feature = "desktop")]

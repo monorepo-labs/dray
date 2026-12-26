@@ -102,6 +102,11 @@ pub struct AppSettings {
     /// and tells every server on each connect; on until it has.
     #[serde(default = "enabled_by_default")]
     pub auto_update_agents: bool,
+    /// Whether the app takes beta releases, for the Dray on this server's
+    /// sandbox bases (#2754). Told on each connect, as the switch above is;
+    /// stable until it has.
+    #[serde(default)]
+    pub dray_beta: bool,
     /// Fields a newer build wrote, carried back untouched: `SessionIndexItem`'s
     /// own `unknown` bargain, since this file is rewritten whole too.
     #[serde(flatten)]
@@ -174,6 +179,7 @@ impl Default for AppSettings {
             sandbox_sizes: Default::default(),
             prompt_suggestions: enabled_by_default(),
             auto_update_agents: enabled_by_default(),
+            dray_beta: false,
             unknown: Default::default(),
         }
     }
@@ -366,6 +372,7 @@ mod tests {
             sandbox_sizes: [("agent37".to_string(), "4cpu-16gb".to_string())].into(),
             prompt_suggestions: false,
             auto_update_agents: false,
+            dray_beta: true,
             unknown: Default::default(),
         };
 
