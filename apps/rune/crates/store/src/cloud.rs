@@ -122,9 +122,10 @@ impl Store {
         let Some(item) = self.cloud.due.remove(id) else { return };
         let item = self.session(id).cloned().unwrap_or(item);
         let server = server_of(&item.cwd).to_string();
-        // Its turn's end asks again, and so does the next look at one whose
-        // machine stopped.
-        if self.status(&item) == SessionStatus::InProgress || !self.servers.reaches(&server) {
+        // Its turn's end asks again, and so do the catch-up it waits on and the
+        // next look at one whose machine stopped.
+        let unsettled = self.status(&item) == SessionStatus::InProgress || self.loaded(id) && self.catching_up(id);
+        if unsettled || !self.servers.reaches(&server) {
             self.cloud.written.remove(id);
             return self.kept_whole(&server);
         }
@@ -513,6 +514,19 @@ mod tests {
             in_time(&mut store).answers(&mut store, snap(on_disk, None));
             assert_eq!(crate::fixture::ids(&store, "s"), want);
         }
+    }
+
+    #[test]
+    fn a_copy_waits_for_what_the_chat_may_lack() {
+        let (mut store, asked) = opened(snap(&["a"], None));
+        asked.answers(&mut store, Value::Null);
+        store.catch_up("s", None, true, true);
+        let since = Asked::next(&mut store);
+        assert_eq!(since.cmd, "get_session_since");
+        store.event_from("box", "agent_event", &cut("c"));
+        assert!(Asked::in_time(&mut store).is_empty(), "b is still on its way");
+        since.answers(&mut store, json!([ev("b"), cut("c")]));
+        assert_eq!(in_time(&mut store).cmd, "cloud_transcript");
     }
 
     #[test]

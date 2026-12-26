@@ -4,6 +4,7 @@
 //! that is logged whether its chat is open or not.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use dray_core::events::AgentEvent;
 use dray_core::store::{SessionPage, SessionSnapshot, SessionStatus};
@@ -11,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::keep::{Lines, Packed, Standing};
 use crate::load::{Held, SINCE_IDS, parse};
-use crate::servers::{LOCAL, server_of};
+use crate::servers::{LOCAL, ServerId, server_of};
 use crate::{Chat, Effect, FIRST_TURNS, Store, read_ref};
 
 /// Reads out at once, whatever they are read from: the sandboxes a server
@@ -30,6 +31,16 @@ pub(crate) struct Warm {
     filling: HashSet<String>,
     /// Those of either the reader opened meanwhile.
     wanted: HashSet<String>,
+    /// How often each server's connection has dropped or opened.
+    links: HashMap<ServerId, u64>,
+}
+
+impl Warm {
+    /// A session deleted.
+    pub(crate) fn forget(&mut self, id: &str) {
+        self.wanted.remove(id);
+        self.failed.remove(id);
+    }
 }
 
 impl Store {
@@ -95,7 +106,8 @@ impl Store {
                 Ok(reply) if store.kept.expects(&session) => store.pack(&session, move || {
                     Some(Packed::of(parse::<Option<SessionSnapshot>>(Ok(reply)).ok()??))
                 }),
-                Ok(_) => {}
+                // Settled or dropped meanwhile. A reader who went to it still waits.
+                Ok(_) => store.open_wanted(&session),
                 Err(e) => {
                     log::debug!("could not read {session} ahead: {e}");
                     store.kept.unexpect(&session);
@@ -145,13 +157,21 @@ impl Store {
     /// Makes a copy away from the window's thread, and keeps it.
     fn pack(&mut self, id: &str, make: impl FnOnce() -> Option<Packed> + Send + 'static) {
         let id = id.to_string();
+        let link = self.link(&id);
         self.ask(Effect::Aside(Box::new(move || {
             let packed = make();
             Box::new(move |store: &mut Store| {
                 match packed {
+                    // It lacks what was said between that connection and this one.
+                    _ if store.link(&id) != link => {}
                     // Read by itself or deleted while it was made.
                     Some(packed) if !store.loaded(&id) && !store.deleted.contains(&id) => {
+                        let expected = store.kept.expects(&id);
                         store.kept.keep(packed);
+                        // Too large to hold, it would be read again for good.
+                        if expected && store.kept.standing(&id) == Standing::Absent {
+                            store.warm.failed.insert(id.clone());
+                        }
                         if !store.servers.reaches(store.servers.of(&id)) {
                             store.kept.is_behind(&id);
                         }
@@ -165,6 +185,10 @@ impl Store {
                 store.warm();
             })
         })));
+    }
+
+    fn link(&self, id: &str) -> u64 {
+        self.warm.links.get(self.servers.of(id)).copied().unwrap_or(0)
     }
 
     /// Whether a copy is held of `id`'s transcript, or one is on its way.
@@ -188,10 +212,16 @@ impl Store {
 
     /// The connection to `server` is gone, or this is a new one.
     pub(crate) fn copies_dropped(&mut self, server: &str) {
+        *self.warm.links.entry(server.into()).or_default() += 1;
         let (servers, now) = (&self.servers, self.now);
         let row = |id: &str| {
             let modified = self.session(id).map(|i| i.modified.clone());
-            (self.status_of(id), modified.unwrap_or_default())
+            // A task in the background goes on logging past its turn.
+            let status = match self.tasks.contains_key(id) {
+                true => SessionStatus::InProgress,
+                false => self.status_of(id),
+            };
+            (status, modified.unwrap_or_default())
         };
         let rows: HashMap<String, _> = self.kept.held().map(|id| (id.to_string(), row(id))).collect();
         let ours = |id: &str| servers.of(id) == server;
@@ -210,7 +240,7 @@ impl Store {
             }
             let row = self.sessions.iter().find(|i| i.session_id == id);
             match row {
-                Some(row) if self.kept.missed_nothing(&id, row) => self.kept.fill(&id, Lines::default()),
+                Some(row) if self.kept.missed_nothing(&id, row) => self.kept.presume(&id),
                 Some(_) => self.fill(&id),
                 // Settled or deleted meanwhile, and not in the way of a click.
                 None => self.kept.forget(&id),
@@ -270,8 +300,9 @@ impl Store {
             }
             return filling;
         }
-        // Being read or packed already: the click takes that.
-        if self.kept.expects(id) && (up || !self.warm.out.contains(id)) {
+        // Being read or packed already: the click takes that, unless one is here.
+        let here = matches!(self.kept.standing(id), Standing::Current | Standing::Heavy);
+        if !here && self.kept.expects(id) && (up || !self.warm.out.contains(id)) {
             self.warm.wanted.insert(id.into());
             return true;
         }
@@ -280,18 +311,28 @@ impl Store {
         if !up && self.servers.is_cloud(self.servers.of(id)) {
             return false;
         }
-        let Some(mut copy) = self.kept.take(id) else {
+        let Some((mut copy, sure)) = self.take_copy(id) else {
             return false;
         };
         if let Some(item) = self.session(id) {
             copy.index_item = item.clone();
         }
-        let held = Held::of(copy.events.iter().map(|e| e.id.as_str()));
         self.touch(id, touch);
         self.upsert(copy);
         self.evict(None);
-        self.catch_up(id, Some(held), true, true);
+        self.catch_up(id, Some(sure), true, true);
         true
+    }
+
+    /// The copy held of `id`, no longer kept, and what of it has nothing missing
+    /// in between.
+    pub(crate) fn take_copy(&mut self, id: &str) -> Option<(SessionSnapshot, Arc<Held>)> {
+        let doubt = self.kept.doubt(id);
+        let copy = self.kept.take(id)?;
+        let sure = doubt.and_then(|last| copy.events.iter().position(|e| e.id == last));
+        let sure = sure.map_or(copy.events.len(), |at| at + 1);
+        let held = Held::of(copy.events[..sure].iter().map(|e| e.id.as_str()));
+        Some((copy, held))
     }
 }
 
@@ -300,7 +341,7 @@ mod tests {
     use super::*;
     use crate::fixture::{Asked, event_json, ids, said, session_json};
     use crate::seen::Looking;
-    use crate::servers::{Remote, ServerId};
+    use crate::servers::Remote;
     use crate::{Load, Read};
 
     const THEN: &str = "2026-01-01T00:00:00Z";
@@ -554,14 +595,23 @@ mod tests {
     }
 
     fn long(id: &str) -> Value {
-        let mut state = 7u64;
+        noise(id, 7, 12000)
+    }
+
+    /// One event no deflate makes smaller than a megabyte.
+    fn huge(id: &str, seed: u64) -> Value {
+        noise(id, seed + 7, 130_000)
+    }
+
+    fn noise(id: &str, seed: u64, words: usize) -> Value {
+        let mut state = seed;
         let mut noise = || {
             state ^= state << 13;
             state ^= state >> 7;
             state ^= state << 17;
             format!("{state:016x}")
         };
-        let text: String = (0..12000).map(|_| noise()).collect();
+        let text: String = (0..words).map(|_| noise()).collect();
         event_json("a", id, 1, json!({ "type": "assistant_text", "text": text }))
     }
 
@@ -643,6 +693,154 @@ mod tests {
             .answers(&mut store, rows("two").into());
         asked(&mut store);
         assert_eq!(store.warm.out.len(), AT_ONCE);
+    }
+
+    #[test]
+    fn a_hover_then_a_click_on_a_sandboxs_chat_saves_it_whole() {
+        let mut store = ready("idle");
+        store.set_remotes(remote(true, true));
+        assert!(
+            store.hover("a").is_none(),
+            "drawn from its copy, with no read to cancel"
+        );
+        look(&mut store, Some("a"));
+        let calls = asked(&mut store);
+        assert!(!names(&calls).contains(&"get_session_by_id a"));
+        for (name, call) in calls {
+            if name == "get_session_since a" {
+                call.answers(&mut store, json!([]));
+            }
+        }
+        assert!(store.cloud.keeping(|id| id == "a"));
+    }
+
+    #[test]
+    fn a_read_that_fails_leaves_the_chat_that_is_drawn() {
+        let mut store = ready("idle");
+        look(&mut store, Some("a"));
+        store.land_transcript("a", Err("lost the connection to box".into()));
+        assert_eq!(
+            (ids(&store, "a").as_str(), &store.chats["a"].load),
+            ("e1", &Load::Ready)
+        );
+    }
+
+    #[test]
+    fn a_doubt_outlasts_a_look_while_the_machine_is_stopped() {
+        for cloud in [false, true] {
+            let mut store = ready("idle");
+            drop_and_return(&mut store, "idle", THEN);
+            store.follow(&said("a", "e3", 3));
+            store.set_remotes(remote(false, cloud));
+            look(&mut store, Some("a"));
+            for (name, call) in asked(&mut store) {
+                match name.as_str() {
+                    "cloud_transcript a" => call.answers(&mut store, Value::Null),
+                    "get_session_since a" => call.fails(&mut store, "gone"),
+                    _ => {}
+                }
+            }
+            for (_, call) in asked(&mut store) {
+                call.fails(&mut store, "gone");
+            }
+            assert_eq!(ids(&store, "a"), "e1 e3");
+            store.set_remotes(remote(true, cloud));
+            store.event_from("box", "live_state", &json!({ "queued": [] }));
+            let since = one(&mut store, "get_session_since a");
+            assert_eq!(since.args["after"], json!(["e1"]), "cloud: {cloud}");
+        }
+    }
+
+    #[test]
+    fn one_too_large_to_hold_is_read_once() {
+        let mut store = Store::default();
+        store.set_remotes(remote(true, false));
+        list(&mut store, json!([row("a", THEN, "idle")]));
+        let read = one(&mut store, "get_session_by_id a");
+        let huge = (0..12).map(|n| huge(&format!("e{n}"), n)).collect();
+        land(&mut store, read, tail("a", huge));
+        assert!(!names(&asked(&mut store)).contains(&"get_session_by_id a"));
+        assert_eq!(store.kept.standing("a"), Standing::Absent);
+    }
+
+    #[test]
+    fn a_click_asks_from_before_a_drop_that_seemed_to_miss_nothing() {
+        let mut store = ready("idle");
+        drop_and_return(&mut store, "idle", THEN);
+        store.follow(&said("a", "e3", 3));
+        look(&mut store, Some("a"));
+        assert_eq!(ids(&store, "a"), "e1 e3");
+        let since = one(&mut store, "get_session_since a");
+        assert_eq!(since.args["after"], json!(["e1"]));
+        land(&mut store, since, json!([said("a", "e2", 2), said("a", "e3", 3)]));
+        assert_eq!(ids(&store, "a"), "e1 e2 e3");
+    }
+
+    #[test]
+    fn one_with_work_in_the_background_is_read_again_after_a_drop() {
+        let mut store = ready("idle");
+        let task = json!({ "taskId": "t", "taskType": "local_agent", "description": "look" });
+        let tasks = json!({ "type": "background_tasks_changed", "tasks": [task] });
+        store.event_from("box", "agent_event", &event_json("a", "t1", 2, tasks));
+        assert!(store.tasks.contains_key("a"));
+        drop_and_return(&mut store, "idle", THEN);
+        one(&mut store, "get_session_by_id a");
+    }
+
+    #[test]
+    fn one_put_away_as_it_is_read_still_opens() {
+        let mut store = Store::default();
+        store.set_remotes(remote(true, false));
+        list(&mut store, json!([row("a", THEN, "idle")]));
+        let read = one(&mut store, "get_session_by_id a");
+        look(&mut store, Some("a"));
+        store.evict(Some("a"));
+        land(&mut store, read, tail("a", vec![said("a", "e1", 1)]));
+        let read = one(&mut store, "get_session_by_id a");
+        land(&mut store, read, tail("a", vec![said("a", "e1", 1)]));
+        assert_eq!(ids(&store, "a"), "e1");
+        assert!(store.warm.wanted.is_empty());
+    }
+
+    #[test]
+    fn one_deleted_as_the_reader_waits_holds_up_no_other() {
+        let mut store = Store::default();
+        store.set_remotes(remote(true, false));
+        list(&mut store, json!([row("a", THEN, "idle")]));
+        let read = one(&mut store, "get_session_by_id a");
+        look(&mut store, Some("a"));
+        store.event("session_deleted", &json!({ "sessionId": "a" }));
+        read.fails(&mut store, "no");
+        list(&mut store, json!([row("b", THEN, "idle")]));
+        one(&mut store, "get_session_by_id b");
+    }
+
+    #[test]
+    fn a_click_draws_the_copy_that_is_being_read_again() {
+        let mut store = ready("idle");
+        store.follow(&long("e2"));
+        let prompt = json!({ "type": "user_message", "text": "next" });
+        store.event_from("box", "agent_event", &event_json("a", "e3", 3, prompt));
+        let read = one(&mut store, "get_session_by_id a");
+        look(&mut store, Some("a"));
+        assert_eq!(ids(&store, "a"), "e1 e2 e3");
+        land(&mut store, read, tail("a", vec![said("a", "e3", 3)]));
+        assert_eq!(ids(&store, "a"), "e1 e2 e3");
+    }
+
+    #[test]
+    fn what_was_packed_over_a_drop_is_not_taken_as_current() {
+        let mut store = Store::default();
+        store.set_remotes(remote(true, false));
+        list(&mut store, json!([row("a", THEN, "idle")]));
+        one(&mut store, "get_session_by_id a").answers(&mut store, tail("a", vec![said("a", "e1", 1)]));
+        let packing = store.take_effects().into_iter().find_map(|e| match e {
+            Effect::Aside(work) => Some(work),
+            _ => None,
+        });
+        drop_and_return(&mut store, "idle", LATER);
+        packing.unwrap()()(&mut store);
+        assert_eq!(store.kept.standing("a"), Standing::Absent);
     }
 
     #[test]

@@ -54,6 +54,7 @@ pub(crate) struct Lines {
     turns: u32,
     /// Calls held whole that have not been answered: their results are too.
     whole: HashSet<String>,
+    last: Option<String>,
 }
 
 /// Whether a call starts a task or sends one a message: a bot's chat draws both
@@ -73,6 +74,7 @@ impl Lines {
 
     fn write(&mut self, event: AgentEvent) {
         self.turns += u32::from(opens(&event));
+        self.last = Some(event.id.clone());
         let whole = match &event.payload {
             P::ToolCallStarted { call_id, input, .. } => speaks(input) && self.whole.insert(call_id.clone()),
             P::ToolCallCompleted { call_id, .. } => self.whole.remove(call_id),
@@ -112,6 +114,7 @@ impl Lines {
         self.loose.append(&mut later.loose);
         self.turns += later.turns;
         self.whole.extend(later.whole);
+        self.last = later.last.or(self.last.take());
     }
 
     fn size(&self) -> usize {
@@ -178,6 +181,8 @@ struct Copy {
     older_before: Option<u64>,
     lines: Lines,
     gap: Option<Gap>,
+    /// The last event before a drop that was only presumed to have missed nothing.
+    doubt: Option<String>,
     /// To be read again, being mostly turns the newest frame would leave out.
     heavy: bool,
 }
@@ -234,6 +239,7 @@ impl Kept {
             older_before: packed.older_before,
             lines,
             gap: None,
+            doubt: None,
             heavy: false,
         };
         if copy.size() <= budget {
@@ -391,6 +397,20 @@ impl Kept {
         let running = SessionStatus::InProgress;
         let gap = self.copy(id).and_then(|c| c.gap.as_ref());
         gap.is_some_and(|g| g.was != running && now.status != running && g.modified == now.modified)
+    }
+
+    /// Takes a copy as current that seems to have missed nothing. A task can log
+    /// while it is idle, so opening it still asks from here on.
+    pub fn presume(&mut self, id: &str) {
+        if let Some(copy) = self.copies.iter_mut().find(|c| c.id == id) {
+            copy.doubt = copy.doubt.take().or_else(|| copy.lines.last.clone());
+        }
+        self.fill(id, Lines::default());
+    }
+
+    /// The event after which a copy may lack one, where there is any doubt.
+    pub fn doubt(&self, id: &str) -> Option<String> {
+        self.copy(id)?.doubt.clone()
     }
 
     /// The newest ids of a copy whose gap is cheaper to fill than its turn is to

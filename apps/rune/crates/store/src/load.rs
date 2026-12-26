@@ -169,7 +169,11 @@ impl Store {
             // Its machine is stopped, and looking at a task never wakes one.
             let session = id.to_string();
             self.kept_cloud(&server.clone(), id, move |store, disk| {
-                let held = store.kept.take(&session);
+                let held = store.take_copy(&session).map(|(copy, sure)| {
+                    // Asked from there once its machine is back.
+                    store.loads.catching.insert(session.clone(), sure);
+                    copy
+                });
                 match joined(disk, held) {
                     Some(copy) => land(store, Ok(copy)),
                     None => store.read_tail(server, ticket, args, land),
@@ -235,7 +239,7 @@ impl Store {
                 if says {
                     self.say(e.clone());
                 }
-                if let Some(chat) = self.chats.get_mut(id) {
+                if let Some(chat) = self.chats.get_mut(id).filter(|c| c.load != Load::Ready) {
                     chat.fail(e);
                 }
             }
@@ -523,6 +527,11 @@ impl Store {
         });
     }
 
+    /// Whether `id`'s chat may lack something its server has been asked for.
+    pub(crate) fn catching_up(&self, id: &str) -> bool {
+        self.loads.catching.contains_key(id)
+    }
+
     fn missed_from_tail(&mut self, catching: Catching) {
         let id = catching.id.clone();
         let mut args = json!({ "sessionId": id, "turns": FIRST_TURNS });
@@ -580,7 +589,7 @@ impl Store {
             return;
         };
         if fresh.is_empty() {
-            return;
+            return self.keep_cloud(&id);
         }
         if let Some(chat) = self.chat(&id) {
             chat.caught_up(&held.ids, &fresh);
