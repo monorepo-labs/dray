@@ -226,9 +226,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_unheard_address_refuses_at_once_until_it_listens() {
+    async fn an_unheard_address_refuses_until_it_listens() {
         let (free, addr) = unheard();
-        let asked = tokio::time::timeout(std::time::Duration::from_secs(1), TcpStream::connect(addr)).await;
+        // Windows takes two seconds to refuse, where a dropped one takes over a minute.
+        let asked = tokio::time::timeout(std::time::Duration::from_secs(4), TcpStream::connect(addr)).await;
         assert_eq!(asked.expect("left waiting").unwrap_err().kind(), io::ErrorKind::ConnectionRefused);
         let _listener = free.listen(8).unwrap();
         TcpStream::connect(addr).await.unwrap();
