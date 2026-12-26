@@ -11,10 +11,10 @@ use ui_base::theme::Theme;
 use ui_base::{App, Place, fade, radius, type_};
 
 use crate::cache::View;
-use crate::load::{self, Drawn, copy_failed, copy_id, shown};
+use crate::load::{self, Drawing, Drawn, copy_failed, copy_id, shown};
 use crate::thumbnail::still;
 use crate::viewer::{MediaSet, Viewer};
-use crate::{Media, Picture, Root, Size};
+use crate::{Media, Picture, Room, Root, Size, near};
 
 /// Drawn before the rest fold into a count. Three is what fits beside a bubble
 /// without the pictures outweighing the sentence they were sent with.
@@ -48,6 +48,17 @@ enum Shape {
     Tile { side: f32 },
     /// Its own shape, scaled down to fit both caps.
     Whole { max_w: f32, max_h: f32 },
+}
+
+impl Shape {
+    /// What there is inside its `border`.
+    fn room(self, border: f32) -> Room {
+        let inside = |n: f32| n - border * 2.0;
+        match self {
+            Shape::Tile { side } => Room::Square(inside(side)),
+            Shape::Whole { max_w, max_h } => Room::Within(inside(max_w), inside(max_h)),
+        }
+    }
 }
 
 struct Frame {
@@ -264,7 +275,7 @@ pub fn thumb(app: &App, id: &str, root: Option<&Root>, item: &Media, side: f32) 
             .child(frame.absolute(0.0, 0.0))
             .child(play_mark(side));
     };
-    let e = cover(app, id, root, picture, el().size(side, side));
+    let e = covered(app, id, root, picture, el().size(side, side), Room::Square(side));
     let waiting = shown(app, &picture.key).image.is_none() && !copy_failed(app, &copy_id(id, &picture.key));
     e.children(waiting.then(|| pulse(look, side)))
 }
@@ -272,7 +283,17 @@ pub fn thumb(app: &App, id: &str, root: Option<&Root>, item: &Media, side: f32) 
 /// `picture` cropped to fill `frame`, which brings its own size. The frame is
 /// left as it is until the picture comes, and where it never does.
 pub fn cover(app: &App, id: &str, root: Option<&Root>, picture: &Picture, frame: El) -> El {
-    let e = watched(frame, id, root, picture, false);
+    covered(app, id, root, picture, frame, Room::Whole)
+}
+
+fn covered(app: &App, id: &str, root: Option<&Root>, picture: &Picture, frame: El, room: Room) -> El {
+    let drawing = Drawing {
+        room,
+        probe: false,
+        asks: false,
+        border: 0.0,
+    };
+    let e = watched(frame, id, root, picture, drawing);
     match shown(app, &picture.key).image {
         Some(image) => e.pixels_fit(image.pixels(), SurfaceFit::Fill),
         None => e,
@@ -350,7 +371,13 @@ fn picture_box(app: &App, id: &str, root: Option<&Root>, picture: &Picture, fram
     let look = app.look();
     let Drawn { image, size, .. } = shown(app, &picture.key);
     let failed = copy_failed(app, &copy_id(id, &picture.key));
-    let e = watched(el(), id, root, picture, probe);
+    let drawing = Drawing {
+        room: frame.shape.room(frame.border),
+        border: frame.border,
+        probe,
+        asks: false,
+    };
+    let e = watched(el(), id, root, picture, drawing);
     let e = match (frame.shape, size) {
         (Shape::Tile { side }, _) => e.size(side, side),
         (Shape::Whole { max_w, max_h }, Some(size)) if !failed => {
@@ -377,11 +404,50 @@ fn picture_box(app: &App, id: &str, root: Option<&Root>, picture: &Picture, fram
 /// Keeps `picture` read for as long as this empty element is on the page, for a
 /// caller that draws it another way, from [`shown`]. `id` as for a row.
 pub fn watch(id: &str, root: Option<&Root>, picture: &Picture) -> El {
-    watched(el(), id, root, picture, true)
+    let drawing = Drawing {
+        room: Room::Whole,
+        probe: true,
+        asks: false,
+        border: 0.0,
+    };
+    watched(el(), id, root, picture, drawing)
+}
+
+/// Asks for `picture` for as long as this empty element is on the page, till its
+/// size is known. From then on what draws it, in `room`, has it read ([`placed`]).
+pub fn ask(id: &str, picture: &Picture, room: Room) -> El {
+    let (probe, asks, border) = (true, true, 0.0);
+    // Not `id`, which a [`watch`] of the same picture may go by.
+    watched(
+        el(),
+        &format!("{id}/ask"),
+        None,
+        picture,
+        Drawing {
+            room,
+            probe,
+            asks,
+            border,
+        },
+    )
+}
+
+/// Has `e`, which draws `picture` in `room`, keep it read while it is in the
+/// window or near it.
+pub fn placed(e: El, id: &str, picture: &Picture, room: Room) -> El {
+    let drawing = Drawing {
+        room,
+        probe: false,
+        asks: false,
+        border: 0.0,
+    };
+    // Around it, since `e` has a key and a layout of its own.
+    let inside = el().absolute(0.0, 0.0).w_full().h_full();
+    e.child(watched(inside, id, Some(&Root::window()), picture, drawing))
 }
 
 /// Has `e`, copy `id` of `picture`, say when it comes, goes and moves.
-fn watched(e: El, id: &str, root: Option<&Root>, picture: &Picture, probe: bool) -> El {
+fn watched(e: El, id: &str, root: Option<&Root>, picture: &Picture, drawing: Drawing) -> El {
     let id = copy_id(id, &picture.key);
     let (held, scroller, gone, moved) = (picture.clone(), root.cloned(), id.clone(), id.clone());
     let e = e
@@ -394,15 +460,17 @@ fn watched(e: El, id: &str, root: Option<&Root>, picture: &Picture, probe: bool)
                 View::Visible
             };
             quietly(app, tx, |app| {
-                load::mount(app, &held, &id, scroller.as_ref(), view, probe);
+                load::mount_in(app, &held, &id, scroller.as_ref(), view, drawing);
             });
         })
         .on_unmount(move |app: &mut App, tx: &mut Tx| quietly(app, tx, |app| load::unmount(app, &gone)));
     if root.is_none() {
         return e;
     }
+    let in_window = root == Some(&Root::window());
     e.on_layout_tx(move |app: &mut App, rect, tx: &mut Tx| {
-        if !load::laid_out(app, &moved, rect) {
+        let resized = in_window && near::frame(app);
+        if !load::laid_out(app, &moved, rect) && !resized {
             tx.live_only();
         }
     })

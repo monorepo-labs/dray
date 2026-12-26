@@ -137,3 +137,26 @@ fn a_subagents_picture_has_no_scroller_to_wait_for() {
     assert_eq!(Root::of("s", &event(ui_base::Value::Null)), Some(Root::chat("s")));
     assert_eq!(Root::of("s", &event(ui_base::json!({ "id": "a" }))), None);
 }
+
+/// The first copy laid out in a taller window says so for those that did not move.
+#[test]
+fn a_taller_window_judges_what_stayed_where_it_was() {
+    let mut app = App::bare();
+    app.window.set(ui_base::WindowFacts {
+        size: (600.0, 100.0),
+        ..app.window.get()
+    });
+    frame(&mut app);
+    let window = Root::window();
+    let picture = crate::Picture::file(crate::load::tests::fixture("wide.png"));
+    load::mount(&mut app, &picture, "stays", Some(&window), View::Unreported, false);
+    load::laid_out(&mut app, "stays", [0.0, 700.0, 100.0, 100.0]);
+    let drawn = |app: &App| load::shown(app, &picture.key).image.is_some();
+    assert!(!drawn(&app));
+    app.window.set(ui_base::WindowFacts {
+        size: (600.0, 800.0),
+        ..app.window.get()
+    });
+    assert!(frame(&mut app));
+    assert!(drawn(&app));
+}

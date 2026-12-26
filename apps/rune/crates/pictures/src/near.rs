@@ -32,6 +32,11 @@ impl Root {
         Root(ui_base::chat_scroller(session))
     }
 
+    /// The window itself, for what is drawn in more than one scroller.
+    pub fn window() -> Root {
+        Root("window".into())
+    }
+
     /// What a row for `event` of `session` is read in. `None` for a subagent's:
     /// its tab shows with the chat hidden, and has no scroller to watch.
     pub fn of(session: &str, event: &AgentEvent) -> Option<Root> {
@@ -48,6 +53,22 @@ pub fn watch_scroller(scroller: El, root: &Root) -> El {
             tx.live_only();
         }
     })
+}
+
+/// Notes how large the window is, for what is in [`Root::window`]. True where
+/// that is news.
+fn see_window(app: &mut App) -> bool {
+    let (w, h) = app.window.get().size;
+    let (Root(key), rect) = (Root::window(), [0.0, 0.0, w, h]);
+    app.part_mut::<Pictures>().roots.insert(key, rect) != Some(rect)
+}
+
+/// Judges what is in the window again once it is another size, which moves none
+/// of it. True where that changed any picture.
+pub(crate) fn frame(app: &mut App) -> bool {
+    let Root(key) = Root::window();
+    load::see_display(app);
+    see_window(app) && load::moved(app, |_, copy| copy.root.as_ref() == Some(&key))
 }
 
 /// Points between a box and the view, each a `(top, bottom)`: 0 where they overlap.

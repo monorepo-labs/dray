@@ -334,7 +334,7 @@ fn shown(app: &App, item: &Shown, media: &Media, area: (f32, f32), window: (f32,
             .child(player::viewed(app, &key, item, room));
     };
     let drawn = ui_pictures::shown(app, &picture.key);
-    let image = drawn.image.and_then(|image| Some((image, image.intrinsic_size()?)));
+    let image = drawn.image.zip(drawn.size);
     match image {
         None if !drawn.failed => {
             let side = window.0.min(window.1) * 0.6;
@@ -352,8 +352,8 @@ fn shown(app: &App, item: &Shown, media: &Media, area: (f32, f32), window: (f32,
             })
             .color(app.look().c.foreground)
             .transition(Transition::none()),
-        Some((image, [w, h])) => {
-            let (w, h) = player::fit((w, h), (area.0 * 0.8, area.1 * 0.8));
+        Some((image, size)) => {
+            let (w, h) = player::fit((size.w as f32, size.h as f32), (area.0 * 0.8, area.1 * 0.8));
             solid(el())
                 .size(w, h)
                 .key(format!("whole/{}", item.src))

@@ -22,9 +22,61 @@ impl Size {
         (ok(w) && ok(h)).then_some(Size { w, h })
     }
 
+    /// This size, `scale` as large.
+    pub(crate) fn scaled(self, scale: f32) -> Size {
+        let px = |n: u32| ((n as f32 * scale).round() as u32).max(1);
+        Size {
+            w: px(self.w),
+            h: px(self.h),
+        }
+    }
+
     /// Bytes its pixels take once decoded.
     pub(crate) fn pixels(self) -> usize {
         self.w as usize * self.h as usize * 4
+    }
+}
+
+/// The room a copy is drawn in, in points: how many of its pixels it needs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Room {
+    /// Every one, for a caller that can't say.
+    Whole,
+    /// Scaled down to fit this width and height.
+    Within(f32, f32),
+    /// Cropped to fill a square this wide.
+    Square(f32),
+    /// Scaled down to fit this much of the window, as a viewer does.
+    Window(f32),
+}
+
+/// What the window draws with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Seen {
+    /// Its pixels to a point, the reader's zoom included.
+    pub density: f32,
+    pub window: (f32, f32),
+}
+
+/// Pixels held for each one drawn. A picture seldom starts at a whole pixel, and
+/// one with no more than it is drawn at goes soft for it.
+const AMPLE: f32 = 1.5;
+
+impl Room {
+    /// The part of `size` it needs, 1 at most.
+    pub(crate) fn scale(self, size: Size, seen: Seen) -> f32 {
+        let (w, h) = (size.w as f32, size.h as f32);
+        let within = |max_w: f32, max_h: f32| (max_w / w).min(max_h / h);
+        let points = match self {
+            Room::Whole => return 1.0,
+            Room::Within(max_w, max_h) => within(max_w, max_h),
+            Room::Square(side) => side / w.min(h),
+            Room::Window(share) => within(seen.window.0 * share, seen.window.1 * share),
+        };
+        match points * seen.density * AMPLE {
+            scale if scale > 0.0 => scale.min(1.0),
+            _ => 1.0,
+        }
     }
 }
 
