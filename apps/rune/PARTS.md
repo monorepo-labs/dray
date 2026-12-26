@@ -406,6 +406,8 @@ What only the OS does: the native menu, single instance, deep links, dock badge,
 
 It only stops the server, for *Quit and stop sessions*; `packaging` starts it. The server's calls back into the app (`show_session`, `selected_session`) are `App::asked`'s. A window place carried over from today's Mac app is read at the scale of the display it was on; that wants a look on a Mac with two.
 
+On Wayland nothing tells the app of input in other apps: X's idle clock is off there. So the reader counts as at the computer, for phone alerts, only from what this window hears (`viewing.rs`). What an input method composes is not heard yet, only its keys that reach the window. `ext-idle-notify` and GNOME's idle monitor would say the rest.
+
 To settle before Rune ships: a `dray-serve` built by `release-cli.yml` has no analytics key, so what `telemetry` sends through one is lost. The app's own server has it.
 
 Files: `hooks/useDockBadge.ts` `lib/attention.ts` `lib/presence.ts`
@@ -848,8 +850,6 @@ Files: `components/Holiday.tsx` `components/holiday/*` `hooks/useHoliday.ts` `li
 Done. The break screen, over the whole window, and the clock that raises it.
 
 `crates/breaks` holds what Settings' Breaks tab (`settings-extras`) draws too: `CARDS`, `tile`, `BreakSettings`, `INTERVALS`; its Preview is `ui_breaks::set_due(app, true)`. The browser hides its page while `ui_breaks::is_due(app)`.
-
-Left: `x11_idle.rs` and `parts/desktop/src/idle.rs` ask X11 the same thing. Keep one, once `apps::x11_idle` in `apps/desktop` is open to a build without its `desktop` feature.
 
 Files: `components/BreakOverlay.tsx` `components/breakScenes.tsx` `lib/breaks.ts`
 
