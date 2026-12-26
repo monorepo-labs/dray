@@ -98,7 +98,9 @@ The core knows an app's own server from a `dray-serve` by its `desktop` feature,
 
 ## Versions
 
-`apps/rune/VERSION` is this app's, and nothing else reads as it. The Tauri app goes on being `0.x` in `tauri.conf.json`, and this one is `1.0.0-beta.N`: above every stable release that can still ship, so none of them pulls a Beta reader back. Raise it for each beta. What's New goes on reading the Tauri app's, whose changelog the two share.
+`apps/rune/VERSION` is this app's, and nothing else reads as it. The Tauri app goes on being `0.x` in `tauri.conf.json`, and this one is `1.0.0-beta.N`: above every stable release that can still ship, so none of them pulls a Beta reader back. Raise it for each beta.
+
+What's New reads one changelog, `apps/desktop/CHANGELOG.md` on `main`, for both apps. Give a beta its own section there, `## 1.0.0-beta.N · <date> · notify`, merged before the tag: only a reader on Beta sees it, and drayhq.com/changelog leaves it out. A card shows the section's first three titles. What `main` brought in goes on being announced from the Tauri app's sections.
 
 ## A release
 
