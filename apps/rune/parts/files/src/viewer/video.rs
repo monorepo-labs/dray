@@ -200,19 +200,19 @@ fn tick(app: &mut App, key: &str, path: &str) {
         cfg!(target_os = "linux") && player.is_seeking() && video.sent.is_some_and(|sent| sent.elapsed() < PATIENCE);
     if !held_up && let Some(to) = video.owed.take() {
         video.sent = Some(Instant::now());
-        // GStreamer's pipeline is never told to stop at the end, so a seek back from
-        // there would run on, and Rune drops a pause of a player that has ended.
-        if player.state() == PlayerState::Ended {
-            player.play();
-            player.pause();
-        }
+        let ended = player.state() == PlayerState::Ended;
         if to.exact {
             player.seek(to.at);
         } else {
             player.seek_fast(to.at);
         }
-        if video.plays_on && !player.is_playing() {
+        if ended || (video.plays_on && !player.is_playing()) {
             player.play();
+        }
+        // GStreamer's pipeline is never told to stop at the end, so a seek back from
+        // there would run on. Rune passes a pause on only from a player that plays.
+        if ended && !video.plays_on {
+            player.pause();
         }
     }
     let goes_on = player.is_playing() || video.owed.is_some();
@@ -372,7 +372,8 @@ fn scrub(key: &str, path: &str, now: f64, end: f64, width: f32) -> El {
                 video.plays_on = video.player.as_ref().is_some_and(Player::is_playing);
             }
             // Held still while it plays, it has gone on from where it was pressed.
-            let gone_on = |p: &Player| p.is_playing() && !p.is_seeking();
+            let gone_on =
+                |p: &Player| matches!(p.state(), PlayerState::Playing | PlayerState::Ended) && !p.is_seeking();
             let gone_on = video.owed.is_none() && video.player.as_ref().is_some_and(gone_on);
             let held = video.drag.filter(|_| event.phase != Phase::Up || !gone_on);
             if let Some(to) = sought(held, event.phase, to) {
