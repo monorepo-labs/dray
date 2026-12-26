@@ -23,8 +23,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use ui_base::store::Read;
 use ui_base::{
-    Action, App, Engine, NEW_TASK_ROW, NewTaskBrowser, Page, Part, Place, Shortcut, Tab as RowTab, TabAct, View, Work,
-    pressed, type_,
+    Action, App, Engine, HostCall, NEW_TASK_ROW, NewTaskBrowser, Page, Part, Place, Shortcut, Tab as RowTab, TabAct,
+    View, Work, pressed, type_,
 };
 
 use crate::calls::web;
@@ -109,6 +109,17 @@ impl Part for Browser {
             _ => {}
         }
         Some(Value::Null)
+    }
+
+    fn browses(&self) -> bool {
+        ui_pages::has_source()
+    }
+
+    /// A step may come before the engine's first look, and `browser-control`,
+    /// which is asked next, wants the engine.
+    fn host(&self, call: HostCall, app: &mut App, tx: &mut Tx) -> Option<HostCall> {
+        engine::lend(app, tx);
+        Some(call)
     }
 
     fn connected(&self, app: &mut App) {
@@ -409,7 +420,6 @@ fn pane(app: &App, pane: &Pane) -> El {
                 Some(size) => stage.child(device::framed(look, size, app.zoom() as f32, page)),
                 None => stage.child(page),
             }
-            .children(prompts::over(app, tab.id))
         }
     };
     let recorded = w
@@ -419,6 +429,8 @@ fn pane(app: &App, pane: &Pane) -> El {
         let secs = (calls::now(app) - since).max(0) / 1000;
         marks::recording(look, secs)
     });
+    // Over a recording's cover too: nobody but the reader answers it.
+    let question = shown.and_then(|t| prompts::over(app, t.id));
     let bar = shown.filter(|_| main).and_then(|_| device::bar(app, &pane.session));
     let of = pane.session.clone();
     col()
@@ -428,7 +440,7 @@ fn pane(app: &App, pane: &Pane) -> El {
         .min_h(0.0)
         .child(chrome::chrome(app, pane, tab))
         .children(bar)
-        .child(device::measured(stage.children(notice), pane))
+        .child(device::measured(stage.children(notice).children(question), pane))
         .children(main.then(|| calls::typing(w, &pane.session)))
         .child(start::unseen(format!("fetch/{of}")).on_mount(move |app: &mut App, _| calls::fetch_tabs(app, &of)))
 }

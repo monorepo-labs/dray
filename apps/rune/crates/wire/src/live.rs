@@ -52,7 +52,7 @@ enum Msg {
     Cancel(u64),
     /// This app's answer to call `.1`, asked on connection `.0`.
     Reply(u64, u64, Reply),
-    /// What the app hosts moved.
+    /// The app offers to host, which only a hello can say.
     Hosting,
 }
 
@@ -255,26 +255,15 @@ impl Line {
     ///
     /// No pings: loopback cannot die silently, and a server the reader's
     /// machine slept through is still there.
-    async fn serve(&mut self, socket: Socket, mut offered: Option<bool>) -> End {
+    async fn serve(&mut self, socket: Socket, offered: Option<bool>) -> End {
         let (mut out, mut frames) = socket.split();
         let mut pending: HashMap<u64, Slot> = HashMap::new();
         self.connection += 1;
         let end = loop {
-            let offer = self.shared.offer();
-            match (offered, offer) {
-                // Only a hello makes a host, and the answers still to come would
-                // be lost with the connection.
-                (None, Some(_)) if pending.is_empty() => break End::Again,
-                // Said on this connection: a host that went, even to come
-                // straight back, takes the Island's other machines with it.
-                (Some(said), Some(browser)) if said != browser => {
-                    let frame = json!({ "host": { "browser": browser } });
-                    if out.send(Message::text(frame.to_string())).await.is_err() {
-                        break End::Lost;
-                    }
-                    offered = offer;
-                }
-                _ => {}
+            // Only a hello makes a host, and the answers still to come would be
+            // lost with the connection.
+            if offered.is_none() && self.shared.offer().is_some() && pending.is_empty() {
+                break End::Again;
             }
             let msg = if let Some(call) = self.queue.pop_front() {
                 Msg::Call(call)

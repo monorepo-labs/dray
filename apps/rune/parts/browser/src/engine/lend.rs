@@ -21,6 +21,7 @@ impl Pages for Engine {
             opener: t.opener,
             closing: self.closing.contains_key(&t.id),
             asks: self.asks(t.id),
+            dialog: self.dialog_up(t.id),
         };
         self.tabs.all.iter().map(read).collect()
     }
@@ -30,7 +31,9 @@ impl Pages for Engine {
     }
 
     fn close(&mut self, tab: i32) {
-        self.ask_to_close(tab);
+        if !self.dialog_up(tab) {
+            self.ask_to_close(tab);
+        }
     }
 
     fn activate(&mut self, tab: i32) {
