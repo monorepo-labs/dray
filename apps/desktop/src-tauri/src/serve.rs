@@ -2224,6 +2224,8 @@ async fn connection(
         tokio::spawn(host_call("reload_servers", Value::Null));
     }
 
+    // Whether the island has dictated here, so its going closes the microphone.
+    let mut dictated = false;
     // As the client last said, for what it opens next.
     let mut open = None;
     // Cancellable reads in flight on this connection, by the call's id as JSON.
@@ -2314,6 +2316,9 @@ async fn connection(
             });
             continue;
         }
+        // The level too, which it asks for all through a recording: one begun
+        // before this server started has no start on this connection.
+        dictated |= island && matches!(call.cmd.as_str(), "start_transcription" | "transcription_level");
         let (sink, replies) = (sink.clone(), replies.clone());
         let key = CANCELLABLE.contains(&call.cmd.as_str()).then(|| call.id.to_string());
         let tracked = key.clone().map(|key| (key, running.clone()));
@@ -2360,6 +2365,11 @@ async fn connection(
 
     crate::push::connection_closed(connection);
     tokio::task::spawn_blocking(move || crate::docs::unwatch_client(connection));
+    // The app holds the microphone the island opened, and an island killed or
+    // crashed told it nothing. One that cancelled as it quit is told twice.
+    if dictated {
+        tokio::spawn(host_call("cancel_transcription", json!({ "via": "island" })));
+    }
     // Dropping its waiters answers every call still out on it.
     let left = host_list().leave(connection);
     if left != Left::Unseen {
@@ -3337,10 +3347,70 @@ mod tests {
         std::fs::remove_file(&file).ok();
     }
 
+    /// Whoever hosts, hosts for the whole process, so one of these runs at a time.
+    static HOSTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     #[tokio::test]
     async fn only_the_island_is_handed_the_apps_links() {
+        let _one = HOSTING.lock().await;
         assert!(island_links(false).await.is_err());
         assert_eq!(island_links(true).await, Ok(json!([])), "no app connected is no links");
+    }
+
+    /// An island killed as it dictates tells the app nothing, so the server says
+    /// it: the microphone is the app's. One that never dictated closes none.
+    #[tokio::test]
+    async fn an_island_going_away_closes_the_microphone() {
+        let _one = HOSTING.lock().await;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    connection(tcp, Sink::new(|_, _| {}), Hub::default(), "tok", Path::new("/nonexistent"), true).await.ok();
+                });
+            }
+        });
+        let says = async |who: Value, calls: &[&str]| {
+            let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+            let mut hello = json!({ "v": PROTOCOL, "token": "tok" });
+            hello.as_object_mut().unwrap().extend(who.as_object().unwrap().clone());
+            ws.send(Message::text(hello.to_string())).await.unwrap();
+            for cmd in calls {
+                ws.send(Message::text(json!({ "id": 1, "cmd": cmd, "args": {} }).to_string())).await.unwrap();
+            }
+            ws
+        };
+        let mut app = says(json!({ "host": { "browser": false }, "client": "desktop" }), &[]).await;
+        while host_list().current().is_none() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        /// Whether the app is told to close the microphone within `wait`.
+        async fn told(app: &mut (impl StreamExt<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin), wait: u64) -> bool {
+            let read = async {
+                while let Some(Ok(message)) = app.next().await {
+                    let frame: Value = serde_json::from_str(&frame_in(message).unwrap_or_default()).unwrap_or_default();
+                    if frame["cmd"] == "cancel_transcription" {
+                        return;
+                    }
+                }
+            };
+            tokio::time::timeout(std::time::Duration::from_millis(wait), read).await.is_ok()
+        }
+
+        // A recording may have begun before this server did, so the level counts.
+        for cmd in ["start_transcription", "transcription_level"] {
+            says(json!({ "client": "island" }), &[cmd]).await.close(None).await.unwrap();
+            assert!(told(&mut app, 5000).await, "{cmd}");
+        }
+        for (client, cmd) in [("island", "island_opened"), ("ios", "start_transcription")] {
+            says(json!({ "client": client }), &[cmd]).await.close(None).await.unwrap();
+            assert!(!told(&mut app, 200).await, "{client} {cmd}");
+        }
+        drop(app);
+        while host_list().current().is_some() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
     }
 
     #[cfg(feature = "desktop")]
