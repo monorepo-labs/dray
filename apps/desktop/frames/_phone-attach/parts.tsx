@@ -17,6 +17,8 @@ import type { Item } from "./items";
 import VoiceOrb from "./orb";
 
 export type Os = "ios" | "android";
+/// Which composer: B, Attach beside the orb, or A, Attach leading the picks row.
+export type By = "orb" | "picks";
 
 /// Both apps' type scale (Theme.swift, Theme.kt).
 export const T = {
@@ -236,7 +238,7 @@ export function Tile({ item, on = "bg-card", small = false }: { item: Item; on?:
         className={cn(
           "relative overflow-hidden rounded-[10px] border-0 p-0 whitespace-normal hover:opacity-90",
           small ? "h-14" : "h-[72px]",
-          picture ? (small ? "w-14" : "w-[72px]") : cn("flex-col items-start justify-between border border-border", small ? "w-[140px] gap-0 px-2 py-1.5" : "w-[156px] p-2.5", on, "dark:hover:bg-muted"),
+          picture ? (small ? "w-14" : "w-[72px]") : cn("flex-col items-start justify-between border border-border", small ? cn("gap-0 px-2 py-1.5", state === "large" ? "w-[156px]" : "w-[140px]") : "w-[156px] p-2.5", on, "dark:hover:bg-muted"),
         )}
       >
         {picture ? (
@@ -249,8 +251,8 @@ export function Tile({ item, on = "bg-card", small = false }: { item: Item; on?:
               </span>
             )}
             {state && (
-              <span className={cn("absolute inset-0 flex items-center justify-center bg-background/75", bad ? "text-destructive" : "text-foreground")}>
-                {state === "uploading" ? <Ring of={progress} /> : <RotateCw className="size-6" strokeWidth={2.5} />}
+              <span className={cn("absolute inset-0 flex bg-background/75", small ? "items-end p-1.5" : "items-center justify-center", bad ? "text-destructive" : "text-foreground")}>
+                {state === "uploading" ? <Ring of={progress} className={small ? "size-[22px]" : undefined} /> : <RotateCw className={small ? "size-[22px]" : "size-6"} strokeWidth={2.5} />}
               </span>
             )}
           </>
@@ -318,30 +320,43 @@ function Actions({ os, send, off = false }: { os: Os; send: string; off?: boolea
   );
 }
 
-/// A bare icon in the picks row, with a finger's hit area around it.
-function PickIcon({ label, children }: { label: string; children: ReactNode }) {
+/// A bare icon in the picks row, drawn at 24 with a finger's hit area around it.
+/// Attach takes the full 44; two side by side take 40, which is where they meet.
+function PickIcon({ label, full = false, children }: { label: string; full?: boolean; children: ReactNode }) {
   return (
-    <Button variant="ghost" aria-label={label} className="-mx-2.5 -my-2 size-11 rounded-full text-muted-foreground [&_svg:not([class*='size-'])]:size-[18px]">
+    <Button variant="ghost" aria-label={label} className={cn("-my-2 h-11 rounded-full p-0 text-muted-foreground [&_svg:not([class*='size-'])]:size-[18px]", full ? "-mx-2.5 w-11" : "-mx-2 w-10")}>
       {children}
     </Button>
   );
 }
 
 export type Place = "chat" | "bot" | "task";
+export type Names = { model: string; effort: string; machine: string; project: string };
+const NAMES: Names = { model: "Opus 5.6", effort: "High", machine: "MacBook Pro", project: "storefront" };
 
-export function Picks({ place = "chat", plus = false, keyboard = false, busy = false, start = false }: { place?: Place; plus?: boolean; keyboard?: boolean; busy?: boolean; start?: boolean }) {
+/// Where a new task runs, on a line of its own once Attach and the keyboard share the picks row.
+function Where({ names }: { names: Names }) {
+  return (
+    <div className={cn("-mb-1.5 flex h-7 w-full items-center justify-center gap-4 text-muted-foreground", T.footnote)}>
+      <span className="flex min-w-0 items-center gap-[5px]"><ServersIcon className="size-3" /><span className="truncate">{names.machine}</span></span>
+      <span className="flex min-w-0 items-center gap-[5px]"><FolderIcon className="size-3" /><span className="truncate">{names.project}</span></span>
+    </div>
+  );
+}
+
+export function Picks({ place = "chat", plus = false, keyboard = false, busy = false, start = false, names = NAMES }: { place?: Place; plus?: boolean; keyboard?: boolean; busy?: boolean; start?: boolean; names?: Names }) {
   return (
     <div className={cn("flex h-7 w-full items-center gap-4 whitespace-nowrap text-muted-foreground", start ? "pl-4" : "justify-center", T.footnote)}>
-      {plus && <PickIcon label="Attach"><Plus className="size-[22px]" /></PickIcon>}
-      <span className="flex items-center gap-[5px]">
+      {plus && <PickIcon label="Attach" full><Plus className="size-[22px]" /></PickIcon>}
+      <span className="flex min-w-0 items-center gap-[5px]">
         <AgentIcon harness="claude_code" brand className="size-[13px]" />
-        <span className={cn("text-foreground", T.strong)}>Opus 5.6</span>
-        <span className={QUIET}>High</span>
+        <span className={cn("truncate text-foreground", T.strong)}>{names.model}</span>
+        <span className={cn("shrink-0", QUIET)}>{names.effort}</span>
       </span>
-      {place === "task" && (
+      {place === "task" && !plus && (
         <>
-          <span className="flex items-center gap-[5px]"><ServersIcon className="size-3" />MacBook Pro</span>
-          <span className="flex items-center gap-[5px]"><FolderIcon className="size-3" />storefront</span>
+          <span className="flex items-center gap-[5px]"><ServersIcon className="size-3" />{names.machine}</span>
+          <span className="flex items-center gap-[5px]"><FolderIcon className="size-3" />{names.project}</span>
         </>
       )}
       <PickIcon label="More picks"><Ellipsis strokeWidth={3} /></PickIcon>
@@ -366,9 +381,9 @@ function Beside({ label, children }: { label: string; children: ReactNode }) {
 /// The dock at a chat's foot. `by: "orb"` flanks the orb with Attach and the
 /// keyboard; `by: "picks"` leaves the dock as it ships and leads the picks row with Attach.
 export function Dock({
-  os = "ios", place = "chat", by = "orb", items = [], text, busy = false, off = false, over,
+  os = "ios", place = "chat", by = "orb", items = [], text, busy = false, off = false, over, names,
 }: {
-  os?: Os; place?: Place; by?: "orb" | "picks"; items?: Item[]; text?: string; busy?: boolean; off?: boolean; over?: ReactNode;
+  names?: Names; os?: Os; place?: Place; by?: By; items?: Item[]; text?: string; busy?: boolean; off?: boolean; over?: ReactNode;
 }) {
   const orb = by === "orb";
   const ready = !!text || items.length > 0;
@@ -386,16 +401,20 @@ export function Dock({
         {orb && <Beside label="Attach"><Plus className="size-6" /></Beside>}
         <VoiceOrb size={covers && os === "ios" ? 120 : 76} />
         {orb && <Beside label="Keyboard"><KeyboardIcon /></Beside>}
-        {over}
+        {orb && over}
       </div>
       {ready && <div className="w-full pt-1.5"><Actions os={os} send={covers ? "Start task" : "Send"} off={off} /></div>}
-      <Picks place={place} plus={!orb} keyboard={!orb} busy={busy} />
+      {covers && !orb && <Where names={names ?? NAMES} />}
+      <div className="relative w-full">
+        <Picks place={place} plus={!orb} keyboard={!orb} busy={busy} names={names} />
+        {!orb && over}
+      </div>
     </div>
   );
 }
 
 /// The app's own text field, holding what is attached above the words.
-export function Field({ items = [], text, placeholder = "Message", voice = false, bottom = "pb-[30px]" }: { items?: Item[]; text?: string; placeholder?: string; voice?: boolean; bottom?: string }) {
+export function Field({ items = [], text, placeholder = "Message", by = "orb", voice = false, bottom = "pb-[30px]" }: { items?: Item[]; text?: string; placeholder?: string; by?: By; voice?: boolean; bottom?: string }) {
   const send = (
     <Button aria-label="Send" disabled={!text && !items.length} className="m-1.5 size-8 rounded-full border-0 bg-foreground p-0 text-background hover:bg-foreground/90 disabled:opacity-30">
       <ArrowUp className="size-[18px]" strokeWidth={3} />
@@ -408,7 +427,7 @@ export function Field({ items = [], text, placeholder = "Message", voice = false
   return (
     <div className={cn("z-10 flex shrink-0 flex-col gap-3.5 px-5 pt-3", bottom)}>
       <div className="flex flex-col rounded-[20px] border border-border bg-card">
-        {items.length > 0 && <div className="overflow-hidden rounded-t-[19px] pt-2.5"><Tray items={items} bleed="px-2.5" on="bg-muted" /></div>}
+        {items.length > 0 && <div className="overflow-hidden rounded-t-[19px] pt-2.5"><Tray items={items} small={by === "picks"} bleed="px-2.5" on="bg-muted" /></div>}
         {voice ? (
           <>
             <span className="flex px-4">{words}</span>
@@ -420,10 +439,10 @@ export function Field({ items = [], text, placeholder = "Message", voice = false
             </span>
           </>
         ) : (
-          <span className="flex items-end">{plus}{words}{send}</span>
+          <span className={cn("flex items-end", by === "picks" && "pl-4")}>{by === "orb" && plus}{words}{send}</span>
         )}
       </div>
-      <Picks start keyboard={false} />
+      <Picks start plus={by === "picks"} />
     </div>
   );
 }
@@ -431,14 +450,15 @@ export function Field({ items = [], text, placeholder = "Message", voice = false
 const SOURCES = [["Photos", Image], ["Camera", Camera], ["Files", Folder]] as const;
 
 /// The system's own menu, over the button that opened it. Paste shows while a picture is copied.
-export function AttachMenu({ os = "ios", paste = false }: { os?: Os; paste?: boolean }) {
+export function AttachMenu({ os = "ios", by = "orb", paste = false }: { os?: Os; by?: By; paste?: boolean }) {
   const ios = os === "ios";
   const row = cn("w-full justify-start gap-3.5 rounded-none border-0 px-4 font-normal [&_svg]:size-[21px]", ios ? "h-11 text-[17px]" : "h-12 text-base");
   return (
     <div
       role="menu"
       className={cn(
-        "absolute bottom-[calc(50%+34px)] left-0 z-30 flex flex-col overflow-hidden shadow-2xl shadow-black/60",
+        by === "orb" ? "bottom-[calc(50%+34px)] left-0" : "bottom-[calc(50%+26px)] left-[58px]",
+        "absolute z-30 flex flex-col overflow-hidden shadow-2xl shadow-black/60",
         ios ? "w-[220px] rounded-[26px] border border-border bg-muted/85 py-2.5 backdrop-blur-2xl" : "w-[250px] rounded-[4px] bg-muted py-2",
       )}
     >
@@ -480,7 +500,7 @@ export function Keys({ os = "ios" }: { os?: Os }) {
 }
 
 /// The keyboard's sheet. Attach sits over the keys, what is picked beside it.
-export function TextSheet({ os = "ios", items, text, paste = false }: { os?: Os; items: Item[]; text: string; paste?: boolean }) {
+export function TextSheet({ os = "ios", by = "orb", items, text, paste = false }: { os?: Os; by?: By; items: Item[]; text: string; paste?: boolean }) {
   const ios = os === "ios";
   const done = <Button variant="ghost" className={cn("-mx-2.5 h-11 px-2.5", ios ? T.headline : T.pill)}>Done</Button>;
   return (
@@ -505,9 +525,13 @@ export function TextSheet({ os = "ios", items, text, paste = false }: { os?: Os;
             </span>
           )}
         </div>
-        <div className="flex items-center gap-3 pb-3 pl-5">
-          <Button variant="secondary" aria-label="Attach" className="size-11 rounded-full border-0"><Plus className="size-6" /></Button>
-          <div className="min-w-0 flex-1"><Tray items={items} bleed="pr-5" on="bg-muted" /></div>
+        <div className={cn("flex items-center pb-3", by === "orb" ? "gap-3 pl-5" : "gap-1.5 pl-[9px]")}>
+          {by === "orb" ? (
+            <Button variant="secondary" aria-label="Attach" className="size-11 rounded-full border-0"><Plus className="size-6" /></Button>
+          ) : (
+            <Button variant="ghost" aria-label="Attach" className="size-11 rounded-full p-0 text-muted-foreground"><Plus className="size-[22px]" /></Button>
+          )}
+          <div className="min-w-0 flex-1"><Tray items={items} small={by === "picks"} bleed="pr-5" on="bg-muted" /></div>
         </div>
         <Keys os={os} />
       </div>
