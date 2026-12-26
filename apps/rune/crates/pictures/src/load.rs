@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
-use rune::{GpuBudget, Image, ImageCache, Tx};
+use rune::{El, GpuBudget, Image, ImageCache, SurfaceFit, Transition, Tx, el};
 use ui_base::store::time::now_millis;
 use ui_base::{App, json};
 
@@ -58,6 +58,9 @@ pub struct Pictures {
     version: u64,
     #[cfg(test)]
     held_reads: bool,
+    /// Whether a test has a graphics card draw.
+    #[cfg(test)]
+    gpu: bool,
     /// Work a test is holding back, as a slow disk or server would.
     #[cfg(test)]
     held_work: Option<VecDeque<Work>>,
@@ -101,6 +104,19 @@ impl Copies {
         let rooms = self.rooms(key);
         let size = sizes.known(key).filter(|_| !rooms.is_empty())?;
         Some(source::needed(&rooms, size, self.seen))
+    }
+
+    /// Points from the nearest copy of `key` to the view it is in, as laid out last.
+    fn off(&self, roots: &HashMap<String, [f32; 4]>, key: &str) -> f32 {
+        let of = self.all.values().filter(|c| c.key == key && !c.asks);
+        let off = of.filter_map(|c| {
+            let Some(root) = &c.root else {
+                return (c.view == View::Visible).then_some(0.0);
+            };
+            let (view, off) = near::place(c.rect?, *roots.get(root)?, c.view);
+            (view != View::Hidden).then_some(off)
+        });
+        off.fold(f32::INFINITY, f32::min)
     }
 }
 
@@ -164,6 +180,11 @@ struct Pixels {
     bytes: Arc<[u8]>,
     /// What it could not be decoded again for, so what there is has to do.
     stuck: Option<Need>,
+    /// [`source::Decoded::small`], drawn while `bare`.
+    small: Option<rune::Pixels>,
+    /// The graphics card has none of `image`: let go of with the window hidden, or
+    /// not up yet. Drawn, it would be an empty box until that is.
+    bare: bool,
 }
 
 impl Pixels {
@@ -228,12 +249,60 @@ pub struct Drawn<'a> {
     pub size: Option<Size>,
     /// Every copy on the page found no picture, and none has come since.
     pub failed: bool,
+    small: Option<&'a rune::Pixels>,
+    /// Nobody can see the window.
+    unseen: bool,
+}
+
+impl Drawn<'_> {
+    /// What to draw of it, once it is in.
+    pub fn layers(&self) -> Option<Layers> {
+        let whole = self.image?.pixels();
+        Some(match self.small {
+            // Drawn out of sight it would be read again, which Rune lets go of at once
+            // there, on and on.
+            Some(small) => Layers {
+                pixels: small.clone(),
+                over: (!self.unseen).then(|| whole.clone()),
+            },
+            None => Layers {
+                pixels: whole.clone(),
+                over: None,
+            },
+        })
+    }
+}
+
+/// A picture as it can be drawn now: while the graphics card has none of it, a small
+/// copy, under the picture itself. That draws nothing yet, but being drawn is what
+/// has it read again, and the window drawn once it is.
+#[derive(Clone)]
+pub struct Layers {
+    pixels: rune::Pixels,
+    over: Option<rune::Pixels>,
+}
+
+impl Layers {
+    /// `e` filled with it as `fit` says, stretched where that says nothing.
+    /// `corner` is the radius `e` has.
+    pub fn on(&self, e: El, fit: Option<SurfaceFit>, corner: f32) -> El {
+        let draws = |e: El, pixels| match fit {
+            Some(fit) => e.pixels_fit(pixels, fit),
+            None => e.pixels(pixels),
+        };
+        let over = self.over.as_ref().map(|whole| {
+            let layer = el().absolute(0.0, 0.0).w_full().h_full().radius(corner);
+            draws(layer, whole).transition(Transition::none())
+        });
+        draws(e, &self.pixels).children(over)
+    }
 }
 
 /// What to draw for picture `key`.
 pub fn shown<'a>(app: &'a App, key: &str) -> Drawn<'a> {
     let held = app.part::<Pictures>();
-    let decoded = held.and_then(|p| Some(&p.pics.get(key)?.image.as_ref()?.image));
+    let of = held.and_then(|p| p.pics.get(key)?.image.as_ref());
+    let decoded = of.map(|pixels| &pixels.image);
     let carried = || {
         held?
             .carried
@@ -245,6 +314,8 @@ pub fn shown<'a>(app: &'a App, key: &str) -> Drawn<'a> {
         image: decoded.or_else(carried),
         size: held.and_then(|p| p.sizes.known(key)),
         failed: held.is_some_and(|p| p.all_failed(key)),
+        small: of.filter(|pixels| pixels.bare).and_then(|pixels| pixels.small.as_ref()),
+        unseen: app.out_of_sight(),
     }
 }
 
@@ -347,17 +418,77 @@ fn drawn_size(sizes: &Sizes, pics: &HashMap<String, Pic>, copies: &Copies, key: 
 /// screenshots, and past it one still being uploaded is let go again every frame
 /// and never shows. A snapshot draws once, before a budgeted upload would land.
 fn make_room(app: &App) {
-    /// For what else the app draws: avatars, icons and stills.
-    const OTHERS: usize = 48 * 1024 * 1024;
     let Some(pictures) = app.handle().and(app.part::<Pictures>()) else {
         return;
     };
     let drawn = pictures
         .cache
         .drawn_bytes(|key| drawn_size(&pictures.sizes, &pictures.pics, &pictures.copies, key));
+    ImageCache::set_gpu_budget(Some(budget(drawn)));
+}
+
+/// Room for `drawn` bytes of pictures on the graphics card.
+///
+/// As much may stay there with the window hidden, for the system to take should it
+/// run short: macOS counts none of that as the app's, and has it all back on screen
+/// in the first frame. Elsewhere there is no such memory, and Rune lets it go.
+fn budget(drawn: usize) -> GpuBudget {
+    /// For what else the app draws: avatars, icons and stills.
+    const OTHERS: usize = 48 * 1024 * 1024;
     // A picture's smaller copies of itself come to a third of it.
     let resident = (drawn + drawn / 3 + OTHERS) as u64;
-    ImageCache::set_gpu_budget(Some(GpuBudget { resident, volatile: 0 }));
+    GpuBudget {
+        resident,
+        volatile: resident,
+    }
+}
+
+/// Whether a graphics card draws the window. In a snapshot none does.
+fn on_gpu(app: &App) -> bool {
+    #[cfg(test)]
+    if app.part::<Pictures>().is_some_and(|p| p.gpu) {
+        return true;
+    }
+    app.handle().is_some() && !app.window.get().cpu_frame
+}
+
+/// Notes which pictures the graphics card has none of, before each frame. True
+/// where that changed any.
+pub(crate) fn see_gpu(app: &mut App) -> bool {
+    let gpu = on_gpu(app);
+    let pictures = app.part_mut::<Pictures>();
+    let mut changed = false;
+    for pixels in pictures.pics.values_mut().filter_map(|pic| pic.image.as_mut()) {
+        let bare = gpu && pixels.small.is_some() && !pixels.image.is_resident();
+        changed |= std::mem::replace(&mut pixels.bare, bare) != bare;
+    }
+    if changed {
+        pictures.touch();
+    }
+    changed
+}
+
+/// The window came on screen, or went off it. Back, it has the graphics card take in
+/// what is in view and what a scroll brings next, ahead of either being drawn.
+pub(crate) fn window_shown(app: &mut App, shown: bool) {
+    if !on_gpu(app) {
+        return;
+    }
+    let next = app.window.get().size.1;
+    let pictures = app.part_mut::<Pictures>();
+    // What is drawn of each goes by it.
+    pictures.touch();
+    let Pictures {
+        pics, copies, roots, ..
+    } = pictures;
+    for (key, pic) in pics.iter().filter(|_| shown) {
+        // A Mac kept them all, bar any the system took, which only asking finds out.
+        if let Some(pixels) = &pic.image
+            && (cfg!(target_os = "macos") || copies.off(roots, key) <= next)
+        {
+            pixels.image.warm();
+        }
+    }
 }
 
 pub(crate) fn now(app: &App) -> i64 {
@@ -737,6 +868,7 @@ fn advance(app: &mut App, key: &str) {
 fn decode(app: &mut App, key: &str, source: Source) {
     // It may take more room than it did, drawn all the while.
     make_room(app);
+    let waits = app.handle().is_some() && on_gpu(app) && !app.out_of_sight();
     let (decoder, wire) = (decoder(app), app.wire().clone());
     let pictures = app.part_mut::<Pictures>();
     let held = pictures.cache.bytes(&source);
@@ -754,7 +886,11 @@ fn decode(app: &mut App, key: &str, source: Source) {
             (None, Some(url)) => source::data_url_bytes(&url)?.into(),
             (None, None) => source::read_own(&wire, &path, || true)?,
         };
-        source::decode(&decoder, bytes, &rooms, seen)
+        let decoded = source::decode(&decoder, bytes, &rooms, seen)?;
+        if waits && decoded.small.is_some() {
+            source::upload(&decoded.image);
+        }
+        Some(decoded)
     };
     let key = key.to_string();
     background(app, work, move |app, image, _| decoded(app, &key, source, image));
@@ -811,6 +947,7 @@ fn decoded(app: &mut App, key: &str, source: Source, image: Option<source::Decod
             scale,
             mips,
             bytes,
+            small,
             ..
         } = image;
         let of = source;
@@ -821,10 +958,13 @@ fn decoded(app: &mut App, key: &str, source: Source, image: Option<source::Decod
             mips,
             bytes,
             stuck: None,
+            small,
+            bare: false,
         });
         pictures.carried.retain(|(path, _)| path != key);
         pictures.touch();
         make_room(app);
+        see_gpu(app);
     }
     settle(app);
     // A newer read may have landed while this one decoded.

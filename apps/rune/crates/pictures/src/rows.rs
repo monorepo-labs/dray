@@ -11,7 +11,7 @@ use ui_base::theme::Theme;
 use ui_base::{App, Place, fade, radius, type_};
 
 use crate::cache::View;
-use crate::load::{self, Drawing, Drawn, copy_failed, copy_id, shown};
+use crate::load::{self, Drawing, copy_failed, copy_id, shown};
 use crate::thumbnail::still;
 use crate::viewer::{MediaSet, Viewer};
 use crate::{Media, Picture, Room, Root, Size, near};
@@ -294,8 +294,9 @@ fn covered(app: &App, id: &str, root: Option<&Root>, picture: &Picture, frame: E
         border: 0.0,
     };
     let e = watched(frame, id, root, picture, drawing);
-    match shown(app, &picture.key).image {
-        Some(image) => e.pixels_fit(image.pixels(), SurfaceFit::Fill),
+    match shown(app, &picture.key).layers() {
+        // `frame` rounds what it holds itself, where it is rounded.
+        Some(layers) => layers.on(e, Some(SurfaceFit::Fill), 0.0),
         None => e,
     }
 }
@@ -369,7 +370,8 @@ fn holder(app: &App, picture: &Picture, frame: &Frame) -> El {
 /// no known size takes no room, but is still watched: coming near is what reads it.
 fn picture_box(app: &App, id: &str, root: Option<&Root>, picture: &Picture, frame: &Frame, probe: bool) -> El {
     let look = app.look();
-    let Drawn { image, size, .. } = shown(app, &picture.key);
+    let drawn = shown(app, &picture.key);
+    let size = drawn.size;
     let failed = copy_failed(app, &copy_id(id, &picture.key));
     let drawing = Drawing {
         room: frame.shape.room(frame.border),
@@ -388,9 +390,10 @@ fn picture_box(app: &App, id: &str, root: Option<&Root>, picture: &Picture, fram
         }
         (Shape::Whole { .. }, _) => return e,
     };
-    let inside = el().w_full().h_full().radius((frame.corner - frame.border).max(0.0));
-    let e = match image {
-        Some(image) => e.child(inside.pixels_fit(image.pixels(), SurfaceFit::Fill)),
+    let corner = (frame.corner - frame.border).max(0.0);
+    let inside = el().w_full().h_full().radius(corner);
+    let e = match drawn.layers() {
+        Some(layers) => e.child(layers.on(inside, Some(SurfaceFit::Fill), corner)),
         None if failed => e,
         None => e.fill(look.c.muted),
     };

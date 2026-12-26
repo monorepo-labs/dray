@@ -122,3 +122,30 @@ fn an_animation_is_known_by_what_its_header_says() {
     assert!(!moves(&webp(0x20)));
     assert!(moves(b"GIF89a"));
 }
+
+#[test]
+fn a_picture_comes_with_a_small_copy_of_itself() {
+    let decoder = ImageCache::new(Arc::new(|| {}));
+    let seen = Seen {
+        density: 2.0,
+        window: (1200.0, 800.0),
+    };
+    let small_in = |name: &str, room| {
+        let bytes = std::fs::read(format!("{}/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        decode(&decoder, bytes.into(), &[room], seen).unwrap().small
+    };
+    let small = |name| small_in(name, Room::Within(600.0, 288.0));
+    assert_eq!(small("wide.png").unwrap().size(), (200, 125));
+    assert_eq!(small("small.png").unwrap().size(), (120, 60), "no larger than it is");
+    assert!(small("moves.gif").is_none(), "an animation keeps its pixels");
+    assert!(
+        small_in("wide.png", Room::Whole).is_none(),
+        "it has smaller ones already"
+    );
+}
+
+#[test]
+fn a_see_through_edge_keeps_its_colour_in_the_small_copy() {
+    let edge = [[200, 100, 40, 255], [0, 0, 0, 0]].concat();
+    assert_eq!(averaged(edge, (2, 1), (1, 1)), [199, 100, 40, 128]);
+}

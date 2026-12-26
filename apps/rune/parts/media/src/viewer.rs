@@ -334,8 +334,7 @@ fn shown(app: &App, item: &Shown, media: &Media, area: (f32, f32), window: (f32,
             .child(player::viewed(app, &key, item, room));
     };
     let drawn = ui_pictures::shown(app, &picture.key);
-    let image = drawn.image.zip(drawn.size);
-    match image {
+    match drawn.layers().zip(drawn.size) {
         None if !drawn.failed => {
             let side = window.0.min(window.1) * 0.6;
             solid(pulse())
@@ -352,16 +351,16 @@ fn shown(app: &App, item: &Shown, media: &Media, area: (f32, f32), window: (f32,
             })
             .color(app.look().c.foreground)
             .transition(Transition::none()),
-        Some((image, size)) => {
+        Some((layers, size)) => {
             let (w, h) = player::fit((size.w as f32, size.h as f32), (area.0 * 0.8, area.1 * 0.8));
-            solid(el())
+            let whole = solid(el())
                 .size(w, h)
                 .key(format!("whole/{}", item.src))
                 .role("img")
                 .label(item.name.clone())
                 .radius(radius::LG)
-                .pixels_fit(image.pixels(), SurfaceFit::Fit)
-                .transition(Transition::none())
+                .transition(Transition::none());
+            layers.on(whole, Some(SurfaceFit::Fit), radius::LG)
         }
     }
 }

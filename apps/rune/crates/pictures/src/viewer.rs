@@ -122,10 +122,14 @@ impl Part for PictureViewer {
     }
 
     fn frame(&self, _: f64, app: &mut App, _: &mut Tx) -> bool {
-        near::frame(app)
+        // Not `||`: each has something to note.
+        near::frame(app) | load::see_gpu(app)
     }
 
     fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
+        if let Action::WindowShown(shown) = action {
+            load::window_shown(app, *shown);
+        }
         // Another list's viewer is that list's to move.
         if !app.part::<Pictures>().is_some_and(|p| p.viewer.open) {
             return false;

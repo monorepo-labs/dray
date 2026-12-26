@@ -23,7 +23,7 @@ mod viewer;
 
 pub use cache::{BUDGET_BYTES, KEPT_FOR_MS, viewed_around};
 pub use clip::{Clip, clip};
-pub use load::{Drawn, Pictures, carry, lend, shown, supply, version};
+pub use load::{Drawn, Layers, Pictures, carry, lend, shown, supply, version};
 pub use media_path::{is_recording, is_screenshot};
 pub use near::{NEAR_SCREENS, Root, watch_scroller};
 pub use rested::{NEEDS_FRAME, Rest, Rested, bring, has_frame, rest};

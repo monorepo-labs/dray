@@ -6,12 +6,12 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
 use rune::{
-    Align, Color, Curve, Cycle, El, InlineAlign, Pixels, PointerButton, ScrollPos, ScrollSource, SpanBox, TextStyle,
-    Tx, WheelEvent, col, el, row, text,
+    Align, Color, Curve, Cycle, El, InlineAlign, PointerButton, ScrollPos, ScrollSource, SpanBox, TextStyle, Tx,
+    WheelEvent, col, el, row, text,
 };
 use ui_base::store::place::{LOCAL, qualify, server_of, split};
 use ui_base::{Action, App, Place as Spot, Shown};
-use ui_pictures::{Picture, Room};
+use ui_pictures::{Layers, Picture, Room};
 use ui_text::borrowed::{MediaKind, media_kind};
 use ui_text::file_path::absolute_path;
 use ui_text::highlight::Kind;
@@ -39,7 +39,7 @@ enum Come {
     Reading,
     Failed,
     /// Its size, and what to draw once that is in too.
-    In((f32, f32), Option<Pixels>),
+    In((f32, f32), Option<Layers>),
 }
 
 /// Opens a file somewhere of the caller's choosing.
@@ -444,10 +444,7 @@ impl<'a> Draw<'a> {
         let drawn = ui_pictures::shown(app, src);
         match drawn.size {
             _ if drawn.failed => Come::Failed,
-            Some(size) => Come::In(
-                (size.w as f32, size.h as f32),
-                drawn.image.map(|image| image.pixels().clone()),
-            ),
+            Some(size) => Come::In((size.w as f32, size.h as f32), drawn.layers()),
             None => Come::Reading,
         }
     }
@@ -1097,15 +1094,15 @@ impl<'d, 'a> Flow<'d, 'a> {
         let key = draw.next_picture();
         let set = draw.beside(path, name_of(path), false);
         draw.ask_file(path);
-        let (size, pixels) = match draw.picture(path) {
-            Come::In(size, pixels) => (size, pixels),
+        let (size, layers) = match draw.picture(path) {
+            Come::In(size, layers) => (size, layers),
             Come::Failed => return false,
             Come::Reading => return true,
         };
         self.close(ink);
         let size = fit(size, (draw.room() - 2.0, 288.0));
         draw.widen(|| size.0 + 2.0);
-        let picture = framed(pixels.as_ref(), size, radius::XL, draw.look);
+        let picture = framed(layers.as_ref(), size, radius::XL, draw.look);
         let picture = ui_pictures::placed(picture, &key, &Picture::file(path), ROOM).key(key);
         let picture = draw.opens(picture, set, name_of(path), alt.into());
         self.blocks.push(Block::new(row().w_full().child(picture), 6.0, 0.0));
@@ -1155,10 +1152,10 @@ impl<'d, 'a> Flow<'d, 'a> {
             };
             let set = draw.beside(&src, name, false);
             let tile = match come {
-                Come::In(size, pixels) => {
+                Come::In(size, layers) => {
                     let size = fit(size, (draw.room().min(576.0) - 2.0, 286.0));
                     wide += size.0 + 8.0;
-                    let picture = framed(pixels.as_ref(), size, radius::LG, draw.look).group_opacity(1.0, 0.9);
+                    let picture = framed(layers.as_ref(), size, radius::LG, draw.look).group_opacity(1.0, 0.9);
                     let of = match file {
                         Some(_) => Picture::file(src.as_str()),
                         None => Picture::url(&src),
@@ -1194,7 +1191,7 @@ impl<'d, 'a> Flow<'d, 'a> {
         }
         self.draw.fits.set(true);
         let come = self.draw.web_picture(src, Ask::Whole);
-        let Come::In(size, Some(pixels)) = come else {
+        let Come::In(size, Some(layers)) = come else {
             if matches!(come, Come::Failed) {
                 if self.spot != In::Line {
                     self.close(ink);
@@ -1212,7 +1209,8 @@ impl<'d, 'a> Flow<'d, 'a> {
         let size = self.sized(e, size);
         let margin = self.picture_margin();
         let alt = e.attr("alt").unwrap_or_default().to_string();
-        let picture = el().key(key.clone()).radius(radius::LG).pixels(&pixels).label(alt);
+        let picture = el().key(key.clone()).radius(radius::LG).label(alt);
+        let picture = layers.on(picture, None, radius::LG);
         let picture = self.pressable(picture);
         self.stand(size, self.savable(picture, src, &key), margin);
     }
@@ -1223,9 +1221,9 @@ impl<'d, 'a> Flow<'d, 'a> {
         let key = self.draw.next_picture();
         let alt = e.attr("alt").unwrap_or_default();
         match self.draw.web_picture(src, Ask::Whole) {
-            Come::In(size, Some(pixels)) => {
+            Come::In(size, Some(layers)) => {
                 let picture = el().w_full().max_w(size.0).aspect_ratio(size.0 / size.1);
-                let picture = picture.key(key).pixels(&pixels).label(alt);
+                let picture = layers.on(picture.key(key).label(alt), None, 0.0);
                 let picture = self.pressable(picture);
                 self.close(ink);
                 self.draw.widen(|| size.0);
@@ -1395,10 +1393,10 @@ const TRIANGLE: f32 = 0.667;
 const TRIANGLE_ROOM: f32 = 1.06;
 
 /// A picture `size` large with a line round it, or its place until it is in.
-fn framed(pixels: Option<&Pixels>, size: (f32, f32), radius: f32, look: &Theme) -> El {
+fn framed(layers: Option<&Layers>, size: (f32, f32), radius: f32, look: &Theme) -> El {
     let inner = el().w_full().aspect_ratio(size.0 / size.1).radius(radius - 1.0);
-    let inner = match pixels {
-        Some(pixels) => inner.pixels(pixels),
+    let inner = match layers {
+        Some(layers) => layers.on(inner, None, radius - 1.0),
         None => inner.fill(look.c.muted),
     };
     col()

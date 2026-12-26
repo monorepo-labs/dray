@@ -633,3 +633,83 @@ fn a_pane_being_dragged_has_pictures_decoded_once_it_stops() {
     assert_eq!(resizing.when(need(0.7), 1450), When::Now);
     assert_eq!(resizing.when(need(1.0), 5000), When::Now);
 }
+
+fn drawn_side(app: &App, key: &str) -> u32 {
+    let (w, h) = shown(app, key).layers().expect("it is drawn").pixels.size();
+    w.max(h)
+}
+
+/// The card lets go of them all with the window hidden, and one it has none of is
+/// an empty box till it is decoded again.
+#[test]
+fn a_picture_the_graphics_card_has_none_of_is_drawn_small() {
+    let key = fixture("wide.png");
+    let mut rt = run(App::bare(), |app, _| proof(app, fixture("wide.png")));
+    let whole = drawn_side(&rt.state, &key);
+    on_screen(&mut rt, |app| {
+        let before = version(app);
+        app.part_mut::<Pictures>().gpu = true;
+        assert!(see_gpu(app));
+        assert_ne!(version(app), before, "a row kept by it is drawn again");
+        assert!(!see_gpu(app), "once");
+    });
+    assert_eq!(drawn_side(&rt.state, &key), 200);
+    assert_eq!(held(&rt.state, &key).unwrap()[0] as u32, whole, "and is still held");
+    on_screen(&mut rt, |app| {
+        app.part_mut::<Pictures>().gpu = false;
+        assert!(see_gpu(app));
+    });
+    assert_eq!(drawn_side(&rt.state, &key), whole);
+}
+
+#[test]
+fn a_hidden_window_leaves_its_pictures_for_the_system_to_take() {
+    let GpuBudget { resident, volatile } = budget(128 << 20);
+    assert!(resident >= 128 << 20);
+    assert_eq!(volatile, resident, "with less, the ones in view would go");
+}
+
+#[test]
+fn the_picture_after_the_one_in_view_is_so_far_off_it() {
+    let mut app = App::bare();
+    let (key, root) = (fixture("wide.png"), Root::new("chat"));
+    let off = |app: &App| {
+        let p = app.part::<Pictures>().unwrap();
+        p.copies.off(&p.roots, &key)
+    };
+    mount(
+        &mut app,
+        &Picture::file(&key),
+        "a",
+        Some(&root),
+        View::Unreported,
+        false,
+    );
+    assert_eq!(off(&app), f32::INFINITY, "not laid out yet");
+    app.part_mut::<Pictures>()
+        .roots
+        .insert("chat".into(), [0.0, 0.0, 600.0, 400.0]);
+    laid_out(&mut app, "a", [0.0, 550.0, 200.0, 100.0]);
+    assert_eq!(off(&app), 150.0);
+    laid_out(&mut app, "a", [0.0, 350.0, 200.0, 100.0]);
+    assert_eq!(off(&app), 0.0);
+}
+
+/// Drawn, it is read again, and Rune lets go of each at once then: on and on.
+#[test]
+fn a_window_out_of_sight_draws_the_small_copy_alone() {
+    let mut app = App::bare();
+    let key = fixture("wide.png");
+    mount_room(&mut app, &key, "a", Room::Within(600.0, 288.0), false);
+    app.part_mut::<Pictures>().gpu = true;
+    see_gpu(&mut app);
+    let whole = |app: &App| shown(app, &key).layers().unwrap().over.is_some();
+    assert!(whole(&app), "over the small one, which has it read");
+    app.buried(true, &mut Tx::default());
+    let before = version(&app);
+    window_shown(&mut app, false);
+    assert!(!whole(&app));
+    assert_ne!(version(&app), before);
+    app.buried(false, &mut Tx::default());
+    assert!(whole(&app));
+}
