@@ -383,6 +383,8 @@ pub enum OnboardingFailure {
     DependencyFailed,
     /// The installer ran and failed.
     InstallerFailed,
+    /// Nothing here could open a sign-in's page.
+    NoBrowser,
     Error,
 }
 
@@ -1377,7 +1379,31 @@ pub enum StartFailure {
     /// The spawn itself found no binary.
     NotFound,
     PermissionDenied,
+    /// It ran and never answered, or the spawn itself took too long.
     TimedOut,
+    /// Not signed in, so it would open no session.
+    SignedOut,
+    /// It ran and exited, saying nothing listed here.
+    Exited,
+    /// A signal ended it: macOS over its signature, or the machine out of memory.
+    Killed,
+    /// An extension the reader added threw while it loaded.
+    BadExtension,
+    /// It is too old, or too new, for an option Dray passes.
+    UnknownOption,
+    NodeTooOld,
+    NodeMissing,
+    /// Built for another CPU or system, or a library it needs is missing.
+    WrongBuild,
+    /// Its own files are incomplete.
+    BrokenInstall,
+    /// The conversation to resume, or its folder, is gone or not readable.
+    SessionMissing,
+    /// It answered, and refused to open the session.
+    Refused,
+    DiskFull,
+    TooManyFiles,
+    OutOfMemory,
     Other,
 }
 
@@ -1545,13 +1571,31 @@ fn http_status(text: &str) -> Option<u16> {
 
 /// What a failed spawn failed of, read off the error chain's own types.
 pub fn start_failure(err: &anyhow::Error) -> StartFailure {
+    use crate::harness::{codex::rpc::RpcError, rpc::{Refused, Unanswered}, start_error::Died};
+    if let Some(died) = err.downcast_ref::<Died>() {
+        return died.reason;
+    }
+    if let Some(unanswered) = err.downcast_ref::<Unanswered>() {
+        return if unanswered.exited { StartFailure::Exited } else { StartFailure::TimedOut };
+    }
+    if let Some(refused) = err.downcast_ref::<Refused<RpcError>>() {
+        return rpc_refusal(&refused.error);
+    }
+    if err.is::<Refused<String>>() {
+        return StartFailure::Refused;
+    }
+    if err.is::<crate::harness::acp_agent::driver::SignedOut>() {
+        return StartFailure::SignedOut;
+    }
     for cause in err.chain() {
         if let Some(io) = cause.downcast_ref::<std::io::Error>() {
             return match io.kind() {
                 std::io::ErrorKind::NotFound => StartFailure::NotFound,
                 std::io::ErrorKind::PermissionDenied => StartFailure::PermissionDenied,
                 std::io::ErrorKind::TimedOut => StartFailure::TimedOut,
-                _ => StartFailure::Other,
+                std::io::ErrorKind::StorageFull => StartFailure::DiskFull,
+                std::io::ErrorKind::OutOfMemory => StartFailure::OutOfMemory,
+                _ => io.raw_os_error().map_or(StartFailure::Other, os_start_failure),
             };
         }
         if cause.is::<tokio::time::error::Elapsed>() {
@@ -1559,6 +1603,32 @@ pub fn start_failure(err: &anyhow::Error) -> StartFailure {
         }
     }
     StartFailure::Other
+}
+
+/// What a JSON-RPC agent refused a session over. ACP's `auth_required` is
+/// -32000, a code others reuse, so its words are asked too.
+fn rpc_refusal(error: &crate::harness::codex::rpc::RpcError) -> StartFailure {
+    let message = error.message.to_lowercase();
+    let code = error.data.as_ref().and_then(|d| d["code"].as_str());
+    if error.code == -32000 && ["authenticat", "unauthorized", "logged in", "sign in"].iter().any(|n| message.contains(n)) {
+        StartFailure::SignedOut
+    } else if code == Some("FS_NOT_FOUND") || message.contains("not found") {
+        StartFailure::SessionMissing
+    } else {
+        StartFailure::Refused
+    }
+}
+
+/// The spawn errors std gives no kind for, by their number.
+fn os_start_failure(code: i32) -> StartFailure {
+    match code {
+        // ENOEXEC, and macOS' EBADARCH and EBADMACHO.
+        8 | 86 | 88 if cfg!(unix) => StartFailure::WrongBuild,
+        23 | 24 if cfg!(unix) => StartFailure::TooManyFiles,
+        // ERROR_BAD_EXE_FORMAT, ERROR_EXE_MACHINE_TYPE_MISMATCH.
+        193 | 216 if cfg!(windows) => StartFailure::WrongBuild,
+        _ => StartFailure::Other,
+    }
 }
 
 /// Reports panics by location, and leaves what a panic *does* alone.
@@ -2072,6 +2142,22 @@ mod tests {
         assert_eq!(start_failure(&io(std::io::ErrorKind::NotFound)), StartFailure::NotFound);
         assert_eq!(start_failure(&io(std::io::ErrorKind::PermissionDenied)), StartFailure::PermissionDenied);
         assert_eq!(start_failure(&anyhow::anyhow!("handshake failed")), StartFailure::Other);
+        #[cfg(unix)]
+        assert_eq!(start_failure(&std::io::Error::from_raw_os_error(8).into()), StartFailure::WrongBuild);
+        #[cfg(unix)]
+        assert_eq!(start_failure(&std::io::Error::from_raw_os_error(24).into()), StartFailure::TooManyFiles);
+
+        // As grok answers a session opened signed out, and one it no longer has.
+        let refused = |code, message: &str, data| {
+            let error = crate::harness::codex::rpc::RpcError { code, message: message.into(), data };
+            anyhow::Error::from(crate::harness::rpc::Refused::new("session/new", error))
+        };
+        assert_eq!(start_failure(&refused(-32000, "Authentication required", None)), StartFailure::SignedOut);
+        assert_eq!(start_failure(&refused(-32603, "Path not found.", Some(json!({ "code": "FS_NOT_FOUND" })))), StartFailure::SessionMissing);
+        assert_eq!(start_failure(&refused(-32603, "Internal error", None)), StartFailure::Refused);
+        let added = anyhow::Error::from(crate::harness::acp_agent::driver::SignedOut("Kimi"));
+        assert_eq!(added.to_string(), "Kimi isn't signed in. Sign in, then send again.");
+        assert_eq!(start_failure(&added), StartFailure::SignedOut);
     }
 
     /// An agent error carries a harness and a reason, and a harness this

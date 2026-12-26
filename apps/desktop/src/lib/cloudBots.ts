@@ -4,7 +4,7 @@ import { useEffect, useSyncExternalStore } from "react";
 
 import { readLocalStorage, writeLocalStorage } from "@/hooks/useLocalStorage";
 import { channel } from "@/lib/channel";
-import { invokeNewer } from "@/lib/serverUpdate";
+import { invokeNewer, isUnknownCommand } from "@/lib/serverUpdate";
 import { cloudCall } from "@/lib/cloudApi";
 import { invoke, listen, LOCAL, type ServerId } from "@/lib/transport";
 import { agentLabel } from "@/lib/model";
@@ -138,12 +138,22 @@ export const signInLabel = (agent: SignInAgent): string => {
   return harness ? agentLabel(harness) : "GitHub";
 };
 
+export type SignInStart = { url: string; code?: string };
+
 /// An agent's own login, run on `server`: its link, and the code to type there
 /// for a device flow. Claude's code comes back the other way, through `finish`.
 export const agentLogin = {
-  start: (server: ServerId, agent: SignInAgent) => invokeNewer<{ url: string; code?: string }>("agent_login_start", { agent }, server),
+  start: (server: ServerId, agent: SignInAgent) => invokeNewer<SignInStart>("agent_login_start", { agent }, server),
   finish: (server: ServerId, code: string) => invokeNewer<null>("agent_login_finish", { code }, server),
   wait: (server: ServerId) => invokeNewer<boolean>("agent_login_wait", {}, server),
+  /// A fresh link and code after `wait` failed on a dropped connection or a
+  /// lapsed code; null where starting over would not help, or on a server from
+  /// before this.
+  again: (server: ServerId, agent: SignInAgent) =>
+    invoke<SignInStart | null>("agent_login_again", { agent }, server).catch((e) => {
+      if (isUnknownCommand(e)) return null;
+      throw e;
+    }),
   cancel: (server: ServerId) => invokeNewer<null>("agent_login_cancel", {}, server).catch(() => null),
 };
 

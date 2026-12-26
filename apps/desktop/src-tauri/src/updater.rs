@@ -5,12 +5,14 @@
 //! than in `tauri.conf.json`, so switching it needs no rebuild — every check
 //! names one, so the config's endpoint is overridden each time.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use tauri::utils::{config::BundleType, platform::bundle_type};
 use tauri::{AppHandle, Emitter, Manager};
-use tauri_plugin_updater::{Update, UpdaterExt};
+use tauri_plugin_updater::{Update, Updater, UpdaterExt};
 use tauri_plugin_window_state::{AppHandleExt, StateFlags};
 use ts_rs::TS;
 
@@ -44,6 +46,15 @@ impl UpdateChannel {
         }
     }
 
+    /// Where to look once this channel's manifest has no entry for this
+    /// install. A beta builds no MSI, so without this an MSI install on Beta
+    /// would never be offered anything again.
+    fn without_entry(self, bundle: Option<BundleType>) -> Option<Self> {
+        match (self, bundle) {
+            (Self::Beta, Some(BundleType::Msi)) => Some(Self::Stable),
+            _ => None,
+        }
+    }
 }
 
 /// What the sidebar row draws. There is no idle variant: nothing is emitted
@@ -112,6 +123,32 @@ impl InstallError {
     }
 }
 
+/// Held while an install runs, so a second click finds it taken.
+static INSTALLING: AtomicBool = AtomicBool::new(false);
+
+/// One turn at [`INSTALLING`], given back on drop so a failed or panicked
+/// install can be tried again.
+struct InstallTurn(&'static AtomicBool);
+
+impl InstallTurn {
+    fn take(flag: &'static AtomicBool) -> Option<Self> {
+        // `then`, never `then_some`: that builds a turn even when refusing one,
+        // and dropping it would free the flag under the running install.
+        (!flag.swap(true, Ordering::AcqRel)).then(|| Self(flag))
+    }
+
+    /// Never gives the turn back: the app is quitting onto the new version.
+    fn keep(self) {
+        std::mem::forget(self);
+    }
+}
+
+impl Drop for InstallTurn {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 /// Checks the channel's manifest and, when something newer is there, downloads
 /// it in the background. Progress and readiness arrive as `update_status`
 /// events; the returned `Ok(())` only means the run finished.
@@ -137,40 +174,24 @@ pub async fn check_update(
     // its button rather than turning into a bar that a failed download strands.
     let quiet = pending.is_some();
 
-    let updater = app
-        .updater_builder()
-        .endpoints(vec![channel.manifest().parse().map_err(|e| format!("{e}"))?])
-        .map_err(|e| e.to_string())?
-        .version_comparator(move |running, release| {
-            release.version > version_to_beat(running, pending.as_deref())
-        })
-        // Windows only: the plugin runs the installer and exits inside
-        // `install`, so the save in `install` below is never reached there.
-        // The installer relaunches the app itself.
-        .on_before_exit({
-            let app = app.clone();
-            move || {
-                crate::crash::clean_exit();
-                if let Err(e) = app.save_window_state(StateFlags::all()) {
-                    eprintln!("[window state save err] {e}");
+    // On Windows, a manifest without this install's entry has nothing for it,
+    // which is no update rather than a failed check: NSIS on a release whose
+    // Windows job failed. An MSI on beta, which ships none, reads stable first.
+    // Elsewhere a missing entry is a release gone wrong, and stays an error.
+    let mut reading = channel;
+    let update = loop {
+        match updater_for(&app, reading, pending.clone())?.check().await {
+            Ok(Some(update)) => break update,
+            Ok(None) => return Ok(()),
+            Err(tauri_plugin_updater::Error::TargetsNotFound(targets)) if cfg!(windows) => {
+                eprintln!("[update] no entry for {targets:?} on {reading:?}");
+                match reading.without_entry(bundle_type()) {
+                    Some(next) => reading = next,
+                    None => return Ok(()),
                 }
             }
-        })
-        .build()
-        .map_err(|e| e.to_string())?;
-
-    // On Windows, a manifest without this install's entry — an MSI install on
-    // beta, which ships NSIS alone, or a release whose Windows job failed — has
-    // nothing for it, which is no update rather than a failed check. Elsewhere
-    // a missing entry is a release gone wrong, and stays an error.
-    let update = match updater.check().await {
-        Ok(Some(update)) => update,
-        Ok(None) => return Ok(()),
-        Err(tauri_plugin_updater::Error::TargetsNotFound(targets)) if cfg!(windows) => {
-            eprintln!("[update] no entry for {targets:?}");
-            return Ok(());
+            Err(e) => return Err(e.to_string()),
         }
-        Err(e) => return Err(e.to_string()),
     };
 
     let version = update.version.clone();
@@ -231,6 +252,31 @@ pub async fn check_update(
     Ok(())
 }
 
+/// The plugin's updater, reading `channel`'s manifest for anything newer than
+/// the running version and the bundle already downloaded.
+fn updater_for(app: &AppHandle, channel: UpdateChannel, pending: Option<String>) -> Result<Updater, String> {
+    app.updater_builder()
+        .endpoints(vec![channel.manifest().parse().map_err(|e| format!("{e}"))?])
+        .map_err(|e| e.to_string())?
+        .version_comparator(move |running, release| {
+            release.version > version_to_beat(running, pending.as_deref())
+        })
+        // Windows only: the plugin runs the installer and exits inside
+        // `install`, so the save in `install` below is never reached there.
+        // The installer relaunches the app itself.
+        .on_before_exit({
+            let app = app.clone();
+            move || {
+                crate::crash::clean_exit();
+                if let Err(e) = app.save_window_state(StateFlags::all()) {
+                    eprintln!("[window state save err] {e}");
+                }
+            }
+        })
+        .build()
+        .map_err(|e| e.to_string())
+}
+
 /// Swaps the bundle for the one already downloaded, launches it, and quits.
 ///
 /// Whether any session is mid-turn is the frontend's call: this is the point of
@@ -244,9 +290,19 @@ pub async fn check_update(
 /// that handler ends in `libc::_exit(0)` (see the run loop in `lib.rs`). So the
 /// relaunch was never reached, the app simply quit, and there was nothing left
 /// running to say so. Nothing here may call `restart` again for that reason.
+///
+/// A call while an install runs does nothing. Two at once broke the AppImage:
+/// the plugin writes the new file 0644 and then restores the mode it read off
+/// the old one, so a second install reading in between restored 0644 for good.
 #[tauri::command]
 pub async fn install_update(app: AppHandle) -> Result<(), InstallError> {
+    let Some(turn) = InstallTurn::take(&INSTALLING) else {
+        return Ok(());
+    };
     let outcome = install(app).await;
+    if outcome.is_ok() {
+        turn.keep();
+    }
 
     // One report for four ways to fail, which is why the body is split out. A
     // broken updater is otherwise entirely invisible: the reader stops getting
@@ -408,6 +464,23 @@ fn emit_status(app: &AppHandle, status: UpdateStatus) {
 }
 
 #[cfg(test)]
+mod install_turn_tests {
+    use super::InstallTurn;
+    use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn a_second_install_waits_for_a_failed_first_and_never_follows_a_good_one() {
+        static FLAG: AtomicBool = AtomicBool::new(false);
+        let refused_twice = || InstallTurn::take(&FLAG).is_none() && InstallTurn::take(&FLAG).is_none();
+        let first = InstallTurn::take(&FLAG).expect("free");
+        assert!(refused_twice(), "a refused click must not free the turn");
+        drop(first);
+        InstallTurn::take(&FLAG).expect("a failed install can be tried again").keep();
+        assert!(refused_twice());
+    }
+}
+
+#[cfg(test)]
 mod live_path_tests {
     use super::live_path;
     use std::path::PathBuf;
@@ -417,6 +490,29 @@ mod live_path_tests {
         let p = |s: &str| PathBuf::from(s);
         assert_eq!(live_path(p("/usr/bin/dray-app (deleted)")), p("/usr/bin/dray-app"));
         assert_eq!(live_path(p("/usr/bin/dray-app")), p("/usr/bin/dray-app"));
+    }
+}
+
+#[cfg(test)]
+mod channel_tests {
+    use super::{BundleType, UpdateChannel};
+
+    #[test]
+    fn only_an_msi_on_beta_falls_back_to_the_stable_manifest() {
+        let next = |channel: UpdateChannel, bundle| channel.without_entry(bundle).map(UpdateChannel::manifest);
+        assert_eq!(next(UpdateChannel::Beta, Some(BundleType::Msi)), Some(super::STABLE_MANIFEST));
+        // Stable is the end of the line, so a missing entry there can't loop.
+        assert_eq!(next(UpdateChannel::Stable, Some(BundleType::Msi)), None);
+        for bundle in [
+            None,
+            Some(BundleType::Nsis),
+            Some(BundleType::App),
+            Some(BundleType::AppImage),
+            Some(BundleType::Deb),
+        ] {
+            assert_eq!(next(UpdateChannel::Beta, bundle.clone()), None, "{bundle:?}");
+            assert_eq!(next(UpdateChannel::Stable, bundle.clone()), None, "{bundle:?}");
+        }
     }
 }
 
