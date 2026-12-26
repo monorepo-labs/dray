@@ -73,7 +73,7 @@ struct TranscriptView: View {
                     // Cancel on the newest alone: `cancel_queued` takes back the newest, as the desktop's Esc does.
                     let queued = store.queued[key] ?? []
                     ForEach(queued, id: \.id) { q in
-                        UserBubble(text: q.text, from: nil, queued: true, cancel: q.id == queued.last?.id ? {
+                        UserBubble(text: q.said, from: nil, images: q.images, queued: true, cancel: q.id == queued.last?.id ? {
                             Haptic.tap()
                             Task { await store.cancelQueued(key) }
                         } : nil, lines: q.lines)

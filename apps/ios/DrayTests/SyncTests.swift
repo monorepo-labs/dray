@@ -199,6 +199,26 @@ final class SyncTests: XCTestCase {
         XCTAssertEqual(server.sends, 1, "the agent was asked twice")
     }
 
+    /// The server names a file after the words, so the logged message is not the words alone.
+    func testAMessageWithAFileWhoseReplyWasLostGoesOnce() async throws {
+        await store.open(key("one"))
+        server.onSend = { [server] in
+            server!.log("one", #"{"type":"user_message","text":"hi\n@\"/up/1/a b.log\""}"#)
+            server!.drop()
+            return nil
+        }
+        let first = await store.send(key("one"), "hi", attachments: ["/up/1/a b.log"])
+        XCTAssertNil(first)
+        try await until("the reconnect") { self.store.serverState[self.id] == .connected }
+        let again = await store.send(key("one"), "hi", attachments: ["/up/1/a b.log"])
+        XCTAssertEqual(again, key("one"))
+        XCTAssertEqual(server.sends, 1, "the agent was asked twice")
+        server.onSend = nil
+        let other = await store.send(key("one"), "hi", attachments: ["/up/2/c.log"])
+        XCTAssertNotNil(other)
+        XCTAssertEqual(server.sends, 2, "another file is another message")
+    }
+
     func testAMessageSentBeforeItsChatLoadedGoesOnce() async throws {
         server.logs["one"] = [server.entry("one", #"{"type":"user_message","text":"hi"}"#)]
         server.onSend = { [server] in

@@ -34,8 +34,8 @@ phone reads and drives it over the same WebSocket the desktop uses
   swipe down the short sheet closes it with the keyboard, never the keyboard
   alone (#1453). In a
   bot's chat a swipe in from the right edge opens its Tasks sheet, the button
-  being a reach to the top of the screen. The model chip and
-  "···" open **This task**: the session's model, effort, fast mode and
+  being a reach to the top of the screen. The model chip opens
+  **This task**: the session's model, effort, fast mode and
   stance for the next reply, each locked mid-turn where the harness can't
   carry it onto a queued prompt (`liveControls.ts`, restated in
   `Picks.lockedMidTurn`). Nothing there reaches the session until a reply
@@ -102,7 +102,8 @@ phone reads and drives it over the same WebSocket the desktop uses
   sheet, and Cancel offers Save draft (`create_draft`), Keep or Discard.
   Run with offers Save draft too once there are words, the one way to it
   in keyboard mode, whose field has no Cancel.
-  Every pick under the orb opens **Run with**: server (where two hold the
+  Under the orb machine and project have a line of their own, above plus,
+  the model and the keyboard. Every pick there but plus opens **Run with**: server (where two hold the
   project), project with Attach inside its menu, worktree, the agent and its
   model as chips, effort, fast mode and stance. Double-tapping a model stars
   it, on this phone, per agent; starred ones lead. With the worktree off a
@@ -195,8 +196,18 @@ phone reads and drives it over the same WebSocket the desktop uses
     right there (`send_msg` with `issueIds`) on a checkout of the issue's
     repo, cloned if none, any project for Linear's; the task then opens.
     Linear connects by pasting a key.
+- **Attachments** (#2772, `Attachments.swift`). Plus in the picks, or under
+  the words in the sheet, takes photos and videos, a camera shot, files and
+  a copied picture; the text's own Paste takes a picture too. Each goes to
+  the message's machine as it is picked (`POST /upload`), a new task's after
+  a second on one machine, and the send names that machine's copy, as the
+  desktop's does. Send waits for them all: a failed one goes again on a tap,
+  one over 100 MB has to come off. HEIC, and a photo the server would not
+  send as a picture (over 5 MB, or turned by a tag), goes as a JPEG. A
+  sandbox or a machine asleep gets its files at the send. Unsent ones live in
+  memory and a saved draft keeps words alone.
 
-Left out: push, attachments, the Diff/Files/Browser views,
+Left out: push, the Diff/Files/Browser views,
 forks, settle/pin, the settled list, spaces.
 
 ## Stack
