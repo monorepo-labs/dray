@@ -376,19 +376,21 @@ pub fn providers_of(harness: Harness) -> Vec<ProviderChoice> {
 /// offers OAuth on eight of its providers and a key on all but five, and
 /// drawing the same pair on every row promised a sign-in most do not have.
 pub fn auth_options(harness: Harness, provider: Option<&str>) -> Vec<AuthOption> {
-    options(harness, provider, HEADLESS)
+    options(harness, provider, headless())
 }
 
-/// Whether this build answers for a machine with no browser on it.
+/// Whether this server answers for a machine with no browser on it.
 ///
-/// A `dray-serve` build is a server the reader reaches over SSH, so a browser
-/// pi opens there opens nowhere they can see. The desktop build, `dray
-/// --serve` included, runs where the reader sits.
-const HEADLESS: bool = cfg!(not(feature = "desktop"));
+/// A `dray-serve` is a server the reader reaches over SSH, so a browser pi
+/// opens there opens nowhere they can see. An app's own server runs where the
+/// reader sits.
+fn headless() -> bool {
+    !crate::serve::beside_app()
+}
 
 /// The command to show and copy when a login expires on this machine.
 pub(crate) fn notice_login_command(harness: Harness) -> &'static str {
-    default_login_command(harness, HEADLESS)
+    default_login_command(harness, headless())
 }
 
 fn default_login_command(harness: Harness, headless: bool) -> &'static str {
@@ -1181,7 +1183,7 @@ pub async fn add_agent_account(
         }
     }
 
-    let option = installed_options(harness, provider.as_deref(), HEADLESS)
+    let option = installed_options(harness, provider.as_deref(), headless())
         .await
         .into_iter()
         .find(|option| option.id == auth)
@@ -1909,7 +1911,7 @@ pub async fn sign_out_agent(harness: Harness, provider: Option<String>) -> Resul
 /// The ways into one harness, for the Add-account flow's second step.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn agent_auth_options(harness: Harness, provider: Option<String>) -> Vec<AuthOption> {
-    installed_options(harness, provider.as_deref(), HEADLESS).await
+    installed_options(harness, provider.as_deref(), headless()).await
 }
 
 /// The ways in a sign-in dialog offers, outside the Agents page: the agent's
@@ -2321,7 +2323,7 @@ mod tests {
     #[test]
     fn the_expired_login_notice_matches_the_command_it_runs() {
         for harness in Harness::ALL {
-            let command = login_command(harness, None, None, HEADLESS).unwrap();
+            let command = login_command(harness, None, None, headless()).unwrap();
             assert_eq!(notice_login_command(harness), command);
             if harness != Harness::Codex {
                 assert_eq!(login_command(harness, None, None, true).unwrap(), harness.login_command());

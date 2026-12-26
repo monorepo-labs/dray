@@ -470,7 +470,7 @@ fn a_sleep_stops_a_recording_and_nothing_else() {
 
 #[tokio::test]
 async fn the_island_is_answered_for_dictation_and_for_its_own_recording_alone() {
-    let ask = async |cmd: &str| crate::engine::answer_host(cmd, &json!({})).await;
+    let ask = async |cmd: &str| crate::engine::answer_host(cmd, &json!({ "via": "island" })).await;
     assert_eq!(ask("list_projects").await, None);
     assert_eq!(
         ask("select_transcription_model").await,
@@ -485,6 +485,10 @@ async fn the_island_is_answered_for_dictation_and_for_its_own_recording_alone() 
     assert_eq!(ask("cancel_transcription").await, Some(Ok(Value::Null)));
     let pathless = Some(Err(json!("retry_transcription wants a path")));
     assert_eq!(ask("retry_transcription").await, pathless);
+    for cmd in crate::engine::HOSTED {
+        let other = crate::engine::answer_host(cmd, &json!({})).await;
+        assert_eq!(other, Some(Err(json!(format!("unknown command {cmd}")))));
+    }
 }
 
 #[tokio::test]

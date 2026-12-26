@@ -87,12 +87,10 @@ The core knows an app's own server from a `dray-serve` by its `desktop` feature,
 
 - An agent's `dray browser` drives a headless Chromium and not the app's tabs.
 - Phone alerts are not held back while the reader is at the computer.
-- Signing in to an agent goes the way of a machine with no browser: a code to type.
 - It updates this machine's agents by itself, where today the app does.
-- `tunnel-url`, the address of Remote access, is left behind when it stops.
 - Starting a Dray Cloud task from the CLI or a bot has not been tried.
 
-**It listens twice.** The listener in `serve-port` is for this machine alone: a client there may be the app, which the server asks things of, or Dray Island, which is given the other machines' addresses and tokens. Remote access has one of its own that takes nobody for either (`remote_access::own_listener`), as `run_mac` has it. Never front the first with it.
+**It listens twice.** The listener in `serve-port` is for this machine alone: a client there may be the app, which the server asks things of, or Dray Island, which is given the other machines' addresses and tokens. Remote access has one of its own that takes nobody for either (`remote_access::own_listener`), as `run_mac` has it. Never front the first with it. It takes no forwarded client.
 
 **Dray Island** gets those machines, and dictates, through the app: the server passes both questions on. On Linux and Windows the island shows this computer's tasks alone, with today's app as with this one.
 
