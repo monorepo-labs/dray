@@ -537,7 +537,7 @@ pub async fn cancel() {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Closing the sign-in while it starts, or while its code is checked, ends
@@ -728,5 +728,159 @@ mod tests {
         let text = "Paste code here if prompted\nabc#def\nOAuth error: Invalid code\n  \n";
         assert_eq!(last_words(text, Some("abc#def"), Agent::Claude), "OAuth error: Invalid code");
     }
-}
 
+    // PROBE: thrown away before review.
+    fn masked(raw: &str) -> String {
+        let mut out = raw.to_string();
+        while let Some(code) = find_device_code(&plain(&out)).filter(|c| c != "XXXX-XXXX") {
+            out = out.replace(&code, "xxxx-xxxx");
+        }
+        format!("{out:?}")
+    }
+
+    /// A CONNECT proxy: waits `delay` on each connect, and from `cut` seconds
+    /// in, for `out` seconds, either refuses and closes everything or goes silent.
+    fn probe_proxy(delay: u64, cut: u64, out: u64, silent: bool) -> u16 {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let t0 = Instant::now();
+        let down = move || cut > 0 && (cut..cut + out).contains(&t0.elapsed().as_secs());
+        std::thread::spawn(move || {
+            for a in listener.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let mut a = a;
+                    if down() && !silent {
+                        return;
+                    }
+                    let mut head = Vec::new();
+                    let mut b = [0u8; 1];
+                    while !head.ends_with(b"\r\n\r\n") {
+                        if a.read(&mut b).unwrap_or(0) == 0 {
+                            return;
+                        }
+                        head.push(b[0]);
+                    }
+                    let head = String::from_utf8_lossy(&head).to_string();
+                    eprintln!("  proxy {:?} {}", t0.elapsed(), head.lines().next().unwrap_or(""));
+                    std::thread::sleep(Duration::from_secs(delay));
+                    let Ok(mut c) = std::net::TcpStream::connect(head.split(' ').nth(1).unwrap()) else { return };
+                    let _ = a.write_all(b"HTTP/1.1 200 OK\r\n\r\n");
+                    let pump = move |mut from: std::net::TcpStream, mut to: std::net::TcpStream| {
+                        from.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+                        let mut buf = [0u8; 16384];
+                        loop {
+                            if down() {
+                                if !silent {
+                                    let _ = to.shutdown(std::net::Shutdown::Both);
+                                    return;
+                                }
+                                std::thread::sleep(Duration::from_millis(200));
+                                continue;
+                            }
+                            match from.read(&mut buf) {
+                                Ok(0) => {
+                                    let _ = to.shutdown(std::net::Shutdown::Both);
+                                    return;
+                                }
+                                Ok(n) => {
+                                    if to.write_all(&buf[..n]).is_err() {
+                                        return;
+                                    }
+                                }
+                                Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
+                                Err(_) => return,
+                            }
+                        }
+                    };
+                    let (a2, c2) = (a.try_clone().unwrap(), c.try_clone().unwrap());
+                    std::thread::spawn(move || pump(a2, c2));
+                    c.flush().unwrap();
+                    pump(c, a);
+                });
+            }
+        });
+        port
+    }
+
+    #[test]
+    #[ignore = "probe"]
+    fn probe_one() {
+        let name = std::env::var("PROBE").unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let gh = rt.block_on(real_gh()).expect("gh");
+        let (proxy, waits): (Option<u16>, u64) = match name.as_str() {
+            "plain" | "nogit" => (None, 60),
+            "lapse" => (None, 16 * 60),
+            "again" => (None, 0),
+            "refused" => (Some(9), 0),
+            "slow20" => (Some(probe_proxy(20, 0, 0, false)), 10),
+            "slow40" => (Some(probe_proxy(40, 0, 0, false)), 0),
+            "drop-idle" => (Some(probe_proxy(0, 15, 1, false)), 60),
+            "drop8" => (Some(probe_proxy(0, 15, 8, false)), 60),
+            "silent40" => (Some(probe_proxy(0, 15, 40, true)), 90),
+            other => panic!("{other}"),
+        };
+        if let Some(port) = proxy {
+            unsafe { std::env::set_var("HTTPS_PROXY", format!("http://127.0.0.1:{port}")) };
+        }
+        let dir = std::env::temp_dir().join(format!("dray-probe-{name}-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        unsafe { std::env::set_var("GH_CONFIG_DIR", &dir) };
+        for round in 0..if name == "again" { 4 } else { 1 } {
+            let t = Instant::now();
+            let started = start_blocking(Agent::Gh, &gh, cancels());
+            eprintln!("[{name}] start {round} {:?}: {}", t.elapsed(), match &started { Ok(s) => format!("ok {} code {}", s.url, s.code.is_some()), Err(e) => format!("ERR {e:#}") });
+            if let Some(run) = RUN.lock().unwrap().as_ref() {
+                eprintln!("[{name}] raw {}", masked(&run.out.lock().unwrap()));
+            }
+            if name == "again" {
+                rt.block_on(cancel());
+                eprintln!("[{name}] cancelled after {:?}", t.elapsed());
+            }
+        }
+        let t = Instant::now();
+        let out = RUN.lock().unwrap().as_ref().map(|r| r.out.clone());
+        while t.elapsed() < Duration::from_secs(waits) && out.is_some() {
+            match wait_blocking() {
+                Ok(false) => continue,
+                other => {
+                    eprintln!("[{name}] wait ended {:?}: {other:?}\n[{name}] raw {}", t.elapsed(), masked(&out.unwrap().lock().unwrap()));
+                    return;
+                }
+            }
+        }
+        eprintln!("[{name}] still waiting after {:?}", t.elapsed());
+        end(take());
+    }
+
+    pub(crate) fn probe_all() {
+        let names = ["plain", "nogit", "again", "refused", "slow20", "slow40", "drop-idle", "drop8", "silent40", "lapse"];
+        let runs: Vec<_> = names
+            .into_iter()
+            .map(|name| {
+                std::thread::spawn(move || {
+                    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+                    command.args(["agent_login::tests::probe_one", "--exact", "--ignored", "--nocapture"]).env("PROBE", name).stdin(std::process::Stdio::null());
+                    if name == "nogit" {
+                        let path = std::env::var_os("PATH").unwrap();
+                        let kept = std::env::split_paths(&path).filter(|d| !d.join(if cfg!(windows) { "git.exe" } else { "git" }).is_file());
+                        command.env("PATH", std::env::join_paths(kept).unwrap());
+                    }
+                    #[cfg(windows)]
+                    std::os::windows::process::CommandExt::creation_flags(&mut command, crate::platform::CREATE_NO_WINDOW);
+                    let out = command.output().unwrap();
+                    println!("===== {name} {}\n{}", out.status, String::from_utf8_lossy(&out.stderr));
+                })
+            })
+            .collect();
+        for run in runs {
+            let _ = run.join();
+        }
+    }
+
+    #[test]
+    #[ignore = "probe"]
+    fn probe_everything() {
+        probe_all();
+    }
+}

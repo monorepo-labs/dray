@@ -1203,6 +1203,7 @@ mod tests {
         let out = std::process::Command::new(&gh).arg("--version").output().unwrap();
         assert!(out.status.success());
         println!("gh found at {}: {}", gh.display(), String::from_utf8_lossy(&out.stdout).lines().next().unwrap_or(""));
+        tokio::task::spawn_blocking(crate::agent_login::tests::probe_all).await.unwrap();
     }
 
     /// Git for Windows installed for real, then a bare `git` from this same
