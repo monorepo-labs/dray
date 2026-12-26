@@ -390,6 +390,8 @@ The browser engine. **Done.** `Pages` wires OpenCode's `browser-pane` to their e
 
 What a page says of itself (`Page` and `Runtime` events) comes out of `Pages::poll` as `Event::Said`. `quit` ends the engine with the app.
 
+On a Mac the engine's own windows (DevTools, print, the pickers) get their clicks and keys from the engine's `mac_windows.rs`. An engine whose app is gone ends itself after 25 seconds, whatever it still shows.
+
 An edit's chord goes to the page as a key that carries the edit (`keys::edit_press`), so the page hears it and may refuse it. On Wayland the client keeps ⌘C, ⌘X and ⌘V for itself, and a page never hears those three.
 
 Left: the Windows engine was never run.

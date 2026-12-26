@@ -18,6 +18,8 @@ The program that runs Chromium for `ui-pages`. It is OpenCode's `apps/browser-en
 | A link opened in a new tab by a middle click, Ctrl, ⌘ or Shift loads as an address the reader typed: another site gets its `SameSite=Strict` cookies, no site a `Referer`, and the tab an opener | The page itself opens it, by a click on a copy of the link, with no opener. Ctrl, ⌘ and the middle button open it behind, Shift in front |
 | A page's own file (`blob:`) or an address over 16 KB is refused in a pop-up | Both open |
 | No DevTools | DevTools in a window of its own |
+| On a Mac nobody reads the events of the engine's own windows: DevTools and the print panel hear no click and no key, a panel outlives an app that dies, and quitting with DevTools open can crash the engine | `src/mac_windows.rs` hands them over, brings a new window to the front, and takes them all down the moment the app is gone. ⌘W closes one, ⌘Q asks Dray to quit |
+| An engine whose main loop is stuck stays for good | It ends itself 25 seconds after its app left, on every system |
 | Zoom by Chrome's presets | A level at a time, from -5 to 7. `SetZoom` is ignored on a profile, and `Pages` turns the client's Ctrl+wheel presets into levels |
 | An app that dies while its page asks something leaves the engine stuck, and every launch after it without a browser | The question is let go, and the engine carries on |
 | Cookies reach the disk when Chromium gets to it | `flush` writes a profile's at once, for a copy |
