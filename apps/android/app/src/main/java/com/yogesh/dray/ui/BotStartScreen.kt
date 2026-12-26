@@ -2,7 +2,6 @@ package com.yogesh.dray.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,15 +13,12 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material3.CircularProgressIndicator
@@ -38,7 +34,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.unit.dp
 import com.yogesh.dray.model.SessionKey
@@ -60,6 +55,8 @@ fun BotStartScreen(server: String, bot: Bot, back: () -> Unit, started: (Session
     // Its words live in the drafts like a reply's, so dictation lands in them the same way.
     val draft = botStartDraft(server, bot)
     val text = store.drafts[draft].orEmpty()
+    val files = store.trays[draft]
+    val written = (text.isNotBlank() || files.isNotEmpty()) && store.trays.ready(draft, server)
     var tapped by remember { mutableStateOf(false) }
     val sending = tapped || draft in store.sending
     var failed by remember { mutableStateOf<String?>(null) }
@@ -80,12 +77,12 @@ fun BotStartScreen(server: String, bot: Bot, back: () -> Unit, started: (Session
 
     fun send() {
         val words = text.trim()
-        if (words.isEmpty() || sending || !connected) return
+        if (!written || sending || !connected) return
         tapped = true
         failed = null
         scope.launch {
             try {
-                started(store.startBotChat(server, bot, words))
+                started(store.startBotChat(server, bot, words, files))
             } catch (e: Exception) {
                 failed = e.message ?: "The server didn't answer."
             } finally {
@@ -107,13 +104,12 @@ fun BotStartScreen(server: String, bot: Bot, back: () -> Unit, started: (Session
         }
         VoiceDock(
             sending = sending,
-            ready = text.isNotBlank() && connected && !sending,
+            ready = written && connected && !sending,
             failure = failed?.let { "Couldn't send. ${sentence(it)}" },
             clearFailure = { failed = null },
             start = ::send,
-            picks = { edit ->
-                edit?.let { Icon(Icons.Outlined.Keyboard, "Type", Modifier.clip(CircleShape).clickable(onClick = it).padding(2.dp).size(20.dp), tint = Dray.secondary) }
-            },
+            picks = { tools -> PicksRow(tools) { tools.keyboard?.invoke() } },
+            uploadTo = server,
             draft = draft,
             words = DockWords.Reply,
             covers = false,

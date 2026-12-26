@@ -25,9 +25,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.outlined.Dns
-import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -61,12 +59,15 @@ import com.yogesh.dray.voice.Dictations
 import androidx.compose.material.icons.outlined.Cloud
 import kotlinx.coroutines.launch
 
+/** How long a machine stays picked before files go there: `uploads.ts`. */
+private const val UPLOAD_DWELL_MS = 1000L
+
 /** The app's one new task, so its picks and its bot aim outlive the list screen. */
 val LocalNewTask = compositionLocalOf<NewTask> { error("No NewTask provided") }
 
 /**
  * The foot of the list, as iOS has it: the voice orb, tapped to talk, and under it the picks a
- * new task starts on — model and effort, machine, project and "···" — each opening Run with. The
+ * new task starts on — machine and project, then model and effort — each opening Run with. The
  * keyboard edits the words in a sheet, and a swipe up opens it. VoiceDock.swift.
  */
 @Composable
@@ -106,7 +107,7 @@ fun NewTaskDock(started: (SessionKey) -> Unit, modifier: Modifier = Modifier) {
         failure = task.failure?.let { "Couldn't start. ${sentence(it)}" },
         clearFailure = { task.failure = null },
         start = ::start,
-        picks = { edit ->
+        picks = { tools ->
             // Open while any machine is up: a draft pinned to one that went down still needs a way to move elsewhere.
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(Dray.Space.s)) {
                 AttachHeld(task)
@@ -114,7 +115,7 @@ fun NewTaskDock(started: (SessionKey) -> Unit, modifier: Modifier = Modifier) {
                     // Read again once acted on: a sign-in brings the agent's models with it.
                     AcpSignInCard(server!!, agent) { task.forget(agent.harness); scope.launch { task.load() } }
                 }
-                Picks(task, server?.let { store.name(it) }, edit) { if (task.connected.isNotEmpty()) picking = true }
+                Picks(task, server?.let { store.name(it) }, tools) { if (task.connected.isNotEmpty()) picking = true }
             }
         },
         // Dim while nothing is connected: the screen above says why.
@@ -123,36 +124,42 @@ fun NewTaskDock(started: (SessionKey) -> Unit, modifier: Modifier = Modifier) {
         draft = NEW_SESSION,
         discarded = task::forgetDraft,
         typed = task.prewarm::typed,
+        uploadTo = task.uploadTo,
+        uploadWait = UPLOAD_DWELL_MS,
     )
 
     if (picking) RunWithSheet(task) { picking = false }
 }
 
-/** Model and effort, machine, project and "···", each opening Run with. */
+/** The machine and project on a line of their own, over model and effort: each opens Run with. */
 @Composable
-private fun Picks(task: NewTask, machine: String?, edit: (() -> Unit)?, open: () -> Unit) {
+private fun Picks(task: NewTask, machine: String?, tools: DockTools, open: () -> Unit) {
     val sandboxes = LocalStore.current.sandboxes
+    // Machine before project: the project is one the machine holds.
+    val sandbox = task.sandbox
+    val where = when (task.placing) {
+        Sandboxes.Step.Starting -> "Starting ${sandbox?.let(sandboxes::label).orEmpty()}".trim()
+        Sandboxes.Step.Cloning -> "Cloning"
+        null -> sandbox?.let(sandboxes::label) ?: machine ?: "Machine"
+    }
     Row(
-        Modifier.fillMaxWidth().height(28.dp).padding(horizontal = 4.dp),
+        Modifier.fillMaxWidth().height(28.dp).padding(start = if (tools.start) 16.dp else 0.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp, if (tools.start) Alignment.Start else Alignment.CenterHorizontally),
     ) {
-        Row(Modifier.clickable(onClick = open), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-            AgentMark(task.harness, 13.dp)
-            Text(task.model?.label ?: if (task.modelId.isEmpty()) "Default" else task.modelId, style = Dray.Font.footnoteStrong, maxLines = 1)
-            task.effort?.let { Text(Picks.effortLabels[it] ?: it, style = Dray.Font.footnote.copy(color = Dray.tertiary), maxLines = 1) }
-        }
-        // Machine before project: the project is one the machine holds. Either name gives way before the model's.
-        val sandbox = task.sandbox
-        val where = when (task.placing) {
-            Sandboxes.Step.Starting -> "Starting ${sandbox?.let(sandboxes::label).orEmpty()}".trim()
-            Sandboxes.Step.Cloning -> "Cloning"
-            null -> sandbox?.let(sandboxes::label) ?: machine ?: "Machine"
-        }
         Pick(if (sandbox != null) Icons.Outlined.Cloud else Icons.Outlined.Dns, where, Modifier.weight(1f, fill = false), open)
         Pick(Icons.Filled.Folder, task.project ?: "Project", Modifier.weight(1f, fill = false), open)
-        Icon(Icons.Filled.MoreHoriz, "More picks", Modifier.clip(CircleShape).clickable(onClick = open).padding(2.dp).size(20.dp), tint = Dray.secondary)
-        edit?.let { Icon(Icons.Outlined.Keyboard, "Type", Modifier.clip(CircleShape).clickable(onClick = it).padding(2.dp).size(20.dp), tint = Dray.secondary) }
+    }
+    PicksRow(tools) {
+        Row(Modifier.weight(1f, fill = false).clickable(onClick = open), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            AgentMark(task.harness, 13.dp)
+            Text(
+                task.model?.label ?: if (task.modelId.isEmpty()) "Default" else task.modelId, Modifier.weight(1f, fill = false),
+                style = Dray.Font.footnoteStrong, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            task.effort?.let { Text(Picks.effortLabels[it] ?: it, style = Dray.Font.footnote.copy(color = Dray.tertiary), maxLines = 1) }
+        }
+        tools.keyboard?.invoke()
     }
 }
 
