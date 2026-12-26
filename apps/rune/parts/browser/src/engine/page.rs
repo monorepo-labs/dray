@@ -126,9 +126,10 @@ impl Engine {
         self.show();
     }
 
-    /// Tells the engine which pages are on screen. The others stop painting.
+    /// Tells the engine which pages are on screen. The others stop painting, and learn they
+    /// are hidden. `shown` itself stays as it was: a tab only out of sight is not one to discard.
     pub(super) fn show(&mut self) {
-        let ids = self.shown.keys();
+        let ids = self.shown.keys().filter(|_| !self.away);
         let pages: Vec<u64> = ids.filter_map(|id| self.page_of(*id)).collect();
         self.pages.show(&pages);
         self.soon();

@@ -233,6 +233,10 @@ impl Part for Browser {
     fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
         match action {
             Action::OpenUrl(url) => calls::open_link(app, url, tx),
+            Action::WindowShown(seen) => {
+                engine::seen(app, *seen);
+                return false;
+            }
             // Both are `new-task`'s to take. One sent again keeps its first id,
             // which this page no longer holds.
             Action::Sending(id) => {
