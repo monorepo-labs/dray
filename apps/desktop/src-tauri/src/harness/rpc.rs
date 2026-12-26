@@ -7,7 +7,7 @@
 //! settles the slot from wherever it was read, and giving up on an answer gives
 //! up the slot too.
 
-use anyhow::{bail, Result};
+use anyhow::Result;
 use serde_json::Value;
 use std::{
     collections::HashMap,
@@ -121,6 +121,12 @@ pub struct Refused<E> {
     pub error: E,
 }
 
+impl<E: Display> Refused<E> {
+    pub fn new(what: &str, error: E) -> Self {
+        Self { text: format!("{what} failed: {error}"), error }
+    }
+}
+
 impl<E> Display for Refused<E> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.text)
@@ -128,6 +134,21 @@ impl<E> Display for Refused<E> {
 }
 
 impl<E: std::fmt::Debug> std::error::Error for Refused<E> {}
+
+/// A request the child never answered, by exiting or by staying silent.
+#[derive(Debug)]
+pub struct Unanswered {
+    pub text: String,
+    pub exited: bool,
+}
+
+impl Display for Unanswered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+impl std::error::Error for Unanswered {}
 
 /// What the child itself said on refusing a request, on either framing. `None`
 /// for a child that never answered, or a line that never reached it.
@@ -235,15 +256,15 @@ impl<K: Eq + Hash, E: Display + std::fmt::Debug + Send + Sync + 'static> Pending
         };
         match answer {
             Ok(Ok(Ok(value))) => Ok(value),
-            Ok(Ok(Err(error))) => Err(Refused { text: format!("{what} failed: {error}"), error }.into()),
+            Ok(Ok(Err(error))) => Err(Refused::new(what, error).into()),
             // The sender was dropped without answering: the read loop reached
             // the end of the child's output and called `fail_all`.
-            Ok(Err(_)) => bail!("{what} was never answered — {who} exited"),
+            Ok(Err(_)) => Err(Unanswered { text: format!("{what} was never answered — {who} exited"), exited: true }.into()),
             // Giving up on the answer has to give up the slot too, or an
             // unresponsive child leaks one entry per attempt.
             Err(_) => {
                 self.forget(id);
-                bail!("{what} went unanswered for {}s", timeout.as_secs())
+                Err(Unanswered { text: format!("{what} went unanswered for {}s", timeout.as_secs()), exited: false }.into())
             }
         }
     }

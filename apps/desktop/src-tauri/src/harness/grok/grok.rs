@@ -44,7 +44,8 @@ use crate::harness::claude_code::permissions::{rpc_request_id, PendingPermission
 use crate::harness::codex::rpc::{Incoming, RpcClient};
 use crate::harness::rpc::AgentLines;
 use crate::attachments::PreparedImage;
-use crate::harness::{read_stderr, record_failure, record_unsupported_request, Harness::Grok};
+use crate::harness::start_error::{died, StderrTail};
+use crate::harness::{read_stderr_into, record_failure, record_unsupported_request, Harness::Grok};
 use crate::models::{Effort, Model};
 use crate::session::{QueuedMessages, Session, StatusTracker, Transport};
 use crate::store::next_seq_by_session_id;
@@ -138,6 +139,7 @@ struct Spawned {
     child: Child,
     client: RpcClient,
     bind: tokio::sync::oneshot::Sender<Bound>,
+    tail: StderrTail,
 }
 
 /// Spawns `grok agent stdio` in `cwd` and starts reading it. Everything on
@@ -225,13 +227,17 @@ async fn spawn(
         }
     });
 
-    tokio::spawn(async move {
-        if let Err(error) = read_stderr(Grok, stderr).await {
-            eprintln!("Failed to read grok stderr: {error}");
+    let tail = StderrTail::default();
+    tokio::spawn({
+        let tail = tail.clone();
+        async move {
+            if let Err(error) = read_stderr_into(Grok, stderr, tail).await {
+                eprintln!("Failed to read grok stderr: {error}");
+            }
         }
     });
 
-    Ok(Spawned { child, client, bind })
+    Ok(Spawned { child, client, bind, tail })
 }
 
 /// A child bound to its session, with the session's halves of what the read
@@ -245,11 +251,12 @@ struct Attached {
     status: Arc<Mutex<StatusTracker>>,
     queued: QueuedMessages,
     window: Arc<AtomicU64>,
+    tail: StderrTail,
 }
 
 /// Tells `spawned`'s read loop it reads for `session_id`.
 fn attach(spawned: Spawned, session_id: &str, session_cwd: &str, seq_start: u64, app: &Sink) -> Attached {
-    let Spawned { child, client, bind } = spawned;
+    let Spawned { child, client, bind, tail } = spawned;
     let (ready, ready_rx) = tokio::sync::oneshot::channel();
     let pending: PendingPermissions = Default::default();
     let seq = Arc::new(AtomicU64::new(seq_start));
@@ -275,7 +282,7 @@ fn attach(spawned: Spawned, session_id: &str, session_cwd: &str, seq_start: u64,
         seq: seq.clone(),
         window: window.clone(),
     });
-    Attached { child, client, ready, pending, seq, status, queued, window }
+    Attached { child, client, ready, pending, seq, status, queued, window, tail }
 }
 
 /// What a session opens on.
@@ -293,7 +300,7 @@ struct Opening<'a> {
 /// Opens or resumes the session on an attached child. `handshaken` where a
 /// spare already sent `initialize`.
 async fn open(attached: Attached, handshaken: bool, opening: Opening<'_>) -> Result<Session> {
-    let Attached { mut child, client, ready: ready_tx, pending, seq, status, queued, window } = attached;
+    let Attached { mut child, client, ready: ready_tx, pending, seq, status, queued, window, tail } = attached;
     let Opening { session_id, model, effort, permission_mode, fast, session_cwd, is_new_session, fork_from } =
         opening;
 
@@ -324,8 +331,9 @@ async fn open(attached: Attached, handshaken: bool, opening: Opening<'_>) -> Res
             if let Some(root) = child.id() {
                 crate::local_servers::kill_descendants(root).await;
             }
+            let status = child.try_wait().ok().flatten();
             let _ = child.kill().await;
-            return Err(error);
+            return Err(died(error, &tail, status).await);
         }
     };
     window.store(models::window_of(&answer), std::sync::atomic::Ordering::Relaxed);

@@ -49,6 +49,7 @@ export type OnboardingFailure =
   | "download_failed"
   | "dependency_failed"
   | "installer_failed"
+  | "no_browser"
   | "error";
 
 export type OnboardingDetail = {
@@ -89,9 +90,17 @@ export function failureOf(error: unknown): { reason: OnboardingFailure } {
   return { reason: onboardingFailure(error) };
 }
 
+/// A sign-in's page that could not be opened here, in the system's own words.
+export class NoBrowser extends Error {
+  toString() {
+    return this.message;
+  }
+}
+
 /// The closed reason an install's error stands for, read off the sentences
 /// `tool_install.rs` and `agent_updates.rs` write.
 export function onboardingFailure(error: unknown): OnboardingFailure {
+  if (error instanceof NoBrowser) return "no_browser";
   const text = String(error);
   if (text === "no-brew" || text === "no-installer") return "no_installer";
   if (text === "no-privilege") return "no_privilege";

@@ -55,8 +55,9 @@ export function ServerRow({
           <div className="min-w-0">
             <p className="truncate text-[15px]">{server.name}</p>
             <p className={`text-[13px] ${MUTED}`}>
-              {server.linked}
-              {members && ` · ${allowed === 1 ? "1 person" : `${allowed} people`} can connect assistants`}
+              {members
+                ? `${server.linked} · ${allowed === 1 ? "1 person" : `${allowed} people`} can connect assistants`
+                : server.linked}
             </p>
           </div>
           {canManage && (
