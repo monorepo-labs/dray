@@ -45,7 +45,7 @@ struct ReplyDock: View {
         switch dictation {
         case .starting, .recording: return .recording
         case .transcribing: return .transcribing
-        case .idle: return text.isEmpty ? .rest : .ready
+        case .idle: return text.isEmpty && files.isEmpty ? .rest : .ready
         }
     }
     private var open: Bool { phase != .rest }
@@ -72,6 +72,11 @@ struct ReplyDock: View {
     private var assist: AssistScope? {
         item.map { AssistScope(server: key.server, cwd: $0.cwd, harness: harness, files: store.bot(key) == nil) }
     }
+    private var files: [Attached] { Attachments.shared.items(key) }
+    /// Where what is picked goes at once; a machine asleep is woken by the send.
+    private var uploadServer: UUID? { !connected && store.canWake(key.server) ? nil : key.server }
+    private var attach: AttachScope { AttachScope(key: key, server: uploadServer) }
+    private var uploaded: Bool { Attachments.shared.ready(key, on: uploadServer) }
     private var note: String? { failed.map { "Couldn't send. \(sentence($0))" } ?? Dictations.shared.notes[key] }
 
     var body: some View {
@@ -80,7 +85,8 @@ struct ReplyDock: View {
                 ReplyStrip(reply: reply) { store.replies[key] = nil }
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
-            if phase == .ready { bubble.transition(.opacity) }
+            if !typing, !files.isEmpty { AttachTray(key: key, server: uploadServer).transition(.opacity) }
+            if phase == .ready, !text.isEmpty { bubble.transition(.opacity) }
             if moving, !open {
                 HStack(spacing: 6) {
                     AgentMark(harness: harness).frame(width: 13, height: 13)
@@ -109,7 +115,8 @@ struct ReplyDock: View {
                 // Dim while the server or the network is away; the banner up top says why, and typing still works.
                 if typing {
                     ChatInput(placeholder: "Message", text: Binding(get: { store.drafts[key] ?? "" }, set: { store.drafts[key] = $0 }),
-                              sending: sending, sendable: !text.isEmpty && !sending && sendable, send: send, assist: assist, ghost: ghost)
+                              sending: sending, sendable: !(text.isEmpty && files.isEmpty) && !sending && sendable && uploaded,
+                              send: send, assist: assist, ghost: ghost, attach: attach)
                 } else {
                     // New task's size while it listens; back to rest size once the bubble takes the room.
                     DockOrb(draft: key, size: phase == .recording || phase == .transcribing ? 120 : 76, tap: tapped)
@@ -149,6 +156,8 @@ struct ReplyDock: View {
         .animation(Theme.motion, value: connected)
         .animation(Theme.motion, value: store.replies[key])
         .animation(Theme.motion, value: ghost)
+        .animation(Theme.motion, value: files.isEmpty)
+        .modifier(KeepsUploading(key: key, server: uploadServer))
         .onChange(of: phase) { confirming = false }
         // The bot sheet's pick is the newer word on model and effort; the dock's own would override it.
         .onChange(of: pick) {
@@ -177,7 +186,7 @@ struct ReplyDock: View {
         }
         .sheet(isPresented: $editing) {
             TextSheet(title: sheetTitle, text: Binding(get: { store.drafts[key] ?? "" }, set: { store.drafts[key] = $0 }),
-                      send: { editing = false; send() }, sendable: dictation == .idle, assist: assist, ghost: ghost)
+                      send: { editing = false; send() }, sendable: dictation == .idle && uploaded, assist: assist, ghost: ghost, attach: attach)
         }
         .sheet(isPresented: $picking) { thisTask }
         // Leaving mid-recording sends what was said into this session's draft, the desktop's rule.
@@ -253,7 +262,7 @@ struct ReplyDock: View {
                 if sending { ProgressView().tint(.black) } else { Label("Send", systemImage: "arrow.up").labelStyle(SendLabel()) }
             }
             .buttonStyle(DockButtonStyle(kind: .primary))
-            .disabled(phase != .ready || sending || !sendable)
+            .disabled(phase != .ready || sending || !sendable || !uploaded)
             .accessibilityLabel("Send")
         }
     }
@@ -264,6 +273,7 @@ struct ReplyDock: View {
         Button("Discard") {
             if phase == .ready {
                 store.drafts[key] = nil
+                Attachments.shared.clear(key)
                 failed = nil
             } else {
                 Dictations.shared.cancel(key)
@@ -273,28 +283,24 @@ struct ReplyDock: View {
         .buttonStyle(DockButtonStyle(kind: .destructive))
     }
 
-    /// Model and effort, and "···", both opening This task; the keyboard, and Stop while a turn runs.
+    /// Attach, the model and its effort, which open This task, the keyboard, and Stop while a turn runs.
     private var picks: some View {
         HStack(spacing: Theme.Space.l) {
+            AttachButton(key: key)
             Button { picking = true } label: {
                 HStack(spacing: 5) {
                     AgentMark(harness: harness).frame(width: 13, height: 13)
                     Text(current?.label ?? item?.model ?? "Model").font(Theme.Font.footnoteStrong).foregroundStyle(Theme.text)
                     if let effortNow, current?.efforts.isEmpty == false {
-                        Text(Picks.effortLabels[effortNow] ?? effortNow).font(Theme.Font.footnote).foregroundStyle(Theme.tertiary)
+                        Text(Picks.effortLabels[effortNow] ?? effortNow).font(Theme.Font.footnote).foregroundStyle(Theme.tertiary).fixedSize()
                     }
                 }
-                .fixedSize()
             }
             .accessibilityLabel("Model")
             .accessibilityValue(current?.label ?? item?.model ?? "")
-            Button { picking = true } label: {
-                Image(systemName: "ellipsis").font(.system(size: 15, weight: .bold)).frame(width: 24, height: 20)
-            }
-            .accessibilityLabel("More picks")
             if !typing {
                 Button { edit() } label: {
-                    Image(systemName: "keyboard").font(.system(size: 16)).frame(width: 24, height: 20)
+                    Image(systemName: "keyboard").font(.system(size: 16)).pickIcon()
                 }
                 .accessibilityLabel("Keyboard")
             }
@@ -449,7 +455,7 @@ struct ReplyDock: View {
 
     /// The title is read once, or typing into an empty reply retitles the sheet mid-word.
     private func edit() {
-        sheetTitle = text.isEmpty ? "Reply" : "Edit message"
+        sheetTitle = text.isEmpty && files.isEmpty ? "Reply" : "Edit message"
         if Dictations.shared.kept[key] == nil { Dictations.shared.notes[key] = nil }
         editing = true
     }
@@ -457,7 +463,8 @@ struct ReplyDock: View {
     private func send() {
         let words = text
         // Spoken words still on their way would land after this send, as a reply of their own.
-        guard !words.isEmpty, !sending, dictation == .idle else { return }
+        let picked = files
+        guard !words.isEmpty || !picked.isEmpty, !sending, dictation == .idle else { return }
         sending = true
         failed = nil
         Haptic.tap()
@@ -465,12 +472,22 @@ struct ReplyDock: View {
         let level = model != nil || effort != nil || pick != nil ? current.flatMap { Picks.usableEffort($0, effortNow) } ?? effortNow : nil
         let reply = store.replies[key]
         Task {
-            let to = await store.send(key, words, harness: pick?.harness, model: model ?? pick?.model, effort: level, stance: stance,
+            defer { sending = false }
+            let paths: [String]
+            do {
+                if !picked.isEmpty, !connected { _ = await store.wake(key.server) }
+                paths = try await Attachments.shared.paths(picked, on: key.server, store)
+            } catch {
+                failed = error.localizedDescription
+                return Haptic.error()
+            }
+            let to = await store.send(key, words, attachments: paths, harness: pick?.harness, model: model ?? pick?.model, effort: level, stance: stance,
                                       fast: moving ? fastNow && Picks.offersFast(harness, current) : fast, replyTo: reply)
             if let to {
                 // Only the one sent: a new pick made while the send was out stays.
                 if store.replies[key] == reply { store.replies[key] = nil }
                 store.clearSent(key, words)
+                Attachments.shared.remove(key, Set(picked.map(\.id)))
                 model = nil
                 effort = nil
                 stance = nil
@@ -482,7 +499,6 @@ struct ReplyDock: View {
                 store.lastError = nil
                 Haptic.error()
             }
-            sending = false
         }
     }
 }

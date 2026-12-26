@@ -70,7 +70,7 @@ final class NewTask {
     private var access: [String: (kind: String, at: Date)] = [:]
     /// The last start while nothing has said it landed: a retry of the same words on the same picks asks
     /// first, or a lost reply runs the task twice.
-    private var unsure: (key: SessionKey, text: String, picks: String)?
+    private var unsure: (key: SessionKey, text: String, files: [UUID], picks: String)?
     /// The draft being saved, on one id across retries, which the server saves over.
     private var saving: (id: String, text: String)?
     /// Why the last start or save failed, said under the orb.
@@ -88,6 +88,14 @@ final class NewTask {
         set { store.drafts[.newSession] = newValue.isEmpty ? nil : newValue }
     }
     var hasText: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    /// Something to start on: words, or what is attached alone.
+    var hasWork: Bool { hasText || !Attachments.shared.items(.newSession).isEmpty }
+    /// Where attachments go as they are picked; a sandbox task's machine is not made until Start. Nor
+    /// to one standing in while the picked one is away, which only Start says to use.
+    var uploadServer: UUID? {
+        let standIn = bot == nil && server != pickedServer && store.live.contains { $0.id == pickedServer }
+        return sandbox == nil && !standIn ? server : nil
+    }
 
     var connected: [Server] { store.live.filter { store.serverState[$0.id] == .connected } }
 
@@ -198,6 +206,9 @@ final class NewTask {
 
     /// Opens a saved draft with the picks it was saved on, so starting it or saving it again keeps them.
     func open(_ draft: DraftItem, on server: UUID) {
+        // Each draft's own files, never the last one's.
+        if let draftId { Attachments.shared.move(.newSession, to: Self.tray(draftId)) }
+        Attachments.shared.move(Self.tray((server, draft.id)), to: .newSession)
         bot = nil
         text = draft.prompt
         draftId = (server, draft.id)
@@ -226,7 +237,7 @@ final class NewTask {
 
     var ready: Bool {
         // An unread availability lets Start stand: `send_msg` refuses a missing agent itself, in words.
-        !sending && hasText && (cwd != nil || attachRemote != nil) && !attachBlocked && (agent?.available == true || server.map(agentsFailed.contains) == true)
+        !sending && hasWork && Attachments.shared.ready(.newSession, on: uploadServer) && (cwd != nil || attachRemote != nil) && !attachBlocked && (agent?.available == true || server.map(agentsFailed.contains) == true)
             && (models[modelsKey] != nil || modelsFailed.contains(modelsKey))
     }
 
@@ -357,15 +368,16 @@ final class NewTask {
         let opened = draftId
         let id = UUID().uuidString.lowercased()
         let sent = text
+        let files = Attachments.shared.items(.newSession), ids = files.map(\.id)
         let base = basePick
         let sandbox = sandbox, slug = slug
         let attach = sandbox == nil ? attachSlug : nil
         // By repo where there is one: a clone the first try made moves the folder.
         let picks = "\(server)|\(slug ?? cwd)|\(harness)|\(sandbox.map(Sandbox.pick) ?? "")"
         do {
-            if let last = unsure, last.text == sent, last.picks == picks, store.serverState[last.key.server] == .connected,
+            if let last = unsure, last.text == sent, last.files == ids, last.picks == picks, store.serverState[last.key.server] == .connected,
                let made = try await store.landed(last.key) {
-                return await started(last.key, made, sent, base: base, draft: opened)
+                return await started(last.key, made, sent, files: ids, base: base, draft: opened)
             }
             // A sandbox task runs on a machine of its own, made and cloned first: the desktop's `placeTask`.
             if let sandbox, let slug {
@@ -379,11 +391,12 @@ final class NewTask {
             // A sandbox task always gets a worktree, as on the desktop.
             let worktree = (worktree || sandbox != nil) && bot == nil
             let key = SessionKey(server: server, id: id)
-            unsure = (key, sent, picks)
+            let paths = try await Attachments.shared.paths(files, on: server, store)
+            unsure = (key, sent, ids, picks)
             let outcome: SendOutcome = try await store.call(server, "send_msg", [
                 "sessionId": .string(id),
                 "prompt": .string(sent),
-                "attachmentPaths": [],
+                "attachmentPaths": .array(paths.map { .string($0) }),
                 "harness": .string(harness),
                 "model": .string(modelId),
                 "effort": JSON(effort),
@@ -399,7 +412,7 @@ final class NewTask {
                 "device": .string(sendingDevice),
                 "sentAt": sentAt(),
             ])
-            return await started(key, outcome.snapshot, sent, base: base, draft: opened)
+            return await started(key, outcome.snapshot, sent, files: ids, base: base, draft: opened)
         } catch {
             // This start's own refusal, never one of the reads before it, which say nothing of the last.
             if unsure?.key.id == id, (error as? DrayError)?.answered == true { unsure = nil }
@@ -409,7 +422,7 @@ final class NewTask {
         }
     }
 
-    private func started(_ key: SessionKey, _ item: SessionItem?, _ sent: String, base: (place: String, branch: String)?,
+    private func started(_ key: SessionKey, _ item: SessionItem?, _ sent: String, files: [UUID], base: (place: String, branch: String)?,
                          draft: (server: UUID, id: String)?) async -> SessionKey {
         unsure = nil
         if let item { store.created(key.server, item) }
@@ -419,6 +432,7 @@ final class NewTask {
         await dropDraft(draft)
         // Words added while the start was out were never sent, so they stay.
         if text == sent { text = "" }
+        Attachments.shared.remove(.newSession, Set(files))
         Haptic.success()
         return key
     }
@@ -475,13 +489,20 @@ final class NewTask {
         }
         saving = nil
         await dropDraft(opened)
-        if text == saved { text = "" }
+        if text == saved {
+            text = ""
+            Attachments.shared.move(.newSession, to: Self.tray((server, id)))
+        }
         return true
     }
+
+    /// Where a saved draft's files wait: its words are on the server, they are on this phone alone.
+    private static func tray(_ draft: (server: UUID, id: String)) -> SessionKey { SessionKey(server: draft.server, id: "draft:" + draft.id) }
 
     /// Lets go of the text without saving it.
     func discard() {
         text = ""
+        Attachments.shared.clear(.newSession)
         draftId = nil
         failure = nil
     }

@@ -18,10 +18,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.yogesh.dray.model.PROMPT_LINES
+import com.yogesh.dray.model.sentRuns
 
 /** The reversed chat list a [ClampedText] sits in, scrolled to hold the bubble still as it opens. */
 val LocalChatList = staticCompositionLocalOf<LazyListState?> { null }
@@ -35,6 +40,7 @@ private const val HOLD_MS = 400L
 /**
  * A user bubble's text, stopped at [lines] with a "Show more" under it, as desktop's
  * `ClampedBody`: [PROMPT_LINES] for the reader's own, one for another agent's (`clampLines`).
+ * A file sent with it is named, its folder on the server left out.
  * Shared by the delivered bubble and the queued one, so a paste is bounded the same way before
  * and after it is sent.
  */
@@ -64,8 +70,13 @@ fun ClampedText(text: String, style: TextStyle, modifier: Modifier = Modifier, l
             }
         },
     ) {
+        val words = remember(text) {
+            buildAnnotatedString {
+                for (run in sentRuns(text)) if (run.file) withStyle(SpanStyle(textDecoration = TextDecoration.Underline)) { append(run.text) } else append(run.text)
+            }
+        }
         Text(
-            text,
+            words,
             style = style,
             maxLines = if (open) Int.MAX_VALUE else lines,
             overflow = TextOverflow.Ellipsis,

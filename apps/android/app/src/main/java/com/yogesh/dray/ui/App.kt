@@ -125,7 +125,7 @@ fun App(incoming: PairLink?, consumed: () -> Unit) {
     // Only a fresh launch builds this; a restored one keeps the stack the reader left.
     val stack = rememberSaveable(saver = Route.stackSaver) {
         mutableStateListOf<Route>(Route.List).apply {
-            if (incoming == null && Push.opening == null) launchRoute(store)?.let(::add)
+            if (incoming == null && Push.opening == null && !store.trays.shared) launchRoute(store)?.let(::add)
         }
     }
     val forward = remember { mutableStateOf(true) }
@@ -160,6 +160,12 @@ fun App(incoming: PairLink?, consumed: () -> Unit) {
     var launchSpent by rememberSaveable { mutableStateOf(stack.size > 1) }
     LaunchedEffect(stack.size) { if (stack.size > 1) launchSpent = true }
     LaunchedEffect(Unit) { delay(10_000); launchSpent = true }
+    // The share menu's files wait on New Task, which is the foot of the list.
+    LaunchedEffect(store.trays.shared) {
+        if (!store.trays.shared) return@LaunchedEffect
+        launchSpent = true
+        stack.removeAll { it != Route.List }
+    }
     val late = if (!launchSpent && store.live.isNotEmpty() && store.live.all { store.known(it.id) }) launchRoute(store) else null
     LaunchedEffect(late) {
         val route = late ?: return@LaunchedEffect

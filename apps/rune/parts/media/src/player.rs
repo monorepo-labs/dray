@@ -9,12 +9,12 @@ use ui_base::kit::{Layer, focus_ring, headless};
 use ui_base::{Action, App, CHANGELOG_PLAYER, Shown, radius, type_};
 
 use crate::clips;
-use crate::film::{self, Player};
+use crate::film::Player;
 use crate::thumb::{PAUSE, PLAY, backing};
 use crate::{Spot, State, button, solid, state, viewer};
 
 /// `max-h-96`.
-const TALLEST: f32 = 384.0;
+pub const TALLEST: f32 = 384.0;
 /// What a browser gives a video whose size it does not know yet.
 const UNKNOWN: (f32, f32) = (300.0, 150.0);
 /// How long the controls stay over a recording that plays full screen.
@@ -22,7 +22,7 @@ const RESTS: Duration = Duration::from_secs(3);
 
 /// The recording filling the screen.
 pub struct Full {
-    key: String,
+    pub(crate) key: String,
     spot: Spot,
     /// The window filled the screen before, so it stays that way after.
     was: bool,
@@ -75,7 +75,7 @@ pub fn inline(app: &App, id: &str, items: &[Shown], at: usize) -> El {
         },
         _ => Frame::within((f32::INFINITY, TALLEST)),
     };
-    mounted(&key, &item.src, boxed(app, &key, &item.name, frame, expand))
+    mounted(&key, &item.src, frame.room, boxed(app, &key, &item.name, frame, expand))
 }
 
 /// The player in the viewer, within `room`.
@@ -83,18 +83,25 @@ pub fn viewed(app: &App, key: &str, item: &Shown, room: (f32, f32)) -> El {
     mounted(
         key,
         &item.src,
+        Some(room),
         boxed(app, key, &item.name, Frame::within(room), Expand::Screen),
     )
 }
 
-fn mounted(key: &str, src: &str, player: Option<El>) -> El {
-    let (mount, src, gone) = (key.to_string(), src.to_string(), key.to_string());
+fn mounted(key: &str, src: &str, room: Option<(f32, f32)>, player: Option<El>) -> El {
+    let (mount, src, gone, moved) = (key.to_string(), src.to_string(), key.to_string(), key.to_string());
+    let room = room.unwrap_or((f32::INFINITY, f32::INFINITY));
     col()
         .key(key)
         .w_full()
         .children(player)
         .on_mount(move |app: &mut App, _: &mut Tx| clips::mount(app, &mount, &src))
         .on_unmount(move |app: &mut App, _: &mut Tx| clips::hide(app, &gone))
+        .on_layout_tx(move |app: &mut App, rect, tx: &mut Tx| {
+            if !clips::laid_out(app, &moved, rect, room, tx.scale()) {
+                tx.live_only();
+            }
+        })
 }
 
 /// The most of `of` that fits in `room`, never larger than itself.
@@ -104,16 +111,14 @@ pub fn fit(of: (f32, f32), room: (f32, f32)) -> (f32, f32) {
 }
 
 fn boxed(app: &App, key: &str, name: &str, frame: Frame, expand: Expand) -> Option<El> {
-    let player = app.part::<State>()?.clips.player(key)?;
-    let natural = player.natural_size().map_or(UNKNOWN, |(w, h)| (w as f32, h as f32));
+    let view = app.part::<State>()?.clips.view(key)?;
+    let natural = view.natural.map_or(UNKNOWN, |(w, h)| (w as f32, h as f32));
     let (w, h) = frame.room.map_or(natural, |room| fit(natural, room));
-    let screen = el()
-        .w_full()
-        .aspect_ratio(w / h)
-        .radius(frame.radius - 1.0)
-        .cursor(Cursor::Pointer);
-    let picture = film::show(screen, player, SurfaceFit::Fit).on_background_press(toggle(key));
-    let playing = player.is_playing();
+    let screen = el().w_full().aspect_ratio(w / h).cursor(Cursor::Pointer);
+    let picture = view
+        .on(screen, SurfaceFit::Fit, frame.radius - 1.0)
+        .on_background_press(toggle(key));
+    let playing = view.player.is_some_and(Player::is_playing);
     let play = (!playing).then(|| {
         button(focus_ring(app.look(), backing(el())))
             .key("play")
@@ -259,12 +264,19 @@ fn press(app: &mut App, tx: &mut Tx, key: &str, expand: &Expand) {
             if items.len() < 2 {
                 return press(app, tx, key, &Expand::Screen);
             }
-            if let Some(player) = app.part_mut::<State>().clips.player(key) {
-                player.pause();
-            }
+            app.part_mut::<State>().clips.pause(key);
             app.act(Action::ViewMedia { items, at }, tx);
         }
         Expand::Leave => leave(app, tx),
+    }
+}
+
+/// Before each frame: ends full screen for a recording that turned out not to
+/// play before there was anything drawn to end it from.
+pub fn frame(app: &mut App, tx: &mut Tx) {
+    let State { full, clips, .. } = state(app);
+    if full.as_ref().is_some_and(|full| clips.view(&full.key).is_none()) {
+        leave(app, tx);
     }
 }
 
@@ -274,6 +286,7 @@ fn leave(app: &mut App, tx: &mut Tx) {
     {
         tx.set_full_screen(false);
     }
+    clips::settle(app);
 }
 
 /// The recording over the whole screen. A browser draws its own controls there;
@@ -282,16 +295,20 @@ pub fn full(app: &App, layer: &mut Layer) {
     let Some(full) = state(app).full.as_ref().filter(|f| f.spot.still(app)) else {
         return;
     };
-    let Some(player) = state(app).clips.player(&full.key) else {
+    let Some(view) = state(app).clips.view(&full.key) else {
         return;
     };
-    let held = !player.is_playing() || full.moved.elapsed() < RESTS;
+    let playing = view.player.is_some_and(Player::is_playing);
+    let held = !playing || full.moved.elapsed() < RESTS;
     let stage = el()
         .w_full()
         .h_full()
         .fill(Color::BLACK)
         .transition(Transition::none())
-        .child(film::show(el().w_full().h_full(), player, SurfaceFit::Fit).on_background_press(toggle(&full.key)))
+        .child(
+            view.on(el().w_full().h_full(), SurfaceFit::Fit, 0.0)
+                .on_background_press(toggle(&full.key)),
+        )
         .children(held.then(|| {
             bar(app, &full.key, true, Expand::Leave)
                 .pin(Some(16.0), None, Some(16.0), Some(16.0))
