@@ -9,6 +9,9 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.Image
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -58,15 +61,19 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.activity.compose.BackHandler
 import com.yogesh.dray.model.Shot
+import com.yogesh.dray.store.viewable
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlinx.coroutines.withContext
 
 /**
  * A tapped picture full screen among the rest of its turn's: swipe or the strip to page, pinch
- * or double-tap to zoom, drag down to close.
+ * or double-tap to zoom, drag down to close. Pictures not sent yet have `remove` where Share is,
+ * and `moved` says which is up, so taking one off leaves the next in its place.
  */
 @Composable
-fun ImageViewer(shots: List<Shot>, start: Int, close: () -> Unit) {
+fun ImageViewer(shots: List<Shot>, start: Int, remove: ((Int) -> Unit)? = null, moved: (Int) -> Unit = {}, close: () -> Unit) {
     val pager = rememberPagerState(start) { shots.size }
     val scope = rememberCoroutineScope()
     var zoomed by remember { mutableStateOf(false) }
@@ -74,6 +81,9 @@ fun ImageViewer(shots: List<Shot>, start: Int, close: () -> Unit) {
     val server = LocalImageServer.current
     val context = LocalContext.current
     val loaded = remember { mutableStateListOf<Int>().apply { addAll(shots.indices.filter { ImageLoader.cached(server, shots[it].ref) != null }) } }
+    if (remove != null) LaunchedEffect(pager.settledPage) { moved(pager.settledPage) }
+    // One page short for the frame after the last picture is taken off.
+    val current = pager.currentPage.coerceAtMost(shots.lastIndex)
     val settle by animateFloatAsState(pull, label = "pull")
     BackHandler(onBack = close)
     run {
@@ -90,7 +100,7 @@ fun ImageViewer(shots: List<Shot>, start: Int, close: () -> Unit) {
                 userScrollEnabled = !zoomed,
                 beyondViewportPageCount = 1,
             ) { page ->
-                ZoomableImage(shots[page], Modifier.graphicsLayer { translationY = settle }, { if (page !in loaded) loaded += page }) { zoomed = it }
+                shots.getOrNull(page)?.let { ZoomableImage(it, Modifier.graphicsLayer { translationY = settle }, { if (page !in loaded) loaded += page }) { on -> zoomed = on } }
             }
             val chrome by animateFloatAsState(if (zoomed || pull != 0f) 0f else 1f, label = "chrome")
             Column(Modifier.fillMaxSize().alpha(chrome)) {
@@ -99,12 +109,15 @@ fun ImageViewer(shots: List<Shot>, start: Int, close: () -> Unit) {
                         Icon(Icons.Filled.Close, "Close", tint = Dray.text)
                     }
                     Spacer(Modifier.weight(1f))
-                    if (shots.size > 1) Text("${pager.currentPage + 1} of ${shots.size}", style = Dray.Font.subhead)
+                    if (shots.size > 1) Text("${current + 1} of ${shots.size}", style = Dray.Font.subhead)
                     Spacer(Modifier.weight(1f))
+                    if (remove != null) Box(
+                        Modifier.size(44.dp).clip(CircleShape).background(Dray.raised.copy(alpha = 0.8f)).clickable { remove(current) }, contentAlignment = Alignment.Center,
+                    ) { Icon(Icons.Outlined.Delete, "Remove", Modifier.size(22.dp), tint = Dray.text) }
                     // Live off the loaded set: the cache itself is not observable, and a page loads after the bar draws.
-                    val shot = shots[pager.currentPage]
-                    val image = if (pager.currentPage in loaded) ImageLoader.cached(server, shot.ref) else null
-                    Box(
+                    val shot = shots[current]
+                    val image = if (current in loaded) ImageLoader.cached(server, shot.ref) else null
+                    if (remove == null) Box(
                         Modifier.size(44.dp).alpha(if (image != null) 1f else 0.4f).clip(CircleShape).background(Dray.raised.copy(alpha = 0.8f))
                             .clickable(enabled = image != null) { image?.let { scope.launch { shareImage(context, it, shot.target ?: shot.ref.path) } } },
                         contentAlignment = Alignment.Center,
@@ -117,19 +130,19 @@ fun ImageViewer(shots: List<Shot>, start: Int, close: () -> Unit) {
                         LaunchedEffect(pager.currentPage) { strip.animateScrollToItem((pager.currentPage - 2).coerceAtLeast(0)) }
                         LazyRow(state = strip, contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             itemsIndexed(shots) { i, shot ->
-                                val current = i == pager.currentPage
+                                val here = i == current
                                 Box(
                                     Modifier
                                         .size(48.dp)
-                                        .then(if (current) Modifier.border(1.5.dp, Dray.text, RoundedCornerShape(Dray.Radius.sm + 2.dp)).padding(2.dp) else Modifier.padding(2.dp))
-                                        .alpha(if (current) 1f else 0.45f)
+                                        .then(if (here) Modifier.border(1.5.dp, Dray.text, RoundedCornerShape(Dray.Radius.sm + 2.dp)).padding(2.dp) else Modifier.padding(2.dp))
+                                        .alpha(if (here) 1f else 0.45f)
                                         .clip(RoundedCornerShape(Dray.Radius.sm))
                                         .clickable { scope.launch { pager.animateScrollToPage(i) } },
-                                ) { RemoteImage(shot.ref, Modifier.fillMaxSize(), ContentScale.Crop) }
+                                ) { ShotImage(shot, Modifier.fillMaxSize(), ContentScale.Crop) }
                             }
                         }
                     }
-                    val shot = shots[pager.currentPage]
+                    val shot = shots[current]
                     Row(Modifier.padding(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(shot.verb, style = Dray.Font.footnote.copy(color = Dray.secondary))
                         shot.target?.let { Text(it, style = Dray.Font.footnote.copy(color = Dray.tertiary), maxLines = 1, overflow = TextOverflow.Ellipsis) }
@@ -173,10 +186,19 @@ private fun ZoomableImage(shot: Shot, modifier: Modifier, onLoaded: () -> Unit, 
             },
         contentAlignment = Alignment.Center,
     ) {
-        RemoteImage(
-            shot.ref,
+        ShotImage(
+            shot,
             Modifier.fillMaxSize().graphicsLayer { scaleX = scale; scaleY = scale; translationX = offset.x; translationY = offset.y },
             onLoaded = { onLoaded() },
         )
     }
+}
+
+/** One not sent yet is read off this phone; any other comes from its server. */
+@Composable
+private fun ShotImage(shot: Shot, modifier: Modifier, contentScale: ContentScale = ContentScale.Fit, onLoaded: () -> Unit = {}) {
+    val file = shot.local ?: return RemoteImage(shot.ref, modifier, contentScale, onLoaded = { onLoaded() })
+    var picture by remember(file) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(file) { picture = withContext(Dispatchers.IO) { viewable(file) } }
+    picture?.let { Image(it, "Image", modifier, contentScale = contentScale) }
 }

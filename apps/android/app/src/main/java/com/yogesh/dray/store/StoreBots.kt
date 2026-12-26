@@ -323,20 +323,21 @@ suspend fun Store.approveIssue(key: SessionKey, cardId: String, number: Int): St
  */
 suspend fun Store.botSend(
     key: SessionKey, text: String, harness: String?, model: String?, effort: String?, stance: String?, fast: Boolean?,
-    replyTo: ReplyRef? = null,
+    replyTo: ReplyRef? = null, files: List<Picked> = emptyList(),
 ): SessionKey? = sending(key) {
-    botSendNow(key, text, harness, model, effort, stance, fast, replyTo).also {
+    botSendNow(key, text, harness, model, effort, stance, fast, replyTo, files).also {
         // A plain reply's own send emptied the box: twice would take words typed since.
-        if (it != null && it != key) wentOut(key, text, replyTo)
+        if (it != null && it != key) wentOut(key, text, replyTo, files)
     }
 }
 
 private suspend fun Store.botSendNow(
     key: SessionKey, text: String, harness: String?, model: String?, effort: String?, stance: String?, fast: Boolean?, replyTo: ReplyRef?,
+    files: List<Picked>,
 ): SessionKey? {
     val item = items[key] ?: return null
     if (harness == null || harness == item.harness) {
-        return if (send(key, text, model, effort, stance, fast, effortMoved = effort != null, replyTo = replyTo)) key.also { botState.unsent.remove(key) } else null
+        return if (send(key, text, model, effort, stance, fast, effortMoved = effort != null, replyTo = replyTo, files = files)) key.also { botState.unsent.remove(key) } else null
     }
     // An agent switch on a paused Cloud machine wakes it as a plain send does.
     wake(key.server)
@@ -345,6 +346,7 @@ private suspend fun Store.botSendNow(
         val fresh = decodeOrNull<SessionItem>(call(key.server, "get_session_by_id", jsonOf("sessionId" to key.id, "turns" to 0)))
             ?: throw DrayError("Session not found")
         created(key.server, fresh)
+        val going = trays.outgoing(key.server, text, files)
         // One id per switch, kept across retries: a switch whose reply was lost already made its session.
         var to = botState.switches[key] ?: SessionKey(key.server, UUID.randomUUID().toString())
         botState.switches[key] = to
@@ -361,11 +363,11 @@ private suspend fun Store.botSendNow(
             created(key.server, made)
             // The index entry lands before the agent starts: the words landed only if its log holds them.
             val log = Snapshot.decode(call(key.server, "get_session_by_id", jsonOf("sessionId" to to.id, "turns" to 8)))
-            val said = log?.events.orEmpty().mapNotNull { (it.payload as? Payload.UserMessage)?.text?.trim() }
+            val said = log?.events.orEmpty().mapNotNull { it.payload as? Payload.UserMessage }
             if (said.isNotEmpty()) {
                 lostCalls.sends.remove(key)
                 // Other words than the ones that landed are a message of their own, for the session those made.
-                if (text !in said && !send(to, text, replyTo = replyTo)) {
+                if (said.none(going::isLogged) && !send(to, text, replyTo = replyTo, files = files)) {
                     // Sent from this chat's box, which empties once they are seen there.
                     lostSend(to, text)?.let { lostCalls.sends[key] = it }
                     return null
@@ -379,12 +381,12 @@ private suspend fun Store.botSendNow(
         }
         // The desktop's rule: the old agent's turn would be cut off by the switch.
         if (fresh.busy) throw DrayError("Wait for this turn to end to switch agent.")
-        out = LostSend(to, text, replyTo, landing = scope.launch { delay(lostCalls.startLandsMs) })
+        out = LostSend(to, going, replyTo, files, landing = scope.launch { delay(lostCalls.startLandsMs) })
         lostCalls.sends[key] = out
         val reply = call(
             key.server, "send_msg",
             jsonOf(
-                "sessionId" to to.id, "prompt" to text, "attachmentPaths" to emptyList<String>(),
+                "sessionId" to to.id, "prompt" to text, "attachmentPaths" to going.paths,
                 "harness" to harness, "model" to (model ?: Picks.defaultModel[harness] ?: ""), "effort" to effort,
                 "permissionMode" to Picks.stanceFor(harness, stance ?: fresh.permissionMode), "fast" to (fast ?: false),
                 "cwd" to fresh.cwd, "branch" to null, "useWorktree" to false, "worktreeName" to null, "baseRef" to null,
@@ -418,15 +420,16 @@ private fun Store.switched(key: SessionKey, to: SessionKey): SessionKey {
 fun botStartDraft(server: String, bot: Bot) = SessionKey(server, "bot-start-${bot.id}")
 
 /** Starts a bot's chat with its first message, and empties the box it came from. Throws why it could not. */
-suspend fun Store.startBotChat(server: String, bot: Bot, words: String): SessionKey = sending(botStartDraft(server, bot)) {
+suspend fun Store.startBotChat(server: String, bot: Bot, words: String, files: List<Picked> = emptyList()): SessionKey = sending(botStartDraft(server, bot)) {
     // Claude Code where the machine has it, else the first agent it can run, as the new-task picks fall back.
     val agents = agents(server).filter { it.available }
     val harness = agents.firstOrNull { it.harness == "claude_code" }?.harness ?: agents.firstOrNull()?.harness ?: "claude_code"
     val models = models(server, harness)
     val model = Picks.defaultModel[harness].orEmpty().let { want -> models.firstOrNull { it.id == want } ?: models.firstOrNull() }
-    val key = startOnce("bot ${bot.id}", server, words, kind = "chat") { id ->
+    val going = trays.outgoing(server, words, files)
+    val key = startOnce("bot ${bot.id}", server, (listOf(words) + going.paths).joinToString("\n"), kind = "chat") { id ->
         val reply = call(server, "send_msg", jsonOf(
-            "sessionId" to id, "prompt" to words, "attachmentPaths" to emptyList<String>(),
+            "sessionId" to id, "prompt" to words, "attachmentPaths" to going.paths,
             "harness" to harness, "model" to (model?.id ?: ""), "effort" to model?.let { Picks.usableEffort(it, null) },
             "permissionMode" to Picks.stanceFor(harness, "auto"), "fast" to false, "cwd" to bot.path,
             "branch" to null, "useWorktree" to false, "worktreeName" to null, "baseRef" to null, "isNewSession" to true,
@@ -435,6 +438,7 @@ suspend fun Store.startBotChat(server: String, bot: Bot, words: String): Session
         decodeOrNull<SessionItem>(reply["snapshot"])
     }
     drafts.remove(botStartDraft(server, bot))
+    if (files.isNotEmpty()) trays.wentOut(botStartDraft(server, bot), server, files, emptySet())
     key
 }
 

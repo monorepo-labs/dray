@@ -1,8 +1,13 @@
 package com.yogesh.dray.ui
 
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.content.consume
+import androidx.compose.foundation.content.contentReceiver
+import androidx.compose.foundation.content.ReceiveContentListener
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -13,14 +18,20 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -49,15 +60,56 @@ private const val NO_COMMANDS = "This agent publishes no slash commands"
 /** Spaces out searches while typing fast; the search itself is quick, the round trip isn't. */
 private const val DEBOUNCE_MS = 60L
 
-/**
- * The text field's value with its caret, following `text` when something else moves it (a send,
- * a cancelled prompt put back). The caret is what tells the pickers which token is being typed.
- */
+/** A composer field's words and caret, tied to the draft they are kept in. The caret is what tells the pickers which token is being typed. */
+internal class Words(val state: TextFieldState) {
+    val value: TextFieldValue get() = TextFieldValue(state.text.toString(), state.selection)
+
+    /** Puts a picker's edit in place. */
+    fun take(v: TextFieldValue) = state.edit {
+        replace(0, length, v.text)
+        selection = v.selection
+    }
+}
+
+/** Follows `text` when something else moves it (a send, dictation, a cancelled prompt put back) and says what is typed. */
 @Composable
-internal fun rememberCaretValue(text: String): Pair<TextFieldValue, (TextFieldValue) -> Unit> {
-    var value by remember { mutableStateOf(TextFieldValue(text, TextRange(text.length))) }
-    val shown = if (value.text == text) value else TextFieldValue(text, TextRange(text.length))
-    return shown to { value = it }
+internal fun rememberWords(text: String, change: (String) -> Unit): Words {
+    val words = remember { Words(TextFieldState(text)) }
+    val say by rememberUpdatedState(change)
+    // What was typed, oldest first, until the draft is drawn with it: one drawn a letter late must not undo that letter.
+    val said = remember { ArrayDeque(listOf(text)) }
+    LaunchedEffect(text) {
+        val at = said.lastIndexOf(text)
+        if (at >= 0) repeat(at) { said.removeFirst() }
+        else {
+            said.clear()
+            said += text
+            words.state.setTextAndPlaceCursorAtEnd(text)
+        }
+    }
+    LaunchedEffect(words) {
+        snapshotFlow { words.state.text.toString() }.collect {
+            if (it != said.last()) {
+                said += it
+                say(it)
+            }
+        }
+    }
+    return words
+}
+
+/** The composers' text field. A picture or a file pasted into it, or sent by the keyboard, is attached. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun WordsField(words: Words, attach: Attach, modifier: Modifier) {
+    val add by rememberUpdatedState(attach.add)
+    val receive = remember {
+        ReceiveContentListener { content ->
+            val uris = mutableListOf<Uri>()
+            content.consume { it.uri?.also(uris::add) != null }.also { add(uris) }
+        }
+    }
+    BasicTextField(words.state, modifier.contentReceiver(receive), textStyle = Dray.Font.body, cursorBrush = SolidColor(Dray.text))
 }
 
 /**

@@ -119,6 +119,9 @@ class NewTask(private val store: Store, context: Context) {
         get() = store.drafts[NEW_SESSION].orEmpty()
         set(v) { if (v.isEmpty()) store.drafts.remove(NEW_SESSION) else store.drafts[NEW_SESSION] = v }
     val hasText: Boolean get() = text.isNotBlank()
+    private val files get() = store.trays[NEW_SESSION]
+    /** Where attached files go ahead of Start; null on a sandbox, which Start has still to make. */
+    val uploadTo: String? get() = if (sandbox != null) null else server
 
     val connected get() = store.live.filter { store.serverState[it.id] == ConnState.Connected }
 
@@ -253,7 +256,7 @@ class NewTask(private val store: Store, context: Context) {
             // An unread availability lets Start stand: `send_msg` refuses a missing agent itself, in words.
             val agentOk = agent?.available == true || server?.let { agentsFailed[it] } == true
             val modelsOk = models[modelsKey] != null || modelsFailed[modelsKey] == true
-            return !sending && hasText && (cwd != null || attach != null) && !attachBlocked && agentOk && modelsOk
+            return !sending && (hasText || files.isNotEmpty()) && store.trays.ready(NEW_SESSION, uploadTo) && (cwd != null || attach != null) && !attachBlocked && agentOk && modelsOk
         }
 
     fun aim(at: Bot, on: String) { bot = on to at }
@@ -311,6 +314,7 @@ class NewTask(private val store: Store, context: Context) {
     fun open(draft: DraftItem, on: String) {
         bot = null
         text = draft.prompt
+        store.trays.move(draftFiles(on, draft.id), NEW_SESSION)
         draftId = on to draft.id
         draft.project?.let { projectName = it }
         // Saved on a machine without its project: no folder yet, so it opens as that machine's attach pick.
@@ -481,11 +485,12 @@ class NewTask(private val store: Store, context: Context) {
         sending = true
         failure = null
         val sent = text
+        val files = files
         val opened = draftId
         val sandbox = sandbox
         val slug = slug
         // By repo where there is one: a clone the first try made moves the folder.
-        val what = listOf(server, slug ?: cwd, harness, sandbox, sent).joinToString("\n")
+        val what = (listOf(server, slug ?: cwd, harness, sandbox, sent) + files.map { it.id }).joinToString("\n")
         suspend fun started(key: SessionKey): SessionKey {
             // Before anything can drop it: the task has the warm agent now.
             if (bot == null && sandbox == null) prewarm.taken()
@@ -493,6 +498,7 @@ class NewTask(private val store: Store, context: Context) {
             dropDraft(opened)
             // Words added while the start was out were never sent, so they stay.
             if (text == sent) text = ""
+            store.trays.wentOut(NEW_SESSION, key.server, files, emptySet())
             return key
         }
         return try {
@@ -525,6 +531,7 @@ class NewTask(private val store: Store, context: Context) {
                     placing = null
                 }
             }
+            val going = store.trays.outgoing(server, sent, files)
             // A sandbox task always gets a worktree, as on the desktop.
             val worktree = (worktree || sandbox != null) && bot == null
             // A draft's `--base`, resolved by the server as `dray session new --base` does.
@@ -533,7 +540,7 @@ class NewTask(private val store: Store, context: Context) {
                 val reply = store.call(server, "send_msg", jsonOf(
                     "sessionId" to id,
                     "prompt" to sent,
-                    "attachmentPaths" to emptyList<String>(),
+                    "attachmentPaths" to going.paths,
                     *agentArgs.toList().toTypedArray(),
                     "cwd" to cwd,
                     "branch" to null,
@@ -589,6 +596,7 @@ class NewTask(private val store: Store, context: Context) {
             dropDraft(opened)
             store.draftsRevision++
             if (text == saved) text = ""
+            store.trays.move(NEW_SESSION, draftFiles(server, id))
             true
         } catch (e: Exception) {
             failure = e.message ?: "The server didn't answer."
@@ -600,6 +608,8 @@ class NewTask(private val store: Store, context: Context) {
 
 
     private companion object {
+        /** A saved draft holds words alone, so what was attached waits here for it, as on the desktop. */
+        fun draftFiles(server: String, id: String) = SessionKey(server, "draft-$id")
         const val PAGE = "new"
         const val ACCESS_FRESH_MS = 30_000L
         /** The release `prewarm_session` learned to start no agent for a worktree in: the desktop's `SINCE.boatWarm`. */
