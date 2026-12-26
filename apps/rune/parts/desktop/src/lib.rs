@@ -18,7 +18,6 @@ mod attention;
 mod banner;
 #[cfg(target_os = "linux")]
 mod cover;
-mod idle;
 mod island;
 mod place;
 mod quit;
@@ -213,7 +212,7 @@ impl Part for Desktop {
                 apps::set_app_selection(args["sessionId"].as_str().map(str::to_string));
                 work(|| Ok(()))
             }
-            "idle_seconds" => work(|| Ok(idle::seconds())),
+            "idle_seconds" => work(|| Ok(apps::idle_seconds())),
             "machine_name" => work(|| Ok(rt().block_on(apps::machine_name()))),
             "configure_island" => {
                 let key = text("key");

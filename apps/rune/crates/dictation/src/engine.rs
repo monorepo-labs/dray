@@ -428,6 +428,8 @@ async fn transcribe(audio: Vec<f32>, saved: Option<PathBuf>, heard: Option<Heard
 /// A recording held open across sleeps once kept the built-in mic for thirteen
 /// hours and took the Mac's audio daemon down with it (#582).
 pub(crate) fn close_for_sleep(parked: impl FnOnce() + Send + 'static) {
+    // The one word of a sleep there is, and a phone should hear from now on.
+    dray_core::presence::going_to_sleep();
     // Counted before the lock, so a start between its open and its store either
     // sees the count or leaves its recording here to be taken.
     SLEEPS.fetch_add(1, SeqCst);
