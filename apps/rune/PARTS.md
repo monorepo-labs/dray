@@ -39,6 +39,7 @@ Both repos are pinned in [Cargo.toml](Cargo.toml) and move together: OpenCode's 
 | `terminal` | The emulator (`term`) | Its `VtCore` alone, without its sessions: `term` feeds it bytes, sends its replies to the shell and draws the grid itself. Its first build fetches Zig and Ghostty's source. |
 | `browser-pane`, `browser-policy`, `apps/browser-engine` | The browser (`pages`) | The client is direct and builds. The engine is a CEF program of 128–142 MB, fetched on first use from an address fixed at build time, so we need our own index and signing. What it lacked for Dray is in [our changes to it](crates/pages/engine/README.md). |
 | `rune-window`, patched | Rune's windows and keys | Fast typing through IBus on X11 came out in the wrong order. [Our patch](patches/rune-window/README.md) puts it right until Rune does; it goes along with the pin. |
+| `rune-media-av`, patched | Videos and their stills | On a Mac the system kept a copy of the last 32 stills Rune drew, up to 8 MB each. [Our patch](patches/rune-media-av/README.md) reads them another way. |
 | `session-view` | **Not used** | Its rows, folding and data are OpenCode's own. Nothing in it can be told to draw Dray's. |
 | `hex-client` | **Not used** | It is their dictation client. Dray's own engine stays. |
 
