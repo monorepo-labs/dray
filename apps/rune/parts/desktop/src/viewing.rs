@@ -40,6 +40,9 @@ pub struct Viewing {
 
 /// The last key or pointer event in this window.
 static TOUCHED: AtomicI64 = AtomicI64::new(0);
+/// The same, without the launch that [`TOUCHED`] starts from: an app that opens
+/// by itself says nothing of who is there.
+static HEARD: AtomicI64 = AtomicI64::new(0);
 
 /// The sessions to say to each server now, given what is on screen and what
 /// each was last told. A server is told again when its list changed or its
@@ -91,6 +94,7 @@ pub fn watch(host: Host<App>, app: &mut App) -> Host<App> {
             if cfg!(target_os = "linux") {
                 presence::touched();
             }
+            HEARD.store(now, Ordering::Relaxed);
             // Back after a while away, which is said at once rather than next tick.
             if now - TOUCHED.swap(now, Ordering::Relaxed) >= IDLE_MS {
                 handle.update_if(|app, _| {
@@ -138,8 +142,8 @@ fn here_due(said: Option<i64>, here: bool, now: i64) -> bool {
 /// Tells every server due.
 pub fn report(app: &mut App) {
     let now = now_millis();
-    let here = now - TOUCHED.load(Ordering::Relaxed) < IDLE_MS;
-    let looking = app.window.get().focused && here;
+    let here = now - HEARD.load(Ordering::Relaxed) < IDLE_MS;
+    let looking = app.window.get().focused && now - TOUCHED.load(Ordering::Relaxed) < IDLE_MS;
     let said = &mut app.part_mut::<State>().viewing.here;
     // The other servers hear it from the core's `presence`.
     if cfg!(target_os = "linux") && here_due(*said, here, now) {

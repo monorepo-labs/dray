@@ -661,6 +661,7 @@ mod x11_idle {
     use std::ffi::{c_char, c_int, c_ulong, c_void, CStr};
     use std::sync::atomic::{AtomicPtr, Ordering};
     use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
 
     #[repr(C)]
     struct Info {
@@ -698,17 +699,21 @@ mod x11_idle {
         fn drop(&mut self) {
             // SAFETY: open since `open`, and closed here alone.
             unsafe { (self.close)(self.display) };
-            OURS.store(std::ptr::null_mut(), Ordering::SeqCst);
+            let _ = OURS.compare_exchange(self.display, std::ptr::null_mut(), Ordering::SeqCst, Ordering::SeqCst);
         }
     }
 
     #[derive(Default)]
     struct Clock {
         held: Option<Xss>,
-        /// The display has no such extension. Remembered, or asking again would
-        /// have a Wayland desktop start its X server for each reading.
-        missing: bool,
+        /// When the display was found without the extension. Asking at each
+        /// reading would have a Wayland desktop start its X server every time.
+        missing: Option<Instant>,
     }
+
+    /// Then it is asked again: a server outlives the desktop it started on, and
+    /// the next may be an X11 one of the same name.
+    const ASK_AGAIN: Duration = Duration::from_secs(60 * 60);
 
     /// The display whose loss is let pass.
     static OURS: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
@@ -730,7 +735,7 @@ mod x11_idle {
     unsafe extern "C" fn stay(_: *mut c_void, _: *mut c_void) {}
 
     pub fn seconds() -> Option<f64> {
-        static CLOCK: Mutex<Clock> = Mutex::new(Clock { held: None, missing: false });
+        static CLOCK: Mutex<Clock> = Mutex::new(Clock { held: None, missing: None });
         CLOCK.lock().unwrap_or_else(|e| e.into_inner()).read(None)
     }
 
@@ -739,7 +744,7 @@ mod x11_idle {
         /// this same thread since Xlib leaves it locked, for the next reading to
         /// open again.
         fn read(&mut self, name: Option<&CStr>) -> Option<f64> {
-            if self.missing {
+            if self.missing.is_some_and(|at| at.elapsed() < ASK_AGAIN) {
                 return None;
             }
             if self.held.is_none() {
@@ -750,7 +755,7 @@ mod x11_idle {
             // SAFETY: the display is held, and has the extension.
             let ok = xss.keeps_time && unsafe { (xss.query)(xss.display, xss.root, &mut info) } != 0;
             if !ok || !xss.outlived {
-                self.missing = !xss.keeps_time;
+                self.missing = (!xss.keeps_time).then(Instant::now);
                 self.held = None;
             }
             ok.then(|| info.idle as f64 / 1000.0)
@@ -805,7 +810,9 @@ mod x11_idle {
         use super::*;
         use std::io::{BufRead, BufReader};
         use std::process::{Child, Command, Stdio};
-        use std::time::Duration;
+
+        /// One display at a time is ours, and losing another ends the process.
+        static ONE: Mutex<()> = Mutex::new(());
 
         /// An X server nothing else speaks to, and its display. `None` without Xvfb.
         fn x_server(args: &[&str]) -> Option<(Child, String)> {
@@ -823,6 +830,7 @@ mod x11_idle {
 
         #[test]
         fn idle_grows_with_no_other_client_and_a_lost_display_is_outlived() {
+            let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
             let Some((mut server, display)) = x_server(&[]) else {
                 return eprintln!("skipped: no Xvfb here");
             };
@@ -846,7 +854,8 @@ mod x11_idle {
         }
 
         #[test]
-        fn a_display_without_the_extension_is_asked_once() {
+        fn a_display_without_the_extension_is_not_asked_each_time() {
+            let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
             // As Wayland's own X server always is.
             let Some((mut server, display)) = x_server(&["-extension", "MIT-SCREEN-SAVER"]) else {
                 return eprintln!("skipped: no Xvfb here");
@@ -854,8 +863,10 @@ mod x11_idle {
             let name = std::ffi::CString::new(display).unwrap();
             let mut clock = Clock::default();
             assert_eq!(clock.read(Some(&name)), None);
-            assert!(clock.missing && clock.held.is_none());
+            let asked = clock.missing;
+            assert!(asked.is_some() && clock.held.is_none());
             assert_eq!(clock.read(Some(&name)), None);
+            assert_eq!(clock.missing, asked);
             server.kill().unwrap();
             server.wait().unwrap();
         }
