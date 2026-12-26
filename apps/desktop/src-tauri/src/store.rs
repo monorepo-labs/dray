@@ -2342,6 +2342,12 @@ pub async fn get_session_index_item(session_id: &str) -> Result<Option<SessionIn
 /// flight; see [`crate::thin`]. It may hold fewer turns than asked for, and
 /// `older_before` is where those begin, so it pages like any other read.
 ///
+/// `part` lets a `lite` frame begin inside the newest turn, where that turn is
+/// too big for one: [`crate::thin::newest`]. `older_before` is then a place
+/// inside it, and [`get_session_page`] from there answers the rest of the turn
+/// as its first. Asked for, since a client that doesn't know this would count
+/// a part as the whole.
+///
 /// `turns` asks for the newest that many turns alone, read off the end of the
 /// log, with `older_before` saying where the rest begins. Opening a long
 /// session is otherwise the whole log parsed twice — here and by the
@@ -2353,10 +2359,17 @@ pub async fn get_session_by_id(
     turns: Option<u32>,
     lite: Option<bool>,
     bot: Option<bool>,
+    part: Option<bool>,
 ) -> Result<Option<SessionSnapshot>, Fail> {
     let Some(index_item) = get_session_index_item(session_id).await? else {
         return Ok(None);
     };
+
+    if bot != Some(true) && lite == Some(true) && part == Some(true) {
+        if let Some(SessionPage { events, older_before }) = read_part(session_id).await? {
+            return Ok(Some(SessionSnapshot { index_item, events, older_before, lite: true }));
+        }
+    }
 
     let page = match turns {
         Some(turns) => read_session_page(session_id, None, turns).await?,
@@ -2389,6 +2402,32 @@ pub async fn get_session_by_id(
         events,
         older_before,
         lite,
+    }))
+}
+
+/// The newest stretch of the newest turn, where that turn is too big for a
+/// first frame, read off the end of the log with no more of it than that takes:
+/// a turn of a thousand calls is megabytes to parse. `None` where the turn fits.
+async fn read_part(session_id: &str) -> Result<Option<SessionPage>> {
+    let mut log = match fs::File::open(get_session_path(session_id).await?).await {
+        Ok(log) => log,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).context("could not open session file"),
+    };
+    let end = log.metadata().await?.len();
+    part_before(session_id, &mut log, end, 256 * 1024).await
+}
+
+async fn part_before(
+    session_id: &str,
+    log: &mut (impl tokio::io::AsyncRead + tokio::io::AsyncSeek + Unpin),
+    end: u64,
+    chunk: u64,
+) -> Result<Option<SessionPage>> {
+    let part = read_back(session_id, log, end, chunk, part_cut).await?;
+    Ok(part.filter(|(events, _)| !events.is_empty()).map(|(events, begins)| SessionPage {
+        events: crate::thin::cut(events).0,
+        older_before: Some(begins),
     }))
 }
 
@@ -3326,6 +3365,31 @@ fn turn_cut(buf: &[u8], at_top: bool, turns: u32) -> Option<usize> {
         found == turns
     })
     .map(|(start, _)| start)
+}
+
+/// Where in `buf` the newest stretch of the newest turn that fills a first
+/// frame begins, or its end where all of that turn fits. `None` until `buf`
+/// reaches back far enough to say.
+fn part_cut(buf: &[u8], at_top: bool) -> Option<usize> {
+    let opens = turn_cut(buf, at_top, 1);
+    let whole = opens.is_some() || at_top;
+    let mut at = opens.unwrap_or(0);
+    if !whole {
+        at = memchr::memchr(b'\n', buf)? + 1;
+    }
+    let mut starts = Vec::new();
+    let mut events = Vec::new();
+    for line in buf[at..].split_inclusive(|&b| b == b'\n') {
+        if let Some(event) = parse_line(line.trim_ascii()) {
+            starts.push(at);
+            events.push(event);
+        }
+        at += line.len();
+    }
+    match crate::thin::newest(&crate::thin::cut(events).0) {
+        Some(from) => Some(starts[from]),
+        None => whole.then_some(buf.len()),
+    }
 }
 
 /// Just past the newest line whose event id is in `held`.
@@ -5436,6 +5500,34 @@ mod page_tests {
         let mut file = std::io::Cursor::new(log.clone().into_bytes());
         let page = read_attachments(&mut file, log.len() as u64, 10, 64).await.unwrap();
         assert_eq!(page.events.iter().map(|e| e.seq).collect::<Vec<_>>(), [1, 2]);
+    }
+
+    #[tokio::test]
+    async fn a_part_of_the_newest_turn_and_the_page_above_it_are_the_whole_turn() {
+        let mut log: String = (0..2u64).flat_map(|t| [prompt(t * 2, false), text(t * 2 + 1, false)]).collect();
+        log += &prompt(4, false);
+        // Words that deflate can't fold away, or the turn would fit.
+        let words = |seq: u64| (0..4).map(|n| uuid::Uuid::from_u64_pair(seq.wrapping_mul(0x9e37_79b9_7f4a_7c15), n).to_string()).collect::<String>();
+        log.extend((5..900u64).map(|seq| line(seq, seq % 3 == 0, serde_json::json!({ "type": "assistant_text", "text": words(seq) }))));
+        let mut file = std::io::Cursor::new(log.clone().into_bytes());
+        let end = log.len() as u64;
+
+        let part = part_before("s", &mut file, end, 7).await.unwrap().unwrap();
+        let above = read_page("s", &mut file, part.older_before.unwrap(), 1, 7).await.unwrap();
+
+        let seqs = |events: &[AgentEvent]| events.iter().map(|e| e.seq).collect::<Vec<_>>();
+        assert!(part.events.len() < 800, "{}", part.events.len());
+        assert_eq!([seqs(&above.events), seqs(&part.events)].concat(), (4..900).collect::<Vec<_>>());
+        let older = read_page("s", &mut file, above.older_before.unwrap(), 9, 7).await.unwrap();
+        assert_eq!(seqs(&older.events), [0, 1, 2, 3]);
+
+        // Read from the start of the log or from a little of its end, it is the same.
+        let at_once = part_before("s", &mut file, end, end).await.unwrap().unwrap();
+        assert_eq!((seqs(&at_once.events), at_once.older_before), (seqs(&part.events), part.older_before));
+        // The turns before it are small ones.
+        let small = above.older_before.unwrap();
+        assert!(part_before("s", &mut file, small, 7).await.unwrap().is_none());
+        assert!(part_before("s", &mut file, 0, 7).await.unwrap().is_none());
     }
 
     /// Pages walked back from the end, through chunks far smaller than a line,
