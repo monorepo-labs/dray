@@ -176,7 +176,7 @@ fn toggle(app: &mut App, key: &str, path: &str) {
     let Some(video) = of(app, key, path) else { return };
     let Some(player) = video.player.clone() else { return };
     video.learn();
-    video.plays_on = false;
+    video.plays_on = !player.is_playing();
     if player.is_playing() {
         return player.pause();
     }
@@ -196,7 +196,9 @@ fn tick(app: &mut App, key: &str, path: &str) {
     let Some(video) = of(app, key, path) else { return };
     video.learn();
     let Some(player) = &video.player else { return };
-    let held_up = player.is_seeking() && video.sent.is_some_and(|sent| sent.elapsed() < PATIENCE);
+    // Elsewhere the newest seek overtakes the one before.
+    let held_up =
+        cfg!(target_os = "linux") && player.is_seeking() && video.sent.is_some_and(|sent| sent.elapsed() < PATIENCE);
     if !held_up && let Some(to) = video.owed.take() {
         video.sent = Some(Instant::now());
         if to.exact {
