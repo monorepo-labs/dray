@@ -37,6 +37,10 @@ pub enum InstallStep {
     RunInstaller,
     /// It installed, and Dray looked for it.
     FindTool,
+    /// gh's sign-in, up to the code it shows.
+    RequestCode,
+    /// The same sign-in, waiting for that code to be entered.
+    WaitForCode,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -69,6 +73,14 @@ pub enum ErrorKind {
     Unsupported,
     NoInstaller,
     NotFound,
+    /// A sign-in's code lapsed before it was entered.
+    CodeExpired,
+    /// The reader turned the sign-in down on GitHub's page.
+    Denied,
+    /// This machine's clock runs fast enough for GitHub to refuse gh's asking.
+    ClockSkew,
+    /// The program could not be run at all.
+    NotStarted,
     Unknown,
 }
 
@@ -101,6 +113,10 @@ impl ErrorKind {
             | Self::Unsupported
             | Self::NoInstaller
             | Self::NotFound
+            | Self::CodeExpired
+            | Self::Denied
+            | Self::ClockSkew
+            | Self::NotStarted
             | Self::Unknown => return None,
         })
     }
@@ -342,6 +358,17 @@ pub fn remember<T>(step: OnboardingStep, harness: Option<Harness>, result: Resul
         Err(err) => latest.insert((step, harness), (err.step, err.kind)),
     };
     result.map_err(|err| err.to_string())
+}
+
+/// Keeps where `step` stands, for a step that is no install.
+#[cfg(any(feature = "serve", feature = "desktop"))]
+pub fn note(step: OnboardingStep, harness: Option<Harness>, at: InstallStep, kind: ErrorKind) {
+    LATEST.lock().unwrap().get_or_insert_default().insert((step, harness), (at, kind));
+}
+
+#[cfg(any(feature = "serve", feature = "desktop"))]
+pub fn clear(step: OnboardingStep, harness: Option<Harness>) {
+    LATEST.lock().unwrap().get_or_insert_default().remove(&(step, harness));
 }
 
 pub fn latest(step: OnboardingStep, harness: Option<Harness>) -> Option<(InstallStep, ErrorKind)> {

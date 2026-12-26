@@ -10,13 +10,17 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { Input } from "@/components/ui/input";
 import Spinner from "@/components/ui/spinner";
 import { asleepById, resumeToLook } from "@/lib/boat";
-import { agentLogin, harnessOfSignIn, signInLabel, type SignInAgent } from "@/lib/cloudBots";
+import { NoBrowser } from "@/lib/analytics";
+import { agentLogin, harnessOfSignIn, signInLabel, type SignInAgent, type SignInStart } from "@/lib/cloudBots";
 import { keepCaret } from "@/lib/secretKeys";
 import { serverName } from "@/lib/servers";
 import { ServerTooOld } from "@/lib/serverUpdate";
 import { invoke, type ServerId } from "@/lib/transport";
 import { cn } from "@/lib/utils";
 import type { AgentAvailability } from "@/types/events";
+
+/// Fresh codes one opening of the sign-in asks for on its own.
+const FRESH_CODES = 5;
 
 /// Signs an agent in on `server` through the agent's own login, run there:
 /// Claude's and Antigravity's link and pasted code, or a device code for the
@@ -28,6 +32,7 @@ export default function AgentSignIn({
   server,
   agent,
   onClose,
+  onFail,
   layer,
 }: {
   server: ServerId;
@@ -35,10 +40,13 @@ export default function AgentSignIn({
   agent: SignInAgent | null;
   /// `failure` is the error on screen when the reader closed it, if any.
   onClose: (signedIn: boolean, failure?: unknown) => void;
+  /// A device sign-in failed, told as it happens: a reader may quit over the
+  /// error rather than close it.
+  onFail?: (error: unknown) => void;
   /// A z-index class for overlay and dialog both, raised over onboarding.
   layer?: string;
 }) {
-  const [start, setStart] = useState<{ url: string; code?: string } | null>(null);
+  const [start, setStart] = useState<SignInStart | null>(null);
   /// What runs before the login can start: the wake, then any install.
   const [step, setStep] = useState<string | null>(null);
   const [code, setCode] = useState("");
@@ -120,20 +128,34 @@ export default function AgentSignIn({
       try {
         await cancelled.current;
         if (!live) return;
-        const started = await agentLogin.start(server, agent);
+        let started = await agentLogin.start(server, agent);
         if (!live) return;
         setStart(started);
         if (agent === "claude" || agent === "antigravity") return;
         // A device flow ends on the agent's own page: wait for it to say so.
-        while (live) {
-          if (await agentLogin.wait(server)) {
+        // One dropped connection or a lapsed code ends the agent's wait, so a
+        // fresh code takes its place rather than an error to start over from.
+        for (let fresh = 0; live; ) {
+          try {
+            if (!(await agentLogin.wait(server))) continue;
             done.current = true;
             if (live) onClose(true);
             return;
+          } catch (e) {
+            if (!live || fresh++ === FRESH_CODES) throw e;
+            setStart(null);
+            setCopied(false);
+            const next = await agentLogin.again(server, agent);
+            if (!live) return;
+            setStart(next ?? started);
+            if (!next) throw e;
+            started = next;
           }
         }
       } catch (e) {
-        if (live) setError(e);
+        if (!live) return;
+        setError(e);
+        onFail?.(e);
       }
     })();
     return () => {
@@ -143,7 +165,7 @@ export default function AgentSignIn({
       // A sign-in left open keeps the agent waiting on that machine.
       if (!done.current) cancelled.current = agentLogin.cancel(server);
     };
-    // `onClose` changes every render; the sign-in is per opening.
+    // `onClose` and `onFail` change every render; the sign-in is per opening.
   }, [agent, server, ready, keyed, attempt]);
 
   const saveKey = () => {
@@ -194,6 +216,12 @@ export default function AgentSignIn({
       .finally(() => !closed() && setBusy(false));
   };
 
+  const openPage = () => {
+    if (!start) return;
+    setError((was: unknown) => (was instanceof NoBrowser ? null : was));
+    openUrl(start.url).catch((e) => setError(new NoBrowser(String(e))));
+  };
+
   const label = agent ? signInLabel(agent) : "";
   const device = agent !== "claude" && agent !== "antigravity";
 
@@ -236,7 +264,7 @@ export default function AgentSignIn({
             </p>
           )}
           {!keyed && (
-            <Button type="button" variant={device ? "default" : "outline"} disabled={!start} onClick={() => start && void openUrl(start.url)}>
+            <Button type="button" variant={device ? "default" : "outline"} disabled={!start} onClick={openPage}>
               {start ? <ArrowUpRight /> : <Spinner className="size-3.5" />}
               Open {label}
             </Button>

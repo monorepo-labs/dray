@@ -19,7 +19,9 @@ use anyhow::{anyhow, bail, Context, Result};
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use serde::Serialize;
 
+use crate::analytics::OnboardingStep;
 use crate::harness::Harness;
+use crate::install_error::{self, ErrorKind, InstallStep};
 
 /// One sign-in in flight. Only one: a second start ends the first.
 struct Run {
@@ -32,19 +34,28 @@ struct Run {
     _master: Box<dyn MasterPty + Send>,
 }
 
-static RUN: Mutex<Option<Run>> = Mutex::new(None);
+static RUN: Mutex<Option<(Agent, Run)>> = Mutex::new(None);
 
 /// How many times a sign-in was cancelled. One starting, or checking a code,
 /// is out of [`RUN`] where [`cancel`] can't reach it, so it reads this and
 /// ends itself.
 static CANCELS: AtomicU64 = AtomicU64::new(0);
 const CANCELLED: &str = "The sign-in was cancelled.";
+const ENDED_EARLY: &str = "The sign-in ended. Start again.";
 
 fn cancels() -> u64 {
     CANCELS.load(Ordering::SeqCst)
 }
 
-const URL_WAIT: Duration = Duration::from_secs(30);
+/// How long an agent gets to draw its link. A gh just installed is slow the
+/// first time, since Windows scans it whole before it runs.
+const URL_WAIT: Duration = Duration::from_secs(90);
+
+/// The pauses between tries at a code while the network is away: brief where
+/// the reader just pressed the button, longer where a code they were already
+/// typing was lost to a dropped connection.
+const FIRST_TRIES: &[u64] = &[2, 4];
+const AGAIN_TRIES: &[u64] = &[2, 5, 10, 15, 20];
 
 /// A terminal's "where is the cursor" query (DSR 6).
 const CURSOR_ASK: &str = "\x1b[6n";
@@ -52,6 +63,9 @@ const CODE_WAIT: Duration = Duration::from_secs(60);
 /// How long one [`wait`] holds before answering "not yet"; the app asks again.
 const POLL: Duration = Duration::from_secs(20);
 const RETRY: &str = "Press Enter to retry";
+const GH_DEVICE: &str = "https://github.com/login/device";
+/// What a gh from before 2023 waits on, prompts off or not, and names no link.
+const GH_ENTER: &str = "Press Enter to open";
 
 /// The agents this signs in, each by its own login.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -131,7 +145,7 @@ impl Agent {
         match self {
             Agent::Claude => url.contains("oauth/authorize?"),
             Agent::Codex | Agent::Pi | Agent::Omp | Agent::OpenCode => url.starts_with("https://auth.openai.com/"),
-            Agent::Gh => url.starts_with("https://github.com/login/device"),
+            Agent::Gh => url.starts_with(GH_DEVICE),
             Agent::Grok => url.starts_with("https://accounts.x.ai/"),
             Agent::Fx => url.starts_with("https://vercel.com/oauth/device"),
             Agent::Antigravity => url.starts_with("https://accounts.google.com/o/oauth2/auth"),
@@ -248,8 +262,11 @@ fn ready(agent: Agent, raw: &str) -> Option<LoginStart> {
         }
         _ => {
             let text = plain(raw);
-            let url = find_link(&text, |u| agent.is_its_link(u))?;
             let code = find_device_code(&text)?;
+            let url = match find_link(&text, |u| agent.is_its_link(u)) {
+                None if agent == Agent::Gh && text.contains(GH_ENTER) => GH_DEVICE.to_string(),
+                url => url?,
+            };
             Some(LoginStart { url: url.trim_end_matches(['.', ',']).to_string(), code: Some(code) })
         }
     }
@@ -269,11 +286,17 @@ fn refusal(text: &str) -> Option<String> {
 /// The login's last words, where it ended some other way: the newest line
 /// that says something, the code the reader pasted aside.
 fn last_words(text: &str, code: Option<&str>, agent: Agent) -> String {
+    // A refused flag comes ahead of a page of usage, whose last line says nothing.
+    if let Some(refused) = text.lines().map(str::trim).find(|l| l.starts_with("unknown flag")) {
+        return refused.to_string();
+    }
     text.lines()
         .map(str::trim)
         .filter(|l| l.chars().any(char::is_alphanumeric))
         .filter(|l| code.is_none_or(|c| !l.contains(c)))
         .filter(|l| !l.starts_with("Paste code"))
+        // gh's notices, a tip on every start among them: never why it ended.
+        .filter(|l| agent != Agent::Gh || !l.starts_with('!'))
         .next_back()
         .map(str::to_string)
         .unwrap_or_else(|| format!("{} didn't answer.", agent.label()))
@@ -286,23 +309,18 @@ fn end(run: Option<(Agent, Run)>) {
     }
 }
 
-static AGENT: Mutex<Option<Agent>> = Mutex::new(None);
-
 fn take() -> Option<(Agent, Run)> {
-    let run = RUN.lock().unwrap().take()?;
-    let agent = AGENT.lock().unwrap().take()?;
-    Some((agent, run))
+    RUN.lock().unwrap().take()
 }
 
 /// When the sign-in still open here started, which holds the machine awake
 /// ([`crate::idle`]). Read without waiting: a poll holding the lock reads as none.
 pub fn running_since() -> Option<std::time::SystemTime> {
-    RUN.try_lock().ok()?.as_ref().map(|run| run.started)
+    RUN.try_lock().ok()?.as_ref().map(|(_, run)| run.started)
 }
 
 fn put(agent: Agent, run: Run) {
-    *RUN.lock().unwrap() = Some(run);
-    *AGENT.lock().unwrap() = Some(agent);
+    *RUN.lock().unwrap() = Some((agent, run));
 }
 
 /// [`put`], unless a cancel found nothing here while `run` was out: looked
@@ -342,14 +360,123 @@ async fn binary(agent: Agent) -> Option<PathBuf> {
     bin.is_absolute().then_some(bin)
 }
 
+/// Why a login ended, read off its own words, which name it in English on
+/// every Windows: Go's own, or the name of the call that failed.
+fn why(text: &str) -> ErrorKind {
+    let text = text.to_lowercase();
+    let says = |needles: &[&str]| needles.iter().any(|n| text.contains(n));
+    if says(&["expired_token", "has expired", "authentication timed out"])
+        || (says(&["context deadline exceeded"]) && !says(&["client.timeout"]))
+    {
+        ErrorKind::CodeExpired
+    } else if says(&["access_denied"]) {
+        ErrorKind::Denied
+    } else if says(&["slow_down"]) {
+        ErrorKind::ClockSkew
+    } else if says(&["unknown flag"]) {
+        ErrorKind::Unsupported
+    } else if says(&["error connecting to", "no such host", "connectex", "connection refused", "is unreachable", "proxyconnect", "no route to host"]) {
+        ErrorKind::Offline
+    } else if says(&["x509", "tls: "]) {
+        ErrorKind::Tls
+    } else if says(&["wsarecv", "wsasend", "forcibly closed", "connection was aborted", "broken pipe", "eof", "http2: "]) {
+        ErrorKind::ConnectionLost
+    } else if says(&["http 4", "http 5"]) {
+        ErrorKind::Refused
+    } else {
+        ErrorKind::from_words(&text)
+    }
+}
+
+/// Whether a login that ended this way is worth a fresh code, with nothing for
+/// the reader to change first. gh gives up on the first request that fails, so
+/// one dropped connection in minutes of waiting ends it.
+fn worth_another(kind: ErrorKind) -> bool {
+    kind.is_network() || matches!(kind, ErrorKind::CodeExpired | ErrorKind::Refused)
+}
+
+/// Keeps where gh's sign-in stands, for the report of it failing or being
+/// closed: only this side knows what gh said.
+fn note(agent: Agent, step: InstallStep, kind: ErrorKind) {
+    if agent == Agent::Gh {
+        install_error::note(OnboardingStep::GithubSignIn, None, step, kind);
+    }
+}
+
 /// Starts `agent`'s own login here and answers its link, with the code to
 /// type there for a device flow.
 pub async fn start(agent: String) -> Result<LoginStart, String> {
     let agent = Agent::parse(&agent).map_err(|e| e.to_string())?;
-    let since = cancels();
-    let bin = binary(agent).await.ok_or_else(|| format!("{} isn't installed here.", agent.label()))?;
-    tokio::task::spawn_blocking(move || start_blocking(agent, &bin, since)).await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:#}"))
+    start_within(agent, FIRST_TRIES).await
 }
+
+/// A fresh link and code for a device flow whose [`wait`] just failed, or
+/// `None` where another would end the same way. The reader never pressed
+/// anything wrong, so they are not asked to start over.
+pub async fn again(agent: String) -> Result<Option<LoginStart>, String> {
+    let agent = Agent::parse(&agent).map_err(|e| e.to_string())?;
+    if !ENDED.lock().unwrap().take().is_some_and(|(ended, kind)| ended == agent && worth_another(kind)) {
+        return Ok(None);
+    }
+    start_within(agent, AGAIN_TRIES).await.map(Some)
+}
+
+/// How the last device flow ended without a sign-in, until [`again`] reads it.
+static ENDED: Mutex<Option<(Agent, ErrorKind)>> = Mutex::new(None);
+
+async fn start_within(agent: Agent, pauses: &'static [u64]) -> Result<LoginStart, String> {
+    let since = cancels();
+    ENDED.lock().unwrap().take();
+    note(agent, InstallStep::RequestCode, ErrorKind::Cancelled);
+    let Some(bin) = binary(agent).await else {
+        note(agent, InstallStep::RequestCode, ErrorKind::MissingCommand);
+        return Err(format!("{} isn't installed here.", agent.label()));
+    };
+    let started = tokio::task::spawn_blocking(move || {
+        let mut pauses = pauses.iter();
+        loop {
+            match start_blocking(agent, &bin, since) {
+                Err(err) if err.downcast_ref::<NoCode>().is_some_and(|no| no.0.is_network()) => {
+                    let Some(pause) = pauses.next() else { return Err(err) };
+                    let until = Instant::now() + Duration::from_secs(*pause);
+                    while Instant::now() < until {
+                        if cancels() != since {
+                            bail!(CANCELLED);
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                }
+                done => return done,
+            }
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    match &started {
+        Ok(_) => note(agent, InstallStep::WaitForCode, ErrorKind::Cancelled),
+        Err(err) => {
+            let kind = match err.downcast_ref::<NoCode>() {
+                Some(no) => no.0,
+                None if err.to_string() == CANCELLED => ErrorKind::Cancelled,
+                None => err.chain().find_map(|c| c.downcast_ref::<std::io::Error>()).map_or(ErrorKind::NotStarted, ErrorKind::from_io),
+            };
+            note(agent, InstallStep::RequestCode, kind);
+        }
+    }
+    started.map_err(|e| format!("{e:#}"))
+}
+
+/// A login that ended before it drew its link.
+#[derive(Debug)]
+struct NoCode(ErrorKind, String);
+
+impl std::fmt::Display for NoCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.1)
+    }
+}
+
+impl std::error::Error for NoCode {}
 
 fn start_blocking(agent: Agent, bin: &std::path::Path, since: u64) -> Result<LoginStart> {
     end(take());
@@ -402,6 +529,11 @@ fn start_blocking(agent: Agent, bin: &std::path::Path, since: u64) -> Result<Log
             run.writer.flush()?;
             answered += 1;
         }
+        if agent == Agent::Gh && !picked && plain(&raw).contains(GH_ENTER) {
+            run.writer.write_all(b"\r")?;
+            run.writer.flush()?;
+            picked = true;
+        }
         // agy opens on a menu of sign-in methods, Google's first.
         if agent == Agent::Antigravity && !picked && plain(&raw).contains("Select login method") {
             run.writer.write_all(b"\r")?;
@@ -415,10 +547,19 @@ fn start_blocking(agent: Agent, bin: &std::path::Path, since: u64) -> Result<Log
             end(Some((agent, run)));
             bail!(CANCELLED);
         }
-        if run.child.try_wait().ok().flatten().is_some() || Instant::now() > deadline {
-            let words = last_words(&plain(&raw), None, agent);
+        let exited = run.child.try_wait().ok().flatten().is_some();
+        if exited || Instant::now() > deadline {
+            // Its last words can land after it is gone.
+            if exited {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            let text = plain(&run.out.lock().unwrap());
             end(Some((agent, run)));
-            bail!("{} gave no sign-in link: {words}", agent.label());
+            let kind = match why(&text) {
+                ErrorKind::Unknown if !exited => ErrorKind::Stalled,
+                kind => kind,
+            };
+            return Err(NoCode(kind, format!("{} gave no sign-in link: {}", agent.label(), last_words(&text, None, agent))).into());
         }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -435,7 +576,7 @@ pub async fn finish(code: String) -> Result<(), String> {
 }
 
 fn finish_blocking(code: &str, since: u64) -> Result<()> {
-    let (agent, mut run) = take().ok_or_else(|| anyhow!("The sign-in ended. Start again."))?;
+    let (agent, mut run) = take().ok_or_else(|| anyhow!(ENDED_EARLY))?;
     if !agent.takes_code() {
         put(agent, run);
         bail!("{} takes no code here.", agent.label());
@@ -493,7 +634,7 @@ fn wait_blocking() -> Result<bool> {
     let since = cancels();
     loop {
         let Some((agent, mut run)) = take() else {
-            bail!("The sign-in ended. Start again.");
+            bail!(ENDED_EARLY);
         };
         if let Some(status) = run.child.try_wait().ok().flatten() {
             if status.success() {
@@ -502,6 +643,9 @@ fn wait_blocking() -> Result<bool> {
             }
             std::thread::sleep(Duration::from_millis(200));
             let text = plain(&run.out.lock().unwrap());
+            let kind = why(&text);
+            note(agent, InstallStep::WaitForCode, kind);
+            *ENDED.lock().unwrap() = Some((agent, kind));
             bail!("{}", last_words(&text, None, agent));
         }
         put_unless_cancelled(agent, run, since)?;
@@ -518,6 +662,7 @@ fn wait_blocking() -> Result<bool> {
 /// read fresh every time.
 fn signed_in(agent: Agent) {
     if agent == Agent::Gh {
+        install_error::clear(OnboardingStep::GithubSignIn, None);
         crate::issues::github::forget_account();
     }
     #[cfg(target_os = "linux")]
@@ -540,12 +685,17 @@ pub async fn cancel() {
 pub(crate) mod tests {
     use super::*;
 
+    /// One login at a time here too: a test's start or cancel ends another's.
+    #[cfg(unix)]
+    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     /// Closing the sign-in while it starts, or while its code is checked, ends
     /// the login: both hold it out of [`RUN`], where a cancel found nothing
     /// and left it running.
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn a_cancel_ends_a_login_that_is_starting_or_checking_a_code() {
+        let _one = ONE.lock().await;
         let dir = std::env::temp_dir().join(format!("dray-login-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let login = |name: &str, body: &str| {
@@ -727,6 +877,65 @@ pub(crate) mod tests {
     fn a_refusal_names_the_newest_line_never_the_code() {
         let text = "Paste code here if prompted\nabc#def\nOAuth error: Invalid code\n  \n";
         assert_eq!(last_words(text, Some("abc#def"), Agent::Claude), "OAuth error: Invalid code");
+        let tip = "! Did you know that expiring tokens can be requested with --expiring?\r\n\r\n";
+        assert_eq!(last_words(tip, None, Agent::Gh), "GitHub didn't answer.");
+        let old = "unknown flag: --git-protocol\n\nUsage:  gh auth login [flags]\n\n      --with-token        Read token from standard input\n";
+        assert_eq!(last_words(old, None, Agent::Gh), "unknown flag: --git-protocol");
+    }
+
+    /// As gh 2.14.0 drew it: no link, and nothing until Enter.
+    #[test]
+    fn an_older_gh_waiting_on_enter_is_ready() {
+        let raw = "\x1b[0;33m!\x1b[0m First copy your one-time code: \x1b[0;1;39mF8E9-F9B5\x1b[0m\r\n\x1b[0;1;39mPress Enter\x1b[0m to open github.com in your browser... ";
+        let start = ready(Agent::Gh, raw).unwrap();
+        assert_eq!((start.url.as_str(), start.code.as_deref()), (GH_DEVICE, Some("F8E9-F9B5")));
+    }
+
+    /// Each as gh said it, on Linux and on Windows.
+    #[test]
+    fn a_login_is_named_by_how_it_ended() {
+        let post = |said: &str| why(&format!("failed to authenticate via web browser: Post \"https://github.com/login/oauth/access_token\": {said}"));
+        assert_eq!(post("proxyconnect tcp: dial tcp 127.0.0.1:9: connect: connection refused"), ErrorKind::Offline);
+        assert_eq!(post("dial tcp 140.82.121.4:443: connectex: No connection could be made because the target machine actively refused it."), ErrorKind::Offline);
+        assert_eq!(post("read tcp 127.0.0.1:1->127.0.0.1:2: read: connection reset by peer"), ErrorKind::ConnectionLost);
+        assert_eq!(post("read tcp 10.0.0.2:1->140.82.121.4:443: wsarecv: An existing connection was forcibly closed by the remote host."), ErrorKind::ConnectionLost);
+        assert_eq!(post("EOF"), ErrorKind::ConnectionLost);
+        assert_eq!(post("tls: failed to verify certificate: x509: certificate signed by unknown authority"), ErrorKind::Tls);
+        assert_eq!(why("error connecting to github.com\ncheck your internet connection or https://githubstatus.com"), ErrorKind::Offline);
+        assert_eq!(why("failed to authenticate via web browser: context deadline exceeded"), ErrorKind::CodeExpired);
+        assert_eq!(why("failed to authenticate via web browser: The authorization request was denied. (access_denied)"), ErrorKind::Denied);
+        assert_eq!(why("failed to authenticate via web browser: too many slow_down responses; detected clock drift of roughly 40%"), ErrorKind::ClockSkew);
+        assert_eq!(why("failed to authenticate via web browser: HTTP 503"), ErrorKind::Refused);
+        assert!([ErrorKind::ConnectionLost, ErrorKind::CodeExpired, ErrorKind::Refused].into_iter().all(worth_another));
+        assert!(![ErrorKind::Denied, ErrorKind::ClockSkew, ErrorKind::Unknown].into_iter().any(worth_another));
+    }
+
+    /// Stands in for gh: draws a code, then ends as told. A dropped wait gets
+    /// a fresh code; one the reader turned down does not.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_dropped_wait_gets_a_fresh_code_and_a_refused_one_does_not() {
+        let _one = ONE.lock().await;
+        let dir = std::env::temp_dir().join(format!("dray-gh-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ends = |name: &str, said: &str| {
+            let path = dir.join(name);
+            let code = "First copy your one-time code: 1A2B-3C4D\nOpen this URL to continue in your web browser: https://github.com/login/device";
+            crate::test_script::script(&path, &format!("#!/bin/sh\necho '{code}'\nsleep 1\necho '{said}'\nexit 1\n"));
+            path
+        };
+        for (said, again) in [("Post x: read: connection reset by peer", true), ("denied (access_denied)", false)] {
+            let gh = ends(if again { "drops" } else { "denied" }, said);
+            tokio::task::spawn_blocking(move || {
+                start_blocking(Agent::Gh, &gh, cancels()).unwrap();
+                assert!(wait_blocking().unwrap_err().to_string().contains(if again { "reset" } else { "access_denied" }));
+            })
+            .await
+            .unwrap();
+            let (agent, kind) = ENDED.lock().unwrap().take().unwrap();
+            assert_eq!((agent, worth_another(kind)), (Agent::Gh, again));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     // PROBE: thrown away before review.
@@ -807,7 +1016,22 @@ pub(crate) mod tests {
     fn probe_one() {
         let name = std::env::var("PROBE").unwrap();
         let rt = tokio::runtime::Runtime::new().unwrap();
+        if name == "old" {
+            let dir = std::env::temp_dir().join("dray-old-gh");
+            let _ = std::fs::create_dir_all(&dir);
+            let (os, bin) = if cfg!(windows) { ("windows_amd64.zip", "bin/gh.exe") } else { ("linux_amd64.tar.gz", "gh_2.14.0_linux_amd64/bin/gh") };
+            let url = format!("https://github.com/cli/cli/releases/download/v2.14.0/gh_2.14.0_{os}");
+            std::process::Command::new("curl").args(["-sSL", "-o", "gh.pkg", &url]).current_dir(&dir).status().unwrap();
+            // Windows' own tar reads a zip; Git's, first on PATH, does not.
+            let tar = if cfg!(windows) { "C:/Windows/System32/tar.exe" } else { "tar" };
+            std::process::Command::new(tar).args(["-xf", "gh.pkg"]).current_dir(&dir).status().unwrap();
+            let bin = dir.join(bin);
+            let path = std::env::var_os("PATH").unwrap();
+            let dirs = [bin.parent().unwrap().to_path_buf()].into_iter().chain(std::env::split_paths(&path));
+            unsafe { std::env::set_var("PATH", std::env::join_paths(dirs).unwrap()) };
+        }
         let gh = rt.block_on(real_gh()).expect("gh");
+        eprintln!("[{name}] {}", String::from_utf8_lossy(&std::process::Command::new(&gh).arg("--version").output().unwrap().stdout).lines().next().unwrap_or(""));
         let (proxy, waits): (Option<u16>, u64) = match name.as_str() {
             "plain" | "nogit" => (None, 60),
             "lapse" => (None, 16 * 60),
@@ -816,6 +1040,8 @@ pub(crate) mod tests {
             "slow20" => (Some(probe_proxy(20, 0, 0, false)), 10),
             "slow40" => (Some(probe_proxy(40, 0, 0, false)), 0),
             "drop-idle" => (Some(probe_proxy(0, 15, 1, false)), 60),
+            "drop25" => (Some(probe_proxy(0, 15, 25, false)), 75),
+            "old" => (None, 10),
             "drop8" => (Some(probe_proxy(0, 15, 8, false)), 60),
             "silent40" => (Some(probe_proxy(0, 15, 40, true)), 90),
             other => panic!("{other}"),
@@ -826,26 +1052,28 @@ pub(crate) mod tests {
         let dir = std::env::temp_dir().join(format!("dray-probe-{name}-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         unsafe { std::env::set_var("GH_CONFIG_DIR", &dir) };
+        let t = Instant::now();
         for round in 0..if name == "again" { 4 } else { 1 } {
             let t = Instant::now();
-            let started = start_blocking(Agent::Gh, &gh, cancels());
-            eprintln!("[{name}] start {round} {:?}: {}", t.elapsed(), match &started { Ok(s) => format!("ok {} code {}", s.url, s.code.is_some()), Err(e) => format!("ERR {e:#}") });
-            if let Some(run) = RUN.lock().unwrap().as_ref() {
-                eprintln!("[{name}] raw {}", masked(&run.out.lock().unwrap()));
-            }
+            let started = rt.block_on(start("gh".into()));
+            eprintln!("[{name}] start {round} {:?}: {}; noted {:?}", t.elapsed(), match &started { Ok(s) => format!("ok {} code {}", s.url, s.code.is_some()), Err(e) => format!("ERR {e}") }, install_error::latest(OnboardingStep::GithubSignIn, None));
             if name == "again" {
                 rt.block_on(cancel());
                 eprintln!("[{name}] cancelled after {:?}", t.elapsed());
             }
+            if started.is_err() {
+                return;
+            }
         }
-        let t = Instant::now();
-        let out = RUN.lock().unwrap().as_ref().map(|r| r.out.clone());
-        while t.elapsed() < Duration::from_secs(waits) && out.is_some() {
-            match wait_blocking() {
-                Ok(false) => continue,
-                other => {
-                    eprintln!("[{name}] wait ended {:?}: {other:?}\n[{name}] raw {}", t.elapsed(), masked(&out.unwrap().lock().unwrap()));
-                    return;
+        while t.elapsed() < Duration::from_secs(waits) {
+            if let Err(e) = rt.block_on(wait()) {
+                eprintln!("[{name}] {:?} wait ended: {e}; noted {:?}", t.elapsed(), install_error::latest(OnboardingStep::GithubSignIn, None));
+                match rt.block_on(again("gh".into())) {
+                    Ok(Some(s)) => eprintln!("[{name}] {:?} fresh code {}", t.elapsed(), s.code.is_some()),
+                    other => {
+                        eprintln!("[{name}] {:?} no fresh code: {:?}", t.elapsed(), other.map(|_| ()));
+                        return;
+                    }
                 }
             }
         }
@@ -854,7 +1082,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn probe_all() {
-        let names = ["plain", "nogit", "again", "refused", "slow20", "slow40", "drop-idle", "drop8", "silent40", "lapse"];
+        let names = ["plain", "again", "refused", "slow40", "drop8", "drop25", "silent40", "old"];
         let runs: Vec<_> = names
             .into_iter()
             .map(|name| {
