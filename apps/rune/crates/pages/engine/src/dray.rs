@@ -106,17 +106,113 @@ pub fn factor(level: f64) -> f64 {
 
 wrap_client! {
     // DevTools' window. Its own, or CEF gives it the page's, whose handlers then run for both.
-    struct DevToolsClient;
-    impl Client {}
+    struct DevToolsClient {
+        tab: u64,
+    }
+
+    impl Client {
+        fn life_span_handler(&self) -> Option<LifeSpanHandler> {
+            Some(DevToolsLifeSpan::new(self.tab))
+        }
+    }
 }
 
-/// Opens DevTools in a window of its own.
-pub fn show_dev_tools(host: &BrowserHost) {
+wrap_life_span_handler! {
+    struct DevToolsLifeSpan {
+        tab: u64,
+    }
+
+    impl LifeSpanHandler {
+        fn on_after_created(&self, browser: Option<&mut Browser>) {
+            let Some(browser) = browser else { return };
+            DEV_TOOLS.lock().unwrap().insert(self.tab, browser.clone());
+            to_front(browser);
+        }
+
+        fn on_before_close(&self, _browser: Option<&mut Browser>) {
+            DEV_TOOLS.lock().unwrap().remove(&self.tab);
+        }
+    }
+}
+
+/// Each tab's open DevTools.
+static DEV_TOOLS: Mutex<BTreeMap<u64, Browser>> = Mutex::new(BTreeMap::new());
+
+/// Opens a tab's DevTools in a window of its own, or brings the open one to the front.
+pub fn show_dev_tools(tab: u64, host: &BrowserHost) {
+    let open = DEV_TOOLS.lock().unwrap().get(&tab).cloned();
+    if let Some(open) = open {
+        to_front(&open);
+    }
     let info = WindowInfo { runtime_style: RuntimeStyle::ALLOY, ..WindowInfo::default() };
     // Windows' default style makes a window nobody can see.
     #[cfg(windows)]
     let info = info.set_as_popup(Default::default(), "DevTools");
-    host.show_dev_tools(Some(&info), Some(&mut DevToolsClient::new()), None, None);
+    // CEF gives an open one the focus.
+    host.show_dev_tools(Some(&info), Some(&mut DevToolsClient::new(tab)), None, None);
+}
+
+/// Its own window manager brings a window forward elsewhere. On a Mac the engine is no program in
+/// the Dock, so nobody does.
+fn to_front(browser: &Browser) {
+    #[cfg(target_os = "macos")]
+    if let Some(host) = browser.host() {
+        crate::mac_windows::front(host.window_handle());
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = browser;
+}
+
+/// How long Chromium has to shut down, which takes it under a second.
+pub const SHUTDOWN_WAIT: Duration = Duration::from_secs(10);
+
+/// The app's last connection, and whether it still holds.
+static APP: Mutex<(u64, bool)> = Mutex::new((0, false));
+
+pub fn app_is_back(connection: u64) {
+    *APP.lock().unwrap() = (connection, true);
+}
+
+/// The main loop ends the engine a while after its app left. Should something hold that loop, this
+/// ends it all the same, so that nothing of the engine outlives its app.
+pub fn app_left(connection: u64) {
+    let gone = {
+        let mut app = APP.lock().unwrap();
+        if app.0 == connection {
+            app.1 = false;
+        }
+        *app
+    };
+    if gone == (connection, false) {
+        end_after(crate::RECONNECT_GRACE + SHUTDOWN_WAIT, move || *APP.lock().unwrap() == gone);
+    }
+}
+
+/// Ends the process if it is still here after `wait`.
+pub fn ends_within(wait: Duration) {
+    end_after(wait, || true);
+}
+
+fn end_after(wait: Duration, still: impl Fn() -> bool + Send + 'static) {
+    std::thread::spawn(move || {
+        std::thread::sleep(wait);
+        if still() {
+            // Nothing printed: the app that read it is gone, and `eprintln!` panics on that. No exit
+            // handlers: one of Chromium's may be what it is stuck in. No abort either, which macOS and
+            // Windows report to the person as a crash.
+            #[cfg(unix)]
+            // SAFETY: ends the process, whatever its threads are at.
+            unsafe {
+                libc::_exit(0)
+            };
+            #[cfg(windows)]
+            // SAFETY: as above, of this process's own handle.
+            unsafe {
+                use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+                let _ = TerminateProcess(GetCurrentProcess(), 0);
+            }
+        }
+    });
 }
 
 /// The group of a page's menu that holds what the client has no command for. It travels as an

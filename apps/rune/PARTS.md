@@ -338,6 +338,8 @@ Files: `components/settings/SettingRow.tsx` `components/settings/SettingsCard.ts
 
 Signing an agent in: the dialog, the method picker, the account list behind it. Five screens open it. **Done.** A screen calls `dialog::open` from a handler and `dialog::float` while drawing. It runs on whichever machine it is opened for, through `Machines`, whose default is the app's own list; a test puts its own there. `ServerUpdateLine.tsx`'s lines are here too (`failure`), since a part can't draw another's.
 
+A device login whose wait ends gets a fresh code by itself, up to five times (`agent_login_again`). A screen that reports failures opens it with `dialog::open_telling`.
+
 React opens the dialog from `bots`, `cloud-bots`, `composer` (GitHub), `composer-notices` and `onboarding`. Left: number each opening, so after `forget` and `open` on one id a late reply can't reach the new dialog. `cloud` (#2539) has its own `SignInAgent`, login and server update; the second to merge should use the first's.
 
 Files: `components/AgentSignIn.tsx` `components/settings/SignInMethod.tsx` `components/ServerUpdateLine.tsx` `hooks/useAgentAccounts.ts`
@@ -387,6 +389,8 @@ Files: `lib/terminalEngine.ts`
 The browser engine. **Done.** `Pages` wires OpenCode's `browser-pane` to their engine with [our changes](crates/pages/engine/README.md): profiles that last, a page at a set size, DevTools, pop-ups that keep their opener. `engine/build.sh` makes it for each system, signed on a Mac, and `index.sh` the one index. A build has no browser unless it names an index. `cargo run -p ui-pages --example page` opens one. Notes: [browser-engine](port/browser-engine.md).
 
 What a page says of itself (`Page` and `Runtime` events) comes out of `Pages::poll` as `Event::Said`. `quit` ends the engine with the app.
+
+On a Mac the engine's own windows (DevTools, print, the pickers) get their clicks and keys from the engine's `mac_windows.rs`. An engine whose app is gone ends itself after 25 seconds, whatever it still shows.
 
 An edit's chord goes to the page as a key that carries the edit (`keys::edit_press`), so the page hears it and may refuse it. On Wayland the client keeps ⌘C, ⌘X and ⌘V for itself, and a page never hears those three.
 
@@ -693,6 +697,7 @@ The browser's own chrome: tabs, address bar, start page, device bar, Settings' t
 - `src/page_menu.rs` is the page's right-click menu, for the same reason. Undo, Redo, Print… and View page source are our engine's (`menu` in its `src/dray.rs`), so another engine's menu goes without.
 - `src/engine/purge.rs` deletes the folders of sessions: 5 seconds after a settle, and at launch those of no active session, once `store.lists_read` has every server. `machines` must fill `servers.remotes` before the first list lands, or a task on a machine nobody named yet loses its own profile.
 - The engine opens http(s) without a password in the address, and `about:blank`. `refused` in `engine.rs` says so for the rest, ahead of the client, which would only drop them.
+- **While a page keeps painting, `Part::frame` asks for the next frame at once** (`Pages::painting`): the window's clock otherwise stops after each picture and starts again a frame late, so a film lost one picture in three. A caret, a still page, a tab off screen or a covered window lets it stop.
 - `src/icons.rs` loads a page's icon as it comes on screen, off the UI thread, and keeps 128.
 - Its tabs reach the titlebar through `Part::tabs` and `Part::tab`; the row owns their order, ⌘W, ⌘⇧T and the Duplicate menu. A new tab's cards are `app.turns()`, pressed as `Action::Turn`.
 - `Browser` sits above `Tabs` in `PARTS`, so it can keep ⌘T from the row while there is no engine.
@@ -851,7 +856,7 @@ Files: `components/BreakOverlay.tsx` `components/breakScenes.tsx` `lib/breaks.ts
 
 Analytics and error reports. **Works**, and draws nothing. Count something with `App::report` (`crates/base/src/report.rs`), never by calling the server: that would go round `DRAY_NO_ANALYTICS`. It covers `trackFeature`, `trackSignInGate` and `trackOnboarding`; the part that owns the moment asks. Failed calls and a day of use are heard here on their own. `trackRenderError` and the script errors are one panic hook, the core's.
 
-Every event says `app: rune` and this app's own version, which `main` tells the core before anything else (`dray_core::about`).
+Every event says `app: rune` and this app's own version, which `main` tells the core before anything else (`dray_core::about`). What the window counts goes through its server, so while the installed app's server finishes a turn there, those say that app's.
 
 A failed call comes with its arguments whole, and `add_server`'s hold a token. Only `cloud_api`'s method and path are read off them; keep it so.
 

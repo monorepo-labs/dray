@@ -151,6 +151,7 @@ function seed() {
 async function settle() {
   const versionIn = (dir) => JSON.parse(fs.readFileSync(path.join(dir, "tauri.conf.json"), "utf8")).version;
   const version = versionIn(path.join(HERE, "../../desktop/src-tauri"));
+  const own = fs.readFileSync(path.join(HERE, "../VERSION"), "utf8").trim();
   // The React app comes from a checkout of its own: <src-tauri>/target/release/dray.
   let theirs = version;
   try { theirs = versionIn(path.resolve(path.dirname(server), "../..")); } catch {}
@@ -160,7 +161,7 @@ async function settle() {
   json(path.join(data, "settings.json"), { auto_update_agents: false });
   // On a Mac either app's very first window is full screen. One frame for both, in physical pixels.
   const frame = { x: 240, y: 100, width: 2400, height: 1600, maximized: false, fullscreen: false };
-  json(path.join(data, "rune-ui.json"), { ...flags, "ade.changelogSeen": version, "dray.holidayMode": false, "ade.autoUpdateAgents": false, ...(mac && { window: { ...frame, scale: 2 } }) });
+  json(path.join(data, "rune-ui.json"), { ...flags, "ade.changelogSeen": version, "ade.changelogSeenOwn": own, "dray.holidayMode": false, "ade.autoUpdateAgents": false, ...(mac && { window: { ...frame, scale: 2 } }) });
   if (mac) json(path.join(home, "Library/Application Support/com.yogesh.dray.bench/.window-state.json"), { main: { ...frame, prev_x: 0, prev_y: 0, visible: true, decorated: true } });
   Object.assign(flags, { "ade.changelogSeen": JSON.stringify(theirs), "dray.holidayMode": "false", "ade.autoUpdateAgents": "false" });
   if (process.platform !== "linux") return;

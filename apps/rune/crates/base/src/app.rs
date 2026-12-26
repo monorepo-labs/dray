@@ -1219,7 +1219,7 @@ impl App {
     }
 
     /// Whether nobody can see the window: hidden, minimised, or covered whole.
-    pub(crate) fn out_of_sight(&self) -> bool {
+    pub fn out_of_sight(&self) -> bool {
         self.away || self.buried
     }
 

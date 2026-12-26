@@ -51,6 +51,8 @@ impl Channel {
 #[derive(Default)]
 struct Checks {
     in_flight: bool,
+    /// An install is under way.
+    installing: bool,
     /// When the last check started, failed ones included: offline, a check per
     /// window switch would only fail again sooner.
     last_check: Option<i64>,
@@ -172,11 +174,21 @@ pub fn check(app: &mut App, by_hand: bool) {
     });
 }
 
-/// Swaps in the update and starts it. Returns only where that failed.
+/// Whether an install is under way, so nothing asks about it over the first.
+pub fn installing(app: &App) -> bool {
+    app.part::<Checks>().is_some_and(|c| c.installing)
+}
+
+/// Swaps in the update and starts it. Returns only where that failed. One runs
+/// at a time, and a second is ignored.
 pub fn install(app: &mut App, _: &mut Tx) {
+    if std::mem::replace(&mut app.part_mut::<Checks>().installing, true) {
+        return;
+    }
     say(app, ManualCheck::Idle);
     let args = json!({ "channel": channel(app).id() });
     app.call("install_update", args, |app, reply, _| {
+        app.part_mut::<Checks>().installing = false;
         let Err(e) = reply else { return };
         log::warn!("update install: {}", error_text(&e));
         // Off the error's own tag, never its words. An unshaped one reads as the

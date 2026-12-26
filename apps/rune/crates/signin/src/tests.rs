@@ -284,6 +284,89 @@ fn a_device_code_waits_until_the_page_is_done() {
     assert_eq!(waiting(), [""; 0]);
 }
 
+fn on_screen(app: &mut App) -> (Option<String>, Option<Failure>) {
+    let it = dialog::dialog(app, "t").unwrap();
+    (it.start.as_ref().and_then(|s| s.code.clone()), it.error.clone())
+}
+
+#[test]
+fn a_dropped_wait_or_a_lapsed_code_gets_a_fresh_code_by_itself() {
+    let mut app = app();
+    sign_in(&mut app, SignInAgent::Gh);
+    answer(&mut app, "agent_login_start", Ok(json!({ "url": "x", "code": "0" })));
+    for code in ["1", "2", "3", "4", "5"] {
+        dialog::dialog(&mut app, "t").unwrap().copied = true;
+        answer(&mut app, "agent_login_wait", Err(json!("connection reset")));
+        assert_eq!(on_screen(&mut app), (None, None), "the dead code is off the screen");
+        assert!(!dialog::dialog(&mut app, "t").unwrap().copied);
+        let fresh = Ok(json!({ "url": "x", "code": code }));
+        assert_eq!(answer(&mut app, "agent_login_again", fresh), json!({ "agent": "gh" }));
+        assert_eq!(on_screen(&mut app), (Some(code.into()), None));
+    }
+    answer(&mut app, "agent_login_wait", Err(json!("connection reset")));
+    assert_eq!(on_screen(&mut app), (Some("5".into()), said("connection reset")));
+    assert_eq!(waiting(), [""; 0], "five are enough");
+}
+
+#[test]
+fn a_wait_another_code_would_not_help_says_why_it_ended() {
+    // No fresh code to be had, then a server from before it could say.
+    for reply in [Ok(Value::Null), Err(json!("unknown command agent_login_again"))] {
+        let mut app = app();
+        sign_in(&mut app, SignInAgent::Gh);
+        answer(&mut app, "agent_login_start", Ok(json!({ "url": "x", "code": "AB" })));
+        answer(&mut app, "agent_login_wait", Err(json!("access_denied")));
+        answer(&mut app, "agent_login_again", reply);
+        assert_eq!(on_screen(&mut app), (Some("AB".into()), said("access_denied")));
+        assert_eq!(waiting(), [""; 0]);
+    }
+    let mut app = app();
+    sign_in(&mut app, SignInAgent::Gh);
+    answer(&mut app, "agent_login_start", Ok(json!({ "url": "x", "code": "AB" })));
+    answer(&mut app, "agent_login_wait", Err(json!("connection reset")));
+    answer(&mut app, "agent_login_again", Err(json!("GitHub gave no sign-in link")));
+    assert_eq!(on_screen(&mut app), (None, said("GitHub gave no sign-in link")));
+}
+
+#[test]
+fn a_fresh_code_for_a_dialog_since_closed_is_dropped() {
+    let mut app = app();
+    sign_in(&mut app, SignInAgent::Gh);
+    answer(&mut app, "agent_login_start", Ok(json!({ "url": "x", "code": "AB" })));
+    answer(&mut app, "agent_login_wait", Err(json!("connection reset")));
+    dialog::close(&mut app, "t", false, &mut Tx::default());
+    assert_eq!(CLOSED.take(), [(false, None)]);
+    answer(&mut app, "agent_login_again", Ok(json!({ "url": "x", "code": "CD" })));
+    assert_eq!(waiting(), ["agent_login_cancel"], "nothing waits on it");
+}
+
+#[test]
+fn a_failed_login_is_told_as_it_fails() {
+    thread_local!(static TOLD: RefCell<Vec<Failure>> = const { RefCell::new(Vec::new()) });
+    let mut app = app();
+    let tell = |_: &mut App, failure: &Failure| TOLD.with_borrow_mut(|all| all.push(failure.clone()));
+    dialog::open_telling(&mut app, "t", LOCAL, SignInAgent::Gh, |_, _, _, _| (), tell);
+    answer(&mut app, "agent_login_start", Ok(json!({ "url": "x", "code": "AB" })));
+    answer(&mut app, "agent_login_wait", Err(json!("access_denied")));
+    assert_eq!(TOLD.take(), [], "not while another code may do");
+    answer(&mut app, "agent_login_again", Ok(Value::Null));
+    assert_eq!(Some(TOLD.take()), said("access_denied").map(|f| vec![f]));
+}
+
+#[test]
+fn a_page_nothing_here_can_open_says_so() {
+    let mut app = app();
+    sign_in(&mut app, SignInAgent::Gh);
+    answer(&mut app, "agent_login_start", Ok(json!({ "url": "x", "code": "AB" })));
+    dialog::page_opened(&mut app, "t", Ok(()));
+    assert_eq!(on_screen(&mut app).1, None);
+    dialog::page_opened(&mut app, "t", Err(rune::OpenUrlError::Failed("no browser".into())));
+    let Some(Failure::NoBrowser(words)) = on_screen(&mut app).1 else {
+        panic!("its own failure, for the report of it")
+    };
+    assert!(words.contains("no browser"), "{words}");
+}
+
 #[test]
 fn closing_cancels_the_login_on_its_machine_and_says_why() {
     let mut app = app();
