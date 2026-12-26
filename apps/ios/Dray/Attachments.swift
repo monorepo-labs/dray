@@ -48,6 +48,8 @@ final class Attachments {
     private(set) var trays: [SessionKey: [Attached]] = [:]
     /// By server too: a new task's files follow it from machine to machine.
     private var uploads: [Slot: Upload] = [:]
+    /// Pictures that landed too big for the server to send as one, which their paths alone don't say.
+    private(set) var asFiles: Set<String> = []
     /// How to read each one again, kept while it has not been.
     @ObservationIgnored private var sources: [UUID: () async throws -> URL] = [:]
 
@@ -73,16 +75,16 @@ final class Attachments {
             let url = try await read()
             return kind == .video ? url : await Self.sendable(url, photo: photo)
         }
-        fill(key, item.id)
+        fill(item.id)
     }
 
-    private func fill(_ key: SessionKey, _ id: UUID) {
+    private func fill(_ id: UUID) {
         guard let read = sources[id] else { return }
         Task {
             do {
                 let url = try await read()
                 let look = await Self.look(url)
-                guard change(key, id, {
+                guard change(id, {
                     $0.file = url
                     $0.name = url.lastPathComponent
                     $0.kind = look.kind
@@ -92,17 +94,21 @@ final class Attachments {
                 }) else { return Self.delete(url) }
                 sources[id] = nil
             } catch {
-                change(key, id) { $0.unread = true }
+                change(id) { $0.unread = true }
             }
         }
     }
 
+    /// In whichever tray holds it, since a file still arriving may have moved to a saved draft's.
     /// False where the tile was taken off meanwhile.
     @discardableResult
-    private func change(_ key: SessionKey, _ id: UUID, _ edit: (inout Attached) -> Void) -> Bool {
-        guard let i = trays[key]?.firstIndex(where: { $0.id == id }) else { return false }
-        edit(&trays[key]![i])
-        return true
+    private func change(_ id: UUID, _ edit: (inout Attached) -> Void) -> Bool {
+        for key in trays.keys {
+            guard let i = trays[key]?.firstIndex(where: { $0.id == id }) else { continue }
+            edit(&trays[key]![i])
+            return true
+        }
+        return false
     }
 
     func remove(_ key: SessionKey, _ ids: Set<UUID>) {
@@ -126,7 +132,16 @@ final class Attachments {
         let held = Set(items(key).compactMap(\.remote))
         for path in paths where !held.contains(path) {
             let name = (path as NSString).lastPathComponent
-            trays[key, default: []].append(Attached(name: name, kind: Self.kind(name), remote: path))
+            trays[key, default: []].append(Attached(name: name, kind: asFiles.contains(path) ? .file : Self.kind(name), remote: path))
+        }
+    }
+
+    /// Hands a tray to another draft, over whatever that one held.
+    func move(_ from: SessionKey, to: SessionKey) {
+        withAnimation(Theme.motion) {
+            let items = trays.removeValue(forKey: from)
+            clear(to)
+            trays[to] = items
         }
     }
 
@@ -155,8 +170,8 @@ final class Attachments {
     func retry(_ key: SessionKey, _ id: UUID, on server: UUID?, _ store: Store) {
         guard let item = items(key).first(where: { $0.id == id }) else { return }
         if item.unread {
-            change(key, id) { $0.unread = false }
-            return fill(key, id)
+            change(id) { $0.unread = false }
+            return fill(id)
         }
         guard let server else { return }
         uploads[Slot(server: server, id: id)] = nil
@@ -176,6 +191,7 @@ final class Attachments {
                         if let was = self.uploads[slot]?.sent, sent - was >= 0.01 { self.uploads[slot]?.sent = sent }
                     }
                 }
+                if item.kind == .file, Self.kind(item.name) == .picture { asFiles.insert(path) }
                 uploads[slot]?.landed = true
                 return path
             } catch {
@@ -189,7 +205,13 @@ final class Attachments {
 
     /// What a send to `server` names, uploading whatever has not gone there yet.
     func paths(_ items: [Attached], on server: UUID, _ store: Store) async throws -> [String] {
-        let tasks = items.map { item in item.remote == nil ? start(item, server, store) : nil }
+        let tasks = items.map { item -> Task<String, Error>? in
+            guard item.remote == nil else { return nil }
+            let slot = Slot(server: server, id: item.id)
+            // One that failed as a machine would not wake: the tray offers no retry there, so this send is it.
+            if uploads[slot]?.failed == true { uploads[slot] = nil }
+            return start(item, server, store)
+        }
         var out: [String] = []
         for (item, task) in zip(items, tasks) {
             do {
@@ -319,7 +341,13 @@ extension Attachments {
                 defer { if open { file.stopAccessingSecurityScopedResource() } }
                 return try await Task.detached {
                     let url = try Attachments.place(file.lastPathComponent)
-                    try FileManager.default.copyItem(at: file, to: url)
+                    // Coordinated, which is what has iCloud Drive or another provider fetch one not on the phone yet.
+                    var refused: NSError?, copied: Result<Void, Error> = .success(())
+                    NSFileCoordinator().coordinate(readingItemAt: file, options: .withoutChanges, error: &refused) { here in
+                        copied = Result { try FileManager.default.copyItem(at: here, to: url) }
+                    }
+                    if let refused { throw refused }
+                    try copied.get()
                     return url
                 }.value
             }

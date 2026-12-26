@@ -234,7 +234,7 @@ struct VoiceDock: View {
 
     @ViewBuilder private var confirmButtons: some View {
         if phase == .ready {
-            // A draft holds words alone, on the desktop too.
+            // A draft is saved for its words.
             if task.hasText {
                 Button("Save draft") {
                     Task { if await task.saveDraft() { confirming = false } }

@@ -68,6 +68,37 @@ final class AttachmentTests: XCTestCase {
         for name in ["a.svg", "a.tiff", "a.pdf", "Makefile"] { XCTAssertEqual(Attachments.kind(name), .file, name) }
     }
 
+    /// One still in iCloud: the tile is up at once and holds Send, wherever the message is going.
+    func testAFileStillArrivingHoldsTheSend() async throws {
+        let key = SessionKey(server: UUID(), id: "slow"), draft = SessionKey(server: key.server, id: "draft"), all = Attachments.shared
+        let file = try picture("slow.png", .png)
+        let (arrives, arrive) = AsyncStream.makeStream(of: Void.self)
+        all.add(key, name: "Photo", kind: .picture, photo: true) {
+            for await _ in arrives { break }
+            return file
+        }
+        XCTAssertEqual(all.items(key).count, 1)
+        XCTAssertFalse(all.ready(key, on: key.server))
+        XCTAssertFalse(all.ready(key, on: nil))
+        do { _ = try await all.paths(all.items(key), on: key.server, Store()); XCTFail("sent without it") } catch {}
+        // Saved to a draft meanwhile, it lands there.
+        all.move(key, to: draft)
+        arrive.yield()
+        for _ in 0..<200 where all.items(draft).first?.file == nil { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(all.items(draft).first?.name, "slow.png")
+        XCTAssertTrue(all.ready(draft, on: nil))
+        all.clear(draft)
+    }
+
+    func testAPickedFileIsCopiedUnderItsName() async throws {
+        let key = SessionKey(server: UUID(), id: "file"), all = Attachments.shared
+        all.add(key, files: [try picture("a b.png", .png), URL(filePath: "/nowhere/gone.txt")])
+        for _ in 0..<200 where all.items(key).contains(where: { $0.file == nil && !$0.unread }) { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(all.items(key).first?.file?.lastPathComponent, "a b.png")
+        XCTAssertEqual(all.status(all.items(key)[1], on: nil), .failed)
+        all.clear(key)
+    }
+
     func testAFileOverTheLimitIsNeverRead() async throws {
         let key = SessionKey(server: UUID(), id: "large"), all = Attachments.shared
         all.add(key, name: "a.mov", kind: .video, size: maxUploadBytes + 1) { XCTFail("read"); throw DrayError("") }
@@ -111,10 +142,13 @@ final class AttachmentTests: XCTestCase {
             try JSONDecoder().decode(Queued.self, from: JSONSerialization.data(withJSONObject: ["id": "q", "text": text, "attachmentPaths": paths]))
         }
         let q = try queued("Look", ["/up/a b.log", "/up/1/a.png", "/up/x #2.txt"])
-        XCTAssertEqual(q.images.map(\.path), ["/up/1/a.png"])
-        XCTAssertEqual(q.said, "Look\n@\"/up/a b.log\"\nAttached file: /up/x #2.txt")
-        XCTAssertEqual(String(sentText(q.said).characters), "Look\n@a b.log\nAttached file: @x #2.txt")
-        XCTAssertEqual(try queued("", ["/up/1/a.png"]).said, "")
-        XCTAssertEqual(try queued("Hi", []).said, "Hi")
+        XCTAssertEqual(q.images().map(\.path), ["/up/1/a.png"])
+        XCTAssertEqual(q.said(), "Look\n@\"/up/a b.log\"\nAttached file: /up/x #2.txt")
+        XCTAssertEqual(String(sentText(q.said()).characters), "Look\n@a b.log\nAttached file: @x #2.txt")
+        XCTAssertEqual(try queued("", ["/up/1/a.png"]).said(), "")
+        XCTAssertEqual(try queued("Hi", []).said(), "Hi")
+        // Too big to go as a picture, which only the phone that sent it knows.
+        XCTAssertTrue(q.images(["/up/1/a.png"]).isEmpty)
+        XCTAssertTrue(q.said(["/up/1/a.png"]).contains("@\"/up/1/a.png\""))
     }
 }

@@ -72,8 +72,9 @@ struct TranscriptView: View {
                     ForEach(turns) { TurnView(key: key, turn: $0).heldRow($0.id) }
                     // Cancel on the newest alone: `cancel_queued` takes back the newest, as the desktop's Esc does.
                     let queued = store.queued[key] ?? []
+                    let asFiles = Attachments.shared.asFiles
                     ForEach(queued, id: \.id) { q in
-                        UserBubble(text: q.said, from: nil, images: q.images, queued: true, cancel: q.id == queued.last?.id ? {
+                        UserBubble(text: q.said(asFiles), from: nil, images: q.images(asFiles), queued: true, cancel: q.id == queued.last?.id ? {
                             Haptic.tap()
                             Task { await store.cancelQueued(key) }
                         } : nil, lines: q.lines)
@@ -685,17 +686,18 @@ struct UserBubble: View {
             }
             // A message of pictures alone has no bubble, so the badge rides the first one.
             if !images.isEmpty { Thumbnails(images: images, reaction: text.isEmpty ? reaction : nil) }
-            if !text.isEmpty {
+            // Pictures alone still say what they answer.
+            if !text.isEmpty || replyTo != nil {
                 VStack(alignment: .leading, spacing: 6) {
                     if let replyTo { ReplyQuote(reply: replyTo) }
-                    SentText(text: text, lines: lines)
+                    if !text.isEmpty { SentText(text: text, lines: lines) }
                 }
                     .font(Theme.Font.body)
                     .foregroundStyle(Theme.onSent)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
                     .background(Theme.sent, in: .rect(cornerRadius: Theme.Radius.xl, style: .continuous))
-                    .reaction(reaction)
+                    .reaction(text.isEmpty && !images.isEmpty ? nil : reaction)
             } else if images.isEmpty, let reaction {
                 ReactionBadge(emoji: reaction)
             }

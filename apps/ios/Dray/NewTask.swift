@@ -90,8 +90,12 @@ final class NewTask {
     var hasText: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     /// Something to start on: words, or what is attached alone.
     var hasWork: Bool { hasText || !Attachments.shared.items(.newSession).isEmpty }
-    /// Where attachments go as they are picked; a sandbox task's machine is not made until Start.
-    var uploadServer: UUID? { sandbox == nil ? server : nil }
+    /// Where attachments go as they are picked; a sandbox task's machine is not made until Start. Nor
+    /// to one standing in while the picked one is away, which only Start says to use.
+    var uploadServer: UUID? {
+        let standIn = bot == nil && server != pickedServer && store.live.contains { $0.id == pickedServer }
+        return sandbox == nil && !standIn ? server : nil
+    }
 
     var connected: [Server] { store.live.filter { store.serverState[$0.id] == .connected } }
 
@@ -202,6 +206,9 @@ final class NewTask {
 
     /// Opens a saved draft with the picks it was saved on, so starting it or saving it again keeps them.
     func open(_ draft: DraftItem, on server: UUID) {
+        // Each draft's own files, never the last one's.
+        if let draftId { Attachments.shared.move(.newSession, to: Self.tray(draftId)) }
+        Attachments.shared.move(Self.tray((server, draft.id)), to: .newSession)
         bot = nil
         text = draft.prompt
         draftId = (server, draft.id)
@@ -482,9 +489,15 @@ final class NewTask {
         }
         saving = nil
         await dropDraft(opened)
-        if text == saved { text = "" }
+        if text == saved {
+            text = ""
+            Attachments.shared.move(.newSession, to: Self.tray((server, id)))
+        }
         return true
     }
+
+    /// Where a saved draft's files wait: its words are on the server, they are on this phone alone.
+    private static func tray(_ draft: (server: UUID, id: String)) -> SessionKey { SessionKey(server: draft.server, id: "draft:" + draft.id) }
 
     /// Lets go of the text without saving it.
     func discard() {

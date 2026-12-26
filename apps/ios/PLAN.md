@@ -205,7 +205,7 @@ phone reads and drives it over the same WebSocket the desktop uses
   one over 100 MB has to come off. HEIC, and a photo the server would not
   send as a picture (over 5 MB, or turned by a tag), goes as a JPEG. A
   sandbox or a machine asleep gets its files at the send. Unsent ones live in
-  memory and a saved draft keeps words alone.
+  memory: a saved draft's come back with it until the app is closed.
 
 Left out: push, the Diff/Files/Browser views,
 forks, settle/pin, the settled list, spaces.
