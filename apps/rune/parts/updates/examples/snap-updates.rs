@@ -7,7 +7,7 @@ use serde_json::{Value, from_value};
 use ui_base::cloud::{Server, ServerStatus};
 use ui_base::kit::At;
 use ui_base::{Action, App, ManualCheck, Place, UpdateStatus, Updater, fixture, json, snapshot};
-use ui_updates::changelog::{Announcement, Highlight, Item};
+use ui_updates::changelog::{Announcement, Highlight, Item, Seen};
 use ui_updates::server_update;
 use ui_updates::updater;
 
@@ -91,7 +91,7 @@ fn card(app: &mut App) {
         }
     }
     let release = from_value(feed).expect("a release");
-    let seen = "0.52.0".into();
+    let seen = Seen::default();
     part_updates::announce(app, Announcement::Card { release, seen }, &mut Tx::default());
 }
 
@@ -109,7 +109,7 @@ fn page(app: &mut App, required: bool, features: usize) {
             item,
         })
         .collect();
-    let seen = "0.52.0".into();
+    let seen = Seen::default();
     part_updates::announce(app, Announcement::Highlights { highlights, seen }, &mut Tx::default());
 }
 

@@ -34,7 +34,7 @@ What the React app does here. Paths are under `apps/desktop/src` unless they say
 - `ServerUpdateLine` (in `ui-signin`): "<Server> needs an update" with Update on remote servers only; "Updating…"; tick and "is up to date" once reconnected on a new release; "No newer release yet".
 - A server that says no release (This Mac, dev) is never called old. `unknown command` becomes this line.
 - What's New: once per launch, never on an onboarding run. Highlights get the full page, else the newest unseen `notify` release gets the card.
-- Seen (`ade.changelogSeen`) is written on dismiss, not on show. A fresh install (empty storage) records its own version at startup so nothing shows.
+- Seen (`ade.changelogSeen`) is written on dismiss, not on show. A fresh install (empty storage) records its own version at startup so nothing shows. This app's own releases (`1.x`) keep a mark of their own, `ade.changelogSeenOwn`: today's app's count up to the version this build is made from, its own up to `VERSION`.
 - Never announce a release newer than the running build. Betas only on the beta channel.
 - Card: 256px bottom left, first image or video (16:9, looping, muted), 3 titles with truncation, "+N more changes", Dismiss and View all. No timer. In the rail it is a popover behind a sparkle button.
 - Full page: blue `#1612F8`, black stripes, "New in Dray." or "N new things in Dray.", two columns of white cards, title clamped to 2 lines, media pinned to the card foot.
