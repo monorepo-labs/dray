@@ -1,0 +1,79 @@
+{
+ "ticks": 120,
+ "app_median_mb": 803.1648330688477,
+ "app_p95_mb": 890.7271499633789,
+ "agents_median_mb": 0,
+ "agents_p95_mb": 0,
+ "total_median_mb": 803.1648330688477,
+ "total_p95_mb": 890.7271499633789,
+ "app_cpu_pct": 37.82086928649234,
+ "agent_count_median": 0,
+ "main_median_mb": 41.532440185546875,
+ "server_median_mb": 38.828834533691406,
+ "island_median_mb": 48.735565185546875,
+ "webkit_median_mb": 637.0969772338867,
+ "app_peak_mb": 1067.8839721679688,
+ "per_agent_p95_mb": 0,
+ "processes": [
+  [
+   16551,
+   "/Applications/Dray.app/Contents/Helpers/Dray Island.app/Contents/MacOS/Dray Island"
+  ],
+  [
+   30050,
+   "/Applications/Dray.app/Contents/MacOS/dray"
+  ],
+  [
+   30051,
+   "/System/Library/PrivateFrameworks/CascadeSets.framework/Versions/A/XPCServices/SetStoreUpdateService.xpc/Contents/MacOS/SetStoreUpdateService"
+  ],
+  [
+   30052,
+   "/System/Volumes/Preboot/Cryptexes/OS/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.GPU.xpc/Contents/MacOS/com.apple.WebKit.GPU"
+  ],
+  [
+   30053,
+   "/System/Volumes/Preboot/Cryptexes/OS/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent"
+  ],
+  [
+   30054,
+   "/System/Volumes/Preboot/Cryptexes/OS/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.Networking.xpc/Contents/MacOS/com.apple.WebKit.Networking"
+  ],
+  [
+   30106,
+   "/System/Library/Frameworks/AudioToolbox.framework/XPCServices/com.apple.audio.SandboxHelper.xpc/Contents/MacOS/com.apple.audio.SandboxHelper"
+  ],
+  [
+   30140,
+   "/usr/bin/ssh"
+  ],
+  [
+   30158,
+   "/System/Volumes/Preboot/Cryptexes/OS/System/Library/PrivateFrameworks/SafariPlatformSupport.framework/Versions/A/XPCServices/com.apple.SafariPlatformSupport.Helper.xpc/Contents/MacOS/com.apple.SafariPlatformSupport.Helper"
+  ],
+  [
+   51593,
+   "/System/Volumes/Preboot/Cryptexes/OS/System/Library/PrivateFrameworks/SafariPlatformSupport.framework/Versions/A/XPCServices/com.apple.SafariPlatformSupport.Helper.xpc/Contents/MacOS/com.apple.SafariPlatformSupport.Helper"
+  ],
+  [
+   54960,
+   "/System/Library/PrivateFrameworks/CascadeSets.framework/Versions/A/XPCServices/SetStoreUpdateService.xpc/Contents/MacOS/SetStoreUpdateService"
+  ],
+  [
+   77408,
+   "/Applications/Dray.app/Contents/MacOS/dray"
+  ],
+  [
+   31570,
+   "/opt/homebrew/Cellar/gh/2.105.0/bin/gh"
+  ],
+  [
+   31701,
+   "/opt/homebrew/Cellar/gh/2.105.0/bin/gh"
+  ],
+  [
+   31702,
+   "/opt/homebrew/Cellar/gh/2.105.0/bin/gh"
+  ]
+ ]
+}

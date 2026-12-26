@@ -1,0 +1,62 @@
+{"t":1796568144419,"start":true,"path":"/v1/messages","model":"claude-opus-5-5"}
+{"t":1796568144419,"path":"/v1/messages","status":200,"model":"claude-opus-5-5","stream":true,"messages":2,"bytes":105223,"ua":"claude-cli/2.1.337 (external, sdk-cli)","usage":{"input":2,"cache_write":37800,"cache_read":0,"output":56}}
+{"t":1796568176103,"start":true,"path":"/v1/messages","model":"claude-haiku-5-5"}
+{"t":1796568176134,"start":true,"path":"/v1/messages","model":"claude-opus-5-5"}
+{"t":1796568176134,"path":"/v1/messages","status":200,"model":"claude-opus-5-5","stream":true,"messages":2,"bytes":104020,"ua":"claude-cli/2.1.337 (external, sdk-cli)","usage":{"input":2,"cache_write":36197,"cache_read":0,"output":60}}
+{"t":1796568176103,"path":"/v1/messages","status":200,"model":"claude-haiku-5-5","stream":true,"messages":2,"bytes":72166,"ua":"claude-cli/2.1.337 (external, sdk-cli)","usage":{"input":2,"cache_write":0,"cache_read":24451,"output":10}}
+{"t":1796568229821,"start":true,"path":"/v1/messages","model":"claude-haiku-5-5"}
+{"t":1796568231488,"start":true,"path":"/v1/messages","model":"claude-opus-5-5"}
+{"t":1796568229821,"path":"/v1/messages","status":200,"model":"claude-haiku-5-5","stream":true,"messages":2,"bytes":72166,"ua":"claude-cli/2.1.337 (external, sdk-cli)","usage":{"input":2,"cache_write":0,"cache_read":24451,"output":275}}
+{"t":1796568231488,"path":"/v1/messages","status":200,"model":"claude-opus-5-5","stream":true,"messages":2,"bytes":108110,"ua":"claude-cli/2.1.337 (external, sdk-cli)","usage":{"input":2,"cache_write":18886,"cache_read":18813,"output":62}}
+{"t":1796568268584,"start":true,"path":"/v1/messages","model":"claude-haiku-5-5"}
+{"t":1796568269309,"start":true,"path":"/v1/messages","model":"claude-opus-5-5"}
+{"t":1796568268584,"path":"/v1/messages","status":200,"model":"claude-haiku-5-5","stream":true,"messages":2,"bytes":72166,"ua":"claude-cli/2.1.337 (external, sdk-cli)","usage":{"input":2,"cache_write":0,"cache_read":24451,"output":8}}
+{"t":1796568269309,"path":"/v1/messages","status":200,"model":"claude-opus-5-5","stream":true,"messages":2,"bytes":115111,"ua":"claude-cli/2.1.337 (external, sdk-cli)","usage":{"input":2,"cache_write":21623,"cache_read":18813,"output":110}}
+{"t":1796568315102,"start":true,"path":"/v1/messages","model":"claude-haiku-5-5"}
+{"t":1796568316852,"start":true,"path":"/v1/messages","model":"claude-opus-5-5"}
+{"t":1796568315102,"path":"/v1/messages","status":200,"model":"claude-haiku-5-5","stream":true,"messages":2,"bytes":72308,"ua":"claude-cli/2.1.337 (external, sdk-cli)","usage":{"input":2,"cache_write":14638,"cache_read":9856,"output":229}}
+{"t":1796568316852,"path":"/v1/messages","status":200,"model":"claude-opus-5-5","stream":true,"messages":2,"bytes":109253,"ua":"claude-cli/2.1.337 (external, sdk-cli)","usage":{"input":2,"cache_write":20727,"cache_read":17473,"output":122}}
+{"t":1796568319620,"start":true,"path":"/v1/messages","model":"claude-opus-5-5"}
+{"t":1796568319620,"path":"/v1/messages","status":200,"model":"claude-opus-5-5","stream":true,"messages":5,"bytes":125844,"ua":"claude-cli/2.1.337 (external, sdk-cli)","usage":{"input":2,"cache_write":5942,"cache_read":38200,"output":883}}
+{"t":1796568328258,"start":true,"path":"/v1/messages","model":"claude-opus-5-5"}
+{"t":1796568328258,"path":"/v1/messages","status":200,"model":"claude-opus-5-5","stream":true,"messages":7,"bytes":129825,"ua":"claude-cli/2.1.337 (external, sdk-cli)","usage":{"input":2,"cache_write":996,"cache_read":44142,"output":970}}
+{"t":1796568373363,"start":true,"path":"/v1/messages","model":"claude-haiku-5-5"}
+{"t":1796568374844,"start":true,"path":"/v1/messages","model":"claude-opus-5-5"}
+{"t":1796568373363,"path":"/v1/messages","status":200,"model":"claude-haiku-5-5","stream":true,"messages":2,"bytes":72308,"ua":"claude-cli/2.1.337 (external, sdk-cli)","usage":{"input":2,"cache_write":0,"cache_read":24494,"output":235}}
+{"t":1796568374844,"path":"/v1/messages","status":200,"model":"claude-opus-5-5","stream":true,"messages":2,"bytes":109488,"ua":"claude-cli/2.1.337 (external, sdk-cli)","usage":{"input":2,"cache_write":19317,"cache_read":18856,"output":136}}
+{"t":1796568377670,"start":true,"path":"/v1/messages","model":"claude-opus-5-5"}
+{"t":1796568377670,"path":"/v1/messages","status":200,"model":"claude-opus-5-5","stream":true,"messages":5,"bytes":126004,"ua":"claude-cli/2.1.337 (external, sdk-cli)","usage":{"input":2,"cache_write":6064,"cache_read":38173,"output":1291}}
+{"t":1796568389709,"start":true,"path":"/v1/messages","model":"claude-opus-5-5"}
+{"t":1796568389709,"path":"/v1/messages","status":200,"model":"claude-opus-5-5","stream":true,"messages":7,"bytes":131626,"ua":"claude-cli/2.1.337 (external, sdk-cli)","usage":{"input":2,"cache_write":1666,"cache_read":44237,"output":1262}}
+{"t":1796568438785,"start":true,"path":"/v1/messages","model":"claude-haiku-5-5"}
+{"t":1796568440900,"start":true,"path":"/v1/messages","model":"claude-opus-5-5"}
+{"t":1796568438785,"path":"/v1/messages","status":200,"model":"claude-haiku-5-5","stream":true,"messages":2,"bytes":72308,"ua":"claude-cli/2.1.337 (external, sdk-cli)","usage":{"input":2,"cache_write":0,"cache_read":24494,"output":218}}
+{"t":1796568440900,"path":"/v1/messages","status":200,"model":"claude-opus-5-5","stream":true,"messages":2,"bytes":115253,"ua":"claude-cli/2.1.337 (external, sdk-cli)","usage":{"input":2,"cache_write":21623,"cache_read":18856,"output":122}}
+{"t":1796568443688,"start":true,"path":"/v1/messages","model":"claude-opus-5-5"}
+{"t":1796568443688,"path":"/v1/messages","status":200,"model":"claude-opus-5-5","stream":true,"messages":5,"bytes":128832,"ua":"claude-cli/2.1.337 (external, sdk-cli)","usage":{"input":2,"cache_write":4803,"cache_read":40479,"output":1089}}
+{"t":1796568454232,"start":true,"path":"/v1/messages","model":"claude-opus-5-5"}
+{"t":1796568454232,"path":"/v1/messages","status":200,"model":"claude-opus-5-5","stream":true,"messages":7,"bytes":133816,"ua":"claude-cli/2.1.337 (external, sdk-cli)","usage":{"input":2,"cache_write":1463,"cache_read":45282,"output":1103}}
+{"t":1796568511586,"start":true,"path":"/v1/messages","model":"claude-opus-5-5"}
+{"t":1796568511586,"path":"/v1/messages","status":200,"model":"claude-opus-5-5","stream":true,"messages":2,"bytes":103975,"ua":"claude-cli/2.1.337 (external, sdk-cli)","usage":{"input":2,"cache_write":36728,"cache_read":0,"output":92}}
+{"t":1796568548227,"start":true,"path":"/v1/messages","model":"claude-opus-5-5"}
+{"t":1796568548227,"path":"/v1/messages","status":200,"model":"claude-opus-5-5","stream":true,"messages":2,"bytes":92353,"ua":"claude-cli/2.1.337 (external, sdk-cli)","usage":{"input":2,"cache_write":17366,"cache_read":14900,"output":129}}
+{"t":1796568583319,"start":true,"path":"/v1/messages","model":"claude-opus-5-5"}
+{"t":1796568583319,"path":"/v1/messages","status":200,"model":"claude-opus-5-5","stream":true,"messages":2,"bytes":106952,"ua":"claude-cli/2.1.337 (external, sdk-cli)","usage":{"input":2,"cache_write":22949,"cache_read":14900,"output":169}}
+{"t":1796568619647,"start":true,"path":"/v1/messages","model":"claude-opus-5-5"}
+{"t":1796568619647,"path":"/v1/messages","status":200,"model":"claude-opus-5-5","stream":true,"messages":2,"bytes":101676,"ua":"claude-cli/2.1.337 (external, sdk-cli)","usage":{"input":2,"cache_write":22202,"cache_read":13569,"output":162}}
+{"t":1796568622825,"start":true,"path":"/v1/messages","model":"claude-opus-5-5"}
+{"t":1796568622825,"path":"/v1/messages","status":200,"model":"claude-opus-5-5","stream":true,"messages":5,"bytes":118632,"ua":"claude-cli/2.1.337 (external, sdk-cli)","usage":{"input":2,"cache_write":5829,"cache_read":35771,"output":917}}
+{"t":1796568631039,"start":true,"path":"/v1/messages","model":"claude-opus-5-5"}
+{"t":1796568631039,"path":"/v1/messages","status":200,"model":"claude-opus-5-5","stream":true,"messages":7,"bytes":123285,"ua":"claude-cli/2.1.337 (external, sdk-cli)","usage":{"input":2,"cache_write":1407,"cache_read":41600,"output":1434}}
+{"t":1796568677448,"start":true,"path":"/v1/messages","model":"claude-opus-5-5"}
+{"t":1796568677448,"path":"/v1/messages","status":200,"model":"claude-opus-5-5","stream":true,"messages":2,"bytes":107094,"ua":"claude-cli/2.1.337 (external, sdk-cli)","usage":{"input":2,"cache_write":22949,"cache_read":14943,"output":146}}
+{"t":1796568680022,"start":true,"path":"/v1/messages","model":"claude-opus-5-5"}
+{"t":1796568680022,"path":"/v1/messages","status":200,"model":"claude-opus-5-5","stream":true,"messages":5,"bytes":117655,"ua":"claude-cli/2.1.337 (external, sdk-cli)","usage":{"input":2,"cache_write":3674,"cache_read":37892,"output":1318}}
+{"t":1796568693112,"start":true,"path":"/v1/messages","model":"claude-opus-5-5"}
+{"t":1796568693112,"path":"/v1/messages","status":200,"model":"claude-opus-5-5","stream":true,"messages":7,"bytes":123837,"ua":"claude-cli/2.1.337 (external, sdk-cli)","usage":{"input":2,"cache_write":1991,"cache_read":41566,"output":1747}}
+{"t":1796568742393,"start":true,"path":"/v1/messages","model":"claude-opus-5-5"}
+{"t":1796568742393,"path":"/v1/messages","status":200,"model":"claude-opus-5-5","stream":true,"messages":2,"bytes":107094,"ua":"claude-cli/2.1.337 (external, sdk-cli)","usage":{"input":2,"cache_write":0,"cache_read":37892,"output":176}}
+{"t":1796568745239,"start":true,"path":"/v1/messages","model":"claude-opus-5-5"}
+{"t":1796568745239,"path":"/v1/messages","status":200,"model":"claude-opus-5-5","stream":true,"messages":5,"bytes":117483,"ua":"claude-cli/2.1.337 (external, sdk-cli)","usage":{"input":2,"cache_write":3609,"cache_read":37892,"output":807}}
+{"t":1796568752874,"start":true,"path":"/v1/messages","model":"claude-opus-5-5"}
+{"t":1796568752874,"path":"/v1/messages","status":200,"model":"claude-opus-5-5","stream":true,"messages":7,"bytes":121991,"ua":"claude-cli/2.1.337 (external, sdk-cli)","usage":{"input":2,"cache_write":1390,"cache_read":41501,"output":1284}}

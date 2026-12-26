@@ -1,0 +1,55 @@
+{
+ "ticks": 240,
+ "app_median_mb": 335.9031524658203,
+ "app_p95_mb": 345.2078857421875,
+ "agents_median_mb": 169.75315856933594,
+ "agents_p95_mb": 172.44065856933594,
+ "total_median_mb": 505.65631103515625,
+ "total_p95_mb": 515.9610443115234,
+ "app_cpu_pct": 16.578306073881958,
+ "agent_count_median": 1,
+ "main_median_mb": 41.344940185546875,
+ "server_median_mb": 12.297561645507812,
+ "island_median_mb": 0,
+ "webkit_median_mb": 282.2762756347656,
+ "app_peak_mb": 723.3013153076172,
+ "per_agent_p95_mb": 172.44065856933594,
+ "processes": [
+  [
+   8152,
+   "[agent] ~/.local/share/claude/versions/2.1.337"
+  ],
+  [
+   8173,
+   "[agent] ~/.paper/bin/paper"
+  ],
+  [
+   8174,
+   "[agent] /Applications/VMPal.app/Contents/Helpers/VMPalMachine.app/Contents/MacOS/VMPalMachine"
+  ],
+  [
+   8175,
+   "[agent] /Applications/Pen.app/Contents/Resources/app.asar.unpacked/out/mcp-server-darwin-arm64"
+  ],
+  [
+   40786,
+   "~/Documents/ade/.claude/worktrees/merry-mint-dune/apps/desktop/src-tauri/target/release/dray"
+  ],
+  [
+   99956,
+   "~/Documents/ade/.claude/worktrees/merry-mint-dune/apps/desktop/src-tauri/target/release/dray"
+  ],
+  [
+   99962,
+   "/System/Volumes/Preboot/Cryptexes/OS/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.GPU.xpc/Contents/MacOS/com.apple.WebKit.GPU"
+  ],
+  [
+   99963,
+   "/System/Volumes/Preboot/Cryptexes/OS/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent"
+  ],
+  [
+   99964,
+   "/System/Volumes/Preboot/Cryptexes/OS/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.Networking.xpc/Contents/MacOS/com.apple.WebKit.Networking"
+  ]
+ ]
+}
