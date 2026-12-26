@@ -28,6 +28,7 @@ use std::sync::Arc;
 use ui_base::{Value, json};
 
 use crate::Size;
+use crate::clip::is_far;
 
 /// Where one mounted copy of a picture sits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -304,7 +305,8 @@ impl Cache {
         self.refused.iter().any(|p| p == path)
     }
 
-    /// So its next mount, this launch or a later one, goes straight to `read_file`.
+    /// So its next mount goes straight to `read_file`, and one of this machine's
+    /// does in a later launch too.
     pub fn mark_refused(&mut self, path: &str) {
         self.refused.retain(|p| p != path);
         self.refused.push_back(path.into());
@@ -315,11 +317,14 @@ impl Cache {
 
     pub fn load_refused(&mut self, saved: Option<&Value>) {
         let paths = saved.and_then(Value::as_array).into_iter().flatten();
-        self.refused = paths.filter_map(|p| p.as_str().map(String::from)).collect();
+        let paths = paths.filter_map(Value::as_str).filter(|p| !is_far(p));
+        self.refused = paths.map(String::from).collect();
     }
 
+    /// This machine's alone: another's may only have been away, which reads the
+    /// same as a refusal here.
     pub fn save_refused(&self) -> Value {
-        json!(self.refused)
+        json!(self.refused.iter().filter(|p| !is_far(p)).collect::<Vec<_>>())
     }
 
     /// What every drawn picture comes to, decoded.

@@ -11,6 +11,7 @@ rune.workspace = true
 tokio.workspace = true
 ui-base.workspace = true
 ui-text.workspace = true
+ui-wire.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

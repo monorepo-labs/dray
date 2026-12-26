@@ -3,15 +3,17 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use dray_core::events::ImageRef;
 use rune::{Image, ImageCache, ImageLimits, SurfaceFit};
 use ui_base::store::place::qualify;
 use ui_base::{Shown, Value, turns};
+use ui_wire::Wire;
 
 use crate::cache::fingerprint;
+use crate::clip::is_far;
 use crate::media_path::basename;
 use crate::{Size, header_size};
 
@@ -207,9 +209,17 @@ fn within(path: &str, folders: &[PathBuf]) -> Option<PathBuf> {
     folders.iter().any(inside).then_some(real)
 }
 
-/// The bytes of one of Dray's own files, or `None` where it is not one.
-pub(crate) fn read_own(path: &str) -> Option<Vec<u8>> {
-    std::fs::read(own_file(path)?).ok()
+/// The bytes of one of Dray's own files, this machine's or, over its server's
+/// `/file`, another's, waited for while `wanted`. `None` where it is not one.
+pub(crate) fn read_own(
+    wire: &Wire,
+    path: &str,
+    wanted: impl Fn() -> bool + Send + Sync + 'static,
+) -> Option<Arc<[u8]>> {
+    if is_far(path) {
+        return wire.file_now(path, None, wanted).ok().map(|file| file.body);
+    }
+    std::fs::read(own_file(path)?).ok().map(Into::into)
 }
 
 /// Enough of a file for most headers to say its size in. A JPEG's can sit past
@@ -224,7 +234,18 @@ fn upright(bytes: &[u8]) -> Option<Size> {
 
 /// The size in the header of one of Dray's own files, as it is drawn upright.
 /// `None` where it is not one, so a refusal; `Some(None)` where it says none.
-pub(crate) fn own_size(path: &str) -> Option<Option<Size>> {
+pub(crate) fn own_size(wire: &Wire, path: &str) -> Option<Option<Size>> {
+    if is_far(path) {
+        // One picture is asked at a time, so a server that never answers is
+        // let go. That says nothing of whether the picture is Dray's own.
+        let until = Instant::now() + PATIENCE;
+        let wanted = move || Instant::now() < until;
+        return match read_own(wire, path, wanted) {
+            Some(bytes) => Some(upright(&bytes).or_else(|| header_size(&bytes))),
+            None if wanted() => None,
+            None => Some(None),
+        };
+    }
     let mut file = std::fs::File::open(own_file(path)?).ok()?;
     let mut bytes = Vec::new();
     file.by_ref().take(HEAD as u64).read_to_end(&mut bytes).ok()?;
