@@ -695,7 +695,13 @@ promptSuggestions: boolean,
  * agents and its bases' (#2378). The app keeps its own in local storage
  * and tells every server on each connect; on until it has.
  */
-autoUpdateAgents: boolean, };
+autoUpdateAgents: boolean, 
+/**
+ * Whether the app takes beta releases, for the Dray on this server's
+ * sandbox bases (#2754). Told on each connect, as the switch above is;
+ * stable until it has.
+ */
+drayBeta: boolean, };
 
 /**
  * Permission stance a session *runs under*, in roughly increasing order of

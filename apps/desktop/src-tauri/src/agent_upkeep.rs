@@ -56,6 +56,13 @@ pub async fn set_auto_update_agents(on: bool) -> Result<bool, String> {
     Ok(on)
 }
 
+/// Notes whether the app takes beta releases, which this server's sandbox
+/// bases then take too.
+pub async fn set_dray_beta(on: bool) -> Result<bool, String> {
+    crate::settings::update(|s| s.dray_beta = on).await.map_err(|e| format!("{e:#}"))?;
+    Ok(on)
+}
+
 /// Whether this agent's updater overwrites files a live child reads:
 /// `overwritesInPlace` in agentUpdates.ts, for a server with no app.
 fn overwrites_in_place(harness: Harness) -> bool {

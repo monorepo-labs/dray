@@ -2987,6 +2987,7 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         check_agent_updates() => ok(crate::agent_updates::check_agent_updates().await);
         update_agents() => ok(crate::agent_upkeep::update_agents(sink).await);
         set_auto_update_agents(on: bool) => crate::agent_upkeep::set_auto_update_agents(on).await;
+        set_dray_beta(on: bool) => crate::agent_upkeep::set_dray_beta(on).await;
         update_agent(harness: Harness) => crate::agent_updates::update_agent(harness).await;
         install_agent(harness: Harness) => crate::agent_updates::install_agent(harness).await;
         recheck_agent(harness: Harness) => ok(crate::agent_updates::recheck_agent(harness).await);
