@@ -1,0 +1,25 @@
+[package]
+name = "part-splits"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+rune.workspace = true
+serde_json.workspace = true
+ui-base.workspace = true
+ui-docs.workspace = true
+ui-prs.workspace = true
+ui-splits.workspace = true
+
+[dev-dependencies]
+# The frame it is drawn in, and for snapshots what its panes hold.
+part-changes.workspace = true
+part-composer.workspace = true
+part-shell.workspace = true
+part-tabs.workspace = true
+part-transcript.workspace = true
+part-tools.workspace = true
+
+[lints]
+workspace = true

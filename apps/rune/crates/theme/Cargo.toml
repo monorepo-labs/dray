@@ -1,0 +1,17 @@
+[package]
+name = "ui-theme"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+rune.workspace = true
+rune-kit-core.workspace = true
+log.workspace = true
+
+# For the snapshots alone: the app stands on this crate, not the other way.
+[dev-dependencies]
+ui-base.workspace = true
+
+[lints]
+workspace = true

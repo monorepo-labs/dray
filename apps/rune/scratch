@@ -1,0 +1,61 @@
+#!/bin/sh
+# A Dray server of your own to run against, never the machine's.
+#
+#   ./scratch start            build it if needed, start it, seed it with sessions and a bot
+#   ./scratch app              run the Rune app on it
+#   ./scratch react            the address of the React app on the same server
+#   ./scratch seed bot pr      add scenarios (see apps/desktop/docs/test-setups.md)
+#   ./scratch stop
+#
+# Its home is ~/.dray-rune, or $DRAY_HOME; its port 7341, or $PORT. A server
+# already built can be named with DRAY_SERVE.
+set -e
+here=$(cd "$(dirname "$0")" && pwd)
+desktop=$here/../desktop
+unset DRAY_SESSION_ID DRAY_ENDPOINT
+export DRAY_HOME="${DRAY_HOME:-$HOME/.dray-rune}" DRAY_NO_ANALYTICS=1
+[ "$DRAY_HOME" = "$HOME/.dray" ] && { echo "that is this machine's own Dray home"; exit 1; }
+port=${PORT:-7341}
+server=${DRAY_SERVE:-$desktop/src-tauri/target/debug/dray-serve}
+pid=$DRAY_HOME/scratch.pid
+
+running() { [ -f "$pid" ] && kill -0 "$(cat "$pid")" 2>/dev/null; }
+start() {
+  mkdir -p "$DRAY_HOME"
+  nohup "$server" --port "$port" >>"$DRAY_HOME/scratch.log" 2>&1 </dev/null &
+  echo $! >"$pid"
+  for _ in 1 2 3 4 5 6 7 8 9 10; do [ -f "$DRAY_HOME/serve-token" ] && return; sleep 0.3; done
+  echo "it did not start: $DRAY_HOME/scratch.log"; exit 1
+}
+stop() {
+  running || return 0
+  kill "$(cat "$pid")"
+  for _ in 1 2 3 4 5 6 7 8 9 10; do running || break; sleep 0.3; done
+  rm -f "$pid"
+}
+# The seeder writes the server's files, then ends it for whoever keeps it to start again.
+seed() {
+  (cd "$desktop" && node scripts/seed.mjs "$@" --home "$DRAY_HOME") &
+  seeder=$!
+  while running; do sleep 0.2; done
+  start
+  wait "$seeder"
+}
+
+case "$1" in
+  start)
+    [ -n "$DRAY_SERVE" ] ||
+      (cd "$desktop/src-tauri" && cargo build --no-default-features --features serve --bin dray-serve)
+    running || start
+    [ -f "$DRAY_HOME/projects.json" ] || seed projects bot
+    echo "on ws://127.0.0.1:$port, home $DRAY_HOME"
+    ;;
+  app) cargo run -q --manifest-path "$here/Cargo.toml" -p dray-rune ;;
+  react)
+    echo "cd apps/desktop && DRAY_DEV_PORT=5188 pnpm dev, then open:"
+    echo "http://localhost:5188/?token=$(cat "$DRAY_HOME/serve-token")&server=ws://127.0.0.1:$port"
+    ;;
+  seed) shift; seed "$@" ;;
+  stop) stop ;;
+  *) sed -n '2,13s/^# \{0,1\}//p' "$0"; exit 1 ;;
+esac

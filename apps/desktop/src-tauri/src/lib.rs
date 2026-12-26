@@ -23,6 +23,7 @@ macro_rules! fail {
 #[cfg(all(feature = "serve", not(feature = "desktop")))]
 extern crate transcribe_serve as transcribe_cpp;
 
+pub mod about;
 pub mod accounts;
 mod agent_keep;
 pub mod agent_updates;
@@ -277,7 +278,7 @@ pub fn http() -> &'static reqwest::Client {
     CLIENT.get_or_init(|| {
         install_tls();
         reqwest::Client::builder()
-            .user_agent(concat!("Dray/", env!("CARGO_PKG_VERSION")))
+            .user_agent(about::user_agent())
             .build()
             .expect("reqwest client")
     })
@@ -1501,7 +1502,7 @@ pub fn run() {
             analytics::track("app_started", serde_json::json!({}));
             // Here rather than beside the panic hook: single-instance has sent a
             // second launch away by now, so it never takes the first's marker.
-            tauri::async_runtime::spawn(crash::arm());
+            tauri::async_runtime::spawn(crash::arm("app"));
             // The guaranteed half of `track_active_day`: `focus.ts` reports focus
             // *changes*, so a window that comes up already frontmost never
             // reports gaining it, and somebody who opens Dray, works and quits

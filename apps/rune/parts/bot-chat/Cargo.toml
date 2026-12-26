@@ -1,0 +1,27 @@
+[package]
+name = "part-bot-chat"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+chrono.workspace = true
+log.workspace = true
+regex.workspace = true
+rune.workspace = true
+ui-base.workspace = true
+ui-code.workspace = true
+ui-markdown.workspace = true
+ui-pictures.workspace = true
+ui-talk.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+# For snapshots alone: they draw the lines and the cards that stand in the chat.
+part-bot-cards.workspace = true
+part-cards.workspace = true
+part-transcript.workspace = true
+ui-prs.workspace = true
+
+[lints]
+workspace = true

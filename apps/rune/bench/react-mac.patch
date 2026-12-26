@@ -1,0 +1,41 @@
+--- a/apps/desktop/src-tauri/src/launchd.rs
++++ b/apps/desktop/src-tauri/src/launchd.rs
+@@ -12,14 +12,14 @@
+ /// [`ensure`] and [`stop`] turn off to a child process before anything here is
+ /// asked.
+ fn label() -> &'static str {
+-    "com.yogesh.dray.server"
++    "com.yogesh.dray.bench.server"
+ }
+ 
+ /// Whether the server is this app's child rather than a launchd job: a dev
+ /// build, and any build off a Mac, where there is no launchd to run one. A
+ /// Windows release's is also started at sign-in ([`start_at_login`]).
+ pub(crate) fn as_child() -> bool {
+-    crate::is_dev() || cfg!(not(target_os = "macos"))
++    true
+ }
+ 
+ fn target() -> String {
+--- /dev/null
++++ b/apps/desktop/src/benchSeed.ts
+@@ -0,0 +1,12 @@
++import { version } from "../src-tauri/tauri.conf.json";
++
++/// The bench's flags (apps/rune/bench): imported before anything reads one.
++/// No first-run pages or snow, and never an update of this Mac's own agents.
++const flags = {
++  "dray.signInSkipped": "1",
++  "dray.onboarded": "1",
++  "dray.holidayMode": "false",
++  "ade.autoUpdateAgents": "false",
++  "ade.changelogSeen": JSON.stringify(version),
++};
++for (const [key, value] of Object.entries(flags)) localStorage.setItem(key, value);
+--- a/apps/desktop/src/main.tsx
++++ b/apps/desktop/src/main.tsx
+@@ -1,3 +1,4 @@
++import "./benchSeed";
+ import React from "react";
+ import ReactDOM from "react-dom/client";
+ import "streamdown/styles.css";

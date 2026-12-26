@@ -1,0 +1,53 @@
+//! A recording's thumbnail, and what stands in for any (`Thumb` in `ImageLightbox.tsx`).
+
+use rune::{Color, El, Icon, SurfaceFit, Transition, el, icon};
+use ui_base::{App, Shown};
+
+use crate::{pulse, state};
+
+/// Lucide's play and pause with `fill-current`, which the generated set leaves hollow.
+pub static PLAY: Icon = Icon::svg(
+    "media-play",
+    r##"<svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z"></path></svg>"##,
+);
+pub static PAUSE: Icon = Icon::svg(
+    "media-pause",
+    r##"<svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="14" y="3" width="5" height="18" rx="1"></rect><rect x="5" y="3" width="5" height="18" rx="1"></rect></svg>"##,
+);
+
+/// `bg-black/55 backdrop-blur-sm`, which every control over a picture sits on.
+pub fn backing(e: El) -> El {
+    e.fill(Color::BLACK.alpha(0.55)).backdrop_blur(8.0)
+}
+
+/// The key a recording's still is held under: one for a message's tiles, one for the strip's.
+pub fn clip_key(of: &str, src: &str) -> String {
+    format!("{of}/{src}")
+}
+
+/// The pulsing box that stands in until one arrives.
+pub fn waiting(app: &App, corner: f32) -> El {
+    pulse().w_full().h_full().radius(corner).fill(app.look().c.muted)
+}
+
+/// A recording's still, filling its box, cropped. One that never comes stops pulsing.
+pub fn film(app: &App, of: &str, item: &Shown, corner: f32) -> El {
+    let (clips, key) = (&state(app).clips, clip_key(of, &item.src));
+    let view = clips.view(&key);
+    let ready = clips.broken(&item.src) || view.as_ref().is_some_and(|v| v.natural.is_some());
+    let frame = view.map(|v| v.on(el().w_full().h_full(), SurfaceFit::Fill, corner));
+    let mark = backing(el())
+        .size(24.0, 24.0)
+        .radius(12.0)
+        .center()
+        .child(icon(&PLAY, 12.0).color(Color::WHITE).offset(1.0, 0.0));
+    let tile = match ready {
+        true => el().w_full().h_full().radius(corner).transition(Transition::none()),
+        false => waiting(app, corner),
+    };
+    tile.children(frame).child(
+        el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .center()
+            .child(mark),
+    )
+}

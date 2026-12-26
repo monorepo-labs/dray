@@ -1,0 +1,123 @@
+//! What a row is marked with beyond its own status: the pull request on its
+//! branch, and the hidden sessions under it, which have no row of their own
+//! (`lib/pr.ts`, `lib/crew.ts`, as far as a row reads them).
+
+use std::collections::{HashMap, HashSet};
+
+use ui_base::App;
+use ui_base::dray_core::github::{PrChecksState, PrMark, PrMarkState};
+use ui_base::dray_core::store::{SessionIndexItem, SessionStatus};
+use ui_base::store::Store;
+use ui_base::store::order::Mark;
+
+/// The pull request on a task's branch, off the marks held for its repo.
+pub fn pull<'a>(app: &'a App, item: &SessionIndexItem) -> Option<&'a PrMark> {
+    ui_prs::pr_for(app, &item.project_path, ui_prs::session_branch(item, None).as_deref())
+}
+
+/// As far as the order of the list cares.
+pub fn standing(pr: &PrMark) -> Mark {
+    match pr.state {
+        PrMarkState::Merged => Mark::Merged,
+        PrMarkState::Open => Mark::Open {
+            checks_running: running(pr),
+        },
+    }
+}
+
+pub fn running(pr: &PrMark) -> bool {
+    matches!(pr.checks_state, PrChecksState::Running)
+}
+
+/// The session `item` hangs under: its parent while that is here, else the one
+/// that adopted it when the parent was settled or deleted.
+fn tree_parent(item: &SessionIndexItem, held: impl Fn(&str) -> bool) -> Option<&str> {
+    let parent = item.parent_session_id.as_deref();
+    let adopted = item.adopted_by.as_deref();
+    parent.filter(|p| held(p)).or(adopted).or(parent)
+}
+
+/// The rows with a hidden subtask at work.
+pub fn working_under(store: &Store) -> HashSet<String> {
+    let by_id: HashMap<&str, &SessionIndexItem> = store.sessions.iter().map(|i| (i.session_id.as_str(), i)).collect();
+    let live = |id: &str| by_id.get(id).is_some_and(|i| !i.archived);
+    // One standing on a card is not at work: it waits on the reader.
+    let busy = |i: &&SessionIndexItem| store.status(i) == SessionStatus::InProgress && !store.asking(&i.session_id);
+    let hidden = store
+        .sessions
+        .iter()
+        .filter(|i| i.hidden && !i.archived && i.routine_run.is_none());
+    hidden
+        .filter(busy)
+        .filter_map(|i| tree_parent(i, live).filter(|p| *p != i.session_id))
+        .map(Into::into)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ui_base::store::fixture::{event_json, session};
+
+    fn item(id: &str, parent: Option<&str>, hidden: bool) -> SessionIndexItem {
+        let mut item = session(id, id, "2026-01-01T00:00:00Z");
+        item.parent_session_id = parent.map(Into::into);
+        item.hidden = hidden;
+        item
+    }
+
+    fn working(items: &[SessionIndexItem], asking: &[&str], busy: &[&str]) -> Vec<String> {
+        let mut store = Store::default();
+        store.sessions = items.to_vec();
+        for item in store
+            .sessions
+            .iter_mut()
+            .filter(|i| busy.contains(&i.session_id.as_str()))
+        {
+            item.status = SessionStatus::InProgress;
+        }
+        for id in asking {
+            let card = ui_base::json!({ "type": "permission_requested", "requestId": id, "toolUseId": "t", "toolName": "Bash", "input": {}, "options": [] });
+            store.event("agent_event", &event_json(id, "card", 1, card));
+        }
+        let mut out: Vec<String> = working_under(&store).into_iter().collect();
+        out.sort();
+        out
+    }
+
+    /// `kidsByParent`, as the sidebar asks it: hidden children alone.
+    #[test]
+    fn a_hidden_child_mid_turn_marks_its_parent() {
+        let mut settled = item("c3", Some("t2"), true);
+        settled.archived = true;
+        let mut routine = item("r", Some("t2"), true);
+        routine.routine_run = Some("routine".into());
+        let items = [
+            item("t1", None, false),
+            item("c1", Some("t1"), true),
+            item("c2", Some("t1"), true),
+            item("t2", None, false),
+            settled,
+            routine,
+            item("shown", Some("t3"), false),
+            item("t3", None, false),
+        ];
+        assert_eq!(working(&items, &[], &["c2", "c3", "r", "shown"]), ["t1"]);
+    }
+
+    #[test]
+    fn a_child_standing_on_a_card_is_not_working() {
+        let items = [item("t", None, false), item("c", Some("t"), true)];
+        assert!(working(&items, &["c"], &["c"]).is_empty());
+    }
+
+    #[test]
+    fn a_child_of_a_settled_parent_counts_under_what_adopted_it() {
+        let mut parent = item("t", Some("bot"), false);
+        parent.archived = true;
+        let mut child = item("c", Some("t"), true);
+        child.adopted_by = Some("bot".into());
+        let items = [item("bot", None, false), parent, child];
+        assert_eq!(working(&items, &[], &["c"]), ["bot"]);
+    }
+}

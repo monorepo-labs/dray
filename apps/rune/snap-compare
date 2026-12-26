@@ -1,0 +1,16 @@
+#!/bin/sh
+# Puts two pictures side by side, ours left and the React app's right.
+#
+#   ./snap-compare out/sidebar/live.png react.png          to out/compare.png
+#   ./snap-compare ours.png react.png --crop 560:1600:0:0  the same cut of each
+#
+# --crop is ffmpeg's width:height:x:y, applied to the second picture alone.
+set -e
+[ -f "$2" ] || { sed -n '2,8s/^# \{0,1\}//p' "$0"; exit 1; }
+ours=$1 react=$2 cut=null
+[ "$3" = --crop ] && cut="crop=$4"
+mkdir -p "$(dirname "$0")/out"
+out="$(dirname "$0")/out/compare.png"
+ffmpeg -loglevel error -y -i "$ours" -i "$react" -filter_complex \
+  "[1]$cut[b];[b][0]scale2ref=oh*mdar:ih[b2][a];[a]pad=iw+24:ih:0:0:magenta[a2];[a2][b2]hstack" -frames:v 1 "$out"
+echo "$out"

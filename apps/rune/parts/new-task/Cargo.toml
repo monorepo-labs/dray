@@ -1,0 +1,16 @@
+[package]
+name = "part-new-task"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+chrono.workspace = true
+rune.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ui-base.workspace = true
+ui-plugins.workspace = true
+
+[lints]
+workspace = true

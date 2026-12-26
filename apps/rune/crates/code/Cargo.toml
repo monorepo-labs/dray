@@ -1,0 +1,20 @@
+[package]
+name = "ui-code"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+log.workspace = true
+rune.workspace = true
+rune-highlights.workspace = true
+rune-kit-core.workspace = true
+serde_json.workspace = true
+ui-icons.workspace = true
+ui-theme.workspace = true
+
+[dev-dependencies]
+ui-base.workspace = true
+
+[lints]
+workspace = true

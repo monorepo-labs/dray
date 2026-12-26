@@ -1,0 +1,20 @@
+[package]
+name = "ui-pictures"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64 = "0.23"
+dray_core.workspace = true
+rune = { workspace = true, features = ["jpeg-encode"] }
+tokio.workspace = true
+ui-base.workspace = true
+ui-text.workspace = true
+ui-wire.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

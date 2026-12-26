@@ -1,0 +1,26 @@
+[package]
+name = "ui-markdown"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+log.workspace = true
+regex.workspace = true
+rune.workspace = true
+rune-kit-core.workspace = true
+rune-markdown.workspace = true
+ui-base.workspace = true
+ui-code.workspace = true
+ui-icons.workspace = true
+ui-kit.workspace = true
+ui-open-with.workspace = true
+ui-pictures.workspace = true
+ui-text.workspace = true
+ui-theme.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true
