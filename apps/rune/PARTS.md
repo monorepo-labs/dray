@@ -14,9 +14,9 @@ Every screen and behaviour of the React app (`apps/desktop/src`), cut into jobs 
 | | Jobs | React lines |
 |---|---|---|
 | Wave 1 | 26 | 44,903 |
-| Wave 2 | 38 | 50,818 |
+| Wave 2 | 38 | 50,825 |
 | Wave 3 | 24 | 22,304 |
-| All | 88 | 118,475 in 558 files |
+| All | 88 | 118,482 in 558 files |
 
 <!-- /totals -->
 
@@ -518,7 +518,7 @@ Files: `components/composer/AttachmentTray.tsx` `hooks/useAttachments.ts` `hooks
 
 ### pickers
 
-`parts/pickers` · needs `kit-lists` · [cases](port/pickers.md) · 2,425 lines
+`parts/pickers` · needs `kit-lists` · [cases](port/pickers.md) · 2,428 lines
 
 Model, effort, fast, agent and stance, and the agents' own updates. **Done**: `./snap pickers`, 16 scenes.
 
@@ -799,7 +799,7 @@ Files: `lib/botMove.ts` `components/NewBotDialog.tsx`
 
 ### updates
 
-`parts/updates` `crates/updates` · needs `kit-controls` `markdown` `cloud` `faces` `pictures` · [cases](port/updates.md) · 1,537 lines
+`parts/updates` `crates/updates` · needs `kit-controls` `markdown` `cloud` `faces` `pictures` · [cases](port/updates.md) · 1,541 lines
 
 The app's and servers' updates, What's New, the star card, the quit dialog. `crates/updates` holds what other screens read or drive: the updater's state and channel, the changelog, servers behind on theirs. The part draws, and takes `Action::Quit`, `CheckForUpdates`, `CheckUpdates`, `InstallUpdate` and `Merged`. `desktop` does the quitting: the dialog answers it with `confirm_quit` or `dismiss_quit`.
 

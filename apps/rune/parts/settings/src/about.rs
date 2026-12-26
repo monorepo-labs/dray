@@ -1,6 +1,7 @@
 use rune::{Cursor, El, Icon, Pixels, Side, SurfaceFit, Tx, el, image, row, text};
 use serde::Deserialize;
 use serde_json::json;
+use ui_base::agents::set_update_channel;
 use ui_base::dray_core::store::SessionStatus;
 use ui_base::icons::{dray, lucide};
 use ui_base::kit::{Button, Look, Size, Variant, spinner, switch};
@@ -167,9 +168,9 @@ fn keep_channel(app: &mut App, _: &mut Tx) {
     app.part_mut::<State>().channel = None;
 }
 
-fn move_channel(app: &mut App, tx: &mut Tx) {
+pub fn move_channel(app: &mut App, tx: &mut Tx) {
     if let Some(next) = app.part_mut::<State>().channel.take() {
-        app.prefs.set(CHANNEL_KEY, next);
+        set_update_channel(app, next);
         app.act(Action::CheckUpdates { by_hand: false }, tx);
     }
 }
