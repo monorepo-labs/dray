@@ -428,7 +428,7 @@ private struct AttachMenu: UIViewRepresentable {
 
     func makeUIView(context: Context) -> UIButton {
         let button = UIButton(type: .system)
-        button.setImage(UIImage(systemName: "plus", withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .medium)), for: .normal)
+        button.setImage(UIImage(systemName: "plus", withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .regular)), for: .normal)
         button.tintColor = UIColor(Theme.secondary)
         button.showsMenuAsPrimaryAction = true
         button.preferredMenuElementOrder = .fixed
