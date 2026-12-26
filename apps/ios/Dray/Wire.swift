@@ -535,6 +535,23 @@ struct Queued: Decodable, Hashable {
         let from = try? c.decodeIfPresent(Sender.self, forKey: .from)
         lines = clampLines(fromId: from?.sessionId, routine: from?.routine ?? false)
     }
+
+    /// The server names files and archives pictures only as it hands the message over, so a waiting one is
+    /// drawn off its paths, as it will read once sent. `asFiles` are the pictures known to go as files, being too big.
+    func images(_ asFiles: Set<String> = []) -> [ImageRef] {
+        attachmentPaths.filter { Self.picture($0) && !asFiles.contains($0) }.map { ImageRef(path: $0, url: nil, mimeType: nil) }
+    }
+    func said(_ asFiles: Set<String> = []) -> String {
+        let files = attachmentPaths.filter { !Self.picture($0) || asFiles.contains($0) }
+        let mentions = files.filter { !$0.contains(/[#"]/) }.map { "@\"\($0)\"" }.joined(separator: " ")
+        let named = files.filter { $0.contains(/[#"]/) }.map { "Attached file: \($0)" }
+        return ([text, mentions] + named).filter { !$0.isEmpty }.joined(separator: "\n")
+    }
+
+    /// `attachments.rs`'s `IMAGE_TYPES`.
+    private static func picture(_ path: String) -> Bool {
+        ["png", "jpg", "jpeg", "gif", "webp"].contains((path as NSString).pathExtension.lowercased())
+    }
 }
 
 /// One of `list_slash_commands`' answer: what `/` offers in a session.
