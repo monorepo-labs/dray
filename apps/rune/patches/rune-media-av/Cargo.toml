@@ -53,5 +53,9 @@ rune-dbus.workspace = true
 [build-dependencies]
 rune-core.workspace = true
 
+# Through `rune`, so the test still says something with the `[patch]` line out.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+rune.workspace = true
+
 [lints]
 workspace = true

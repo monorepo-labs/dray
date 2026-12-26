@@ -1,7 +1,7 @@
 //! macOS keeps nothing of a still once it is dropped.
 #![cfg(target_os = "macos")]
 
-use rune_media_av::Thumbnails;
+use rune::Thumbnails;
 
 #[repr(C)]
 #[derive(Default)]

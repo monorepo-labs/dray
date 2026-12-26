@@ -4822,6 +4822,7 @@ version = "0.0.1"
 dependencies = [
  "bytemuck",
  "libc",
+ "rune",
  "rune-audio",
  "rune-core",
  "rune-dbus",
