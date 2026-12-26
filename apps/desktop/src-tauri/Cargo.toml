@@ -1,6 +1,6 @@
 [package]
 name = "dray"
-version = "0.52.1"
+version = "0.52.3"
 description = "A desktop app for coding agents"
 edition = "2021"
 license = "Apache-2.0"

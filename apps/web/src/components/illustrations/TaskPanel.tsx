@@ -7,6 +7,7 @@ import { PrIcon } from "@/components/app/Bot";
 import Orb from "@/components/app/Orb";
 import Panel, { CheckPassed, CheckRow, CheckRunning, CommentRow, PrRow, Readiness, Section, VercelMark } from "@/components/app/Panel";
 import { GreptileGlyph } from "@/components/GreptileGlyph";
+import { LiveText } from "@/components/LiveText";
 import type { Task } from "./BotScene";
 
 const PANEL_BUTTON =
@@ -154,7 +155,7 @@ function MoreBody({ task }: { task: Task }) {
             ) : (
               <span className="mt-0.5 size-4 shrink-0 rounded-[6px] border border-muted-foreground/40" />
             )}
-            {todo.text}
+            <LiveText>{todo.text}</LiveText>
           </li>
         ))}
       </ul>

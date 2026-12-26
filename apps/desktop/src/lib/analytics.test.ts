@@ -4,7 +4,7 @@ vi.mock("@/lib/transport", () => ({ invoke: vi.fn(), LOCAL: "local" }));
 
 import { invoke } from "@/lib/transport";
 
-import { failureOf, onboardingFailure, trackOnboarding } from "./analytics";
+import { failureOf, NoBrowser, onboardingFailure, trackOnboarding } from "./analytics";
 
 describe("trackOnboarding", () => {
   it("reports a failure pressed again once, and every distinct one", () => {
@@ -57,6 +57,7 @@ describe("onboardingFailure", () => {
 describe("failureOf", () => {
   it("carries the closed reason alone, never the error's text", () => {
     expect(failureOf("Codex install stalled: nothing downloaded for 5 minutes")).toEqual({ reason: "stalled" });
+    expect(failureOf(new NoBrowser("no application for https"))).toEqual({ reason: "no_browser" });
     expect(failureOf(new Error("cp: cannot create '/home/asha/.local/bin/agy'"))).toEqual({ reason: "error" });
   });
 });

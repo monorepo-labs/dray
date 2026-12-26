@@ -42,6 +42,14 @@ impl Address {
         }
     }
 
+    /// The address of the file at `path`, and the header that lets one read it.
+    pub(crate) fn file(&self, path: &str) -> Result<(String, String), String> {
+        let asked = [("path", path)].into_iter().chain(self.via());
+        let url = reqwest::Url::parse_with_params(&format!("{}/file", self.base), asked);
+        let url = url.map_err(|e| e.to_string())?;
+        Ok((url.into(), format!("Bearer {}", self.token)))
+    }
+
     fn via(&self) -> Vec<(&'static str, &str)> {
         self.via.iter().map(|machine| ("via", machine.as_str())).collect()
     }
@@ -552,6 +560,9 @@ mod tests {
         assert_eq!(on.base, "https://box.example/");
         assert_eq!(on.via(), [("via", "m")]);
         let secret = Address::of_socket("wss://box.example", "s3cret", Some("m"));
+        let (url, header) = secret.file("/a b/c&d.mp4").unwrap();
+        assert_eq!(url, "https://box.example/file?path=%2Fa+b%2Fc%26d.mp4&via=m");
+        assert_eq!(header, "Bearer s3cret");
         let printed = format!("{secret:?}");
         assert!(
             printed.contains("box.example") && !printed.contains("s3cret"),

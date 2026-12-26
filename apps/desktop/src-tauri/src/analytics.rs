@@ -383,6 +383,8 @@ pub enum OnboardingFailure {
     DependencyFailed,
     /// The installer ran and failed.
     InstallerFailed,
+    /// Nothing here could open a sign-in's page.
+    NoBrowser,
     Error,
 }
 
@@ -822,7 +824,7 @@ static HELD: Mutex<Vec<Value>> = Mutex::new(Vec::new());
 /// own opt-out was read already; the app reads the app's.
 fn hold(properties: Value) {
     let Value::Object(mut props) = properties else { return };
-    props.insert("server_version".into(), option_env!("DRAY_CLI_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")).into());
+    props.insert("server_version".into(), option_env!("DRAY_CLI_VERSION").unwrap_or(crate::about::version()).into());
     let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
     if held.len() < HOLD_MAX {
         held.push(Value::Object(props));
@@ -1014,7 +1016,8 @@ static DAILY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// what was counted meanwhile.
 async fn add_daily(file: &'static str, props: Value, n: u64, at: String) {
     // Kept on disk until the day is sent, so an added agent's id never lands.
-    let Value::Object(props) = without_acp_ids(props) else { return };
+    let Value::Object(mut props) = without_acp_ids(props) else { return };
+    props.extend(app_properties());
     let _held = DAILY.lock().await;
     let Ok(home) = crate::store::get_home_app_dir().await else { return };
     let path = home.join(file);
@@ -1161,7 +1164,7 @@ static COUNTED: Mutex<Vec<Counted>> = Mutex::new(Vec::new());
 fn count(event: &'static str, keys: &[&str], properties: Value) {
     let Value::Object(props) = properties else { return };
     let mut props: Map<String, Value> = props.into_iter().filter(|(k, v)| keys.contains(&k.as_str()) && short_scalar(v)).collect();
-    props.insert("server_version".into(), option_env!("DRAY_CLI_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")).into());
+    props.insert("server_version".into(), option_env!("DRAY_CLI_VERSION").unwrap_or(crate::about::version()).into());
     let at = chrono::Local::now().to_rfc3339();
     let mut counted = COUNTED.lock().unwrap_or_else(|e| e.into_inner());
     let same_day = |c: &Counted| c.at.get(..10) == at.get(..10);
@@ -1377,7 +1380,31 @@ pub enum StartFailure {
     /// The spawn itself found no binary.
     NotFound,
     PermissionDenied,
+    /// It ran and never answered, or the spawn itself took too long.
     TimedOut,
+    /// Not signed in, so it would open no session.
+    SignedOut,
+    /// It ran and exited, saying nothing listed here.
+    Exited,
+    /// A signal ended it: macOS over its signature, or the machine out of memory.
+    Killed,
+    /// An extension the reader added threw while it loaded.
+    BadExtension,
+    /// It is too old, or too new, for an option Dray passes.
+    UnknownOption,
+    NodeTooOld,
+    NodeMissing,
+    /// Built for another CPU or system, or a library it needs is missing.
+    WrongBuild,
+    /// Its own files are incomplete.
+    BrokenInstall,
+    /// The conversation to resume, or its folder, is gone or not readable.
+    SessionMissing,
+    /// It answered, and refused to open the session.
+    Refused,
+    DiskFull,
+    TooManyFiles,
+    OutOfMemory,
     Other,
 }
 
@@ -1545,13 +1572,31 @@ fn http_status(text: &str) -> Option<u16> {
 
 /// What a failed spawn failed of, read off the error chain's own types.
 pub fn start_failure(err: &anyhow::Error) -> StartFailure {
+    use crate::harness::{codex::rpc::RpcError, rpc::{Refused, Unanswered}, start_error::Died};
+    if let Some(died) = err.downcast_ref::<Died>() {
+        return died.reason;
+    }
+    if let Some(unanswered) = err.downcast_ref::<Unanswered>() {
+        return if unanswered.exited { StartFailure::Exited } else { StartFailure::TimedOut };
+    }
+    if let Some(refused) = err.downcast_ref::<Refused<RpcError>>() {
+        return rpc_refusal(&refused.error);
+    }
+    if err.is::<Refused<String>>() {
+        return StartFailure::Refused;
+    }
+    if err.is::<crate::harness::acp_agent::driver::SignedOut>() {
+        return StartFailure::SignedOut;
+    }
     for cause in err.chain() {
         if let Some(io) = cause.downcast_ref::<std::io::Error>() {
             return match io.kind() {
                 std::io::ErrorKind::NotFound => StartFailure::NotFound,
                 std::io::ErrorKind::PermissionDenied => StartFailure::PermissionDenied,
                 std::io::ErrorKind::TimedOut => StartFailure::TimedOut,
-                _ => StartFailure::Other,
+                std::io::ErrorKind::StorageFull => StartFailure::DiskFull,
+                std::io::ErrorKind::OutOfMemory => StartFailure::OutOfMemory,
+                _ => io.raw_os_error().map_or(StartFailure::Other, os_start_failure),
             };
         }
         if cause.is::<tokio::time::error::Elapsed>() {
@@ -1559,6 +1604,32 @@ pub fn start_failure(err: &anyhow::Error) -> StartFailure {
         }
     }
     StartFailure::Other
+}
+
+/// What a JSON-RPC agent refused a session over. ACP's `auth_required` is
+/// -32000, a code others reuse, so its words are asked too.
+fn rpc_refusal(error: &crate::harness::codex::rpc::RpcError) -> StartFailure {
+    let message = error.message.to_lowercase();
+    let code = error.data.as_ref().and_then(|d| d["code"].as_str());
+    if error.code == -32000 && ["authenticat", "unauthorized", "logged in", "sign in"].iter().any(|n| message.contains(n)) {
+        StartFailure::SignedOut
+    } else if code == Some("FS_NOT_FOUND") || message.contains("not found") {
+        StartFailure::SessionMissing
+    } else {
+        StartFailure::Refused
+    }
+}
+
+/// The spawn errors std gives no kind for, by their number.
+fn os_start_failure(code: i32) -> StartFailure {
+    match code {
+        // ENOEXEC, and macOS' EBADARCH and EBADMACHO.
+        8 | 86 | 88 if cfg!(unix) => StartFailure::WrongBuild,
+        23 | 24 if cfg!(unix) => StartFailure::TooManyFiles,
+        // ERROR_BAD_EXE_FORMAT, ERROR_EXE_MACHINE_TYPE_MISMATCH.
+        193 | 216 if cfg!(windows) => StartFailure::WrongBuild,
+        _ => StartFailure::Other,
+    }
 }
 
 /// Reports panics by location, and leaves what a panic *does* alone.
@@ -1769,18 +1840,21 @@ fn event_properties(properties: Value) -> Map<String, Value> {
     // also `$set` on the person.
     props.insert(
         "$raw_user_agent".into(),
-        format!(
-            "Dray/{} ({}; {})",
-            env!("CARGO_PKG_VERSION"),
-            std::env::consts::OS,
-            std::env::consts::ARCH
-        )
-        .into(),
+        format!("{} ({}; {})", crate::about::user_agent(), std::env::consts::OS, std::env::consts::ARCH).into(),
     );
     if let Value::Object(extra) = properties {
         props.extend(extra);
     }
     props
+}
+
+/// Which app this is. One project hears from more than one over this core, and
+/// their versions alone would have to be told apart by hand. A day's turns are
+/// saved with it: the other app may be the one that sends them.
+fn app_properties() -> Map<String, Value> {
+    let version = crate::about::version();
+    let said = [("app", crate::about::app()), ("app_version", version), ("channel", crate::about::channel(version))];
+    said.into_iter().map(|(key, word)| (key.into(), word.into())).collect()
 }
 
 /// What every event carries, built once.
@@ -1795,7 +1869,7 @@ fn base_properties() -> &'static Map<String, Value> {
 
     BASE.get_or_init(|| {
         let mut props = Map::new();
-        props.insert("app_version".into(), env!("CARGO_PKG_VERSION").into());
+        props.extend(app_properties());
         props.insert("os".into(), std::env::consts::OS.into());
         props.insert("arch".into(), std::env::consts::ARCH.into());
         // Only reachable by a debug build compiled *with* a key, which is not
@@ -2072,6 +2146,22 @@ mod tests {
         assert_eq!(start_failure(&io(std::io::ErrorKind::NotFound)), StartFailure::NotFound);
         assert_eq!(start_failure(&io(std::io::ErrorKind::PermissionDenied)), StartFailure::PermissionDenied);
         assert_eq!(start_failure(&anyhow::anyhow!("handshake failed")), StartFailure::Other);
+        #[cfg(unix)]
+        assert_eq!(start_failure(&std::io::Error::from_raw_os_error(8).into()), StartFailure::WrongBuild);
+        #[cfg(unix)]
+        assert_eq!(start_failure(&std::io::Error::from_raw_os_error(24).into()), StartFailure::TooManyFiles);
+
+        // As grok answers a session opened signed out, and one it no longer has.
+        let refused = |code, message: &str, data| {
+            let error = crate::harness::codex::rpc::RpcError { code, message: message.into(), data };
+            anyhow::Error::from(crate::harness::rpc::Refused::new("session/new", error))
+        };
+        assert_eq!(start_failure(&refused(-32000, "Authentication required", None)), StartFailure::SignedOut);
+        assert_eq!(start_failure(&refused(-32603, "Path not found.", Some(json!({ "code": "FS_NOT_FOUND" })))), StartFailure::SessionMissing);
+        assert_eq!(start_failure(&refused(-32603, "Internal error", None)), StartFailure::Refused);
+        let added = anyhow::Error::from(crate::harness::acp_agent::driver::SignedOut("Kimi"));
+        assert_eq!(added.to_string(), "Kimi isn't signed in. Sign in, then send again.");
+        assert_eq!(start_failure(&added), StartFailure::SignedOut);
     }
 
     /// An agent error carries a harness and a reason, and a harness this
@@ -2130,7 +2220,9 @@ mod tests {
         let props = base_properties();
 
         assert_eq!(props["source"], json!("app"));
-        assert_eq!(props["app_version"], json!(env!("CARGO_PKG_VERSION")));
+        assert_eq!(props["app"], json!("tauri"));
+        assert_eq!(props["app_version"], json!(crate::about::version()));
+        assert_eq!(props["channel"], json!(crate::about::channel(crate::about::version())));
         assert!(props.contains_key("os"));
         assert!(props.contains_key("arch"));
     }

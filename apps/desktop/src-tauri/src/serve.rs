@@ -2110,7 +2110,7 @@ async fn connection(
     };
     let welcome = json!({
         "v": PROTOCOL,
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": crate::about::version(),
         "release": option_env!("DRAY_CLI_VERSION"),
         "stale": stale(),
         "dictation": dictation,
@@ -3067,6 +3067,7 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         agent_login_start(agent: String) => crate::agent_login::start(agent).await;
         agent_login_finish(code: String) => crate::agent_login::finish(code).await;
         agent_login_wait() => crate::agent_login::wait().await;
+        agent_login_again(agent: String) => crate::agent_login::again(agent).await;
         agent_login_cancel() => ok(crate::agent_login::cancel().await);
         // Bring your own Boat (#1861): the reader's key, their project bases, their task machines.
         boat_account(provider: Option<String>) => ok(crate::byo_boat::boat_account(provider).await);

@@ -926,7 +926,7 @@ dependencies = [
 
 [[package]]
 name = "dray"
-version = "0.52.1"
+version = "0.52.3"
 dependencies = [
  "anyhow",
  "argon2",
@@ -3466,6 +3466,7 @@ dependencies = [
  "ui-base",
  "ui-code",
  "ui-markdown",
+ "ui-pictures",
  "ui-splits",
  "ui-text",
 ]
@@ -3667,6 +3668,7 @@ dependencies = [
  "ui-docs",
  "ui-markdown",
  "ui-open-with",
+ "ui-pictures",
  "ui-prs",
 ]
 
@@ -6635,6 +6637,7 @@ dependencies = [
  "tokio",
  "ui-base",
  "ui-text",
+ "ui-wire",
 ]
 
 [[package]]
