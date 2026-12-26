@@ -1,0 +1,14 @@
+#!/bin/sh
+# Takes away what postinst put in /etc, which dpkg knows nothing of.
+set -e
+case "$1" in
+  remove | purge) ;;
+  # The stable app is this package at a lower version, and has no profile. A
+  # higher one replaces it, so an engine that is running never goes without.
+  upgrade) dpkg --compare-versions "$2" lt "@VERSION@" || exit 0 ;;
+  *) exit 0 ;;
+esac
+dst=/etc/apparmor.d/dray-browser
+[ -f "$dst" ] || exit 0
+ischroot || apparmor_parser --remove "$dst" >/dev/null 2>&1 || true
+rm -f "$dst" /var/cache/apparmor/*/dray-browser

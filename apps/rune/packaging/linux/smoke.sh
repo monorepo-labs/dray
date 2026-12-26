@@ -101,6 +101,7 @@ case "$case" in
     kill "$(server)"; kill "$app" 2>/dev/null || true
     apt-get remove -y -qq dray >/dev/null 2>&1
     [ ! -e /usr/bin/dray-app ] && [ -d "$home" ] || fail "removing it left the app, or took the home"
+    [ ! -e /etc/apparmor.d/dray-browser ] && [ ! -e /usr/share/dray ] || fail "removing it left the engine's profile"
     ok "removes, and leaves ~/.dray"
     ;;
   appimage)

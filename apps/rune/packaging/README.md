@@ -35,6 +35,13 @@ There are no file associations: today's app has none. What today's bundle has an
 
 **Linux** is `dpkg-deb` and `mksquashfs` over one folder, compiled on Ubuntu 22.04 so the binary asks for no newer glibc than today's. The `.deb`'s Depends name only what today's already brings in: an installed Dray updates itself with `dpkg -i`, which fetches nothing. The desktop entry's `StartupWMClass` is `dray-rune`, the class Rune's window carries.
 
+**The browser's sandbox on Ubuntu 23.10 and later** takes an AppArmor profile, `dray-browser`, which the `.deb` alone brings ([linux/deb](linux/deb)). It goes by the path the app puts the engine at, under `~/.dray/pages/`. An engine anywhere else, as under another `DRAY_HOME`, runs without the sandbox, as it does from the AppImage.
+
+- The package holds it in `/usr/share/dray`, and `postinst` copies it to `/etc/apparmor.d` only where AppArmor is on and can read it. Ubuntu 22.04's can't, and needs none. A trigger runs it again when 22.04 is upgraded to 24.04.
+- `postrm` takes it away with the package, and when the stable app goes over this one. A newer version replaces it in place, so a running engine keeps it.
+- `engine-stderr.log` in the engine's own folder says `sandbox: on (userns)`.
+- [smoke.sh](linux/smoke.sh) runs on a container, which has no AppArmor of its own. Check a change to these on a 24.04 machine.
+
 **Mac and Windows** go through Tauri's own bundler, which takes any binary and a config. Same `.app` layout, `.dmg`, installer, upgrade code, uninstaller and update archives as today, and the same variables for signing. `rune bundle` was the other choice: it packs one binary, writes no Depends and signs with `--deep`.
 
 The usage strings (microphone, Bluetooth, camera, location) and entitlements are the Tauri app's own files, by path. `disable-library-validation` is there for a Chromium loaded into the app, which this one never does; try without it on a Mac.
