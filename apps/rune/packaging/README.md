@@ -112,9 +112,10 @@ gh workflow run release-rune.yml --ref <branch> -f systems=mac
 
 `mac_try=<run id>` takes that run's Mac app and, on one of GitHub's Macs, has the Beta that is out update into it with a page open; then the shipped Tauri app into it, it into the version after, and that back to Stable ([mac.sh](bundle/try/mac.sh)). It checks which browser engine runs before and after, so that run must have built its own where the engine's number is new.
 
-**What a release compiles.** Every crate of ours, each time, and nobody else's: those come from GitHub's cache, Rune's among them. [warm-rune-cache.yml](../../../.github/workflows/warm-rune-cache.yml) fills it, by the same scripts, from a run on `main`, since a tag can read what `main` saved and nothing any other branch did. It runs when the crates we take change, and once a day. [cache.sh](cache.sh) says what is kept and what a key is made of.
+**What a release compiles.** Every crate of ours, each time, and the eight of Rune's and OpenCode's that sit on one we patch. The rest come from GitHub's cache. [warm-rune-cache.yml](../../../.github/workflows/warm-rune-cache.yml) fills it, by the same scripts, from a run on `main`, since a tag can read what `main` saved and nothing any other branch did. It runs when the crates we take change, and once a day. [cache.sh](cache.sh) says what is kept and what a key is made of.
 
 - An entry that is missing or old costs minutes and nothing else.
+- **Delete the `rune-*` entries before a release that changes `MACOSX_DEPLOYMENT_TARGET`**, or that drops a crate found to be bad. Cargo does not see the first change, and the last entry serves until a new one is there.
 - A release tagged right after the crates changed takes the last entry and compiles the difference. Wait for *Warm Rune cache* to have the whole of it.
 - Nothing is kept that ships as it is: no crate of ours, and none of the browser's engine, whose scripts check Chromium's sum only as they fetch it.
 - To build one from nothing, delete the `rune-*` entries first (`gh cache list --key rune-`).
