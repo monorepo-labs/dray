@@ -2371,6 +2371,7 @@ async fn connection(
             let args = tag_dictation(&call.cmd, call.args, island);
             let answer = match call.cmd.as_str() {
                 "island_links" => island_links(island).await.into_reply(),
+                cmd if !may_dictate(cmd, island) => Err(Json::text(format!("unknown command {cmd}"))),
                 "watch_docs" => {
                     let answer = watch_docs(connection, args, sink).await;
                     // Armed after the client left, so nothing else drops it.
@@ -2512,6 +2513,12 @@ async fn island_links(island: bool) -> Result<Value, Value> {
         return Err(json!("unknown command island_links"));
     }
     host_call("island_links", Value::Null).await.unwrap_or_else(|| Ok(json!([])))
+}
+
+/// Whether this connection may send `cmd`, where it is a dictation command.
+/// Beside a Rune app those are the island's alone.
+fn may_dictate(cmd: &str, island: bool) -> bool {
+    island || cfg!(feature = "desktop") || !beside_app() || !crate::transcription::HOSTED.contains(&cmd)
 }
 
 /// Dictation forwarded to the app carries `via`, set here off the hello and
@@ -3471,6 +3478,20 @@ mod tests {
         while host_list().current().is_some() {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
+    }
+
+    #[cfg(not(feature = "desktop"))]
+    #[tokio::test]
+    async fn only_the_island_may_use_the_apps_microphone() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let _one = HOSTING.lock().await;
+        assert!(super::may_dictate("start_transcription", false), "a dray-serve has no app's to use");
+        super::BESIDE_APP.store(true, Relaxed);
+        let island = crate::transcription::HOSTED.map(|cmd| super::may_dictate(cmd, true));
+        let others = crate::transcription::HOSTED.map(|cmd| super::may_dictate(cmd, false));
+        let else_ = super::may_dictate("send_msg", false);
+        super::BESIDE_APP.store(false, Relaxed);
+        assert_eq!((island, others, else_), ([true; 6], [false; 6], true));
     }
 
     #[cfg(feature = "desktop")]
