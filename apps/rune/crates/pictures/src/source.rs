@@ -211,7 +211,11 @@ fn within(path: &str, folders: &[PathBuf]) -> Option<PathBuf> {
 
 /// The bytes of one of Dray's own files, this machine's or, over its server's
 /// `/file`, another's, waited for while `wanted`. `None` where it is not one.
-pub(crate) fn read_own(wire: &Wire, path: &str, wanted: impl Fn() -> bool + Send + 'static) -> Option<Arc<[u8]>> {
+pub(crate) fn read_own(
+    wire: &Wire,
+    path: &str,
+    wanted: impl Fn() -> bool + Send + Sync + 'static,
+) -> Option<Arc<[u8]>> {
     if is_far(path) {
         return wire.file_now(path, None, wanted).ok().map(|file| file.body);
     }

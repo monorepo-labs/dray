@@ -57,7 +57,11 @@ pub fn clip(app: &mut App, path: &str, then: impl FnOnce(&mut App, Result<Clip, 
 }
 
 /// [`clip`], waited for. Never on the UI's thread for another machine's.
-pub(crate) fn clip_now(wire: &Wire, path: &str, wanted: impl Fn() -> bool + Send + 'static) -> Result<Clip, String> {
+pub(crate) fn clip_now(
+    wire: &Wire,
+    path: &str,
+    wanted: impl Fn() -> bool + Send + Sync + 'static,
+) -> Result<Clip, String> {
     if is_far(path) && cfg!(target_os = "linux") {
         let (url, token) = wire.file_at(path)?;
         return Ok(Clip::Request(url, token));
@@ -69,7 +73,7 @@ pub(crate) fn clip_now(wire: &Wire, path: &str, wanted: impl Fn() -> bool + Send
 pub(crate) fn source_now(
     wire: &Wire,
     path: &str,
-    wanted: impl Fn() -> bool + Send + 'static,
+    wanted: impl Fn() -> bool + Send + Sync + 'static,
 ) -> Result<MediaSource, String> {
     if !is_far(path) {
         return Ok(here(path));

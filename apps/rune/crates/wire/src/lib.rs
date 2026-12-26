@@ -353,7 +353,7 @@ impl Wire {
         &self,
         path: &str,
         ask: Option<Ask>,
-        wanted: impl Fn() -> bool + Send + 'static,
+        wanted: impl Fn() -> bool + Send + Sync + 'static,
     ) -> Result<Fetched, String> {
         let (send, answer) = std::sync::mpsc::channel();
         let read = self.read(path, ask);
