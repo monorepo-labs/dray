@@ -135,8 +135,8 @@ pub struct Engine {
     unswept: Vec<String>,
 }
 
-/// The engine until [`look`] first runs. Lending it tells every part, some of
-/// which have not started when it is made.
+/// The engine until it is lent, which tells every part: some have not started
+/// when it is made.
 #[derive(Default)]
 struct Kept(Option<Box<Engine>>);
 
@@ -227,6 +227,13 @@ fn saved() -> Vec<String> {
     names.filter(|n| uuid::Uuid::parse_str(n).is_ok()).collect()
 }
 
+/// Lends the engine to `browser-control`, the first time.
+pub fn lend(app: &mut App, tx: &mut Tx) {
+    if let Some(engine) = app.part_mut::<Kept>().0.take() {
+        app.lend_browser(engine, tx);
+    }
+}
+
 /// Asks for one look at what changed, however often it is called before that.
 fn waker(handle: &AppHandle<App>, due: &Arc<AtomicBool>) -> Waker {
     let (handle, due) = (handle.clone(), due.clone());
@@ -314,9 +321,7 @@ fn look(app: &mut App, tx: &mut Tx) -> bool {
         page_menu::open(app, asked, at);
         moved = true;
     }
-    if let Some(engine) = app.part_mut::<Kept>().0.take() {
-        app.lend_browser(engine, tx);
-    }
+    lend(app, tx);
     said.into_iter().for_each(|said| app.browser_said(said, tx));
     if !sessions.is_empty() {
         app.browser_said(Said::Changed, tx);

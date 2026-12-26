@@ -23,8 +23,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use ui_base::store::Read;
 use ui_base::{
-    Action, App, Engine, NEW_TASK_ROW, NewTaskBrowser, Page, Part, Place, Shortcut, Tab as RowTab, TabAct, View, Work,
-    pressed, type_,
+    Action, App, Engine, HostCall, NEW_TASK_ROW, NewTaskBrowser, Page, Part, Place, Shortcut, Tab as RowTab, TabAct,
+    View, Work, pressed, type_,
 };
 
 use crate::calls::web;
@@ -109,6 +109,17 @@ impl Part for Browser {
             _ => {}
         }
         Some(Value::Null)
+    }
+
+    fn browses(&self) -> bool {
+        ui_pages::has_source()
+    }
+
+    /// A step may come before the engine's first look, and `browser-control`,
+    /// which is asked next, wants the engine.
+    fn host(&self, call: HostCall, app: &mut App, tx: &mut Tx) -> Option<HostCall> {
+        engine::lend(app, tx);
+        Some(call)
     }
 
     fn connected(&self, app: &mut App) {
