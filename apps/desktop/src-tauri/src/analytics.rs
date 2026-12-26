@@ -2155,6 +2155,9 @@ mod tests {
         assert_eq!(start_failure(&refused(-32000, "Authentication required", None)), StartFailure::SignedOut);
         assert_eq!(start_failure(&refused(-32603, "Path not found.", Some(json!({ "code": "FS_NOT_FOUND" })))), StartFailure::SessionMissing);
         assert_eq!(start_failure(&refused(-32603, "Internal error", None)), StartFailure::Refused);
+        let added = anyhow::Error::from(crate::harness::acp_agent::driver::SignedOut("Kimi"));
+        assert_eq!(added.to_string(), "Kimi isn't signed in. Sign in, then send again.");
+        assert_eq!(start_failure(&added), StartFailure::SignedOut);
     }
 
     /// An agent error carries a harness and a reason, and a harness this

@@ -368,7 +368,10 @@ async fn binary(agent: Agent) -> Option<PathBuf> {
 fn why(text: &str) -> ErrorKind {
     let text = text.to_lowercase();
     let says = |needles: &[&str]| needles.iter().any(|n| text.contains(n));
-    if says(&["expired_token", "has expired", "authentication timed out"])
+    // First: a lapsed certificate "has expired" too.
+    if says(&["x509", "tls: "]) {
+        ErrorKind::Tls
+    } else if says(&["expired_token", "has expired", "authentication timed out"])
         || (says(&["context deadline exceeded"]) && !says(&["client.timeout"]))
     {
         ErrorKind::CodeExpired
@@ -380,8 +383,6 @@ fn why(text: &str) -> ErrorKind {
         ErrorKind::Unsupported
     } else if says(&["error connecting to", "no such host", "connectex", "connection refused", "is unreachable", "proxyconnect", "no route to host"]) {
         ErrorKind::Offline
-    } else if says(&["x509", "tls: "]) {
-        ErrorKind::Tls
     } else if says(&["wsarecv", "wsasend", "forcibly closed", "connection was aborted", "broken pipe", "eof", "http2: "]) {
         ErrorKind::ConnectionLost
     // GitHub's own "please try again", which gh reports and does not try.
@@ -394,9 +395,13 @@ fn why(text: &str) -> ErrorKind {
 
 /// Whether a login that ended this way is worth a fresh code, with nothing for
 /// the reader to change first. gh gives up on the first request that fails, so
-/// one dropped connection in minutes of waiting ends it.
+/// one dropped connection in minutes of waiting ends it. A certificate it
+/// turned down stays turned down.
 fn worth_another(kind: ErrorKind) -> bool {
-    kind.is_network() || matches!(kind, ErrorKind::CodeExpired | ErrorKind::Refused)
+    matches!(
+        kind,
+        ErrorKind::Offline | ErrorKind::ConnectionLost | ErrorKind::TimedOut | ErrorKind::Refused | ErrorKind::CodeExpired
+    )
 }
 
 /// Keeps where gh's sign-in stands, for the report of it failing or being
@@ -911,6 +916,8 @@ mod tests {
         assert_eq!(post("read tcp 10.0.0.2:1->140.82.121.4:443: wsarecv: An existing connection was forcibly closed by the remote host."), ErrorKind::ConnectionLost);
         assert_eq!(post("EOF"), ErrorKind::ConnectionLost);
         assert_eq!(post("tls: failed to verify certificate: x509: certificate signed by unknown authority"), ErrorKind::Tls);
+        assert_eq!(post("tls: failed to verify certificate: x509: certificate has expired or is not yet valid"), ErrorKind::Tls);
+        assert_eq!(post("net/http: TLS handshake timeout"), ErrorKind::TimedOut);
         assert_eq!(why("error connecting to github.com\ncheck your internet connection or https://githubstatus.com"), ErrorKind::Offline);
         assert_eq!(why("failed to authenticate via web browser: context deadline exceeded"), ErrorKind::CodeExpired);
         assert_eq!(why("failed to authenticate via web browser: The authorization request was denied. (access_denied)"), ErrorKind::Denied);
@@ -918,7 +925,7 @@ mod tests {
         assert_eq!(why("failed to authenticate via web browser: HTTP 503"), ErrorKind::Refused);
         assert_eq!(why("failed to authenticate via web browser: The request failed to be processed, please try again (request_failed)"), ErrorKind::Refused);
         assert!([ErrorKind::ConnectionLost, ErrorKind::CodeExpired, ErrorKind::Refused].into_iter().all(worth_another));
-        assert!(![ErrorKind::Denied, ErrorKind::ClockSkew, ErrorKind::Unknown].into_iter().any(worth_another));
+        assert!(![ErrorKind::Denied, ErrorKind::ClockSkew, ErrorKind::Tls, ErrorKind::Unknown].into_iter().any(worth_another));
     }
 
     /// Stands in for gh: draws a code, then ends as told. A dropped wait gets

@@ -157,7 +157,7 @@ pub async fn init(
             kill_tree(&mut child).await;
             if error.is::<SignedOut>() {
                 super::notify_changed(app);
-                anyhow::bail!("{} {error}", harness.label());
+                return Err(SignedOut(harness.label()).into());
             }
             return Err(error);
         }
@@ -294,7 +294,7 @@ async fn new_session(client: &RpcClient, agent_id: &str, params: Value) -> Resul
             }
             if text.contains("(code -32000)") || super::auth::is_auth_error(None, &text) {
                 super::auth::mark_signed_out(agent_id, true);
-                return Err(SignedOut.into());
+                return Err(SignedOut("The agent").into());
             }
             Err(err)
         }
@@ -309,13 +309,14 @@ fn remember_offered(agent_id: &str, data: Option<&Value>) {
     }
 }
 
-/// An agent that refused to open a session for want of a login.
+/// An agent, by name, that refused to open a session for want of a login. Kept
+/// a type up to the start's report, which reads no words.
 #[derive(Debug)]
-pub struct SignedOut;
+pub struct SignedOut(pub &'static str);
 
 impl std::fmt::Display for SignedOut {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("isn't signed in. Sign in, then send again.")
+        write!(f, "{} isn't signed in. Sign in, then send again.", self.0)
     }
 }
 
