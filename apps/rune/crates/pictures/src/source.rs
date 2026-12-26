@@ -298,23 +298,29 @@ pub(crate) fn read_url(url: &str, patience: Duration, stop: impl Fn() -> bool) -
 /// Rune takes no texture longer than this a side.
 const MAX_SIDE: u32 = 8192;
 
-/// What a picture is decoded within: Rune's own limits on what it makes, and
-/// room for a long page's screenshot to be made it from.
+/// How a picture is decoded: within Rune's own limits on what it makes, with
+/// room for a long page's screenshot to be made it from. Its pixels go once the
+/// graphics card has them, and are decoded again should that lose them. An
+/// animation keeps its own.
 pub(crate) fn limits() -> ImageLimits {
     let pixels = u64::from(MAX_SIDE) * u64::from(MAX_SIDE) * 2;
     ImageLimits::new()
         .with_max_source_side(MAX_SIDE * 8)
         .with_max_source_pixels(pixels)
         .with_max_source_alloc(pixels * 4)
+        .with_gpu_only(true)
 }
 
 /// Decodes `bytes` whole, or as large as a texture goes where they are longer.
 pub(crate) fn decode(decoder: &ImageCache, bytes: Arc<[u8]>) -> Option<Image> {
-    let long = upright(&bytes).is_some_and(|size| size.w.max(size.h) > MAX_SIDE);
-    let image = if long {
+    let size = upright(&bytes);
+    let image = if size.is_some_and(|size| size.w.max(size.h) > MAX_SIDE) {
         let side = MAX_SIDE as f32;
         decoder.load_resized_with_limits(bytes, [side, side], 1.0, SurfaceFit::Fit, limits())
+    } else if size.is_some() {
+        decoder.load_with_limits(bytes, limits())
     } else {
+        // A drawing.
         decoder.load(bytes)
     };
     image.wait().is_ok().then_some(image)

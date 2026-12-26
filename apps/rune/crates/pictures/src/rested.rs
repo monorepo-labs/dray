@@ -20,6 +20,7 @@ use rune::{
 use ui_base::App;
 
 use crate::load::{background, decoder};
+use crate::source::limits;
 
 /// The longest side of the copy kept decoded, and of a still that needs no other.
 const SMALL: u32 = 200;
@@ -59,7 +60,7 @@ impl Rested {
         if self.whole.is_none()
             && let Some(file) = &self.file
         {
-            self.whole = Some(decoder(app).load(file.clone()));
+            self.whole = Some(decoder(app).load_with_limits(file.clone(), limits()));
         }
     }
 
