@@ -12,6 +12,9 @@ reads:
 - `## <version> · <date> · notify` — date is `YYYY-MM-DD`. `notify` raises a
   card in the app for people who update to it; leave it off and the release is
   listed quietly.
+- A version ending in `-beta.N` shows in the app to readers on Beta alone, and
+  never on drayhq.com/changelog. `1.0.0-beta.N` is the desktop app being
+  rebuilt, so its section can sit above a newer `0.x`.
 - `### New`, `### Improved`, `### Fixed`. Any other heading reaches GitHub
   only.
 - `- **Title.** Description.` or a plain one-liner.
@@ -33,6 +36,33 @@ reads:
   card a picture of its own. Keep the text
   to a line or two. A release with no highlights for an app gets the small
   card there instead, when it carries `notify`.
+
+## 1.0.0-beta.2 · 2026-12-26 · notify
+
+### Fixed
+
+- **Dray Island shows every machine.** Your bots and tasks from all your
+  machines are back, and you can dictate from it.
+- **Browser is smooth again.** Scrolling and anything else that moves on a
+  page no longer stutters.
+- **Agents browse in your tabs.** You can watch an agent work in its task's
+  own browser tab again.
+- **Debug window closes.** On a Mac, the DevTools window can be closed,
+  moved, resized and typed in. So can the ones for printing and for picking
+  a file or a colour.
+- **Pictures show in every chat.** Pictures and videos on another machine
+  show in a bot's chat and in tasks.
+- Videos on another machine play when you open them.
+- Phone alerts wait while you're at your computer.
+- Signing in to an agent opens your browser again, with no code to type.
+- On Linux with no graphics driver, web pages show instead of a blank tab.
+
+### Improved
+
+- GitHub sign-in gets a fresh code by itself when the old one lapses or the
+  connection drops.
+- On Ubuntu 24.04, Dray installed from the .deb runs its browser in
+  Chromium's sandbox.
 
 ## 0.52.3 · 2026-12-26
 
