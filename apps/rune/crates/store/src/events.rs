@@ -362,6 +362,7 @@ impl Store {
         self.picks.unsent.remove(id);
         self.questions.forget(id);
         self.kept.forget(id);
+        self.cloud.forget(id);
         self.list_version += 1;
         if self.selected.as_deref() == Some(id) {
             self.new_task();

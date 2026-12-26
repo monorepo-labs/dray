@@ -621,8 +621,7 @@ impl Store {
         if settled {
             self.evict(Some(&id));
         } else {
-            let server = self.servers.of(&id).to_string();
-            self.warm(&server);
+            self.warm();
         }
     }
 

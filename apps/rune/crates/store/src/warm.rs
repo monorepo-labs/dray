@@ -4,7 +4,6 @@
 //! that is logged whether its chat is open or not.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 
 use dray_core::events::AgentEvent;
 use dray_core::store::{SessionPage, SessionSnapshot, SessionStatus};
@@ -12,19 +11,19 @@ use serde_json::{Value, json};
 
 use crate::keep::{Lines, Packed, Standing};
 use crate::load::{Held, SINCE_IDS, parse};
-use crate::servers::{LOCAL, ServerId, server_of};
+use crate::servers::{LOCAL, server_of};
 use crate::{Chat, Effect, FIRST_TURNS, Store, read_ref};
 
-/// Reads out to one server at once. Each is about what a connection sends in one
-/// flight, and a click's own read waits behind them.
+/// Reads out at once, whatever they are read from: the sandboxes a server
+/// started all share its one link, and so does a click.
 const AT_ONCE: usize = 3;
-/// How many of a server's chats are read ahead, the likeliest first.
+/// How many chats are read ahead, the likeliest first.
 const MOST: usize = 40;
 
 #[derive(Default)]
 pub(crate) struct Warm {
-    /// The sessions being read, and on which server.
-    out: HashMap<String, ServerId>,
+    /// The sessions being read.
+    out: HashSet<String>,
     /// Not asked for again on this connection.
     failed: HashSet<String>,
     /// Copies being caught up.
@@ -34,37 +33,37 @@ pub(crate) struct Warm {
 }
 
 impl Store {
-    /// Starts reading whatever of `server`'s chats is not held yet.
-    pub(crate) fn warm(&mut self, server: &str) {
-        if server == LOCAL || !self.servers.reaches(server) || !self.servers.shown(server) {
-            return;
-        }
+    /// Whether a transcript is being read, for the reader or ahead of them.
+    pub(crate) fn busy_reading(&self) -> bool {
+        self.loads.any() || !self.warm.wanted.is_empty() || !self.warm.out.is_empty()
+    }
+
+    /// Starts reading whatever chat is not held yet.
+    pub(crate) fn warm(&mut self) {
         // What the reader waits for goes first.
-        let ours = |id: &str| self.servers.of(id) == server;
-        if self.loads.reading_on(ours) || self.warm.wanted.iter().any(|id| ours(id)) {
+        if self.loads.any() || !self.warm.wanted.is_empty() {
             return;
         }
-        while self.warm.out.values().filter(|s| *s == server).count() < AT_ONCE && self.kept.has_room() {
-            let Some((id, above)) = self.next_to_warm(server) else {
-                return;
-            };
+        while self.warm.out.len() < AT_ONCE && self.kept.has_room() {
+            let Some((id, above)) = self.next_to_warm() else { return };
             match above {
-                Some((before, turns)) => self.warm_above(server, &id, before, turns),
-                None => self.warm_one(server, &id),
+                Some((before, turns)) => self.warm_above(&id, before, turns),
+                None => self.warm_one(&id),
             }
         }
     }
 
     /// Every chat's newest turn, and only then the turns above a short one.
-    fn next_to_warm(&self, server: &str) -> Option<(String, Option<(u64, u32)>)> {
-        let mut rows: Vec<_> = self.sessions.iter().filter(|i| server_of(&i.cwd) == server).collect();
+    fn next_to_warm(&self) -> Option<(String, Option<(u64, u32)>)> {
+        let there = |server: &str| server != LOCAL && self.servers.reaches(server) && self.servers.shown(server);
+        let mut rows: Vec<_> = self.sessions.iter().filter(|i| there(server_of(&i.cwd))).collect();
         // One at work or just done is what a reader goes to.
         let news = |i: &&dray_core::store::SessionIndexItem| self.status(i) != SessionStatus::Idle;
         rows.sort_by(|a, b| (news(b), &b.modified).cmp(&(news(a), &a.modified)));
         let free = |id: &&String| {
             !self.chats.contains_key(*id)
                 && !self.kept.expects(id)
-                && !self.warm.out.contains_key(*id)
+                && !self.warm.out.contains(*id)
                 && !self.warm.failed.contains(*id)
                 && !self.deleted.contains(*id)
         };
@@ -82,14 +81,15 @@ impl Store {
             .find_map(|id| Some((id.to_string(), Some(self.kept.short(id)?))))
     }
 
-    fn warm_one(&mut self, server: &str, id: &str) {
+    fn warm_one(&mut self, id: &str) {
         let mut args = json!({ "sessionId": id, "turns": FIRST_TURNS });
-        let cwd = self.session(id).map(|i| i.cwd.clone());
-        self.read_cut(cwd.as_deref(), &mut args);
+        let cwd = self.session(id).map(|i| i.cwd.clone()).unwrap_or_default();
+        let server = server_of(&cwd).to_string();
+        self.read_as(&server, Some(&cwd), &mut args);
         self.kept.expect(id);
-        self.warm.out.insert(id.into(), server.into());
-        let (session, from) = (id.to_string(), server.to_string());
-        self.call_server(from.clone(), "get_session_by_id", args, move |store, reply| {
+        self.warm.out.insert(id.into());
+        let session = id.to_string();
+        self.call_server(server, "get_session_by_id", args, move |store, reply| {
             store.warm.out.remove(&session);
             match reply {
                 Ok(reply) if store.kept.expects(&session) => store.pack(&session, move || {
@@ -103,18 +103,19 @@ impl Store {
                     store.open_wanted(&session);
                 }
             }
-            store.warm(&from);
+            store.warm();
         });
     }
 
     /// Reads the turns above a copy's own, which would otherwise land in view.
-    fn warm_above(&mut self, server: &str, id: &str, before: u64, turns: u32) {
+    fn warm_above(&mut self, id: &str, before: u64, turns: u32) {
         let mut args = json!({ "sessionId": id, "before": before, "turns": turns });
-        let cwd = self.session(id).map(|i| i.cwd.clone());
-        self.read_cut(cwd.as_deref(), &mut args);
-        self.warm.out.insert(id.into(), server.into());
-        let (session, from) = (id.to_string(), server.to_string());
-        self.call_server(from.clone(), "get_session_page", args, move |store, reply| {
+        let cwd = self.session(id).map(|i| i.cwd.clone()).unwrap_or_default();
+        let server = server_of(&cwd).to_string();
+        self.read_as(&server, Some(&cwd), &mut args);
+        self.warm.out.insert(id.into());
+        let session = id.to_string();
+        self.call_server(server, "get_session_page", args, move |store, reply| {
             store.ask(Effect::Aside(Box::new(move || {
                 let page = parse::<SessionPage>(reply).map(|p| (Lines::of(p.events), p.older_before));
                 Box::new(move |store: &mut Store| {
@@ -129,7 +130,7 @@ impl Store {
                             store.warm.failed.insert(session);
                         }
                     }
-                    store.warm(&from);
+                    store.warm();
                 })
             })));
         });
@@ -161,8 +162,7 @@ impl Store {
                     }
                 }
                 store.open_wanted(&id);
-                let server = store.servers.of(&id).to_string();
-                store.warm(&server);
+                store.warm();
             })
         })));
     }
@@ -182,8 +182,7 @@ impl Store {
     /// Follows one logged event of a chat that is not open.
     pub(crate) fn keep_event(&mut self, event: &AgentEvent) {
         if self.kept.event(event) {
-            let server = self.servers.of(&event.session_id).to_string();
-            self.warm(&server);
+            self.warm();
         }
     }
 
@@ -217,7 +216,7 @@ impl Store {
                 None => self.kept.forget(&id),
             }
         }
-        self.warm(server);
+        self.warm();
     }
 
     /// Reads what a copy missed, or lets it go where reading its turns afresh
@@ -241,8 +240,7 @@ impl Store {
                 _ => store.kept.forget(&session),
             }
             store.open_wanted(&session);
-            let server = store.servers.of(&session).to_string();
-            store.warm(&server);
+            store.warm();
         });
     }
 
@@ -273,14 +271,13 @@ impl Store {
             return filling;
         }
         // Being read or packed already: the click takes that.
-        if self.kept.expects(id) && (up || !self.warm.out.contains_key(id)) {
+        if self.kept.expects(id) && (up || !self.warm.out.contains(id)) {
             self.warm.wanted.insert(id.into());
             return true;
         }
         self.kept.unexpect(id);
-        let cloud = self.servers.is_cloud(self.servers.of(id));
-        // The one kept on disk is whole.
-        if cloud && !up {
+        // A stopped sandbox's task has a whole copy on disk to add this one to.
+        if !up && self.servers.is_cloud(self.servers.of(id)) {
             return false;
         }
         let Some(mut copy) = self.kept.take(id) else {
@@ -293,11 +290,8 @@ impl Store {
         self.touch(id, touch);
         self.upsert(copy);
         self.evict(None);
-        // A cloud machine is read whole behind it, for the copy on disk.
-        if !cloud {
-            self.catch_up(id, Some(Arc::clone(&held)), true, true);
-        }
-        !cloud
+        self.catch_up(id, Some(held), true, true);
+        true
     }
 }
 
@@ -306,7 +300,7 @@ mod tests {
     use super::*;
     use crate::fixture::{Asked, event_json, ids, said, session_json};
     use crate::seen::Looking;
-    use crate::servers::Remote;
+    use crate::servers::{Remote, ServerId};
     use crate::{Load, Read};
 
     const THEN: &str = "2026-01-01T00:00:00Z";
@@ -519,7 +513,7 @@ mod tests {
         store.land_sessions(json!([session_json("s", "s", THEN, json!({}))]));
         assert!(asked(&mut store).is_empty());
         store.set_remotes(remote(false, false));
-        store.warm("box");
+        store.warm();
         assert!(asked(&mut store).is_empty());
     }
 
@@ -529,7 +523,7 @@ mod tests {
         store.set_remotes(remote(true, false));
         list(&mut store, json!([row("a", THEN, "idle")]));
         one(&mut store, "get_session_by_id a").fails(&mut store, "no");
-        store.warm("box");
+        store.warm();
         assert!(asked(&mut store).is_empty());
         drop_and_return(&mut store, "idle", THEN);
         one(&mut store, "get_session_by_id a");
@@ -611,22 +605,44 @@ mod tests {
     }
 
     #[test]
-    fn a_cloud_chat_is_drawn_from_the_copy_and_read_whole_behind_it() {
+    fn a_click_on_a_sandboxs_chat_never_waits_for_all_of_it() {
         let mut store = ready("idle");
         store.set_remotes(remote(true, true));
         look(&mut store, Some("a"));
         assert_eq!(ids(&store, "a"), "e1");
         let all = asked(&mut store);
-        assert!(!names(&all).contains(&"cloud_transcript a"), "a cut copy is not saved");
-        let read = all.into_iter().find(|(n, _)| n == "get_session_by_id a").unwrap().1;
-        assert!(read.args["lite"].is_null());
-        land(
-            &mut store,
-            read,
-            tail("a", vec![said("a", "e1", 1), said("a", "e2", 2)]),
-        );
-        assert_eq!(ids(&store, "a"), "e1 e2");
-        assert!(!store.chats["a"].lite);
+        assert!(!names(&all).contains(&"get_session_by_id a"), "only for what is new");
+        store.servers.note("c", "box");
+        store.ensure_loaded("c", true);
+        assert_eq!(one(&mut store, "get_session_by_id c").args["lite"], true);
+    }
+
+    #[test]
+    fn a_few_are_read_at_once_over_every_machine_together() {
+        let mut store = Store::default();
+        let mut remotes = remote(true, true);
+        remotes.insert("two".into(), remotes["box"].clone());
+        store.set_remotes(remotes);
+        let rows = |on: &str| -> Vec<Value> {
+            let row = |n| {
+                let id = format!("{on}{n}");
+                session_json(&id, &id, THEN, json!({ "cwd": format!("dray://{on}/repo") }))
+            };
+            (0..3).map(row).collect()
+        };
+        list(&mut store, rows("box").into());
+        store.read_from("two", Read::Sessions);
+        let all = asked(&mut store);
+        let (list, _) = all
+            .into_iter()
+            .partition::<Vec<_>, _>(|(n, _)| n.starts_with("list_session"));
+        list.into_iter()
+            .next_back()
+            .unwrap()
+            .1
+            .answers(&mut store, rows("two").into());
+        asked(&mut store);
+        assert_eq!(store.warm.out.len(), AT_ONCE);
     }
 
     #[test]

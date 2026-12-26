@@ -97,6 +97,26 @@ impl Asked {
         }
     }
 
+    /// The calls made once whatever was put off has come round.
+    pub fn in_time(store: &mut crate::Store) -> Vec<Asked> {
+        let mut calls = Vec::new();
+        while calls.is_empty() {
+            let effects = store.take_effects();
+            if effects.is_empty() {
+                break;
+            }
+            for effect in effects {
+                match effect {
+                    crate::effect::Effect::Call { cmd, args, land, .. } => calls.push(Asked { cmd, args, land }),
+                    crate::effect::Effect::Later(_, tick) => tick(store),
+                    crate::effect::Effect::Aside(work) => work()(store),
+                    _ => {}
+                }
+            }
+        }
+        calls
+    }
+
     pub fn answers(self, store: &mut crate::Store, reply: Value) {
         (self.land)(store, Ok(reply));
     }
