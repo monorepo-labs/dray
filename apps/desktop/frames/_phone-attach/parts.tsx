@@ -321,7 +321,7 @@ function Actions({ os, send, off = false }: { os: Os; send: string; off?: boolea
 }
 
 /// A bare icon in the picks row, drawn at 24 with a finger's hit area around it.
-/// Attach takes the full 44; two side by side take 40, which is where they meet.
+/// `full` is 44; the dots take 40.
 function PickIcon({ label, full = false, children }: { label: string; full?: boolean; children: ReactNode }) {
   return (
     <Button variant="ghost" aria-label={label} className={cn("-my-2 h-11 rounded-full p-0 text-muted-foreground [&_svg:not([class*='size-'])]:size-[18px]", full ? "-mx-2.5 w-11" : "-mx-2 w-10")}>
@@ -359,8 +359,9 @@ export function Picks({ place = "chat", plus = false, keyboard = false, busy = f
           <span className="flex items-center gap-[5px]"><FolderIcon className="size-3" />{names.project}</span>
         </>
       )}
-      <PickIcon label="More picks"><Ellipsis strokeWidth={3} /></PickIcon>
-      {keyboard && <PickIcon label="Keyboard"><KeyboardIcon /></PickIcon>}
+      {/* On A every pick already opens the sheet, so nothing else has to. */}
+      {!plus && <PickIcon label="More picks"><Ellipsis strokeWidth={3} /></PickIcon>}
+      {keyboard && <PickIcon label="Keyboard" full><KeyboardIcon /></PickIcon>}
       {busy && (
         <Button variant="secondary" aria-label="Stop" className="size-7 rounded-full p-0">
           <span className="size-2.5 rounded-[2px] bg-foreground" />
@@ -457,7 +458,7 @@ export function AttachMenu({ os = "ios", by = "orb", paste = false }: { os?: Os;
     <div
       role="menu"
       className={cn(
-        by === "orb" ? "bottom-[calc(50%+34px)] left-0" : "bottom-[calc(50%+26px)] left-[58px]",
+        by === "orb" ? "bottom-[calc(50%+34px)] left-0" : "bottom-[calc(50%+26px)] left-[78px]",
         "absolute z-30 flex flex-col overflow-hidden shadow-2xl shadow-black/60",
         ios ? "w-[220px] rounded-[26px] border border-border bg-muted/85 py-2.5 backdrop-blur-2xl" : "w-[250px] rounded-[4px] bg-muted py-2",
       )}
