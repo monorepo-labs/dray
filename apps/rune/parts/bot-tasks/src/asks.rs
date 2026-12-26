@@ -70,12 +70,16 @@ fn bring(app: &mut App, asking: &[String], tx: &mut Tx) {
     let state = app.part_mut::<State>();
     state.picked = up;
     if state.shown != card {
-        if let Some(card) = &card {
-            // A card below the fold would hold the agent's turn with nobody told.
-            tx.scroll_into_view(card_key(card));
+        if let Some(up) = state.picked.as_ref().filter(|_| card.is_some()) {
+            // From its question on: one too tall for its room would open on its end.
+            tx.scroll_to_y(list_key(up), 0.0);
         }
         state.shown = card;
     }
+}
+
+fn list_key(task: &str) -> String {
+    format!("crew/{task}")
 }
 
 fn card_key(event: &str) -> String {
@@ -136,7 +140,7 @@ pub fn card(app: &App, id: &str) -> Option<El> {
         );
     }
     let list = col()
-        .key(format!("crew/{up}"))
+        .key(list_key(&up))
         .role("group")
         .label("Waiting for you")
         .scroll(ScrollSpec::default())

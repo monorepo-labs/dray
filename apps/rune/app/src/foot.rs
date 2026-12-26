@@ -186,6 +186,31 @@ fn a_tasks_question_leaves_the_composer_at_the_bottom() {
     );
 }
 
+/// Its end is a scroll away, but what is asked is what the reader has to see first.
+#[test]
+fn a_card_too_tall_for_its_room_opens_on_its_question() {
+    let mut rt = window(BOT);
+    rt.set_viewport((1200.0, 480.0), 1.0);
+    let top = |rt: &Runtime<App>, card: &str| {
+        let list = drawn(rt, &format!("crew/{TASK}")).expect("the task's own").rect;
+        let card = drawn(rt, &format!("crew-card/{card}")).expect("the card").rect;
+        assert!(card[1] > list[1], "{card:?} in {list:?}");
+        list
+    };
+    ask(&mut rt, TASK, question());
+    let [x, y, w, h] = top(&rt, "the-ask");
+    // One asked meanwhile starts over as the first is answered.
+    let mut next = question();
+    next["requestId"] = json!("r2");
+    hear(&mut rt, "agent_event", event_json(TASK, "again", 100, next));
+    rt.wheel(x + w / 2.0, y + h / 2.0, -4000.0);
+    frames(&mut rt, 60);
+    let answered = json!({ "type": "permission_decided", "requestId": "r", "toolUseId": "t", "behavior": "allow",
+        "label": "Answered", "automatic": false });
+    hear(&mut rt, "agent_event", event_json(TASK, "said", 101, answered));
+    top(&rt, "again");
+}
+
 #[test]
 fn every_card_stands_whole_above_the_composer() {
     let device = json!({ "service": "GitHub", "code": "2F14-494A" });
