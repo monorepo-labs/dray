@@ -41,15 +41,21 @@ reads:
 
 ### Fixed
 
+- **Dray Island shows every machine.** Your bots and tasks from all your
+  machines are back, and you can dictate from it.
 - **Browser is smooth again.** Scrolling and anything else that moves on a
   page no longer stutters.
+- **Agents browse in your tabs.** You can watch an agent work in its task's
+  own browser tab again.
 - **Debug window closes.** On a Mac, the DevTools window can be closed,
   moved, resized and typed in. So can the ones for printing and for picking
   a file or a colour.
 - **Pictures show in every chat.** Pictures and videos on another machine
   show in a bot's chat and in tasks.
-- **Dray Island works again.** It shows your bots and tasks from every
-  machine, and you can dictate from it.
+- Videos on another machine play when you open them.
+- Phone alerts wait while you're at your computer.
+- Signing in to an agent opens your browser again, with no code to type.
+- On Linux with no graphics driver, web pages show instead of a blank tab.
 
 ### Improved
 
