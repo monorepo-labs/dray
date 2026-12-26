@@ -24,6 +24,7 @@
 //! ```text
 //! ← {"call":1,"cmd":"request","args":{…}}       the server asking the app
 //! → {"reply":1,"ok":…}  or  {"reply":1,"err":"…"}
+//! → {"host":{"browser":true}}  a host's offer, moved since its hello
 //! ```
 
 use crate::{
@@ -2272,6 +2273,10 @@ async fn connection(
             answered(connection, frame);
             continue;
         }
+        if let Some(offer) = frame.get("host") {
+            offered_again(connection, offer);
+            continue;
+        }
         if let Some(id) = frame.get("cancel") {
             if let Some(task) = running.lock().unwrap_or_else(|e| e.into_inner()).remove(&id.to_string()) {
                 task.abort();
@@ -2531,6 +2536,15 @@ fn island_used(cmd: &str) {
     };
     crate::analytics::track("feature_used", json!({ "feature": feature }));
     crate::analytics::track_active_day();
+}
+
+/// A host's new offer. Only a hello on the local listener makes a host, so from
+/// any other connection it is nothing.
+fn offered_again(connection: u64, offer: &Value) {
+    let Ok(offer) = HostOffer::deserialize(offer) else { return };
+    if let Some(host) = host_list().0.iter_mut().find(|h| h.connection == connection) {
+        host.browser = offer.browser;
+    }
 }
 
 /// A reply from the host, handed to the call waiting on it.
@@ -3410,6 +3424,7 @@ mod tests {
 
         let mut posing = says(outside, json!({ "host": { "browser": true }, "client": "desktop" })).await;
         next(&mut posing, "v").await;
+        posing.send(Message::text(json!({ "host": { "browser": true } }).to_string())).await.unwrap();
         assert_eq!(asks_for_links(&mut posing).await["err"], "unknown command island_links");
         assert!(host_list().current().is_none(), "it hosts nothing");
 
@@ -3428,6 +3443,13 @@ mod tests {
         };
         let (told, ()) = tokio::join!(asks_for_links(&mut island), answers);
         assert_eq!(told["ok"], links);
+
+        // A browser lent later leaves the island's links be.
+        assert!(!host_browser());
+        app.send(Message::text(json!({ "host": { "browser": true } }).to_string())).await.unwrap();
+        while !host_browser() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
 
         drop(app);
         while host_list().current().is_some() {

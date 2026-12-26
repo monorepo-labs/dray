@@ -52,7 +52,7 @@ enum Msg {
     Cancel(u64),
     /// This app's answer to call `.1`, asked on connection `.0`.
     Reply(u64, u64, Reply),
-    /// What the app hosts moved, which only a hello can say.
+    /// What the app hosts moved.
     Hosting,
 }
 
@@ -125,7 +125,6 @@ impl Live {
                         on_signal,
                         replies,
                         connection: 0,
-                        owed: 0,
                     };
                     line.run().await;
                 });
@@ -193,8 +192,6 @@ struct Line {
     /// Counts connections. A restarted server numbers its calls from 1 again,
     /// so an answer owed to the last one would settle another call on this.
     connection: u64,
-    /// What the server has asked on this connection and not been answered yet.
-    owed: usize,
 }
 
 impl Line {
@@ -258,17 +255,26 @@ impl Line {
     ///
     /// No pings: loopback cannot die silently, and a server the reader's
     /// machine slept through is still there.
-    async fn serve(&mut self, socket: Socket, offered: Option<bool>) -> End {
+    async fn serve(&mut self, socket: Socket, mut offered: Option<bool>) -> End {
         let (mut out, mut frames) = socket.split();
         let mut pending: HashMap<u64, Slot> = HashMap::new();
         self.connection += 1;
-        self.owed = 0;
-        // Moved while the hello was on its way, it was not in it.
-        let mut again = self.shared.offer() != offered;
         let end = loop {
-            // Either side's answers would be lost with the connection.
-            if again && pending.is_empty() && self.owed == 0 {
-                break End::Again;
+            let offer = self.shared.offer();
+            match (offered, offer) {
+                // Only a hello makes a host, and the answers still to come would
+                // be lost with the connection.
+                (None, Some(_)) if pending.is_empty() => break End::Again,
+                // Said on this connection: a host that went, even to come
+                // straight back, takes the Island's other machines with it.
+                (Some(said), Some(browser)) if said != browser => {
+                    let frame = json!({ "host": { "browser": browser } });
+                    if out.send(Message::text(frame.to_string())).await.is_err() {
+                        break End::Lost;
+                    }
+                    offered = offer;
+                }
+                _ => {}
             }
             let msg = if let Some(call) = self.queue.pop_front() {
                 Msg::Call(call)
@@ -297,17 +303,10 @@ impl Line {
                 Msg::Cancel(ticket) if pending.remove(&ticket).is_none() => continue,
                 Msg::Cancel(ticket) => json!({ "cancel": ticket }),
                 Msg::Reply(asked_on, ..) if asked_on != self.connection => continue,
-                Msg::Reply(_, call, reply) => {
-                    self.owed -= 1;
-                    match reply {
-                        Ok(ok) => json!({ "reply": call, "ok": ok }),
-                        Err(err) => json!({ "reply": call, "err": err }),
-                    }
-                }
-                Msg::Hosting => {
-                    again = self.shared.offer() != offered;
-                    continue;
-                }
+                Msg::Reply(_, call, Ok(ok)) => json!({ "reply": call, "ok": ok }),
+                Msg::Reply(_, call, Err(err)) => json!({ "reply": call, "err": err }),
+                // Seen to at the top.
+                Msg::Hosting => continue,
             };
             if out.send(Message::text(frame.to_string())).await.is_err() {
                 break End::Lost;
@@ -321,7 +320,7 @@ impl Line {
     }
 
     /// One frame in. `false` for one that says the server is broken.
-    fn take(&mut self, frame: Message, pending: &mut HashMap<u64, Slot>) -> bool {
+    fn take(&self, frame: Message, pending: &mut HashMap<u64, Slot>) -> bool {
         let binary = frame.is_binary();
         let Some(text) = frame_in(frame) else { return !binary };
         let mut frame: Value = match serde_json::from_str(&text) {
@@ -338,7 +337,6 @@ impl Line {
                 payload: frame["payload"].take(),
             }));
         } else if let Some(call) = frame["call"].as_u64() {
-            self.owed += 1;
             self.asked(call, frame);
         } else if let Some(slot) = frame["id"].as_u64().and_then(|id| pending.remove(&id)) {
             slot.answer(match frame.get_mut("err") {

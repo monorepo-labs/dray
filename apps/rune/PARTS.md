@@ -721,7 +721,7 @@ What agents drive: the `dray browser` verbs, screenshots, recording. **Done**, o
 - **It discards idle tabs too**, since only it knows which are driven or filmed. The pane must not.
 - **Try it on a real page** with [`examples/drive.rs`](parts/browser-control/examples/drive.rs), a small `Pages` over OpenCode's engine.
 - Left: in `screenshot --full`, an open `<dialog>` or popover hangs off the screen and not the page, so it shows in every screenful. No test runs the capture's JavaScript; `drive.rs` does, by hand.
-- **The app offers to host from launch**, without the browser. `lend_browser` offers again with it, which says hello anew once neither side owes the other an answer.
+- **The app offers to host from launch**, without the browser. `lend_browser` offers again with it, on the same connection, so the Island keeps its other machines.
 
 Files: none
 
