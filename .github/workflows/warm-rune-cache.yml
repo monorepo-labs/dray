@@ -29,7 +29,7 @@ on:
       - "apps/island-linux/Cargo.lock"
       - "apps/island-linux/Cargo.toml"
       - ".github/actions/rune-cache/**"
-      - ".github/workflows/warm-rune-cache.yml"
+      - ".github/workflows/warm-rune-*.yml"
   # For a new stable Rust, and as GitHub drops what nobody looked at in a week.
   schedule:
     - cron: "17 3 * * *"
@@ -51,8 +51,6 @@ concurrency:
 
 env:
   APP_BRANCH: worktree-ivory-topaz-lagoon
-  CARGO_INCREMENTAL: 0
-  CARGO_TERM_COLOR: never
 
 defaults:
   run:
@@ -76,7 +74,6 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       sha: ${{ steps.matrix.outputs.sha }}
-      keys: ${{ steps.matrix.outputs.keys }}
       matrix: ${{ steps.matrix.outputs.matrix }}
     steps:
       # A run by hand on another branch is for trying this one, and what it
@@ -114,14 +111,12 @@ jobs:
         run: |
           set -euo pipefail
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          echo "keys=$(awk 'NF { print $3 }' <<< "$FOUND" | xargs)" >> "$GITHUB_OUTPUT"
           missing=$(awk -v only="$ONLY" 'NF && $4 != "true" && (only == "" || $1 == only) { print $1, $2 }' <<< "$FOUND" |
             jq -Rnc '[inputs | split(" ") | {target: .[0], os: .[1]}]')
           echo "matrix=$missing" >> "$GITHUB_OUTPUT"
           echo "$FOUND"
           echo "to warm: $missing"
 
-  # From nothing, so an entry holds one build and never the ones before it too.
   warm:
     needs: plan
     if: needs.plan.outputs.matrix != '[]'
@@ -129,64 +124,12 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.matrix) }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 180
     cache-mode: write-only
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          ref: ${{ needs.plan.outputs.sha }}
-          persist-credentials: false
-      - if: runner.os != 'Linux'
-        uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
-        with:
-          targets: ${{ matrix.target }}
-      - if: runner.os == 'macOS'
-        run: |
-          for t in cmake ninja; do command -v "$t" >/dev/null || brew install "$t"; done
-          (cd apps/rune && rustup toolchain install && rustup target add "${{ matrix.target }}")
-      - if: runner.os == 'Windows'
-        run: command -v ninja >/dev/null || choco install ninja -y --no-progress
-      # The release's own scripts, so its flags and features are these.
-      - name: Compile
-        run: |
-          case "${{ matrix.target }}" in
-            *-linux-*) apps/rune/packaging/linux/build.sh --compile "$RUNNER_TEMP/out" ;;
-            *) apps/rune/packaging/bundle/build.sh --compile "${{ matrix.target }}" ;;
-          esac
-      - name: Keep only what is not ours
-        run: apps/rune/packaging/cache.sh trim "${{ matrix.target }}"
-      # Asked for after the build: a key is of what is in the checkout.
-      - id: key
-        run: |
-          set -euo pipefail
-          echo "key=rune-${{ matrix.target }}-$(apps/rune/packaging/cache.sh key "${{ matrix.target }}")" >> "$GITHUB_OUTPUT"
-          { echo 'paths<<EOF'; apps/rune/packaging/cache.sh paths "${{ matrix.target }}"; echo EOF; } >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ${{ steps.key.outputs.paths }}
-          key: ${{ steps.key.outputs.key }}
-          enableCrossOsArchive: true
-
-  # The repo has 10 GB for every cache, and GitHub's own choice of what goes is
-  # as likely the CLI's. Apart from the builds, which have no token to delete.
-  tidy:
-    needs: [plan, warm]
-    if: ${{ !cancelled() && needs.plan.result == 'success' }}
-    runs-on: ubuntu-latest
     permissions:
+      contents: read
       actions: write
-    steps:
-      - env:
-          GH_TOKEN: ${{ github.token }}
-          KEYS: ${{ needs.plan.outputs.keys }}
-        run: |
-          set -euo pipefail
-          for key in $KEYS; do
-            have=$(gh cache list --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF" --key "${key%-*}-" --limit 100 --json id,key)
-            # The last one still serves until this one is there.
-            jq -e --arg key "$key" 'any(.key == $key)' <<< "$have" >/dev/null || { echo "$key is not there"; continue; }
-            jq -r --arg key "$key" '.[] | select(.key != $key) | .id' <<< "$have" | while read -r id; do
-              gh cache delete --repo "$GITHUB_REPOSITORY" "$id"
-            done
-          done
+    uses: ./.github/workflows/warm-rune-one.yml
+    with:
+      target: ${{ matrix.target }}
+      os: ${{ matrix.os }}
+      sha: ${{ needs.plan.outputs.sha }}
