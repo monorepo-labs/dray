@@ -390,6 +390,8 @@ The browser engine. **Done.** `Pages` wires OpenCode's `browser-pane` to their e
 
 What a page says of itself (`Page` and `Runtime` events) comes out of `Pages::poll` as `Event::Said`. `quit` ends the engine with the app.
 
+On a Mac the engine's own windows (DevTools, print, the pickers) get their clicks and keys from the engine's `mac_windows.rs`. An engine whose app is gone ends itself after 25 seconds, whatever it still shows.
+
 An edit's chord goes to the page as a key that carries the edit (`keys::edit_press`), so the page hears it and may refuse it. On Wayland the client keeps ⌘C, ⌘X and ⌘V for itself, and a page never hears those three.
 
 Left: the Windows engine was never run.
@@ -695,6 +697,7 @@ The browser's own chrome: tabs, address bar, start page, device bar, Settings' t
 - `src/page_menu.rs` is the page's right-click menu, for the same reason. Undo, Redo, Print… and View page source are our engine's (`menu` in its `src/dray.rs`), so another engine's menu goes without.
 - `src/engine/purge.rs` deletes the folders of sessions: 5 seconds after a settle, and at launch those of no active session, once `store.lists_read` has every server. `machines` must fill `servers.remotes` before the first list lands, or a task on a machine nobody named yet loses its own profile.
 - The engine opens http(s) without a password in the address, and `about:blank`. `refused` in `engine.rs` says so for the rest, ahead of the client, which would only drop them.
+- **While a page keeps painting, `Part::frame` asks for the next frame at once** (`Pages::painting`): the window's clock otherwise stops after each picture and starts again a frame late, so a film lost one picture in three. A caret, a still page, a tab off screen or a covered window lets it stop.
 - `src/icons.rs` loads a page's icon as it comes on screen, off the UI thread, and keeps 128.
 - Its tabs reach the titlebar through `Part::tabs` and `Part::tab`; the row owns their order, ⌘W, ⌘⇧T and the Duplicate menu. A new tab's cards are `app.turns()`, pressed as `Action::Turn`.
 - `Browser` sits above `Tabs` in `PARTS`, so it can keep ⌘T from the row while there is no engine.

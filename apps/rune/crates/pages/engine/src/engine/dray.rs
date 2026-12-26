@@ -102,7 +102,7 @@ impl EngineManager {
         match call.get("op").and_then(Value::as_str) {
             Some("hello") => reply(true, json!({ "dray": dray::VERSION })),
             Some("devtools") => {
-                dray::show_dev_tools(&t.host);
+                dray::show_dev_tools(tab_id, &t.host);
                 reply(true, json!({}));
             }
             // `by` steps one level, as Ctrl+= does; `level` sets it; neither resets it.

@@ -11,17 +11,20 @@ index 8687a88f..45782c3d 100644
   "cef",
   "cef-dll-sys",
 diff --git a/packages/desktop/apps/browser-engine/Cargo.toml b/packages/desktop/apps/browser-engine/Cargo.toml
-index 6807d7f3..fd510a58 100644
+index 6807d7f3..87fc7ba3 100644
 --- a/packages/desktop/apps/browser-engine/Cargo.toml
 +++ b/packages/desktop/apps/browser-engine/Cargo.toml
-@@ -32,6 +32,7 @@ url = "2"
+@@ -32,8 +32,9 @@ url = "2"
  libc = "0.2"
  
  [target.'cfg(target_os = "macos")'.dependencies]
 +block2 = "0.6.2"
  objc2 = "0.6.3"
- objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSEvent", "NSResponder"] }
+-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSEvent", "NSResponder"] }
++objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSEvent", "NSMenu", "NSMenuItem", "NSResponder", "NSRunningApplication", "NSView", "NSWindow"] }
  objc2-foundation = "0.3.2"
+ 
+ # Windows: the app's socket (AF_UNIX, Windows 10 1803 and later) and D3D11 shared-texture frames.
 diff --git a/packages/desktop/apps/browser-engine/scripts/install-local.sh b/packages/desktop/apps/browser-engine/scripts/install-local.sh
 index fc5316f7..cc84d094 100755
 --- a/packages/desktop/apps/browser-engine/scripts/install-local.sh
@@ -420,7 +423,7 @@ index 9c3250e0..2f950901 100644
              ContextKind::Artifact { artifact_id } => Some(ContextKey::Artifact(artifact_id.trim().to_owned())),
              ContextKind::RemoteServer { server_id, .. } => Some(ContextKey::RemoteServer(server_id.trim().to_owned())),
 diff --git a/packages/desktop/apps/browser-engine/src/engine.rs b/packages/desktop/apps/browser-engine/src/engine.rs
-index 0c882b81..ba4f2c00 100644
+index 0c882b81..1bd6fc5b 100644
 --- a/packages/desktop/apps/browser-engine/src/engine.rs
 +++ b/packages/desktop/apps/browser-engine/src/engine.rs
 @@ -57,6 +57,8 @@ pub(crate) struct ManagedTab {
@@ -432,10 +435,11 @@ index 0c882b81..ba4f2c00 100644
      pub(crate) render_mode: lifecycle::TabRenderMode,
      pub(crate) awake: Arc<AtomicBool>,
      /// Whether it's currently visible in a desktop pane, to preserve visibility on transport reset.
-@@ -90,6 +92,10 @@ impl ManagedTab {
+@@ -90,6 +92,11 @@ impl ManagedTab {
      /// onto `ThreadId::UI` via `cef::post_task` so nested modal loops / callbacks never re-enter
      /// Chromium's non-reentrant `base::ObserverList`.
      pub(super) fn close_cef(&mut self, defer_on_windows: bool, events: &std::sync::mpsc::Sender<crate::Event>) {
++        self.host.close_dev_tools();
 +        if self.gone {
 +            drop(self._cdp_reg.take());
 +            return;
@@ -443,7 +447,7 @@ index 0c882b81..ba4f2c00 100644
          crate::host_clipboard::fail_all_pending(&self.browser, &self.host_clipboard_writes);
          let reg = self._cdp_reg.take();
          let host = self.host.clone();
-@@ -142,6 +148,7 @@ pub struct EngineManager {
+@@ -142,6 +149,7 @@ pub struct EngineManager {
      next_eref: u64,
      /// Agent commands waiting, in arrival order, for their tab's `WebAuthn.enable` reply.
      passkey_held: Vec<HostMsg>,
@@ -451,7 +455,7 @@ index 0c882b81..ba4f2c00 100644
      default_locked: bool, // `context::lock_chrome_services` held on `Default`
      pub(super) ext_clipboard_write_ids: Arc<Mutex<HashSet<String>>>,
      pub(super) registered_ext_ids: Arc<Mutex<HashSet<String>>>,
-@@ -197,6 +204,7 @@ impl EngineManager {
+@@ -197,6 +205,7 @@ impl EngineManager {
              crate::permissions::scrub_legacy_content_settings(&global);
              crate::context::disable_non_proxied_udp(&global);
          }
@@ -459,7 +463,7 @@ index 0c882b81..ba4f2c00 100644
          // Chrome services official lacks, off on `Default` too; else `Default` tabs are refused (N9).
          let default_locked = cef::request_context_get_global_context().is_some_and(|g| crate::context::lock_chrome_services(&g));
          let ext_clipboard_write_ids = Arc::new(Mutex::new(extensions.as_ref().map(|e| e.clipboard_write_ext_ids()).unwrap_or_default()));
-@@ -222,6 +230,7 @@ impl EngineManager {
+@@ -222,6 +231,7 @@ impl EngineManager {
              next_cdp_id: Arc::new(AtomicI32::new(100)),
              next_eref: 1,
              passkey_held: Vec::new(),
@@ -467,7 +471,18 @@ index 0c882b81..ba4f2c00 100644
              default_locked,
              ext_clipboard_write_ids,
              registered_ext_ids,
-@@ -270,10 +279,17 @@ impl EngineManager {
+@@ -260,7 +270,10 @@ impl EngineManager {
+         for t in self.tabs.values() {
+             t.cpu_shm.lock().unwrap().reset_for_disconnect();
+             crate::host_clipboard::fail_all_pending(&t.browser, &t.host_clipboard_writes);
++            t.host.close_dev_tools();
+         }
++        #[cfg(target_os = "macos")]
++        crate::mac_windows::dismiss();
+         self.previews.cancel_all_proxies();
+         self.downloads.cancel_all_pending_saves();
+         self.on_disconnect_lifecycle();
+@@ -270,10 +283,17 @@ impl EngineManager {
          if self.refuse_if_controlled_tab_blocked(&msg) {
              return true;
          }
@@ -485,7 +500,7 @@ index 0c882b81..ba4f2c00 100644
          self.handle_msg(msg)
      }
  
-@@ -350,6 +366,7 @@ impl Drop for EngineManager {
+@@ -350,6 +370,7 @@ impl Drop for EngineManager {
  
  pub(crate) use extensions::{Surface, classify_surface};
  mod dispatch;
@@ -690,7 +705,7 @@ index a9bb9058..27f88824 100644
                      // Reject synthetic modifier-click bypasses (e.g. `new MouseEvent('click', { ctrlKey: true })`)
                      // without a real user gesture by converting to the blocked-popup bar (`review-rd-engine.md`).
 diff --git a/packages/desktop/apps/browser-engine/src/lib.rs b/packages/desktop/apps/browser-engine/src/lib.rs
-index 5aee4d9a..1415a82e 100644
+index 5aee4d9a..afcd60b2 100644
 --- a/packages/desktop/apps/browser-engine/src/lib.rs
 +++ b/packages/desktop/apps/browser-engine/src/lib.rs
 @@ -13,6 +13,7 @@ mod d3d_frames;
@@ -701,16 +716,18 @@ index 5aee4d9a..1415a82e 100644
  mod engine;
  mod extensions;
  #[cfg(target_os = "linux")]
-@@ -29,7 +30,7 @@ mod linux_gpu;
+@@ -29,7 +30,9 @@ mod linux_gpu;
  #[cfg(target_os = "linux")]
  mod linux_sandbox;
  #[cfg(target_os = "macos")]
 -mod mac_app;
 +pub mod mac_app;
++#[cfg(target_os = "macos")]
++mod mac_windows;
  #[cfg(target_os = "macos")]
  mod mac_popup;
  #[cfg(target_os = "macos")]
-@@ -136,6 +137,8 @@ pub enum Event {
+@@ -136,6 +139,8 @@ pub enum Event {
      },
      /// Frame-level navigation signal for `chrome.webNavigation` (main frame + subframes).
      WebNav(extensions::web_nav::WebNavSignal),
@@ -719,7 +736,16 @@ index 5aee4d9a..1415a82e 100644
      /// Linux: a tab's frames can't come the way they do.
      #[cfg(target_os = "linux")]
      FramesFailed(dmabuf_frames::Failure),
-@@ -679,6 +682,10 @@ fn run_browser_inner(
+@@ -515,6 +520,8 @@ fn run_browser_inner(
+     step("cef_initialized");
+     #[cfg(windows)]
+     modal_pump::install();
++    #[cfg(target_os = "macos")]
++    in_autorelease_pool(mac_windows::install);
+ 
+     let (out_tx, out_rx) = output::Output::channel();
+     {
+@@ -679,6 +686,10 @@ fn run_browser_inner(
                      manager.on_tab_meta(tab_id, url, title, loading, audible);
                      true
                  }
@@ -730,8 +756,92 @@ index 5aee4d9a..1415a82e 100644
                  Event::WebNav(sig) => {
                      #[cfg(target_os = "macos")]
                      step_pump_cadence(&mut pump_state, PumpEvent::Activity(Instant::now()));
+@@ -689,6 +700,31 @@ fn run_browser_inner(
+         };
+     }
+ 
++    // CEF's work or AppKit's events. A panel or a menu keeps the call until it closes: meanwhile
++    // its loop runs the engine's turn, as `modal_pump` does on Windows. False to stop.
++    #[cfg(target_os = "macos")]
++    macro_rules! mac_work {
++        ($work:expr) => {{
++            let mut stop = false;
++            mac_windows::work(
++                &mut || {
++                    while let (false, Ok(event)) = (stop, rx.try_recv()) {
++                        stop = !dispatch!(event);
++                    }
++                    if stop {
++                        return mac_windows::dismiss();
++                    }
++                    cef::do_message_loop_work();
++                    manager.poll_picks();
++                    manager.release_passkey_held();
++                    manager.poll_frames();
++                },
++                $work,
++            );
++            !stop
++        }};
++    }
++
+     'run: loop {
+         // What already waits goes before CEF's work, so the app's first messages (Hello, the tab
+         // it opens) don't queue behind it; at most a turn's worth, so CEF's work keeps its turn.
+@@ -719,8 +755,12 @@ fn run_browser_inner(
+                 pump_at = None;
+             }
+             last_pump = now;
+-            #[cfg(not(windows))]
++            #[cfg(not(any(windows, target_os = "macos")))]
+             in_autorelease_pool(cef::do_message_loop_work);
++            #[cfg(target_os = "macos")]
++            if !in_autorelease_pool(|| mac_work!(cef::do_message_loop_work)) {
++                break 'run;
++            }
+             // A person's print dialog keeps this call until it closes: meanwhile its loop runs
+             // the engine's turn (`modal_pump`), so the app's messages and the other tabs go on.
+             #[cfg(windows)]
+@@ -745,7 +785,19 @@ fn run_browser_inner(
+             });
+         }
+         #[cfg(target_os = "macos")]
+-        let run_loop_hit_cap = in_autorelease_pool(|| mac_app::drain_run_loop(MAX_DRAIN));
++        #[cfg(target_os = "macos")]
++        let (mut run_loop_hit_cap, mut window_open) = (false, false);
++        // Chromium asks its print panel up from the run loop, not from its own work above.
++        #[cfg(target_os = "macos")]
++        if !in_autorelease_pool(|| {
++            mac_work!(|| {
++                run_loop_hit_cap = mac_app::drain_run_loop(MAX_DRAIN);
++                window_open = mac_windows::drain(MAX_DRAIN);
++            })
++        }) || mac_windows::asked_to_quit()
++        {
++            break 'run;
++        }
+         #[cfg(target_os = "linux")]
+         let run_loop_hit_cap = glib_pump::drain(MAX_DRAIN);
+         in_autorelease_pool(|| manager.poll_frames());
+@@ -762,6 +814,8 @@ fn run_browser_inner(
+         let cap_at = last_pump + pump_state.cap();
+         #[cfg(any(target_os = "macos", target_os = "linux"))]
+         let cap_at = if run_loop_hit_cap { cap_at.min(now + BURST_PUMP_DELAY) } else { cap_at };
++        #[cfg(target_os = "macos")]
++        let cap_at = if window_open { cap_at.min(now + mac_windows::EVERY) } else { cap_at };
+         let frame_wake = manager.next_frame_wake(now, FRAME_RETRY);
+         let cookie_wake = manager.next_cookie_wake(now, has_awake);
+         let wake = [pump_at, Some(cap_at), quit_at, frame_wake, cookie_wake]
+@@ -789,6 +843,7 @@ fn run_browser_inner(
+             break;
+         }
+     }
++    dray::ends_within(dray::SHUTDOWN_WAIT);
+     manager.shutdown_extensions();
+     let _ = std::fs::remove_file(&sock_path);
+     0
 diff --git a/packages/desktop/apps/browser-engine/src/mac_app.rs b/packages/desktop/apps/browser-engine/src/mac_app.rs
-index 99d9d01b..ad955ff7 100644
+index 99d9d01b..ea0601bb 100644
 --- a/packages/desktop/apps/browser-engine/src/mac_app.rs
 +++ b/packages/desktop/apps/browser-engine/src/mac_app.rs
 @@ -3,12 +3,13 @@
@@ -760,7 +870,26 @@ index 99d9d01b..ad955ff7 100644
      #[ivars = AppIvars]
      pub struct OpenCodeCefApplication;
  
-@@ -150,6 +151,73 @@ pub fn ensure_ns_application() {
+@@ -36,6 +37,18 @@ define_class!(
+             self.ivars().handling_send_event.set(prev);
+         }
+ 
++        /// macOS asks this of every program at log out. AppKit's own answer is `exit`, in the middle
++        /// of whatever Chromium is writing.
++        #[unsafe(method(terminate:))]
++        unsafe fn terminate(&self, _: *mut AnyObject) {
++            crate::mac_windows::ask_to_quit();
++        }
++
++        #[unsafe(method(drayQuit:))]
++        unsafe fn quit_dray(&self, _: *mut AnyObject) {
++            crate::mac_windows::quit_dray();
++        }
++
+         #[unsafe(method(currentEvent))]
+         unsafe fn current_event(&self) -> *mut NSEvent {
+             if self.ivars().handling_send_event.get() == Bool::NO
+@@ -150,6 +163,73 @@ pub fn ensure_ns_application() {
      assert!(NSApp(mtm).isKindOfClass(OpenCodeCefApplication::class()));
  }
  
@@ -834,7 +963,7 @@ index 99d9d01b..ad955ff7 100644
  #[link(name = "CoreFoundation", kind = "framework")]
  unsafe extern "C" {
      static kCFRunLoopDefaultMode: *const c_void;
-@@ -202,7 +270,7 @@ impl CookieKey {
+@@ -202,7 +282,7 @@ impl CookieKey {
  /// This run's key, with what decided it.
  pub struct KeyDecision {
      pub key: CookieKey,
@@ -843,7 +972,7 @@ index 99d9d01b..ad955ff7 100644
      pub signed: bool,
  }
  
-@@ -259,16 +327,16 @@ fn keychain_ready() -> bool {
+@@ -259,16 +339,16 @@ fn keychain_ready() -> bool {
      }
  }
  
@@ -1044,3 +1173,22 @@ index 30a86347..b7473e4d 100644
          fn on_before_dev_tools_popup(
              &self,
              _browser: Option<&mut Browser>,
+diff --git a/packages/desktop/apps/browser-engine/src/startup/mod.rs b/packages/desktop/apps/browser-engine/src/startup/mod.rs
+index daf59942..1f9656a8 100644
+--- a/packages/desktop/apps/browser-engine/src/startup/mod.rs
++++ b/packages/desktop/apps/browser-engine/src/startup/mod.rs
+@@ -200,6 +200,7 @@ pub(crate) fn accept_connections(
+             for (id, stream) in (1u64..).zip(listener.incoming()) {
+                 let Ok(stream) = stream else { continue };
+                 let Ok(writer) = stream.try_clone() else { continue };
++                crate::dray::app_is_back(id);
+                 if events.send(crate::Event::Connected { id, writer }).is_err() {
+                     break;
+                 }
+@@ -532,5 +533,6 @@ fn read_messages(
+             }
+         }
+         let _ = events.send(crate::Event::Disconnected { id });
++        crate::dray::app_left(id);
+     });
+ }
