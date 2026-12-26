@@ -55,6 +55,7 @@ icu_datetime = "~2.3"
 icu_locale_core = "2"
 writeable = "0.6"
 sys-locale = "0.3"
+flate2 = "1"
 futures = "0.3"
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "tiff", "webp"] }
 log = "0.4"

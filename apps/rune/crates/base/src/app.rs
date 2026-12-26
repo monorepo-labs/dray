@@ -1173,9 +1173,12 @@ impl App {
                 };
                 // Tasks at work in the background send hundreds of these a second. One
                 // for a chat not held can show nowhere, and would draw the whole window
-                // again. Where nothing waits for it either, the log has it.
+                // again. Where nothing waits for it either, the log has it, and any copy.
                 if let Some((id, logged)) = Self::of_a_chat(&name, &payload) {
                     if logged && self.store.passes_over(id) {
+                        if self.store.follows(id) {
+                            self.chats(|store| store.follow(&payload));
+                        }
                         return false;
                     }
                     seen = self.store.chats.contains_key(id);

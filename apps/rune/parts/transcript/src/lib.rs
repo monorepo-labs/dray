@@ -707,6 +707,8 @@ fn chat(app: &App, id: &str) -> El {
         .min_h(0.0)
         .py(scroll::PAD)
         .pr(gutter)
+        // Turns still to be read land above these, so they start where they will stand.
+        .children(chat.older_before.is_some().then(|| rune::el().key("above").grow(1.0)))
         .child(list)
         .on_mount(move |app: &mut App, tx: &mut Tx| {
             scroll::shown(app, &mounted, tx);

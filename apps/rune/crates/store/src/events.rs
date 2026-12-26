@@ -196,6 +196,7 @@ impl Store {
             if let Some(chat) = held {
                 chat.supersede(&event);
             }
+            self.keep_event(&event);
             if self.awaits(&id) {
                 self.early.hold(event);
             }
@@ -361,6 +362,8 @@ impl Store {
         self.picks.unsent.remove(id);
         self.questions.forget(id);
         self.kept.forget(id);
+        self.cloud.forget(id);
+        self.warm.forget(id);
         self.list_version += 1;
         if self.selected.as_deref() == Some(id) {
             self.new_task();
@@ -383,6 +386,10 @@ impl Store {
         let servers = &self.servers;
         let ours = |id: &str| servers.of(id) == server;
         self.early.stale(ours);
+        self.copies_dropped(server);
+        let servers = &self.servers;
+        let ours = |id: &str| servers.of(id) == server;
+        self.kept.hears(ours);
 
         self.asks.retain(|a| !ours(&a.session_id));
         self.asks.extend(asks);
