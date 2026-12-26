@@ -918,6 +918,10 @@ struct Home {
     /// agents were last updated. None for one from before Dray read them.
     #[serde(default)]
     agents: Option<BaseAgents>,
+    /// As [`BoatBase::dray_tried`].
+    #[serde(default)]
+    dray_tried: Option<String>,
+    /// As [`BoatBase::agents_checked_at`].
     #[serde(default)]
     agents_checked_at: Option<String>,
     /// Dray's image, saved in the reader's account as [`IMAGE_NAME`] once
@@ -2468,7 +2472,7 @@ pub async fn boat_home_update_dray(channel: String, at_least: Option<String>, pr
             drop(using);
             rest_home_later(&c, &id);
             let version = ran?;
-            edit_home(p, |h| h.dray = Some(version)).await
+            edit_home(p, |h| (h.dray, h.dray_tried) = (Some(version), None)).await
         }
         .await;
         *HOME_UPDATE.of(p).lock().unwrap_or_else(|e| e.into_inner()) = (false, done.err());
@@ -2501,13 +2505,14 @@ pub async fn boat_home_update_agents(provider: Option<String>) -> Result<BoatHom
     if read_home(p).await.sandbox.is_none() {
         return Err(format!("Sign in on {} first.", p.label()));
     }
-    update_home_agents(c, true);
+    update_home_agents(c, true, None);
     Ok(home_state(p).await)
 }
 
-/// Runs [`boat_home_update_agents`]'s work, or the daily check's, whose
-/// failure is logged and drawn nowhere: nobody asked for it.
-fn update_home_agents(c: Conn, asked: bool) {
+/// Runs [`boat_home_update_agents`]'s work, or the daily check's, which takes
+/// Dray to `dray` first and whose failure is logged and drawn nowhere: nobody
+/// asked for it.
+fn update_home_agents(c: Conn, asked: bool, dray: Option<DrayDue>) {
     let p = c.account;
     if !take_home(p) {
         return;
@@ -2518,6 +2523,11 @@ fn update_home_agents(c: Conn, asked: bool) {
                 let _one = OPENING.of(p).lock_owned().await;
                 (home_up(&c, &|_: &str| {}).await?, UsingHome::start(p))
             };
+            if let Some(due) = &dray {
+                if let Err(e) = home_dray_on(&c, &id, due).await {
+                    eprintln!("[byo {}] the sign-ins sandbox's Dray: {e}", p.id());
+                }
+            }
             let ran = home_agents_on(&c, &id, asked).await;
             drop(using);
             rest_home_later(&c, &id);
@@ -2529,6 +2539,19 @@ fn update_home_agents(c: Conn, asked: bool) {
         }
         *HOME_UPDATE.of(p).lock().unwrap_or_else(|e| e.into_inner()) = (false, done.err().filter(|_| asked));
     });
+}
+
+/// Takes Dray on the running sign-ins sandbox to the release `due` names.
+async fn home_dray_on(c: &Conn, id: &str, due: &DrayDue) -> Result<(), String> {
+    let p = c.account;
+    let _awake = Awake::keep(c, id);
+    edit_home(p, |h| h.dray_tried = Some(due.want.clone())).await?;
+    match bring_dray_to(c, id, due).await? {
+        DrayRan::Current(version) | DrayRan::Moved(version) => {
+            edit_home(p, |h| (h.dray, h.dray_tried) = (Some(version), None)).await
+        }
+        DrayRan::Failed(why) => Err(why),
+    }
 }
 
 async fn home_agents_on(c: &Conn, id: &str, asked: bool) -> Result<(), String> {
@@ -2684,7 +2707,13 @@ pub struct BoatBase {
     /// before Dray read them.
     #[serde(default)]
     pub agents: Option<BaseAgents>,
-    /// When the vendors were last asked about them ([`agents_due`]).
+    /// The Dray release an update was last tried at, as [`BaseAgents::tried`]
+    /// is for an agent: one that failed waits for the next release.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(skip)]
+    pub dray_tried: Option<String>,
+    /// When the daily check last measured its agents and Dray ([`agents_due`]).
+    /// An update by hand leaves it, or one a day would put the check off for good.
     #[serde(default)]
     #[ts(skip)]
     pub agents_checked_at: Option<String>,
@@ -2872,6 +2901,7 @@ async fn save_setup(p: Account, repo: &str, setup: BaseSetup) -> Result<BoatBase
             error: None,
             dray: None,
             agents: None,
+            dray_tried: None,
             agents_checked_at: None,
             job: None,
             auto: None,
@@ -3068,7 +3098,7 @@ pub async fn boat_base_update_agents(repo: String, provider: Option<String>) -> 
     let base = base_of(&read_bases(p).await, &repo).cloned().ok_or("That project has no base.")?;
     if let (Some(agents), false) = (&base.agents, building_here(p, &repo)) {
         let latest = agents::vendors(agents).await;
-        let base = heard_vendors(p, &repo, &latest).await?;
+        let base = edit_base(p, &repo, |b| heard_vendors(b, &latest)).await?;
         if base.agents.as_ref().is_some_and(|a| a.behind.is_empty()) {
             let unheard: Vec<&str> = agents.on.keys().filter(|a| !latest.contains_key(*a)).map(|a| agents::label(a)).collect();
             return match latest.is_empty() {
@@ -3077,18 +3107,14 @@ pub async fn boat_base_update_agents(repo: String, provider: Option<String>) -> 
             };
         }
     }
-    start(c, repo, BaseJob::UpdateAgents, Work::Agents { asked: true }).await
+    start(c, repo, BaseJob::UpdateAgents, Work::Agents { asked: true, dray: None }).await
 }
 
-/// Notes the vendors' answers on `repo`'s base, and that they were asked.
-async fn heard_vendors(p: Account, repo: &str, latest: &agents::Versions) -> Result<BoatBase, String> {
-    edit_base(p, repo, |b| {
-        b.agents_checked_at = Some(now_rfc3339());
-        if let Some(agents) = &mut b.agents {
-            agents.heard(latest);
-        }
-    })
-    .await
+/// Notes the vendors' answers on a base.
+fn heard_vendors(base: &mut BoatBase, latest: &agents::Versions) {
+    if let Some(agents) = &mut base.agents {
+        agents.heard(latest);
+    }
 }
 
 /// Sets `repo`'s auto rebuild, or turns it off with none. Only slots from
@@ -3191,8 +3217,9 @@ enum Work {
     Dray { channel: String, at_least: Option<String> },
     SignIns,
     /// The daily check's where not `asked`: it takes no version that failed
-    /// before, and however it ends the row reads as it did.
-    Agents { asked: bool },
+    /// before, Dray's to `dray` with the agents, and however it ends the row
+    /// reads as it did.
+    Agents { asked: bool, dray: Option<DrayDue> },
 }
 
 /// Held from the check that no job runs on a base to that job's handle
@@ -3224,7 +3251,7 @@ async fn start(c: Conn, repo: String, job: BaseJob, work: Work) -> Result<BoatBa
         Work::Build { .. } => plan(&repo, &setup),
         Work::Dray { .. } if base.ready() => dray_plan(),
         Work::SignIns if base.ready() => sign_ins_plan(),
-        Work::Agents { .. } if base.ready() => agents_plan(),
+        Work::Agents { dray, .. } if base.ready() => agents_plan(dray.is_some()),
         Work::Dray { .. } | Work::SignIns | Work::Agents { .. } => return Err("Build the base first.".into()),
     };
     let fresh = matches!(work, Work::Build { .. });
@@ -3270,7 +3297,7 @@ async fn start(c: Conn, repo: String, job: BaseJob, work: Work) -> Result<BoatBa
                     Work::Build { current } => assisted(&c, &repo, setup, *current && base.ready(), helper, precheck).await,
                     Work::Dray { channel, at_least } => update_base_dray(&c, &repo, channel, at_least.as_deref()).await,
                     Work::SignIns => base_sign_ins(&c, &repo).await,
-                    Work::Agents { asked } => update_base_agents(&c, &repo, *asked).await,
+                    Work::Agents { asked, dray } => update_base_agents(&c, &repo, *asked, dray.as_ref()).await,
                 };
                 (done, TRACK.with(|t| t.get()))
             };
@@ -3287,7 +3314,7 @@ async fn start(c: Conn, repo: String, job: BaseJob, work: Work) -> Result<BoatBa
             // one that worked leaves a failed build's error standing: neither
             // touched what the last build did.
             let (agents, quiet) = match work {
-                Work::Agents { asked } => (true, !asked),
+                Work::Agents { asked, .. } => (true, !asked),
                 _ => (false, false),
             };
             if let (Err(e), true) = (&done, quiet) {
@@ -3802,63 +3829,111 @@ async fn base_sign_ins(c: &Conn, repo: &str) -> Result<(), String> {
     save(c, repo, &base, &id, awake).await
 }
 
-/// The steps an agents job shows, in order.
-fn agents_plan() -> Vec<BuildStep> {
+/// The steps an agents job shows, in order, the daily one's Dray first where
+/// it is behind.
+fn agents_plan(dray: bool) -> Vec<BuildStep> {
     let step = |name: &str| BuildStep { name: name.into(), detail: None, state: StepState::Waiting, log: None };
-    vec![step("Sandbox"), step("Update agents"), step("Save base")]
+    let mut steps = vec![step("Sandbox"), step("Update agents"), step("Save base")];
+    if dray {
+        steps.insert(1, step("Update Dray"));
+    }
+    steps
 }
 
-/// Updates each agent behind on a copy of `repo`'s base with its own updater
-/// and saves that as the base. Saved only where an agent moved and none was
-/// lost, so the base is never worse for it; a copy with nothing to update or
-/// save is deleted.
-async fn update_base_agents(c: &Conn, repo: &str, asked: bool) -> Result<(), String> {
+/// Updates each agent behind on a copy of `repo`'s base with its own updater,
+/// and Dray first where `dray` says it is due, and saves that as the base.
+/// Saved only where one of them moved and none was lost, so the base is never
+/// worse for it; a copy with nothing to update or save is deleted.
+async fn update_base_agents(c: &Conn, repo: &str, asked: bool, dray: Option<&DrayDue>) -> Result<(), String> {
     let p = c.account;
     let base = base_of(&read_bases(p).await, repo).cloned().ok_or("That base is gone.")?;
     step_to(p, repo, 0, StepState::Running, None).await?;
     let Made { id, from, awake, .. } = base_sandbox(c, repo, &base, true).await?;
     step_to(p, repo, 0, StepState::Done, Some(from)).await?;
 
-    step_to(p, repo, 1, StepState::Running, None).await?;
-    phase(SandboxPhase::UpdateAgents);
-    let mut agents = measured(c, &id, base.agents.clone().unwrap_or_default()).await?;
-    let due = agents.due(asked);
-    // Noted before they run, so a server stopped halfway through one doesn't
-    // come back to it every day.
-    agents.trying(&due);
-    edit_base(p, repo, |b| {
-        b.agents = Some(agents.clone());
-        b.agents_checked_at = Some(now_rfc3339());
-    })
-    .await?;
-    let done = agents::update_all(c, &id, &agents, &due).await?;
-    if !done.broken.is_empty() {
-        // Only what broke is held back: the rest go again at the next check.
-        edit_base(p, repo, |b| {
-            if let Some(agents) = &mut b.agents {
-                agents.tried.retain(|a, _| !done.moved.contains(a));
+    let mut failed = Vec::new();
+    let mut dray_moved = false;
+    if let Some(due) = dray {
+        step_to(p, repo, 1, StepState::Running, None).await?;
+        phase(SandboxPhase::UpdateDray);
+        // Noted before it runs, as an agent's try is below.
+        edit_base(p, repo, |b| b.dray_tried = Some(due.want.clone())).await?;
+        wake_server(c, &id).await?;
+        let said = match bring_dray_to(c, &id, due).await? {
+            DrayRan::Moved(version) => {
+                dray_moved = true;
+                version
             }
-        })
-        .await?;
-        let lost: Vec<&str> = done.broken.iter().map(|a| agents::label(a)).collect();
-        return Err(format!("{} stopped running, so the base was left as it was.", lost.join(", ")));
+            DrayRan::Current(version) => {
+                edit_base(p, repo, |b| (b.dray, b.dray_tried) = (Some(version.clone()), None)).await?;
+                version
+            }
+            DrayRan::Failed(why) => {
+                eprintln!("[byo {}] {repo}'s Dray: {why}", p.id());
+                failed.push(why.clone());
+                why
+            }
+        };
+        step_to(p, repo, 1, StepState::Done, Some(said)).await?;
     }
-    if done.moved.is_empty() {
-        if !done.failed.is_empty() {
-            return Err(done.summary());
+
+    let at = 1 + usize::from(dray.is_some());
+    step_to(p, repo, at, StepState::Running, None).await?;
+    phase(SandboxPhase::UpdateAgents);
+    let done = match agents_on_copy(c, repo, &id, &base, asked).await {
+        Ok(done) => done,
+        // Dray was fine: it goes again at the next check, without what broke.
+        Err(e) if dray_moved => {
+            edit_base(p, repo, |b| b.dray_tried = None).await?;
+            return Err(e);
         }
-        step_to(p, repo, 1, StepState::Done, Some("Up to date".into())).await?;
+        Err(e) => return Err(e),
+    };
+    if !done.failed.is_empty() {
+        failed.push(done.summary());
+    }
+    if done.moved.is_empty() && !dray_moved {
+        if !failed.is_empty() {
+            return Err(failed.join(" "));
+        }
+        step_to(p, repo, at, StepState::Done, Some("Up to date".into())).await?;
         drop_sandbox_of(c, repo).await;
-        return edit_base(p, repo, |b| b.steps.truncate(2)).await.map(drop);
+        return edit_base(p, repo, |b| b.steps.truncate(at + 1)).await.map(drop);
     }
     if !done.failed.is_empty() {
         eprintln!("[byo {}] {repo}'s agents: {}", p.id(), done.summary());
     }
-    step_to(p, repo, 1, StepState::Done, Some(done.summary())).await?;
+    let said = Some(done.summary()).filter(|s| !s.is_empty()).unwrap_or_else(|| "Up to date".into());
+    step_to(p, repo, at, StepState::Done, Some(said)).await?;
 
-    step_to(p, repo, 2, StepState::Running, None).await?;
+    step_to(p, repo, at + 1, StepState::Running, None).await?;
     phase(SandboxPhase::Save);
     save(c, repo, &base, &id, awake).await
+}
+
+/// Updates the agents behind on `id`, a copy of `repo`'s base. `Err` where one
+/// that ran before was lost, so the copy must not be saved.
+async fn agents_on_copy(c: &Conn, repo: &str, id: &str, base: &BoatBase, asked: bool) -> Result<agents::Updated, String> {
+    let p = c.account;
+    let mut agents = measured(c, id, base.agents.clone().unwrap_or_default()).await?;
+    let due = agents.due(asked);
+    // Noted before they run, so a server stopped halfway through one doesn't
+    // come back to it every day.
+    agents.trying(&due);
+    edit_base(p, repo, |b| b.agents = Some(agents.clone())).await?;
+    let done = agents::update_all(c, id, &agents, &due).await?;
+    if done.broken.is_empty() {
+        return Ok(done);
+    }
+    // Only what broke is held back: the rest go again at the next check.
+    edit_base(p, repo, |b| {
+        if let Some(agents) = &mut b.agents {
+            agents.tried.retain(|a, _| !done.moved.contains(a));
+        }
+    })
+    .await?;
+    let lost: Vec<&str> = done.broken.iter().map(|a| agents::label(a)).collect();
+    Err(format!("{} stopped running, so the base was left as it was.", lost.join(", ")))
 }
 
 /// Updates Dray on a copy of `repo`'s base and saves that as the base, with
@@ -3872,10 +3947,7 @@ async fn update_base_dray(c: &Conn, repo: &str, channel: &str, at_least: Option<
 
     step_to(p, repo, 1, StepState::Running, None).await?;
     phase(SandboxPhase::UpdateDray);
-    // A fork of a kept base carries the sealed disk with no serve token, and
-    // the image's server waits for one before it starts. Seal takes it again.
-    c.put_file(&id, ".dray/serve-token", &mint_token()).await?;
-    c.put_file(&id, ".dray/cloud.json", "{}").await?;
+    wake_server(c, &id).await?;
     let version = update_dray_on(c, &id, channel, at_least).await?;
     step_to(p, repo, 1, StepState::Done, Some(version)).await?;
 
@@ -3884,19 +3956,79 @@ async fn update_base_dray(c: &Conn, repo: &str, channel: &str, at_least: Option<
     save(c, repo, &base, &id, awake).await
 }
 
+/// Lets the server start on `id`, a copy of a base. A fork of a kept base
+/// carries the sealed disk with no serve token, and the image's server waits
+/// for one before it starts. Seal takes it again.
+async fn wake_server(c: &Conn, id: &str) -> Result<(), String> {
+    c.put_file(id, ".dray/serve-token", &mint_token()).await?;
+    c.put_file(id, ".dray/cloud.json", "{}").await?;
+    Ok(())
+}
+
+/// The release the daily check takes a sandbox's Dray to.
+struct DrayDue {
+    channel: &'static str,
+    want: String,
+}
+
+impl DrayDue {
+    /// `latest` on `channel` where the app's Update chip would offer it over
+    /// `have`, short of a release already tried. A sandbox that says none is
+    /// behind, as the chip has it.
+    fn of(have: Option<&str>, tried: Option<&str>, latest: Option<&str>, channel: &'static str) -> Option<DrayDue> {
+        let want = latest.filter(|want| have.is_none_or(|have| behind(have, want)) && tried != Some(want))?;
+        Some(DrayDue { channel, want: want.into() })
+    }
+}
+
+/// What [`bring_dray_to`] did.
+enum DrayRan {
+    /// There already: the row was read before it moved.
+    Current(String),
+    Moved(String),
+    /// Why, with the Dray that was there still on it.
+    Failed(String),
+}
+
+/// Takes Dray on sandbox `id` to the release `due` names, never down one.
+/// `Err` where what is there now is neither that nor what was.
+async fn bring_dray_to(c: &Conn, id: &str, due: &DrayDue) -> Result<DrayRan, String> {
+    let had = dray_on(c, id).await;
+    if let Some(had) = had.as_ref().filter(|had| !behind(had, &due.want)) {
+        return Ok(DrayRan::Current(had.clone()));
+    }
+    match update_dray_on(c, id, due.channel, Some(&due.want)).await {
+        Ok(version) => Ok(DrayRan::Moved(version)),
+        Err(why) if had.is_some() && dray_on(c, id).await == had => Ok(DrayRan::Failed(why)),
+        Err(why) => Err(why),
+    }
+}
+
 /// Runs `dray update` on a sandbox, restarts its server onto the new binary
 /// and waits for it, then prints the release now there. A server writes
 /// `serve-port` once it listens, so its coming back is the check that the
-/// new one started.
+/// new one started. Where it doesn't, the binaries there before are put back:
+/// on the sign-ins sandbox this is no copy.
 const UPDATE_SH: &str = r#"export PATH="$HOME/.local/bin:$PATH"
-log=$(mktemp)
-dray update --channel "$DRAY_CHANNEL" >"$log" 2>&1 || { tail -n 3 "$log"; rm -f "$log"; exit 1; }
-rm -f "$log" "$HOME/.dray/serve-port"
-systemctl --user daemon-reload 2>/dev/null
-systemctl --user restart dray 2>/dev/null || { dray server stop; dray server start; } >/dev/null 2>&1
+bin="$HOME/.local/bin"; mkdir -p "$HOME/.cache"
+log=$(mktemp); was=$(mktemp -d "$HOME/.cache/dray-was.XXXXXX")
+cp -a "$bin/dray" "$bin/dray-serve" "$was/" 2>/dev/null
+done_with() { rm -rf "$log" "$was"; exit "$1"; }
+restart() {
+  rm -f "$HOME/.dray/serve-port"
+  systemctl --user daemon-reload 2>/dev/null
+  systemctl --user restart dray 2>/dev/null || { dray server stop; dray server start; } >/dev/null 2>&1
+}
+put_back() {
+  for f in dray dray-serve; do [ -e "$was/$f" ] && mv -f "$was/$f" "$bin/$f"; done
+  dray skill install >/dev/null 2>&1
+}
+dray update --channel "$DRAY_CHANNEL" >"$log" 2>&1 || { tail -n 3 "$log"; put_back; done_with 1; }
+restart
 for _ in $(seq 90); do [ -s "$HOME/.dray/serve-port" ] && break; sleep 1; done
-[ -s "$HOME/.dray/serve-port" ] || { echo "Dray's server didn't start after the update."; exit 2; }
-dray-serve --version"#;
+[ -s "$HOME/.dray/serve-port" ] || { echo "Dray's server didn't start after the update."; put_back; restart; done_with 2; }
+dray-serve --version
+done_with 0"#;
 
 /// Updates Dray on sandbox `id` on `channel` and answers the release it
 /// landed, which must reach `at_least` where one is named.
@@ -4051,8 +4183,11 @@ async fn record_save(
         b.snapshot = snapshot.clone();
         // A rebuild by hand may have mended what an update failed on. An auto
         // one is no such thing, and would bring a failed version back daily.
-        if let (Some(BaseJob::Build), Some(agents)) = (b.job, &mut b.agents) {
-            agents.tried.clear();
+        if b.job == Some(BaseJob::Build) {
+            b.dray_tried = None;
+            if let Some(agents) = &mut b.agents {
+                agents.tried.clear();
+            }
         }
         match on {
             Some(on) => b.agents.get_or_insert_default().read(on),
@@ -4064,8 +4199,10 @@ async fn record_save(
             b.built_at = Some(now.clone());
         }
         b.error = None;
-        if dray.is_some() {
-            b.dray = dray.clone();
+        if let Some(dray) = &dray {
+            // One that landed is forgotten, as an agent's is.
+            b.dray_tried.take_if(|tried| !behind(dray, tried));
+            b.dray = Some(dray.clone());
         }
         // An app's failed build stays failed on a saved base.
         for step in b.steps.iter_mut().filter(|s| s.state != StepState::Failed) {
@@ -4979,7 +5116,7 @@ async fn rebuild_due(c: &Conn) {
     }
 }
 
-/// How often the vendors are asked about a base's agents.
+/// How often a base's agents and Dray are measured.
 fn check_due(checked_at: Option<&str>, now: chrono::DateTime<chrono::Utc>) -> bool {
     checked_at
         .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
@@ -4987,10 +5124,11 @@ fn check_due(checked_at: Option<&str>, now: chrono::DateTime<chrono::Utc>) -> bo
 }
 
 /// Once a day, measures each base's agents, and the sign-ins sandbox's,
-/// against their vendors with no sandbox started, and starts one update where
-/// an agent is behind. One nobody has read yet is read by its job, once. With
-/// the switch off it only measures, for the row's chip. Never beside another
-/// job on this server.
+/// against their vendors, and its Dray against the newest release on the
+/// app's channel, with no sandbox started. Starts one update where anything
+/// is behind, for all of it at once, so a base is saved once. One whose agents
+/// nobody has read yet is read by its job, once. With the switch off it only
+/// measures, for the row's chip. Never beside another job on this server.
 async fn agents_due(c: &Conn) {
     let p = c.account;
     if builds().iter().any(|(_, h)| !h.is_finished()) || home_updating(p) {
@@ -4998,7 +5136,9 @@ async fn agents_due(c: &Conn) {
     }
     let now = chrono::Utc::now();
     let auto = crate::agent_upkeep::auto_on().await;
-    let wants = |agents: &Option<BaseAgents>| auto && agents.as_ref().is_none_or(|a| !a.due(false).is_empty());
+    let beta = crate::settings::read().await.dray_beta;
+    let channel = if beta { "beta" } else { "stable" };
+    let wants = |agents: &Option<BaseAgents>| agents.as_ref().is_none_or(|a| !a.due(false).is_empty());
     let due = read_bases(p)
         .await
         .into_iter()
@@ -5008,11 +5148,17 @@ async fn agents_due(c: &Conn) {
             Some(agents) => agents::vendors(agents).await,
             None => Default::default(),
         };
-        let Ok(base) = heard_vendors(p, &base.repo, &latest).await else { continue };
-        if !wants(&base.agents) {
+        let latest_dray = crate::servers::latest_dray(beta).await;
+        let heard = edit_base(p, &base.repo, |b| {
+            b.agents_checked_at = Some(now_rfc3339());
+            heard_vendors(b, &latest);
+        });
+        let Ok(base) = heard.await else { continue };
+        let dray = DrayDue::of(base.dray.as_deref(), base.dray_tried.as_deref(), latest_dray.as_deref(), channel);
+        if !auto || !wants(&base.agents) && dray.is_none() {
             continue;
         }
-        match start(c.clone(), base.repo.clone(), BaseJob::UpdateAgents, Work::Agents { asked: false }).await {
+        match start(c.clone(), base.repo.clone(), BaseJob::UpdateAgents, Work::Agents { asked: false, dray }).await {
             Ok(_) => return,
             Err(e) => eprintln!("[byo {}] couldn't update {}'s agents: {e}", p.id(), base.repo),
         }
@@ -5028,16 +5174,18 @@ async fn agents_due(c: &Conn) {
         Some(agents) => agents::vendors(agents).await,
         None => Default::default(),
     };
+    let latest_dray = crate::servers::latest_dray(beta).await;
     let heard = edit_home(p, |h| {
         h.agents_checked_at = Some(now_rfc3339());
         if let Some(agents) = &mut h.agents {
             agents.heard(&latest);
         }
-        h.agents.clone()
-    })
-    .await;
-    if heard.is_ok_and(|agents| wants(&agents)) {
-        update_home_agents(c.clone(), false);
+        h.clone()
+    });
+    let Ok(home) = heard.await else { return };
+    let dray = DrayDue::of(home.dray.as_deref(), home.dray_tried.as_deref(), latest_dray.as_deref(), channel);
+    if auto && (wants(&home.agents) || dray.is_some()) {
+        update_home_agents(c.clone(), false, dray);
     }
 }
 
@@ -6729,6 +6877,18 @@ BUILD FAILED in 41s\n\
         assert!(!behind("0.28.0", "0.27.0"), "ahead of the channel is not behind");
     }
 
+    #[test]
+    fn dray_is_due_once_per_release_and_never_down_one() {
+        let due = |have, tried, latest| DrayDue::of(have, tried, latest, "stable").map(|d| d.want);
+        assert_eq!(due(Some("0.32.0"), None, Some("0.36.3")).as_deref(), Some("0.36.3"));
+        assert_eq!(due(None, None, Some("0.36.3")).as_deref(), Some("0.36.3"), "one that says none is behind");
+        assert_eq!(due(Some("0.36.3"), None, Some("0.36.3")), None);
+        assert_eq!(due(Some("0.37.0-beta.1"), None, Some("0.36.3")), None, "a base from beta stays on stable");
+        assert_eq!(due(Some("0.32.0"), None, None), None, "releases unread");
+        assert_eq!(due(Some("0.32.0"), Some("0.36.3"), Some("0.36.3")), None, "failed once, waits");
+        assert_eq!(due(Some("0.32.0"), Some("0.36.3"), Some("0.36.4")).as_deref(), Some("0.36.4"), "a newer one is a new try");
+    }
+
     fn at(s: &str) -> chrono::DateTime<chrono::Utc> {
         chrono::DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&chrono::Utc)
     }
@@ -6768,6 +6928,7 @@ BUILD FAILED in 41s\n\
             error: None,
             dray: None,
             agents: None,
+            dray_tried: None,
             agents_checked_at: None,
             job: None,
             auto: None,

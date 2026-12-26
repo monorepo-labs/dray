@@ -253,3 +253,186 @@ fn a_script_slow_to_start_is_never_read_off_its_last_run() {
         assert_eq!(link.url, "https://accounts.x.ai/new", "the last sign-in's link was read");
     });
 }
+
+/// Has the newest Dray out read as `stable`, and `beta` on that channel.
+async fn releases(stable: &'static str, beta: &'static str) {
+    let body = |v: &str| -> &'static str { Box::leak(format!(r#"{{"version":"{v}"}}"#).into_boxed_str()) };
+    let (stable, beta) = (body(stable), body(beta));
+    let routes = vec![("/stable.json", 200, stable), ("/beta.json", 200, beta), ("/cli-stable.json", 200, stable), ("/cli-beta.json", 200, beta)];
+    std::env::set_var("DRAY_RELEASE_MANIFESTS", crate::releases::tests::stub(routes).await.0);
+}
+
+/// Puts a Dray on sandbox `id` whose `dray update` lands `lands`, or fails
+/// where that is empty, and which starts unless it is `starts_not`; and a
+/// Claude Code whose updater works.
+fn with_dray(fake: &Fake, id: &str, has: &str, lands: &str, starts_not: &str) {
+    let bin = fake.home(id).join(".local/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(fake.home(id).join(".dray")).unwrap();
+    let put = |name: &str, body: &str| crate::test_script::script(&bin.join(name), &format!("#!/bin/sh\n{body}\n"));
+    put("dray-serve", &format!("echo dray-serve {has}"));
+    let update = match lands {
+        "" => "echo no network; exit 1".to_string(),
+        v => format!("echo \"$3\" >~/channel; printf '#!/bin/sh\\necho dray-serve {v}\\n' >~/new; chmod +x ~/new; mv ~/new ~/.local/bin/dray-serve"),
+    };
+    put("dray", &format!("[ \"$1\" = update ] || exit 0\n{update}"));
+    put("systemctl", &format!("case \"$*\" in *restart*) dray-serve | grep -q ' {starts_not}$' || echo 1 >~/.dray/serve-port ;; esac"));
+    // Nothing here is worth a real wait.
+    put("sleep", "exit 0");
+    // Every agent, or a host that has one would have its own updater run.
+    for agent in AGENTS.iter().filter(|a| a.harness.is_some()) {
+        put(agent.bin, "exit 1");
+    }
+    put("claude", "f=~/claude-version; [ \"$1\" = --version ] || echo 9999.0.0 >$f; cat $f 2>/dev/null || echo 2.1.0");
+    put("bun", "echo 1.9.0");
+}
+
+fn agents_on(version: &str) -> Option<BaseAgents> {
+    let one = |v: &str| agents::Versions::from([("claude_code".to_string(), v.to_string())]);
+    Some(BaseAgents { on: one(version), latest: one("2.1.0"), ..Default::default() })
+}
+
+const BUILT: &str = "2026-12-01T00:00:00Z";
+
+/// A base kept as a stopped sandbox with Dray 0.32.0 and Claude Code 2.1.0 on it.
+async fn old_base(fake: &Fake, lands: &str, starts_not: &str) -> String {
+    let id = fake.sandbox("boat", "stopped");
+    with_dray(fake, &id, "0.32.0", lands, starts_not);
+    saved(Account::first(Provider::Boat), |b| {
+        (b.status, b.kept, b.built_at) = (BaseStatus::Ready, Some(id.clone()), Some(BUILT.into()));
+        (b.dray, b.agents) = (Some("0.32.0".into()), agents_on("2.1.0"));
+    })
+    .await;
+    id
+}
+
+/// Runs the daily check as if a day had passed, to the end of what it starts.
+/// Whether it started a job on the base.
+async fn a_day_on(c: &Conn) -> bool {
+    edit_bases(c.account, |all| all.iter_mut().for_each(|b| b.agents_checked_at = None)).await.unwrap();
+    edit_home(c.account, |h| h.agents_checked_at = None).await.unwrap();
+    agents_due(c).await;
+    let started = !builds().is_empty();
+    soon("the job ends", async || !builds().iter().any(|(_, h)| !h.is_finished()) && !home_updating(c.account)).await;
+    builds().clear();
+    started
+}
+
+async fn the_base(c: &Conn) -> BoatBase {
+    read_bases(c.account).await.remove(0)
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_daily_check_saves_dray_and_the_agents_at_once() {
+    alone("the_daily_check_saves_dray_and_the_agents_at_once", |fake| async move {
+        let c = on(Provider::Boat);
+        releases("0.36.3", "0.37.0-beta.1").await;
+        old_base(&fake, "0.36.3", "never").await;
+        edit_base(c.account, REPO, |b| b.agents.as_mut().unwrap().latest = agents_on("9999.0.0").unwrap().on).await.unwrap();
+        crate::agent_upkeep::set_auto_update_agents(false).await.unwrap();
+        assert!(!a_day_on(&c).await, "the switch is off");
+        crate::agent_upkeep::set_auto_update_agents(true).await.unwrap();
+        assert!(a_day_on(&c).await);
+        let base = the_base(&c).await;
+        assert_eq!((base.status, base.job, base.error.as_deref()), (BaseStatus::Ready, None, None));
+        assert_eq!(base.dray.as_deref(), Some("0.36.3"));
+        assert_eq!(base.agents.as_ref().unwrap().on["claude_code"], "9999.0.0");
+        assert_eq!(base.dray_tried, None, "it landed");
+        assert_eq!(base.built_at.as_deref(), Some(BUILT), "no build");
+        assert_eq!(fake.snapshots(), [base.snapshot.unwrap()], "saved once");
+        assert!(!a_day_on(&c).await, "nothing is behind now");
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_dray_that_wont_update_holds_up_no_agent_and_is_not_tried_daily() {
+    alone("a_dray_that_wont_update_holds_up_no_agent_and_is_not_tried_daily", |fake| async move {
+        let c = on(Provider::Boat);
+        releases("0.36.3", "0.36.3").await;
+        old_base(&fake, "", "never").await;
+        edit_base(c.account, REPO, |b| b.agents.as_mut().unwrap().latest = agents_on("9999.0.0").unwrap().on).await.unwrap();
+        assert!(a_day_on(&c).await);
+        let base = the_base(&c).await;
+        assert_eq!((base.status, base.dray.as_deref(), base.dray_tried.as_deref()), (BaseStatus::Ready, Some("0.32.0"), Some("0.36.3")));
+        assert_eq!(base.agents.as_ref().unwrap().on["claude_code"], "9999.0.0");
+        assert_eq!(fake.snapshots().len(), 1);
+        assert!(!a_day_on(&c).await, "that release failed");
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_dray_that_wont_start_leaves_the_base_as_it_was() {
+    alone("a_dray_that_wont_start_leaves_the_base_as_it_was", |fake| async move {
+        let c = on(Provider::Boat);
+        releases("0.36.3", "0.36.3").await;
+        let kept = old_base(&fake, "0.36.3", "0.36.3").await;
+        // No agent to save for.
+        edit_base(c.account, REPO, |b| b.agents.as_mut().unwrap().on.clear()).await.unwrap();
+        std::fs::remove_file(fake.home(&kept).join(".local/bin/claude")).unwrap();
+        assert!(a_day_on(&c).await);
+        let base = the_base(&c).await;
+        assert_eq!((base.status, base.error, base.kept.as_deref()), (BaseStatus::Ready, None, Some(kept.as_str())));
+        assert_eq!((base.dray.as_deref(), base.dray_tried.as_deref()), (Some("0.32.0"), Some("0.36.3")));
+        soon("the copy goes", async || fake.boxes().len() == 1).await;
+        assert!(!a_day_on(&c).await, "that release failed");
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_good_dray_goes_the_day_after_without_the_agent_that_broke() {
+    alone("a_good_dray_goes_the_day_after_without_the_agent_that_broke", |fake| async move {
+        let c = on(Provider::Boat);
+        releases("0.36.3", "0.36.3").await;
+        let kept = old_base(&fake, "0.36.3", "never").await;
+        let bin = fake.home(&kept).join(".local/bin");
+        crate::test_script::script(&bin.join("codex"), "#!/bin/sh\n[ \"$1\" = --version ] || touch ~/lost\n[ -e ~/lost ] || echo codex-cli 0.1.0\n");
+        edit_base(c.account, REPO, |b| {
+            let agents = b.agents.as_mut().unwrap();
+            agents.latest = agents_on("9999.0.0").unwrap().on;
+            agents.latest.insert("codex".into(), "9999.0.0".into());
+        })
+        .await
+        .unwrap();
+        assert!(a_day_on(&c).await);
+        let base = the_base(&c).await;
+        assert_eq!((base.dray.as_deref(), base.dray_tried, base.kept.as_deref()), (Some("0.32.0"), None, Some(kept.as_str())));
+        assert!(a_day_on(&c).await);
+        let base = the_base(&c).await;
+        assert_eq!((base.dray.as_deref(), base.status), (Some("0.36.3"), BaseStatus::Ready));
+        assert_eq!(base.agents.unwrap().on, agents::Versions::from([("claude_code".into(), "9999.0.0".into()), ("codex".into(), "0.1.0".into())]));
+        assert!(!a_day_on(&c).await);
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_daily_check_updates_dray_on_a_resting_sign_ins_sandbox() {
+    alone("the_daily_check_updates_dray_on_a_resting_sign_ins_sandbox", |fake| async move {
+        let c = on(Provider::Boat);
+        releases("0.36.3", "0.37.0-beta.1").await;
+        crate::agent_upkeep::set_dray_beta(true).await.unwrap();
+        let id = fake.sandbox("boat", "running");
+        with_dray(&fake, &id, "0.32.0", "0.37.0-beta.1", "never");
+        edit_home(c.account, |h| (h.sandbox, h.dray, h.agents) = (Some(id.clone()), Some("0.32.0".into()), Some(BaseAgents::default()))).await.unwrap();
+        a_day_on(&c).await;
+        assert_eq!(read_home(c.account).await.dray.as_deref(), Some("0.32.0"), "a sign-in may be using it");
+        fake.put(&id, "stopped");
+        a_day_on(&c).await;
+        let home = read_home(c.account).await;
+        assert_eq!((home.dray.as_deref(), home.dray_tried), (Some("0.37.0-beta.1"), None));
+        assert_eq!(std::fs::read_to_string(fake.home(&id).join("channel")).unwrap().trim(), "beta");
+        soon("it rests again", async || c.get(&id).await.unwrap().stopped()).await;
+
+        // One that won't start is no copy to throw away: the old Dray goes back.
+        with_dray(&fake, &id, "0.32.0", "0.37.0-beta.1", "0.37.0-beta.1");
+        edit_home(c.account, |h| h.dray = Some("0.32.0".into())).await.unwrap();
+        a_day_on(&c).await;
+        let home = read_home(c.account).await;
+        assert_eq!((home.dray.as_deref(), home.dray_tried.as_deref()), (Some("0.32.0"), Some("0.37.0-beta.1")));
+        assert!(std::fs::read_to_string(fake.home(&id).join(".local/bin/dray-serve")).unwrap().contains("0.32.0"));
+    });
+}

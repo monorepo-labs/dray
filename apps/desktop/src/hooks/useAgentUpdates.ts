@@ -5,7 +5,7 @@ import { readLocalStorage, writeLocalStorage } from "@/hooks/useLocalStorage";
 import { nextAutoUpdate } from "@/lib/agentUpdates";
 import { channel } from "@/lib/channel";
 import { onServerConnected, remoteServers } from "@/lib/servers";
-import type { AgentCheck, AgentUpdate, Harness } from "@/types/events";
+import type { AgentCheck, AgentUpdate, Harness, UpdateChannel } from "@/types/events";
 
 const FIRST_CHECK_MS = 30 * 1000;
 const CHECK_EVERY_MS = 6 * 60 * 60 * 1000;
@@ -51,10 +51,11 @@ export function setAutoUpdateAgents(on: boolean) {
   tellServers();
 }
 
-/// Each server updates its own agents and its sandbox bases' with this app
-/// closed, so each keeps a copy of the switch, This Mac's included: told as it
-/// moves, and again on every connect.
-function tellServers() {
+/// Each server updates its own agents, and its sandbox bases' agents and Dray,
+/// with this app closed, so each keeps a copy of the switch and of this app's
+/// release channel, This Mac's included: told as either moves, and again on
+/// every connect.
+export function tellServers() {
   tell(LOCAL);
   for (const s of remoteServers()) if (s.status === "connected") tell(s.id);
 }
@@ -62,6 +63,8 @@ function tellServers() {
 function tell(server: ServerId) {
   // An older server answers `unknown command`, and updates nothing by itself.
   void invoke("set_auto_update_agents", { on: state.auto }, server).catch(() => {});
+  const beta = readLocalStorage<UpdateChannel>("ade.updateChannel", "stable") === "beta";
+  void invoke("set_dray_beta", { on: beta }, server).catch(() => {});
 }
 
 /// Bumped as an update starts and as it ends. A check spanning either read a
