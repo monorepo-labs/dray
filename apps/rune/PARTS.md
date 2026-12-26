@@ -109,7 +109,7 @@ Files: `App.tsx` `main.tsx` `components/CrashScreen.tsx` `hooks/useHotkey.ts` `h
 
 `crates/wire` · needs nothing · [cases](port/wire.md) · 821 lines
 
-The one door to every server. **Done**: attach, call and reconnect; routing by server, path or session, with paths qualified both ways; dropping a read; files over each server's `/file`, This Mac's too, which refuses all but attachments, recordings and a video `read_file` opened; uploads; asking an old server to restart; whether this machine is offline; the resync folds. `cargo run -p ui-wire --example wire-log` shows it on a scratch server.
+The one door to every server. **Done**: attach, call and reconnect; routing by server, path or session, with paths qualified both ways; dropping a read; files over each server's `/file` (`file`, `file_now` off the UI's thread, `file_at` for a player), This Mac's too, which refuses all but attachments, recordings and a video `read_file` opened; uploads; asking an old server to restart; whether this machine is offline; the resync folds. `cargo run -p ui-wire --example wire-log` shows it on a scratch server.
 
 What others plug in: `machines` gives it the other servers (`Wire::reach`, `Wire::deliver`); a part answers the app commands it owns (`Wire::answer`), and one takes the server's own calls, `dray browser` first (`Wire::host`); `telemetry` hears failed calls (`Wire::on_failure`). The store has its own folds: nothing uses `ui_wire::resync`.
 
@@ -298,7 +298,7 @@ Files: `components/composer/RichInput.tsx` `lib/richDom.ts` `lib/richText.ts` `l
 
 `crates/pictures` · needs `wire` `kit-controls` · [cases](port/media.md) · 2,092 lines
 
-Loading, caching and sizing pictures from any server, and the rows that show them. **Done.** Rows: `image_row`, `media_row`, `gallery`, `proof_image`. A small list's thumbnail is `small_thumb`; any other picture is `Picture::file` or `Picture::url`. A caller that draws one its own way reads `shown` and keeps it read with `watch`. A row in a chat gives them `Root::chat(session)`, or every picture counts as on screen, and puts `version(app)` in its `memo` version. See them with `./snap pictures`. Waiting on `wire`: a file on another machine comes through `read_file`, which stops at 5MB and gives no video. Read it over `/file` in `source.rs` instead.
+Loading, caching and sizing pictures from any server, and the rows that show them. **Done.** Rows: `image_row`, `media_row`, `gallery`, `proof_image`. A small list's thumbnail is `small_thumb`; any other picture is `Picture::file` or `Picture::url`. A caller that draws one its own way reads `shown` and keeps it read with `watch`. A row in a chat gives them `Root::chat(session)`, or every picture counts as on screen, and puts `version(app)` in its `memo` version. See them with `./snap pictures`. **A path on another machine must be qualified** (`Picture::on`, `place::qualify`) before it gets here, or it is looked for on this one and drawn as an empty tile. A picture Dray keeps there comes over `/file`, any other through `read_file`, 5MB at most. A video is `clip`: on macOS and Windows its bytes, read a span at a time as the player asks; on Linux its address and token, since Rune breaks bytes handed to GStreamer.
 
 For later: a web picture the viewer names should be its `alt`; refusals are written to disk one by one; what `carry` keeps never expires.
 
@@ -337,6 +337,8 @@ Files: `components/settings/SettingRow.tsx` `components/settings/SettingsCard.ts
 `crates/signin` · needs `kit-controls` `wire` `term` · [cases](port/accounts.md) · 761 lines
 
 Signing an agent in: the dialog, the method picker, the account list behind it. Five screens open it. **Done.** A screen calls `dialog::open` from a handler and `dialog::float` while drawing. It runs on whichever machine it is opened for, through `Machines`, whose default is the app's own list; a test puts its own there. `ServerUpdateLine.tsx`'s lines are here too (`failure`), since a part can't draw another's.
+
+A device login whose wait ends gets a fresh code by itself, up to five times (`agent_login_again`). A screen that reports failures opens it with `dialog::open_telling`.
 
 React opens the dialog from `bots`, `cloud-bots`, `composer` (GitHub), `composer-notices` and `onboarding`. Left: number each opening, so after `forget` and `open` on one id a late reply can't reach the new dialog. `cloud` (#2539) has its own `SignInAgent`, login and server update; the second to merge should use the first's.
 
@@ -599,7 +601,7 @@ Files: `components/layout/ViewTabs.tsx` `lib/taskTabs.ts` `lib/tabOrder.ts`
 
 `parts/media` · needs `pictures` · [cases](port/media.md) · 498 lines
 
-The full-screen picture viewer and the video player. **Done.** Others reach it by `Place::Player`, `Place::Thumb` and `Action::ViewMedia`; a message's pictures and recordings go in one list. A composer's tray sends `Action::OpenPictures`, and a list that keeps its own place draws `Place::Viewer` and takes `Action::Viewer`. H.264 and VP9 both play on Linux, through GStreamer. Its pictures are `ui-pictures`', so one the chat drew is up at once.
+The full-screen picture viewer and the video player. **Done.** Others reach it by `Place::Player`, `Place::Thumb` and `Action::ViewMedia`; a message's pictures and recordings go in one list. A composer's tray sends `Action::OpenPictures`, and a list that keeps its own place draws `Place::Viewer` and takes `Action::Viewer`. H.264 and VP9 both play on Linux, through GStreamer. Its pictures and clips are `ui-pictures`', so one the chat drew is up at once.
 
 Files: `components/chat/ImageLightbox.tsx` `components/chat/ProofVideo.tsx` `components/chat/VideoPlayer.tsx`
 
@@ -851,6 +853,8 @@ Files: `components/BreakOverlay.tsx` `components/breakScenes.tsx` `lib/breaks.ts
 `parts/telemetry` · needs `base` · [cases](port/desktop.md) · 336 lines
 
 Analytics and error reports. **Works**, and draws nothing. Count something with `App::report` (`crates/base/src/report.rs`), never by calling the server: that would go round `DRAY_NO_ANALYTICS`. It covers `trackFeature`, `trackSignInGate` and `trackOnboarding`; the part that owns the moment asks. Failed calls and a day of use are heard here on their own. `trackRenderError` and the script errors are one panic hook, the core's.
+
+Every event says `app: rune` and this app's own version, which `main` tells the core before anything else (`dray_core::about`). What the window counts goes through its server, so while the installed app's server finishes a turn there, those say that app's.
 
 A failed call comes with its arguments whole, and `add_server`'s hold a token. Only `cloud_api`'s method and path are read off them; keep it so.
 

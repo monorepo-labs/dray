@@ -444,6 +444,7 @@ export function Setup({ agents, github, onNext }: { agents: AgentSetup; github: 
         server={LOCAL}
         agent={github.signingIn ? "gh" : null}
         onClose={github.closeSignIn}
+        onFail={github.signInFailed}
         layer="z-[1020]"
       />
       <AgentMethodDialog setup={agents} layer="z-[1020]" />

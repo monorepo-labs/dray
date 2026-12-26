@@ -7,7 +7,7 @@ What the React app does here. Paths are under `apps/desktop/src` unless they say
 **Commands and events.**
 - Agents: `agent_accounts`, `agent_auth_options`, `add_agent_account`, `sign_out_agent`, `run_agent_login (app)`, `run_server_login (app)`, `recheck_gh`, `get_integrations`, `run_gh_login (app)`, `agent_sign_in_choices`.
 - ACP: `acp_registry`, `acp_agent_add`, `acp_agent_add_custom`, `acp_agent_remove`.
-- Sign-in dialog: `agent_login_start`, `agent_login_finish`, `agent_login_wait`, `agent_login_cancel`, `agent_availability`, `install_agent`, `add_agent_account`.
+- Sign-in dialog: `agent_login_start`, `agent_login_finish`, `agent_login_wait`, `agent_login_again`, `agent_login_cancel`, `agent_availability`, `install_agent`, `add_agent_account`.
 - Account card: `account_state`, `account_sign_out`, `org_link_state`; events `account_changed`, `org_link_changed`, `local_server_changed`.
 - Assistants: `mcp_assistants`, `mcp_set_servers`, `mcp_sign_out`.
 

@@ -1,13 +1,12 @@
 //! Every recording on screen, by the player it is in: asked for, loaded, playing.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::time::Duration;
 
-use rune::{MediaSource, PlayerState};
+use rune::PlayerState;
 use ui_base::{App, json};
 
-use crate::film::Player;
+use crate::film::{self, Player};
 use crate::{Spot, State, state};
 
 /// How often the bar's time moves, as WebKit's `timeupdate` does.
@@ -99,6 +98,14 @@ impl Clips {
         }
     }
 
+    /// Asks the server again for a file that would not play: one that restarted
+    /// has forgotten which videos it opened.
+    fn doubt(&mut self, key: &str) {
+        if let Some(held) = self.held.get(key).filter(|h| broken(&h.clip)) {
+            self.admitted.remove(&held.src);
+        }
+    }
+
     fn trim(&mut self) {
         while self.held.values().filter(|h| !h.shown).count() > KEPT {
             let playing = |h: &Held| matches!(&h.clip, Clip::Ready(p) if p.is_playing());
@@ -150,6 +157,7 @@ pub fn mount(app: &mut App, key: &str, src: &str) {
     let clips = &mut app.part_mut::<State>().clips;
     clips.drawn += 1;
     let drawn = clips.drawn;
+    clips.doubt(key);
     if let Some(held) = clips.held.get_mut(key) {
         held.drawn = drawn;
         held.shown = true;
@@ -188,24 +196,28 @@ pub fn mount(app: &mut App, key: &str, src: &str) {
 }
 
 fn start(app: &mut App, key: &str, path: &str) {
-    let player = Player::new(source(path));
-    player.set_muted(false);
-    player.set_waker(crate::waker(app));
-    app.part_mut::<State>().clips.put(key, Clip::Ready(player));
-}
-
-pub fn source(path: &str) -> MediaSource {
-    if is_url(path) {
-        path.into()
-    } else {
-        MediaSource::File(PathBuf::from(path))
-    }
+    let key = key.to_string();
+    ui_pictures::clip(app, path, move |app, clip| {
+        // Let go of meanwhile, or let go of and started again.
+        if !matches!(state(app).clips.get(&key), Some(Clip::Asking)) {
+            return;
+        }
+        let clip = clip.map_or(Clip::Refused, |clip| {
+            let player = film::open(clip);
+            player.set_muted(false);
+            player.set_waker(crate::waker(app));
+            Clip::Ready(player)
+        });
+        app.part_mut::<State>().clips.put(&key, clip);
+    });
 }
 
 /// It left the screen: with its chat for good, by scrolling only until it is wanted again.
 pub fn hide(app: &mut App, key: &str) {
     let here = state(app).clips.held.get(key).is_none_or(|h| h.spot.still(app));
-    let held = &mut app.part_mut::<State>().clips.held;
+    let clips = &mut app.part_mut::<State>().clips;
+    clips.doubt(key);
+    let held = &mut clips.held;
     if !here {
         held.remove(key);
     } else if let Some(held) = held.get_mut(key) {

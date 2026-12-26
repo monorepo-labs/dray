@@ -265,11 +265,16 @@ fn moves_a_pictures_revision_on_every_change() {
 fn remembers_refusals_across_a_launch_so_a_near_picture_of_known_size_reads_ahead() {
     let mut before = World::new();
     before.cache.mark_refused("/home/files/b-14.png");
+    before.cache.mark_refused("dray://box/home/files/b-14.png");
     let saved = before.cache.save_refused();
     let mut w = World::new().sized(&["/home/files/b-14.png"]);
     w.cache.load_refused(Some(&saved));
     w.hold("/home/files/b-14.png", View::Near, 500.0);
     assert!(w.cache.was_refused("/home/files/b-14.png"));
+    assert!(
+        !w.cache.was_refused("dray://box/home/files/b-14.png"),
+        "it may only have been away"
+    );
     assert!(w.cache.needs_read("/home/files/b-14.png"));
 }
 

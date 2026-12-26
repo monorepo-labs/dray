@@ -298,6 +298,7 @@ export type GithubSetup = {
   /// The in-app sign-in is open.
   signingIn: boolean;
   closeSignIn: (signedIn: boolean, failure?: unknown) => void;
+  signInFailed: (failure: unknown) => void;
 };
 
 /// `gh` on this machine, installed and signed in, read the way Settings reads
@@ -343,9 +344,11 @@ export function useGithubSetup(): GithubSetup {
     invoke("run_gh_login", { server: null }, LOCAL).catch((err) => {
       setDoing(null);
       signInStarted.current = false;
-      trackOnboarding("github_sign_in", "failed", failureOf(err));
+      trackOnboarding("github_sign_in", "failed", failureOf(err), err);
     });
   };
+
+  const signInFailed = (failure: unknown) => trackOnboarding("github_sign_in", "failed", failureOf(failure), failure);
 
   const closeSignIn = (signedIn: boolean, failure?: unknown) => {
     setSigningIn(false);
@@ -355,7 +358,8 @@ export function useGithubSetup(): GithubSetup {
     }
     setDoing(null);
     signInStarted.current = false;
-    trackOnboarding("github_sign_in", "failed", failure === undefined ? { reason: "cancelled" } : failureOf(failure));
+    if (failure === undefined) trackOnboarding("github_sign_in", "failed", { reason: "cancelled" });
+    else signInFailed(failure);
   };
 
   /// The install in a terminal: sudo can ask for the password there, and
@@ -402,7 +406,7 @@ export function useGithubSetup(): GithubSetup {
     }
   };
 
-  return { state, error: doing?.error ?? null, act, signingIn, closeSignIn };
+  return { state, error: doing?.error ?? null, act, signingIn, closeSignIn, signInFailed };
 }
 
 const GH_PAGE = "https://cli.github.com";

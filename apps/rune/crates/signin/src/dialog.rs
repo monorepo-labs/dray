@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use rune::{El, TextEdit, TextStyle, Tx, col, row, text};
+use rune::{El, OpenUrlError, TextEdit, TextStyle, Tx, col, row, text};
 use ui_base::dray_core::harness::Harness;
 use ui_base::icons::lucide;
 use ui_base::kit::{Button, Dialog, Input, Size, Variant, grow, spinner};
@@ -28,6 +28,12 @@ use crate::{Failure, LoginStart, SignInAgent};
 /// reader gave up.
 pub type OnClose = Rc<dyn Fn(&mut App, bool, Option<Failure>, &mut Tx)>;
 
+/// Told of a login that failed, as it happens.
+pub type OnFail = Rc<dyn Fn(&mut App, &Failure)>;
+
+/// Fresh codes one opening of the sign-in asks for on its own.
+const FRESH_CODES: u32 = 5;
+
 #[derive(Default)]
 struct Dialogs {
     open: HashMap<String, SignIn>,
@@ -41,6 +47,7 @@ pub(crate) struct SignIn {
     /// The agent to sign in. None while the dialog is shut.
     agent: Option<SignInAgent>,
     on_close: Option<OnClose>,
+    on_fail: Option<OnFail>,
     pub(crate) start: Option<LoginStart>,
     /// What runs before the login can start: the wake, then any install.
     pub(crate) step: Option<String>,
@@ -90,11 +97,29 @@ pub fn open(
     agent: SignInAgent,
     on_close: impl Fn(&mut App, bool, Option<Failure>, &mut Tx) + 'static,
 ) {
+    open_as(app, id, server, agent, Rc::new(on_close), None);
+}
+
+/// [`open`], with a login's failure told as it happens too: a reader may quit
+/// over the error rather than close it.
+pub fn open_telling(
+    app: &mut App,
+    id: &str,
+    server: &str,
+    agent: SignInAgent,
+    on_close: impl Fn(&mut App, bool, Option<Failure>, &mut Tx) + 'static,
+    on_fail: impl Fn(&mut App, &Failure) + 'static,
+) {
+    open_as(app, id, server, agent, Rc::new(on_close), Some(Rc::new(on_fail)));
+}
+
+fn open_as(app: &mut App, id: &str, server: &str, agent: SignInAgent, on_close: OnClose, on_fail: Option<OnFail>) {
     end_login(app, id);
     let it = app.part_mut::<Dialogs>().open.entry(id.into()).or_default();
     it.server = server.into();
     it.agent = Some(agent);
-    it.on_close = Some(Rc::new(on_close));
+    it.on_close = Some(on_close);
+    it.on_fail = on_fail;
     it.pick = KeyPick::default();
     it.start = None;
     it.code = TextEdit::new("");
@@ -253,10 +278,10 @@ fn begin_login(app: &mut App, id: &str, agent: SignInAgent, run: u64) {
         let Some(it) = signing_in(app, &id, run) else { return };
         match started {
             Ok(start) => it.start = Some(start),
-            Err(failure) => return it.error = Some(failure),
+            Err(failure) => return failed(app, &id, failure),
         }
         if !agent.pastes() {
-            wait(app, id, server, run, tx);
+            wait(app, id, server, run, FRESH_CODES, tx);
         }
     });
 }
@@ -281,9 +306,17 @@ fn signing_in<'a>(app: &'a mut App, id: &str, run: u64) -> Option<&'a mut SignIn
     dialog(app, id).filter(|it| it.login == Some(run))
 }
 
+fn failed(app: &mut App, id: &str, failure: Failure) {
+    let Some(it) = dialog(app, id) else { return };
+    it.error = Some(failure.clone());
+    if let Some(on_fail) = it.on_fail.clone() {
+        on_fail(app, &failure);
+    }
+}
+
 /// A device flow ends on the agent's own page. The server holds each ask for a
-/// while, then says "not yet".
-fn wait(app: &mut App, id: String, server: String, run: u64, _: &mut Tx) {
+/// while, then says "not yet". `fresh` is how many more codes it may ask for.
+fn wait(app: &mut App, id: String, server: String, run: u64, fresh: u32, _: &mut Tx) {
     call(
         app,
         &server.clone(),
@@ -296,8 +329,49 @@ fn wait(app: &mut App, id: String, server: String, run: u64, _: &mut Tx) {
                     it.done = true;
                     close(app, &id, true, tx);
                 }
-                Ok(_) => wait(app, id, server, run, tx),
-                Err(e) => it.error = Some(Failure::newer(&e, &server)),
+                Ok(_) => wait(app, id, server, run, fresh, tx),
+                Err(e) => {
+                    let ended = Failure::newer(&e, &server);
+                    match fresh.checked_sub(1) {
+                        Some(left) => again(app, id, server, run, left, ended),
+                        None => failed(app, &id, ended),
+                    }
+                }
+            }
+        },
+    );
+}
+
+/// One dropped connection or a lapsed code ends the agent's wait, so a fresh
+/// code takes its place rather than an error to start over from. `ended` shows
+/// where the server says another would end the same way, or is too old to say.
+fn again(app: &mut App, id: String, server: String, run: u64, left: u32, ended: Failure) {
+    let Some(it) = signing_in(app, &id, run) else { return };
+    let Some(agent) = it.agent else { return };
+    let before = it.start.take();
+    it.copied = false;
+    let args = json!({ "agent": agent.wire_name() });
+    call(
+        app,
+        &server.clone(),
+        "agent_login_again",
+        args,
+        move |app, reply, tx| {
+            let Some(it) = signing_in(app, &id, run) else { return };
+            let fresh = match reply.map_err(|e| Failure::newer(&e, &server)) {
+                Ok(fresh) => read::<Option<LoginStart>>(fresh).flatten(),
+                Err(Failure::TooOld { .. }) => None,
+                Err(failure) => return failed(app, &id, failure),
+            };
+            match fresh {
+                Some(start) => {
+                    it.start = Some(start);
+                    wait(app, id, server, run, left, tx);
+                }
+                None => {
+                    it.start = before;
+                    failed(app, &id, ended);
+                }
             }
         },
     );
@@ -493,12 +567,10 @@ pub fn float(app: &App, id: &str) {
             .disabled(url.is_none())
             .build(look)
             .w_full();
-        form = form.child(open.on_press(move |_: &mut App, tx: &mut Tx| {
-            // The reader's own browser, where they are signed in: never the task's.
-            if let Some(url) = &url
-                && let Err(e) = tx.open_url_redacted(url)
-            {
-                log::warn!("could not open the sign-in page: {e:?}");
+        let mine = id.to_string();
+        form = form.child(open.on_press(move |app: &mut App, tx: &mut Tx| {
+            if let Some(url) = &url {
+                open_page(app, &mine, url, tx);
             }
         }));
         if !device {
@@ -543,6 +615,25 @@ pub fn float(app: &App, id: &str) {
     let card =
         Dialog::new(key("dialog"), format!("Sign in to {label}")).child(secret_form(app, form.child(foot), &fields));
     app.float(|layer| card.build(look, layer, move |app: &mut App, tx| close(app, &shut, false, tx)));
+}
+
+/// Opens the agent's page in the reader's own browser, where they are signed in:
+/// never the task's.
+fn open_page(app: &mut App, id: &str, url: &str, tx: &mut Tx) {
+    if let Some(it) = dialog(app, id) {
+        it.error.take_if(|e| matches!(e, Failure::NoBrowser(_)));
+    }
+    let mine = id.to_string();
+    let opened = move |app: &mut App, done: Result<(), OpenUrlError>, _: &mut Tx| page_opened(app, &mine, done);
+    if let Err(e) = tx.open_url_redacted_then(url, opened) {
+        page_opened(app, id, Err(e));
+    }
+}
+
+pub(crate) fn page_opened(app: &mut App, id: &str, done: Result<(), OpenUrlError>) {
+    if let (Err(e), Some(it)) = (done, dialog(app, id)) {
+        it.error = Some(Failure::NoBrowser(e.to_string()));
+    }
 }
 
 /// The code to type on the agent's page, large enough to read across.

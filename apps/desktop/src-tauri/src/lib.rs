@@ -23,6 +23,7 @@ macro_rules! fail {
 #[cfg(all(feature = "serve", not(feature = "desktop")))]
 extern crate transcribe_serve as transcribe_cpp;
 
+pub mod about;
 pub mod accounts;
 mod agent_keep;
 pub mod agent_updates;
@@ -185,6 +186,8 @@ pub mod transcription;
 mod untracked;
 #[cfg(feature = "desktop")]
 pub mod updater;
+#[cfg(all(feature = "desktop", target_os = "linux"))]
+mod web_storage;
 
 /// Whether this is a `tauri dev` build. Always false off the desktop: the dev
 /// split exists so a dev app can run beside the release one, and a server
@@ -275,7 +278,7 @@ pub fn http() -> &'static reqwest::Client {
     CLIENT.get_or_init(|| {
         install_tls();
         reqwest::Client::builder()
-            .user_agent(concat!("Dray/", env!("CARGO_PKG_VERSION")))
+            .user_agent(about::user_agent())
             .build()
             .expect("reqwest client")
     })
@@ -1363,7 +1366,10 @@ pub fn run() {
     // window nobody could report from — is covered like any other.
     analytics::install_panic_hook();
 
-    deep_link::plugins(tauri::Builder::default())
+    let builder = deep_link::plugins(tauri::Builder::default());
+    #[cfg(target_os = "linux")]
+    let builder = builder.plugin(web_storage::plugin());
+    builder
         .plugin(tauri_plugin_macos_permissions::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())

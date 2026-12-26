@@ -27,7 +27,8 @@ pub mod rpc;
 
 use crate::events::{AgentEventPayload, ApprovalPolicy, TurnStatus};
 use crate::harness::claude_code::permissions::PendingPermissions;
-use crate::harness::{read_stderr, record_failure, record_unsupported_request, Harness::Pi};
+use crate::harness::start_error::{died as died_at_start, StderrTail};
+use crate::harness::{read_stderr_into, record_failure, record_unsupported_request, Harness::Pi};
 use crate::harness::rpc::AgentLines;
 use crate::models::{Effort, Model, ModelId};
 use crate::session::{QueuedMessages, Session, StatusTracker, Transport};
@@ -315,9 +316,13 @@ pub(crate) async fn attach_as(
         }
     });
 
-    tokio::spawn(async move {
-        if let Err(error) = read_stderr(harness, stderr).await {
-            eprintln!("Failed to read {label} stderr: {error}");
+    let tail = StderrTail::default();
+    tokio::spawn({
+        let tail = tail.clone();
+        async move {
+            if let Err(error) = read_stderr_into(harness, stderr, tail).await {
+                eprintln!("Failed to read {label} stderr: {error}");
+            }
         }
     });
 
@@ -343,7 +348,7 @@ pub(crate) async fn attach_as(
             let died = child.try_wait().ok().flatten();
             shutdown(&mut child, &client).await;
 
-            return Err(error).with_context(|| match died {
+            return Err(died_at_start(error, &tail, died).await).with_context(|| match died {
                 Some(status) => format!("{label} exited during the handshake ({status})"),
                 None => format!("{label} did not answer the handshake"),
             });

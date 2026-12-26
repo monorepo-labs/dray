@@ -1189,7 +1189,7 @@ mod tests {
     }
 
     /// The real install on a machine with no `gh`, then the same process
-    /// finding it: what onboarding's card relies on. Run by
+    /// finding it and showing a sign-in code: what onboarding's card relies on. Run by
     /// `onboarding-windows.yml` on a runner whose `gh` it removed first.
     #[tokio::test]
     #[ignore = "installs gh for real"]
@@ -1203,6 +1203,14 @@ mod tests {
         let out = std::process::Command::new(&gh).arg("--version").output().unwrap();
         assert!(out.status.success());
         println!("gh found at {}: {}", gh.display(), String::from_utf8_lossy(&out.stdout).lines().next().unwrap_or(""));
+        #[cfg(feature = "serve")]
+        {
+            let asked = std::time::Instant::now();
+            let started = crate::agent_login::start("gh".into()).await;
+            crate::agent_login::cancel().await;
+            started.expect("the new gh shows its sign-in code");
+            println!("its sign-in code after {:?}", asked.elapsed());
+        }
     }
 
     /// Git for Windows installed for real, then a bare `git` from this same
