@@ -1,8 +1,13 @@
 import XCTest
 
 /// A passphrase, secret or code field keeps focus and the keyboard through a try (#2565 on the
-/// desktop). Against a real `dray-serve` with a passphrase vault, locked and with no tries counted,
-/// behind `scripts/freeze_proxy.py`, whose `/slow` holds a try open long enough to look at.
+/// desktop). Against a real `dray-serve` with a passphrase vault, behind `scripts/freeze_proxy.py`,
+/// whose `/slow` holds a try open long enough to look at.
+///
+/// One test a run, since the wrong tries of one count against the next: before each, delete
+/// `<DRAY_HOME>/secrets/vault-tries.json` and restart the server, which locks the vault too.
+/// `testAddSecret` alone starts with it open: call `unlock_vault` first, then `lock_vault` once the
+/// test prints READY.
 ///   TEST_RUNNER_DRAY_URL=ws://127.0.0.1:<proxy> TEST_RUNNER_DRAY_TOKEN=… TEST_RUNNER_DRAY_SLOW=http://127.0.0.1:<control>
 /// Three tasks with a card each: "Vault" asks for the saved DEMO_KEY, "Code" to sign in with `--paste`,
 /// and "Group" for GROUP_ID, GROUP_SECRET and DEMO_KEY at once. `DRAY_BOAT_API` names a Boat that refuses keys.
@@ -192,7 +197,7 @@ final class SecretFocusTests: XCTestCase {
         }
     }
 
-    /// Settings' Add secret, refused: the script locks the vault when the log says READY.
+    /// Settings' Add secret, refused: the vault is open until READY, when the script locks it under the sheet.
     func testAddSecret() throws {
         try pair()
         app.buttons["Settings"].firstMatch.tap()

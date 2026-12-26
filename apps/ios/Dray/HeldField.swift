@@ -16,6 +16,9 @@ struct HeldField: View {
     }
 }
 
+/// A caller's `.focused` reaches the text field with nothing passed on here: SwiftUI makes a
+/// representable's view first responder itself. `SecretFocusTests` holds it, by Return in `testGroup`
+/// and by an opening sheet in `testSandboxKey`.
 private struct MaskedField: UIViewRepresentable {
     let prompt: String
     @Binding var text: String
