@@ -1,0 +1,57 @@
+name: Rune Mac claim
+description: >
+  Lets one Mac of those asked for do a job. GitHub tries for a free Mac every 5
+  minutes and drops the job after 15: of 75 asked for in December 2026, 31 came
+  at once and 20 never. So each is asked for several times, a little apart. The
+  first to come claims the work, as a run takes an artifact's name only once,
+  and any later one ends there. `rune-release.sh unclaimed` says what is left.
+
+inputs:
+  work:
+    description: What is claimed.
+    required: true
+
+outputs:
+  mine:
+    description: Whether this Mac is the one to do it.
+    value: ${{ steps.claim.outcome == 'success' || steps.retry.outcome == 'success' }}
+
+runs:
+  using: composite
+  steps:
+    - id: left
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        WORK: ${{ inputs.work }}
+      run: |
+        set -euo pipefail
+        echo "$RUNNER_NAME" > "$RUNNER_TEMP/claim"
+        echo "left=$(.github/scripts/rune-release.sh unclaimed "$WORK")" | tee -a "$GITHUB_OUTPUT"
+    - id: claim
+      if: steps.left.outputs.left != '[]'
+      continue-on-error: true
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      with:
+        name: claim-${{ inputs.work }}-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/claim
+        retention-days: 1
+    # Refused because another Mac was first, or only a hiccup of GitHub's: this
+    # may be the one Mac that came. The other's claim is listed a moment later.
+    - id: again
+      if: steps.claim.outcome == 'failure'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        WORK: ${{ inputs.work }}
+      run: |
+        set -euo pipefail
+        sleep 15
+        echo "left=$(.github/scripts/rune-release.sh unclaimed "$WORK")" | tee -a "$GITHUB_OUTPUT"
+    - id: retry
+      if: steps.claim.outcome == 'failure' && steps.again.outputs.left != '[]'
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      with:
+        name: claim-${{ inputs.work }}-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/claim
+        retention-days: 1

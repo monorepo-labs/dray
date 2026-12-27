@@ -59,8 +59,8 @@ Nothing is decided here. What each step needs, all by environment and none of it
 | Mac `.app`, its CLI, the `.dmg` | Developer ID Application, in the keychain (`APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`) | `APPLE_SIGNING_IDENTITY`, `com.yogesh.dray` | `bundle/build.sh`: the bundler runs `codesign`, inside out, with the hardened runtime | ad hoc |
 | Dray Island in it | the same | its own id, from `apps/island/project.yml` | `apps/island/build.sh`, before the bundler, which signs nothing it only copies | ad hoc |
 | Notarizing | an Apple ID with an app password (`APPLE_ID`, `APPLE_PASSWORD`) | `APPLE_TEAM_ID` | the bundler, then stapled | skipped |
-| Windows `.exe`s, installers, uninstaller | none today; an Authenticode certificate or a signing service | none | `WINDOWS_SIGN_COMMAND`, with `%1` for the file | unsigned, as today |
-| Every update file | Dray's minisign key (`TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`) | the public half in `bundle/tauri.conf.json` and in every installed Dray | the bundler on Mac and Windows; `tauri signer sign --app-version <version> <file>` for the `.deb` and AppImage, as this app takes no signature that names no version | no update can be offered |
+| Windows `.exe`s, installers, uninstaller | none today; an Authenticode certificate or a signing service | none | `WINDOWS_SIGN_COMMAND`, with `%1` for the file. A release refuses it for now: Windows is packed before the tag, with no key | unsigned, as today |
+| Every update file | Dray's minisign key (`TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`) | the public half in `bundle/tauri.conf.json` and in every installed Dray | the bundler on Mac; `tauri signer sign --app-version <version> <file>` for the rest, as this app takes no signature that names no version | no update can be offered |
 | Linux packages | nothing else, as today | | | |
 | The browser's engine | the same Developer ID, and the same Apple ID to notarize it. Windows' and Linux' are unsigned: each app takes one archive, by its SHA-256 | `com.yogesh.dray.browser-engine` | [its own README](../crates/pages/engine/README.md), apart from these | the browser says it has no engine |
 
@@ -94,7 +94,7 @@ The core knows an app's own server from a `dray-serve` by its `desktop` feature,
 
 ## Versions
 
-`apps/rune/VERSION` is this app's, and nothing else reads as it. The Tauri app goes on being `0.x` in `tauri.conf.json`, and this one is `1.0.0-beta.N`: above every stable release that can still ship, so none of them pulls a Beta reader back. Raise it for each beta.
+`apps/rune/VERSION` is this app's, and nothing else reads as it. The Tauri app goes on being `0.x` in `tauri.conf.json`, and this one is `1.0.0-beta.N`: above every stable release that can still ship, so none of them pulls a Beta reader back. **Raise it right after a release goes out**: it is compiled in, so what is built from then on must already carry the next one. Putting it in while packing would mean patching the binaries on every system.
 
 What's New reads one changelog, `apps/desktop/CHANGELOG.md` on `main`, for both apps. Give a beta its own section there, `## 1.0.0-beta.N · <date> · notify`, merged before the tag: only a reader on Beta sees it, and drayhq.com/changelog leaves it out. A card shows the section's first three titles. What `main` brought in goes on being announced from the Tauri app's sections, on the launch after when both have a card.
 
@@ -112,15 +112,21 @@ gh workflow run release-rune.yml --ref <branch> -f systems=mac
 
 `mac_try=<run id>` takes that run's Mac app and, on one of GitHub's Macs, has the Beta that is out update into it with a page open; then the shipped Tauri app into it, it into the version after, and that back to Stable ([mac.sh](bundle/try/mac.sh)). It checks which browser engine runs before and after, so that run must have built its own where the engine's number is new.
 
-**What a release compiles.** Every crate of ours, each time, and the eight of Rune's and OpenCode's that sit on one we patch. The rest come from GitHub's cache. [warm-rune-cache.yml](../../../.github/workflows/warm-rune-cache.yml) fills it, by the same scripts, from a run on `main`, since a tag can read what `main` saved and nothing any other branch did. It runs when the crates we take change, and once a day. [cache.sh](cache.sh) says what is kept and what a key is made of.
+**Compiled before the tag.** [build-rune.yml](../../../.github/workflows/build-rune.yml) makes the app for every system on each push that changes it, on this app's branch and `main`, with no key in reach: the Mac's binaries, and Linux' and Windows' packages, installed and opened. They are kept 7 days, and a newer push stops an older build. A release then signs, notarizes, checks and publishes.
+
+- It takes only what a push run of that workflow made of the tag's own commit, on one of those two branches, and only by the SHA-256 GitHub recorded (`built` and `take` in [rune-release.sh](../../../.github/scripts/rune-release.sh)).
+- A build still going is waited for, but a newer push to the branch still stops it. With none, a failed one, or a browser engine not out yet, the release compiles it all itself, by the same [rune-compile.yml](../../../.github/workflows/rune-compile.yml), and takes about 45 minutes.
+- **Macs are the part we don't control.** GitHub tries for one every 5 minutes and drops the job after 15, so each is asked for several times ([rune-mac-claim](../../../.github/actions/rune-mac-claim/action.yml)). A run can end red over one that never came: *whole* says whether a build is good, and *publish* whether a release is out.
+
+**What a build compiles.** Every crate of ours, each time, and the eight of Rune's and OpenCode's that sit on one we patch. The rest come from GitHub's cache. [warm-rune-cache.yml](../../../.github/workflows/warm-rune-cache.yml) fills it, by the same scripts, from a run on `main`, since a tag can read what `main` saved and nothing any other branch did. It runs when the crates we take change, and once a day. [cache.sh](cache.sh) says what is kept and what a key is made of.
 
 - An entry that is missing or old costs minutes and nothing else.
 - **Delete the `rune-*` entries before a release that changes `MACOSX_DEPLOYMENT_TARGET`**, or that drops a crate found to be bad. Cargo does not see the first change, and the last entry serves until a new one is there.
-- A release tagged right after the crates changed takes the last entry and compiles the difference. Wait for *Warm Rune cache* to have the whole of it.
+- A build right after the crates changed takes the last entry and compiles the difference.
 - Nothing is kept that ships as it is: no crate of ours, and none of the browser's engine, whose scripts check Chromium's sum only as they fetch it.
 - To build one from nothing, delete the `rune-*` entries first (`gh cache list --key rune-`).
 
-**To publish one**, raise `VERSION` and push the tag `rune-v<version>`, on a commit `main` or this app's branch has: any other is refused. Never a `v*` tag, which releases the Tauri app. A second tag waits for the first. Once every system has passed, and not before:
+**To publish one**, push the tag `rune-v<version>`, `VERSION`'s own, on a commit whose *Build Rune* has its *whole* job green. It must be one `main` or this app's branch has: any other is refused. Never a `v*` tag, which releases the Tauri app. A second tag waits for the first. Once every system has passed, and not before:
 
 1. The engine goes to `browser-engine/<its version>/` on R2, unless that number is out already. Nothing there is ever replaced, and a different engine under that number stops the release: an app knows its engine by its sum.
 2. The app goes to `rune-v<version>/`, and to a GitHub prerelease.
