@@ -680,10 +680,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/rune-release.sh wait-mac
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          pattern: app-*
-          path: ${{ runner.temp }}/apps
+      - name: Take what was signed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAC: ${{ needs.plan.outputs.mac }}
+          FILES: ${{ needs.files.result }}
+        run: |
+          [ "$MAC" != true ] || .github/scripts/rune-release.sh take app-mac "$RUNNER_TEMP/apps/app-mac"
+          [ "$FILES" != success ] || .github/scripts/rune-release.sh take app-files "$RUNNER_TEMP/apps/app-files"
       - env:
           VERSION: ${{ needs.plan.outputs.version }}
           DOWNLOADS_URL: ${{ vars.DOWNLOADS_URL }}
@@ -711,6 +715,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: read
     env:
       VERSION: ${{ needs.plan.outputs.version }}
       ENGINE: ${{ needs.plan.outputs.engine }}
@@ -720,9 +725,15 @@ jobs:
         with:
           ref: updates
           path: updates
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - name: Take what is to go out
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: for name in app-mac app-files index feed; do .github/scripts/rune-release.sh take "$name" "$RUNNER_TEMP/made/$name"; done
+      # As `engine` took them for its index.
+      - if: needs.plan.outputs.build_engine == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          pattern: "{app-*,engine-*,index,feed}"
+          pattern: engine-*
           path: ${{ runner.temp }}/made
       - name: Check these are the files the feed was made of
         run: cd "$RUNNER_TEMP/made" && sha256sum -c --strict feed/sums && test "$(find app-* -type f | wc -l)" = "$(wc -l < feed/sums)"

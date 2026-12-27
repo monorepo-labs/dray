@@ -14,7 +14,7 @@ inputs:
 outputs:
   mine:
     description: Whether this Mac is the one to do it.
-    value: ${{ steps.claim.outcome == 'success' }}
+    value: ${{ steps.claim.outcome == 'success' || steps.retry.outcome == 'success' }}
 
 runs:
   using: composite
@@ -31,6 +31,25 @@ runs:
     - id: claim
       if: steps.left.outputs.left != '[]'
       continue-on-error: true
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      with:
+        name: claim-${{ inputs.work }}-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/claim
+        retention-days: 1
+    # Refused because another Mac was first, or only a hiccup of GitHub's: this
+    # may be the one Mac that came. The other's claim is listed a moment later.
+    - id: again
+      if: steps.claim.outcome == 'failure'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        WORK: ${{ inputs.work }}
+      run: |
+        set -euo pipefail
+        sleep 15
+        echo "left=$(.github/scripts/rune-release.sh unclaimed "$WORK")" | tee -a "$GITHUB_OUTPUT"
+    - id: retry
+      if: steps.claim.outcome == 'failure' && steps.again.outputs.left != '[]'
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
       with:
         name: claim-${{ inputs.work }}-${{ github.run_attempt }}

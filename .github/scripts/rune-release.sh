@@ -28,7 +28,7 @@
 #     checks have passed, so this is a build's own verdict. One older than the
 #     run's `index` is the last try's, made for the engine it had.
 #   rune-release.sh unclaimed <work>…
-#     Those no Mac of this run has claimed yet, as JSON (rune-mac-claim).
+#     Those no Mac of this run has claimed or done yet, as JSON (rune-mac-claim).
 #   rune-release.sh wait-mac
 #     Waits for `app-mac`, which a Mac leaves once it has passed every check.
 set -euo pipefail
@@ -41,7 +41,8 @@ actions=repos/${GITHUB_REPOSITORY:-}/actions
 # What a build leaves of each system.
 parts='{"mac": ["compiled-mac-arm64", "compiled-mac-x64"], "linux": ["packed-linux-x64", "packed-linux-arm64"], "windows": ["packed-windows"]}'
 
-# A run's artifacts by name. Run again, it has two of one, and the last counts.
+# A run's artifacts by name. Run again, it has two of one, and the last counts:
+# by time, as GitHub's ids don't rise with it and its download action goes by them.
 artifacts() { # <run>
   local all
   for try in 1 2 3 4 5; do
@@ -51,7 +52,7 @@ artifacts() { # <run>
   done
   jq -c '
     [.artifacts[] | select(.expired | not)] | group_by(.name)
-    | map(max_by(.id) | {key: .name, value: {id, digest, created_at}}) | from_entries' <<< "$all"
+    | map(max_by(.created_at) | {key: .name, value: {id, digest, created_at}}) | from_entries' <<< "$all"
 }
 
 case "${1:-}" in
@@ -182,22 +183,22 @@ case "${1:-}" in
 
   unclaimed)
     artifacts "$GITHUB_RUN_ID" | jq -c --arg try "$GITHUB_RUN_ATTEMPT" '
-      . as $all | [$ARGS.positional[] | select($all["claim-\(.)-\($try)"] == null)]' --args "${@:2}"
+      . as $all | {sign: "app-mac", arm64: "compiled-mac-arm64", x64: "compiled-mac-x64"} as $makes
+      | [$ARGS.positional[] | select($all["claim-\(.)-\($try)"] == null)
+        | select($all[$makes[.]] == null or $all.index == null or $all[$makes[.]].created_at < $all.index.created_at)]' --args "${@:2}"
     ;;
 
   wait-mac)
     # Three hours: as long as a Mac may be waited for, and then its whole job.
     for _ in $(seq 1 720); do
-      # A run started again still lists the app the last try left. One from
-      # before these jobs is that; a job carried over keeps its own time.
-      if left=$(gh api "$actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100") &&
+      # The app must be no older than `index`, as `whole` asks.
+      if left=$(artifacts "$GITHUB_RUN_ID") &&
         jobs=$(gh api "$actions/runs/$GITHUB_RUN_ID/jobs?per_page=100"); then
         said=$(jq -rn --argjson left "$left" --argjson jobs "$jobs" --arg claim "claim-sign-$GITHUB_RUN_ATTEMPT" '
           [$jobs.jobs[] | select(.name | test("^mac(-[2-5])?$"))] as $macs
-          | ($macs | map(.started_at // empty) | min) as $since
-          | if $since != null and any($left.artifacts[]; .name == "app-mac" and .created_at >= $since) then "made"
+          | if $left["app-mac"] != null and $left.index != null and $left["app-mac"].created_at >= $left.index.created_at then "made"
             elif ($macs | length == 5 and all(.status == "completed")) then "none"
-            elif any($left.artifacts[]; .name == $claim) and ($macs | all(.status != "in_progress")
+            elif $left[$claim] != null and ($macs | all(.status != "in_progress")
               and any(.conclusion | IN("failure", "cancelled", "timed_out"))) then "none"
             else "wait" end')
         [ "$said" != made ] || exit 0
