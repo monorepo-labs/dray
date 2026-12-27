@@ -9,9 +9,41 @@
 #     Writes beta.json for the files under <dir>, URLs under <url-base>, once
 #     each one's signature is found to be ours, over that file, for <version>.
 #     On a tag, every system's must be there.
+#   rune-release.sh engine <trust> <url>
+#     The browser's engine under <url> as one line of JSON, for rune-compile.yml.
+#
+# And where the files it signs come from, for which it wants GH_TOKEN:
+#
+#   rune-release.sh built <sha>
+#     What build-rune.yml made of <sha>, as {"<artifact>": {id, digest}}, once a
+#     build still going is done. Prints nothing where there is none to take, and
+#     the release then compiles. What it signs goes by this, so it takes a run
+#     started by a push of <sha> to one of $branches in this repository, and no
+#     other: not a pull request's, a fork's, another branch's or one by hand.
+#   rune-release.sh take <artifact> <dir>
+#     Unpacks one into <dir> if it has the sum in $MADE, which is what `built`
+#     said. With $MADE empty, one this very run made.
+#   rune-release.sh wait-mac
+#     Waits for `app-mac`, which a Mac leaves once it has passed every check.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 conf=$here/../../apps/rune/packaging/bundle/tauri.conf.json
+# Where the app is until `main` has it, and `main`.
+branches='["main", "worktree-ivory-topaz-lagoon"]'
+actions=repos/${GITHUB_REPOSITORY:-}/actions
+
+# A run's artifacts by name. Run again, it has two of one, and the last counts.
+artifacts() { # <run>
+  local all
+  for try in 1 2 3 4 5; do
+    all=$(gh api "$actions/runs/$1/artifacts?per_page=100") && break
+    [ "$try" -lt 5 ] || return 1
+    sleep $((try * 3))
+  done
+  jq -c '
+    [.artifacts[] | select(.expired | not)] | group_by(.name)
+    | map(max_by(.id) | {key: .name, value: {id, digest}}) | from_entries' <<< "$all"
+}
 
 case "${1:-}" in
   newer)
@@ -61,5 +93,90 @@ case "${1:-}" in
     fi
     ;;
 
-  *) echo "usage: rune-release.sh newer|feed …" >&2; exit 1 ;;
+  engine)
+    jq -Rnc --arg source "${3%/}/index.json" \
+      '[inputs | capture("^(?<key>[^ ]+) (?<value>.+)$")] | from_entries + {source: $source}' "$2"
+    ;;
+
+  built)
+    sha=$2 none=0 failed=0
+    # Up to three hours, as long as a compile may take.
+    for _ in $(seq 1 720); do
+      # GitHub answering nothing for minutes is no build, never one to trust.
+      if ! run=$(gh api "$actions/workflows/build-rune.yml/runs?event=push&head_sha=$sha&per_page=100" |
+        jq -c --arg sha "$sha" --arg repo "$GITHUB_REPOSITORY" --argjson branches "$branches" '
+          [.workflow_runs[] | select(
+            .event == "push" and .head_sha == $sha and .path == ".github/workflows/build-rune.yml"
+            and (.head_branch as $on | $branches | index([$on]) != null)
+            and .repository.full_name == $repo and .head_repository.full_name == $repo)]
+          | (map(select(.conclusion == "success")) + map(select(.status != "completed")) + .)[0] // empty
+          | {id, status, conclusion, head_branch, html_url}'); then
+        failed=$((failed + 1))
+        [ "$failed" -lt 10 ] || { echo "cannot tell whether $sha has a build" >&2; exit 0; }
+      elif [ -z "$run" ]; then
+        # One pushed along with its tag shows up a moment later.
+        none=$((none + 1))
+        [ "$none" -lt 3 ] || { echo "no build of $sha" >&2; exit 0; }
+      else
+        [ "$(jq -r .status <<< "$run")" != completed ] || break
+        none=0 failed=0
+      fi
+      echo "waiting: ${run:-no answer yet}" >&2
+      sleep 15
+    done
+    echo "build: $run" >&2
+    [ "$(jq -r .conclusion <<< "$run")" = success ] || { echo "it made nothing to take" >&2; exit 0; }
+    made=$(artifacts "$(jq -r .id <<< "$run")" | jq -c '
+      . as $all | ["index", "compiled-mac-arm64", "compiled-mac-x64", "packed-linux-x64", "packed-linux-arm64", "packed-windows"]
+      | map({key: ., value: $all[.]}) | from_entries
+      | select(all(.[]; . != null and (.digest // "" | test("^sha256:[0-9a-f]{64}$"))))') || made=
+    [ -n "$made" ] || { echo "some of what it made is missing or gone" >&2; exit 0; }
+    jq . <<< "$made" >&2
+    echo "$made"
+    ;;
+
+  take)
+    name=$2 dir=$3
+    made=${MADE:-}
+    [ -n "$made" ] || made=$(artifacts "$GITHUB_RUN_ID")
+    read -r id digest < <(jq -r --arg name "$name" '.[$name] | "\(.id) \(.digest)"' <<< "$made")
+    [[ "$id $digest" =~ ^[0-9]+\ sha256:[0-9a-f]{64}$ ]] || { echo "no $name to take" >&2; exit 1; }
+    zip=$(mktemp -d)/$name.zip
+    curl -fsSL --retry 3 -K - -o "$zip" "https://api.github.com/$actions/artifacts/$id/zip" \
+      <<< "header = \"Authorization: Bearer $GH_TOKEN\""
+    if command -v sha256sum >/dev/null; then sum=$(sha256sum "$zip"); else sum=$(shasum -a 256 "$zip"); fi
+    [ "sha256:${sum%% *}" = "$digest" ] || { echo "$name is ${sum%% *}, and was made as $digest" >&2; exit 1; }
+    mkdir -p "$dir"
+    unzip -q "$zip" -d "$dir"
+    rm "$zip"
+    echo "took $name, $digest"
+    ;;
+
+  wait-mac)
+    # Three hours: as long as a Mac may be waited for, and then its whole job.
+    for _ in $(seq 1 720); do
+      # A run started again still lists the app the last try left. One from
+      # before these jobs is that; a job carried over keeps its own time.
+      if left=$(gh api "$actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100") &&
+        jobs=$(gh api "$actions/runs/$GITHUB_RUN_ID/jobs?per_page=100"); then
+        said=$(jq -rn --argjson left "$left" --argjson jobs "$jobs" --arg claim "mac-claim-$GITHUB_RUN_ATTEMPT" '
+          [$jobs.jobs[] | select(.name | test("^mac(-[23])?$"))] as $macs
+          | ($macs | map(.started_at // empty) | min) as $since
+          | if $since != null and any($left.artifacts[]; .name == "app-mac" and .created_at >= $since) then "made"
+            elif ($macs | length == 3 and all(.status == "completed")) then "none"
+            elif any($left.artifacts[]; .name == $claim) and ($macs | all(.status != "in_progress")
+              and any(.conclusion | IN("failure", "cancelled", "timed_out"))) then "none"
+            else "wait" end')
+        [ "$said" != made ] || exit 0
+        # Looked at before the jobs, so what the last one left may be missed.
+        [ "$said" != none ] || [ "${last:-}" != none ] || { echo "no Mac made the app" >&2; exit 1; }
+        last=$said
+      fi
+      sleep 15
+    done
+    echo "no Mac app in three hours" >&2
+    exit 1
+    ;;
+
+  *) echo "usage: rune-release.sh newer|feed|engine|built|take|wait-mac …" >&2; exit 1 ;;
 esac

@@ -22,7 +22,6 @@ set -euo pipefail
 cd "$here/bundle"
 beside=target/beside
 mkdir -p "$beside"
-host=$(rustc -vV | sed -n 's/^host: //p' | tr -d '\r')
 say_missing_keys
 
 compile() { # <triple>
@@ -69,7 +68,7 @@ case "$(uname -s)" in
     bundles=app,dmg
     ;;
   MINGW* | MSYS*)
-    target=$host
+    target=$(rustc -vV | sed -n 's/^host: //p' | tr -d '\r')
     # The CRT linked in, so no VC++ runtime is asked of the reader.
     export RUSTFLAGS="-C target-feature=+crt-static"
     if [ "${1:-}" != --bundle ]; then
