@@ -673,9 +673,9 @@ fn a_hidden_window_leaves_its_pictures_for_the_system_to_take() {
 fn the_picture_after_the_one_in_view_is_so_far_off_it() {
     let mut app = App::bare();
     let (key, root) = (fixture("wide.png"), Root::new("chat"));
-    let off = |app: &App| {
+    let within = |app: &App, off| {
         let p = app.part::<Pictures>().unwrap();
-        p.copies.off(&p.roots, &key)
+        p.copies.within(&p.roots, off).contains(&key)
     };
     mount(
         &mut app,
@@ -685,14 +685,15 @@ fn the_picture_after_the_one_in_view_is_so_far_off_it() {
         View::Unreported,
         false,
     );
-    assert_eq!(off(&app), f32::INFINITY, "not laid out yet");
+    assert!(!within(&app, 1e9), "not laid out yet");
     app.part_mut::<Pictures>()
         .roots
         .insert("chat".into(), [0.0, 0.0, 600.0, 400.0]);
     laid_out(&mut app, "a", [0.0, 550.0, 200.0, 100.0]);
-    assert_eq!(off(&app), 150.0);
+    assert!(!within(&app, 149.0));
+    assert!(within(&app, 150.0));
     laid_out(&mut app, "a", [0.0, 350.0, 200.0, 100.0]);
-    assert_eq!(off(&app), 0.0);
+    assert!(within(&app, 0.0));
 }
 
 /// Drawn, it is read again, and Rune lets go of each at once then: on and on.
@@ -712,4 +713,104 @@ fn a_window_out_of_sight_draws_the_small_copy_alone() {
     assert_ne!(version(&app), before);
     app.buried(false, &mut Tx::default());
     assert!(whole(&app));
+}
+
+/// Not the small copy, which can be seen to turn sharp.
+#[test]
+fn what_was_in_view_comes_back_whole() {
+    let mut app = App::bare();
+    let (seen, below, root) = (fixture("wide.png"), fixture("square.png"), Root::new("chat"));
+    for (key, id, y) in [(&seen, "a", 0.0), (&below, "b", 900.0)] {
+        let drawing = Drawing {
+            room: Room::Within(600.0, 288.0),
+            probe: false,
+            asks: false,
+            border: 0.0,
+        };
+        mount_in(&mut app, &Picture::file(key), id, Some(&root), View::Visible, drawing);
+        app.part_mut::<Pictures>()
+            .roots
+            .insert("chat".into(), [0.0, 0.0, 600.0, 400.0]);
+        laid_out(&mut app, id, [0.0, y, 200.0, 100.0]);
+    }
+    let drawn = |app: &App, key: &str| shown(app, key).layers().map(|l| l.pixels.size().0);
+    let whole = held(&app, &seen).unwrap()[0] as u32;
+    assert!(whole > 200 && held(&app, &below).is_some());
+
+    app.part_mut::<Pictures>().gpu = true;
+    app.buried(true, &mut Tx::default());
+    window_shown(&mut app, false);
+    see_gpu(&mut app);
+    assert_eq!(drawn(&app, &seen), Some(200), "nobody sees it");
+    app.buried(false, &mut Tx::default());
+    window_shown(&mut app, true);
+    assert_eq!(drawn(&app, &seen), Some(whole));
+    assert_eq!(drawn(&app, &below), Some(200), "one out of view takes no memory");
+
+    // As once the graphics card has it.
+    app.part_mut::<Pictures>().gpu = false;
+    see_gpu(&mut app);
+    let pics = &app.part::<Pictures>().unwrap().pics;
+    assert!(pics.values().all(|pic| pic.image.as_ref().unwrap().held.is_none()));
+}
+
+/// Sent or read while nobody looks, it is as likely gone by the time somebody does.
+#[test]
+fn a_picture_read_while_hidden_is_held_too() {
+    let mut app = App::bare();
+    let (key, root) = (fixture("wide.png"), Root::new("chat"));
+    app.part_mut::<Pictures>().gpu = true;
+    app.buried(true, &mut Tx::default());
+    window_shown(&mut app, false);
+    let drawing = Drawing {
+        room: Room::Within(600.0, 288.0),
+        probe: false,
+        asks: false,
+        border: 0.0,
+    };
+    mount_in(&mut app, &Picture::file(&key), "a", Some(&root), View::Visible, drawing);
+    app.part_mut::<Pictures>()
+        .roots
+        .insert("chat".into(), [0.0, 0.0, 600.0, 400.0]);
+    let mut held_at = |y: f32| {
+        laid_out(&mut app, "a", [0.0, y, 200.0, 100.0]);
+        let pic = &app.part::<Pictures>().unwrap().pics[&key];
+        let pixels = pic.image.as_ref().unwrap();
+        assert!(pixels.unsure);
+        pixels.held.is_some()
+    };
+    assert!(held_at(0.0));
+    assert!(!held_at(-900.0), "the chat went on, and it is out of view");
+    assert!(held_at(0.0));
+}
+
+/// All at once, those in view would wait for the rest.
+#[test]
+fn back_on_screen_only_pictures_near_are_asked_for() {
+    let mut app = App::bare();
+    let (key, root) = (fixture("wide.png"), Root::new("chat"));
+    mount(&mut app, &Picture::file(&key), "a", Some(&root), View::Visible, false);
+    let next = app.window.get().size.1;
+    app.part_mut::<Pictures>().gpu = true;
+    app.part_mut::<Pictures>()
+        .roots
+        .insert("chat".into(), [0.0, 0.0, 600.0, 400.0]);
+    laid_out(&mut app, "a", [0.0, 0.0, 200.0, 100.0]);
+    // One in view, still on its way.
+    let seen = fixture("square.png");
+    mount(&mut app, &Picture::file(&seen), "b", Some(&root), View::Visible, false);
+    laid_out(&mut app, "b", [0.0, 0.0, 200.0, 100.0]);
+    let mut asked_at = |off: f32| {
+        let at = [0.0, 400.0 + off, 200.0, 100.0];
+        app.part_mut::<Pictures>().copies.all.get_mut("a").unwrap().rect = Some(at);
+        app.part_mut::<Pictures>().pic(&key).image.as_mut().unwrap().unsure = true;
+        see_gpu(&mut app);
+        !app.part::<Pictures>().unwrap().pics[&key]
+            .image
+            .as_ref()
+            .unwrap()
+            .unsure
+    };
+    assert!(!asked_at(next + 1.0));
+    assert!(asked_at(next));
 }

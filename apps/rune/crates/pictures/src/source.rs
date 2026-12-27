@@ -403,9 +403,19 @@ fn shrunk(decoder: &ImageCache, image: &Image, bytes: &Arc<[u8]>) -> Option<rune
     Some(rune::Pixels::from_rgba(sw, sh, averaged(rgba, (w, h), (sw, sh))))
 }
 
+/// All of the picture `bytes` hold at `size`, in pixels of our own.
+pub(crate) fn copy(bytes: &[u8], [w, h]: [u32; 2]) -> Option<rune::Pixels> {
+    let (w, h, rgba) = rune::image::raster_rgba_contain(bytes, w, h, limits().with_gpu_only(false)).ok()?;
+    Some(rune::Pixels::from_rgba(w, h, rgba))
+}
+
 /// [`boxes`] for colours with an alpha. A clear pixel is black, which would darken
 /// the edge it is averaged into, so each counts by its alpha.
 fn averaged(mut rgba: Vec<u8>, from: (u32, u32), to: (u32, u32)) -> Vec<u8> {
+    // A screenshot, mostly, and read while a flick waits for it.
+    if rgba.as_chunks::<4>().0.iter().all(|[.., alpha]| *alpha == 255) {
+        return boxes(&rgba, from.0 as usize * 4, 4, from, to);
+    }
     let each = |rgba: &mut [u8], of: fn(u32, u32) -> u32| {
         for [colour @ .., alpha] in rgba.as_chunks_mut::<4>().0 {
             for value in colour {
