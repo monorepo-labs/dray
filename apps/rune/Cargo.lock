@@ -4822,7 +4822,6 @@ version = "0.0.1"
 dependencies = [
  "bytemuck",
  "libc",
- "rune",
  "rune-audio",
  "rune-core",
  "rune-dbus",
@@ -4950,11 +4949,11 @@ dependencies = [
 [[package]]
 name = "rune-runtime"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=591bc516d500b169855c176a50eab40f38c11dec#591bc516d500b169855c176a50eab40f38c11dec"
 dependencies = [
  "bytemuck",
  "procwatch",
  "rune-a11y",
+ "rune-alloc",
  "rune-core",
  "rune-edit",
  "rune-el",
@@ -6556,6 +6555,7 @@ dependencies = [
  "ui-icons",
  "ui-theme",
  "ui-turns",
+ "unicode-segmentation",
 ]
 
 [[package]]
