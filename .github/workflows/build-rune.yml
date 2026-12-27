@@ -88,8 +88,28 @@ jobs:
   compile:
     needs: plan
     if: needs.plan.outputs.engine != ''
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/rune-compile.yml
     with:
       engine: ${{ needs.plan.outputs.engine }}
     secrets:
       POSTHOG_KEY: ${{ secrets.POSTHOG_KEY }}
+
+  # What a release goes by, as this run also counts a Mac that never came as
+  # failed. Each file is left only once every check of it has passed.
+  whole:
+    needs: compile
+    if: ${{ !cancelled() && needs.compile.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/rune-release.sh whole mac linux windows

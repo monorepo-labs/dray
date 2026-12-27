@@ -116,7 +116,7 @@ gh workflow run release-rune.yml --ref <branch> -f systems=mac
 
 - It takes only what a push run of that workflow made of the tag's own commit, on one of those two branches, and only by the SHA-256 GitHub recorded (`built` and `take` in [rune-release.sh](../../../.github/scripts/rune-release.sh)).
 - A build still going is waited for, but a newer push to the branch still stops it. With none, a failed one, or a browser engine not out yet, the release compiles it all itself, by the same [rune-compile.yml](../../../.github/workflows/rune-compile.yml), and takes about 45 minutes.
-- A Mac is asked for three times, half a minute apart: GitHub finds one in seconds or looks again only after 5 minutes. The first to come does the work.
+- **Macs are the part we don't control.** GitHub tries for one every 5 minutes and drops the job after 15, so each is asked for several times ([rune-mac-claim](../../../.github/actions/rune-mac-claim/action.yml)). A run can end red over one that never came: *whole* says whether a build is good, and *publish* whether a release is out.
 
 **What a build compiles.** Every crate of ours, each time, and the eight of Rune's and OpenCode's that sit on one we patch. The rest come from GitHub's cache. [warm-rune-cache.yml](../../../.github/workflows/warm-rune-cache.yml) fills it, by the same scripts, from a run on `main`, since a tag can read what `main` saved and nothing any other branch did. It runs when the crates we take change, and once a day. [cache.sh](cache.sh) says what is kept and what a key is made of.
 
@@ -126,7 +126,7 @@ gh workflow run release-rune.yml --ref <branch> -f systems=mac
 - Nothing is kept that ships as it is: no crate of ours, and none of the browser's engine, whose scripts check Chromium's sum only as they fetch it.
 - To build one from nothing, delete the `rune-*` entries first (`gh cache list --key rune-`).
 
-**To publish one**, push the tag `rune-v<version>`, `VERSION`'s own, on a commit whose *Build Rune* has passed. It must be one `main` or this app's branch has: any other is refused. Never a `v*` tag, which releases the Tauri app. A second tag waits for the first. Once every system has passed, and not before:
+**To publish one**, push the tag `rune-v<version>`, `VERSION`'s own, on a commit whose *Build Rune* has its *whole* job green. It must be one `main` or this app's branch has: any other is refused. Never a `v*` tag, which releases the Tauri app. A second tag waits for the first. Once every system has passed, and not before:
 
 1. The engine goes to `browser-engine/<its version>/` on R2, unless that number is out already. Nothing there is ever replaced, and a different engine under that number stops the release: an app knows its engine by its sum.
 2. The app goes to `rune-v<version>/`, and to a GitHub prerelease.

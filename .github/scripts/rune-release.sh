@@ -23,6 +23,12 @@
 #   rune-release.sh take <artifact> <dir>
 #     Unpacks one into <dir> if it has the sum in $MADE, which is what `built`
 #     said. With $MADE empty, one this very run made.
+#   rune-release.sh whole mac|linux|windows…
+#     Fails unless this run made every file of these. One is left only once its
+#     checks have passed, so this is a build's own verdict. One older than the
+#     run's `index` is the last try's, made for the engine it had.
+#   rune-release.sh unclaimed <work>…
+#     Those no Mac of this run has claimed yet, as JSON (rune-mac-claim).
 #   rune-release.sh wait-mac
 #     Waits for `app-mac`, which a Mac leaves once it has passed every check.
 set -euo pipefail
@@ -31,6 +37,9 @@ conf=$here/../../apps/rune/packaging/bundle/tauri.conf.json
 # Where the app is until `main` has it, and `main`.
 branches='["main", "worktree-ivory-topaz-lagoon", "worktree-mellow-indigo-fjord"]'
 actions=repos/${GITHUB_REPOSITORY:-}/actions
+
+# What a build leaves of each system.
+parts='{"mac": ["compiled-mac-arm64", "compiled-mac-x64"], "linux": ["packed-linux-x64", "packed-linux-arm64"], "windows": ["packed-windows"]}'
 
 # A run's artifacts by name. Run again, it has two of one, and the last counts.
 artifacts() { # <run>
@@ -42,7 +51,7 @@ artifacts() { # <run>
   done
   jq -c '
     [.artifacts[] | select(.expired | not)] | group_by(.name)
-    | map(max_by(.id) | {key: .name, value: {id, digest}}) | from_entries' <<< "$all"
+    | map(max_by(.id) | {key: .name, value: {id, digest, created_at}}) | from_entries' <<< "$all"
 }
 
 case "${1:-}" in
@@ -99,35 +108,47 @@ case "${1:-}" in
     ;;
 
   built)
-    sha=$2 none=0 failed=0
+    sha=$2 none=0 failed=0 id=
     # Up to three hours, as long as a compile may take.
     for _ in $(seq 1 720); do
+      unsure=
       # GitHub answering nothing for minutes is no build, never one to trust.
-      if ! run=$(gh api "$actions/workflows/build-rune.yml/runs?event=push&head_sha=$sha&per_page=100" |
+      if runs=$(gh api "$actions/workflows/build-rune.yml/runs?event=push&head_sha=$sha&per_page=100" |
         jq -c --arg sha "$sha" --arg repo "$GITHUB_REPOSITORY" --argjson branches "$branches" '
           [.workflow_runs[] | select(
             .event == "push" and .head_sha == $sha and .path == ".github/workflows/build-rune.yml"
             and (.head_branch as $on | $branches | index([$on]) != null)
-            and .repository.full_name == $repo and .head_repository.full_name == $repo)]
-          | (map(select(.conclusion == "success")) + map(select(.status != "completed")) + .)[0] // empty
-          | {id, status, conclusion, head_branch, html_url}'); then
+            and .repository.full_name == $repo and .head_repository.full_name == $repo)
+          | {id, status, conclusion, head_branch, html_url}]'); then
+        # By its own verdict, as a Mac that never came fails the run and nothing
+        # else. One that was stopped is never taken.
+        for one in $(jq -r '.[] | select(.status == "completed" and .conclusion != "cancelled") | .id' <<< "$runs"); do
+          whole=$(gh api "$actions/runs/$one/jobs?per_page=100" --jq 'any(.jobs[]; .name == "whole" and .conclusion == "success")') || unsure=yes
+          [ "$whole" != true ] || { id=$one; break 2; }
+        done
+      else
+        runs="" unsure=yes
+      fi
+      if [ -n "$unsure" ]; then
         failed=$((failed + 1))
         [ "$failed" -lt 10 ] || { echo "cannot tell whether $sha has a build" >&2; exit 0; }
-      elif [ -z "$run" ]; then
+      elif [ "$runs" = "[]" ]; then
         # One pushed along with its tag shows up a moment later.
         none=$((none + 1))
         [ "$none" -lt 3 ] || { echo "no build of $sha" >&2; exit 0; }
+      elif jq -e 'all(.status == "completed")' <<< "$runs" >/dev/null; then
+        echo "nothing to take from $runs" >&2
+        exit 0
       else
-        [ "$(jq -r .status <<< "$run")" != completed ] || break
         none=0 failed=0
       fi
-      echo "waiting: ${run:-no answer yet}" >&2
+      echo "waiting: ${runs:-no answer yet}" >&2
       sleep 15
     done
-    echo "build: $run" >&2
-    [ "$(jq -r .conclusion <<< "$run")" = success ] || { echo "it made nothing to take" >&2; exit 0; }
-    made=$(artifacts "$(jq -r .id <<< "$run")" | jq -c '
-      . as $all | ["index", "compiled-mac-arm64", "compiled-mac-x64", "packed-linux-x64", "packed-linux-arm64", "packed-windows"]
+    [ -n "$id" ] || { echo "no build of $sha in three hours" >&2; exit 0; }
+    echo "build: https://github.com/$GITHUB_REPOSITORY/actions/runs/$id" >&2
+    made=$(artifacts "$id" | jq -c --argjson parts "$parts" '
+      . as $all | ["index"] + ([$parts[]] | add)
       | map({key: ., value: $all[.]}) | from_entries
       | select(all(.[]; . != null and (.digest // "" | test("^sha256:[0-9a-f]{64}$"))))') || made=
     [ -n "$made" ] || { echo "some of what it made is missing or gone" >&2; exit 0; }
@@ -152,6 +173,18 @@ case "${1:-}" in
     echo "took $name, $digest"
     ;;
 
+  whole)
+    artifacts "$GITHUB_RUN_ID" | jq -e --argjson parts "$parts" '
+      . as $all | [$ARGS.positional[] | $parts[.][]
+        | select($all[.] == null or $all.index == null or $all[.].created_at < $all.index.created_at)]
+      | if . == [] then "whole" else "missing: \(join(", "))" | halt_error(1) end' --args "${@:2}"
+    ;;
+
+  unclaimed)
+    artifacts "$GITHUB_RUN_ID" | jq -c --arg try "$GITHUB_RUN_ATTEMPT" '
+      . as $all | [$ARGS.positional[] | select($all["claim-\(.)-\($try)"] == null)]' --args "${@:2}"
+    ;;
+
   wait-mac)
     # Three hours: as long as a Mac may be waited for, and then its whole job.
     for _ in $(seq 1 720); do
@@ -159,11 +192,11 @@ case "${1:-}" in
       # before these jobs is that; a job carried over keeps its own time.
       if left=$(gh api "$actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100") &&
         jobs=$(gh api "$actions/runs/$GITHUB_RUN_ID/jobs?per_page=100"); then
-        said=$(jq -rn --argjson left "$left" --argjson jobs "$jobs" --arg claim "mac-claim-$GITHUB_RUN_ATTEMPT" '
-          [$jobs.jobs[] | select(.name | test("^mac(-[23])?$"))] as $macs
+        said=$(jq -rn --argjson left "$left" --argjson jobs "$jobs" --arg claim "claim-sign-$GITHUB_RUN_ATTEMPT" '
+          [$jobs.jobs[] | select(.name | test("^mac(-[2-5])?$"))] as $macs
           | ($macs | map(.started_at // empty) | min) as $since
           | if $since != null and any($left.artifacts[]; .name == "app-mac" and .created_at >= $since) then "made"
-            elif ($macs | length == 3 and all(.status == "completed")) then "none"
+            elif ($macs | length == 5 and all(.status == "completed")) then "none"
             elif any($left.artifacts[]; .name == $claim) and ($macs | all(.status != "in_progress")
               and any(.conclusion | IN("failure", "cancelled", "timed_out"))) then "none"
             else "wait" end')
@@ -178,5 +211,5 @@ case "${1:-}" in
     exit 1
     ;;
 
-  *) echo "usage: rune-release.sh newer|feed|engine|built|take|wait-mac …" >&2; exit 1 ;;
+  *) echo "usage: rune-release.sh newer|feed|engine|built|take|whole|unclaimed|wait-mac …" >&2; exit 1 ;;
 esac

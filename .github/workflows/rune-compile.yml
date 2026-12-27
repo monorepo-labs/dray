@@ -27,6 +27,8 @@ on:
 
 permissions:
   contents: read
+  # For who has claimed what.
+  actions: read
 
 cache-mode: read
 
@@ -42,52 +44,131 @@ defaults:
 
 jobs:
   # Everything the Mac app is made of, a Mac for each CPU, with no key in reach.
+  # Each is asked for four times, a minute apart (rune-mac-claim says why). A
+  # Mac that never comes fails nothing: the caller looks for the files.
   mac:
+    if: inputs.mac
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { arch: arm64, target: aarch64-apple-darwin }
-          - { arch: x64, target: x86_64-apple-darwin }
-    if: inputs.mac
+        arch: [arm64, x64]
     runs-on: ${{ inputs.mac_on }}
+    continue-on-error: true
     timeout-minutes: 180
-    env:
+    env: &mac-env
+      TARGET: ${{ matrix.arch == 'arm64' && 'aarch64-apple-darwin' || 'x86_64-apple-darwin' }}
       OPENCODE_BROWSER_ENGINE_TRUST: ${{ fromJSON(inputs.engine).macos }}
-    steps:
+    steps: &mac-steps
       - name: Refuse a Mac that is someone's
         run: test "$RUNNER_ENVIRONMENT" = github-hosted
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+      - id: claim
+        uses: ./.github/actions/rune-mac-claim
         with:
-          targets: ${{ matrix.target }}
-      - run: |
+          work: ${{ matrix.arch }}
+      - if: steps.claim.outputs.mine == 'true'
+        uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        with:
+          targets: ${{ env.TARGET }}
+      - if: steps.claim.outputs.mine == 'true'
+        run: |
           for t in cmake ninja xcodegen; do command -v "$t" >/dev/null || brew install "$t"; done
-          (cd apps/rune && rustup toolchain install && rustup target add ${{ matrix.target }})
-      - uses: ./.github/actions/rune-cache
+          (cd apps/rune && rustup toolchain install && rustup target add "$TARGET")
+      - if: steps.claim.outputs.mine == 'true'
+        uses: ./.github/actions/rune-cache
         with:
-          target: ${{ matrix.target }}
-      - name: Compile
+          target: ${{ env.TARGET }}
+      - if: steps.claim.outputs.mine == 'true'
+        name: Compile
         env:
           POSTHOG_KEY: ${{ secrets.POSTHOG_KEY }}
           POSTHOG_HOST: ${{ vars.POSTHOG_HOST }}
         run: |
           [ -z "$VERSION" ] || printf '%s\n' "$VERSION" > apps/rune/VERSION
           test -n "$OPENCODE_BROWSER_ENGINE_TRUST"
-          apps/rune/packaging/bundle/build.sh --compile ${{ matrix.target }}
+          apps/rune/packaging/bundle/build.sh --compile "$TARGET"
       # For both CPUs in one build of its own.
-      - name: Dray Island and the licences
-        if: matrix.arch == 'arm64'
+      - if: steps.claim.outputs.mine == 'true' && matrix.arch == 'arm64'
+        name: Dray Island and the licences
         run: apps/rune/packaging/bundle/build.sh --beside
       # Tarred: an artifact keeps neither links nor the executable bit.
-      - run: tar -czf "$RUNNER_TEMP/compiled-${{ matrix.arch }}.tgz" -C apps/rune/packaging/bundle target/beside target/${{ matrix.target }}
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - if: steps.claim.outputs.mine == 'true'
+        run: tar -czf "$RUNNER_TEMP/compiled-${{ matrix.arch }}.tgz" -C apps/rune/packaging/bundle target/beside "target/$TARGET"
+      - if: steps.claim.outputs.mine == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: compiled-mac-${{ matrix.arch }}
           path: ${{ runner.temp }}/compiled-${{ matrix.arch }}.tgz
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
+
+  left:
+    if: inputs.mac
+    runs-on: ubuntu-latest
+    outputs: &left-outputs
+      macs: ${{ steps.left.outputs.macs }}
+    steps: &left-steps
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - id: left
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sleep 50
+          echo "macs=$(.github/scripts/rune-release.sh unclaimed arm64 x64)" | tee -a "$GITHUB_OUTPUT"
+
+  mac-2:
+    needs: left
+    if: ${{ !cancelled() && (needs.left.outputs.macs || '[]') != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(needs.left.outputs.macs) }}
+    runs-on: ${{ inputs.mac_on }}
+    continue-on-error: true
+    timeout-minutes: 180
+    env: *mac-env
+    steps: *mac-steps
+
+  left-2:
+    needs: left
+    if: ${{ !cancelled() && (needs.left.outputs.macs || '[]') != '[]' }}
+    runs-on: ubuntu-latest
+    outputs: *left-outputs
+    steps: *left-steps
+
+  mac-3:
+    needs: left-2
+    if: ${{ !cancelled() && (needs.left-2.outputs.macs || '[]') != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(needs.left-2.outputs.macs) }}
+    runs-on: ${{ inputs.mac_on }}
+    continue-on-error: true
+    timeout-minutes: 180
+    env: *mac-env
+    steps: *mac-steps
+
+  left-3:
+    needs: left-2
+    if: ${{ !cancelled() && (needs.left-2.outputs.macs || '[]') != '[]' }}
+    runs-on: ubuntu-latest
+    outputs: *left-outputs
+    steps: *left-steps
+
+  mac-4:
+    needs: left-3
+    if: ${{ !cancelled() && (needs.left-3.outputs.macs || '[]') != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(needs.left-3.outputs.macs) }}
+    runs-on: ${{ inputs.mac_on }}
+    continue-on-error: true
+    timeout-minutes: 180
+    env: *mac-env
+    steps: *mac-steps
 
   linux:
     if: inputs.linux
