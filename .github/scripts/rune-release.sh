@@ -35,7 +35,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 conf=$here/../../apps/rune/packaging/bundle/tauri.conf.json
 # Where the app is until `main` has it, and `main`.
-branches='["main", "worktree-ivory-topaz-lagoon", "worktree-mellow-indigo-fjord"]'
+branches='["main", "worktree-ivory-topaz-lagoon"]'
 actions=repos/${GITHUB_REPOSITORY:-}/actions
 
 # What a build leaves of each system.
