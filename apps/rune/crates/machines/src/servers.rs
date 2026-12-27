@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use dray_core::byo_boat::sandbox::Provider;
-use dray_core::servers::{BoatPhase, LOCAL, ServerInfo, ServerKind, ServerStatus};
+use dray_core::servers::{BoatPhase, LOCAL, PARENT_DOWN, ServerInfo, ServerKind, ServerStatus};
 
 use ui_wire::server_of_path as server_of;
 
@@ -24,6 +24,20 @@ pub struct Servers {
     pub plugins: HashMap<String, String>,
     /// `list` has been read or told. Until then nobody can say a server is not there.
     pub listed: bool,
+    /// Sandboxes that were connected in this run and no longer are.
+    pub(crate) dropped: HashMap<String, Dropped>,
+}
+
+/// What is known of a sandbox since its connection ended, which a stop and a
+/// cut link both do alike.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Dropped {
+    /// Nothing yet.
+    Unsaid,
+    /// Its link is lost.
+    Lost,
+    /// It may be stopped, and nothing here can say.
+    Unknown,
 }
 
 impl Servers {
@@ -89,6 +103,48 @@ impl Servers {
     /// Whether `id` reads as unreachable: not connected, and no cloud machine.
     pub fn shown_offline(&self, id: &str) -> bool {
         !self.connected(id) && !self.cloud(id)
+    }
+
+    /// Whether sandbox `id` was connected and lost its link while still running.
+    pub fn link_lost(&self, id: &str) -> bool {
+        self.dropped.get(id) == Some(&Dropped::Lost)
+    }
+
+    /// Takes a new list, and what its changes say of each sandbox that dropped.
+    /// Answers the list it replaced.
+    ///
+    /// The connection asks a sandbox's provider whether it is stopped before
+    /// each try, so a try that failed with no such answer is a lost link. One
+    /// reached through another server is never asked about: only that server
+    /// being gone too says it is the link.
+    pub(crate) fn relist(&mut self, list: Vec<ServerInfo>) -> Vec<ServerInfo> {
+        let was = std::mem::replace(&mut self.list, list);
+        let before = std::mem::take(&mut self.dropped);
+        for now in &self.list {
+            let old = was.iter().find(|s| s.id == now.id).map(|s| s.status);
+            let known = match old {
+                Some(ServerStatus::Connected) => Some(Dropped::Unsaid),
+                _ => before.get(&now.id).copied(),
+            };
+            let asleep = now.boat.as_ref().is_some_and(|b| b.phase != BoatPhase::Running);
+            // Dray Cloud's own machines are asked about too seldom to tell.
+            let sandbox = now.cloud && now.kind != ServerKind::Cloud;
+            let Some(known) = known.filter(|_| sandbox && now.on && !asleep) else {
+                continue;
+            };
+            let failed = old == Some(ServerStatus::Connecting) && now.status == ServerStatus::Disconnected;
+            let parent_gone = now.error.as_deref() == Some(PARENT_DOWN);
+            let next = match (known, now.via.is_some()) {
+                _ if now.status == ServerStatus::Connected => continue,
+                (Dropped::Unsaid, false) if failed => Dropped::Lost,
+                (Dropped::Unsaid, true) if parent_gone => Dropped::Lost,
+                // That server answers, for a sandbox that does not.
+                (_, true) if failed && !parent_gone => Dropped::Unknown,
+                _ => known,
+            };
+            self.dropped.insert(now.id.clone(), next);
+        }
+        was
     }
 
     /// How to reach `id` through the server the app follows it by: that server,
@@ -187,7 +243,7 @@ pub fn merge_from<T>(prev: Vec<T>, server: &str, next: Vec<T>, path_of: impl Fn(
 mod tests {
     use super::*;
     use crate::fixture::server;
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     fn servers(list: Vec<ServerInfo>) -> Servers {
         Servers {
@@ -291,6 +347,97 @@ mod tests {
             .map(|s| s.id.as_str())
             .collect();
         assert_eq!(asleep, ["down", "back", "cloud"]);
+    }
+
+    /// Hears each of `steps` said of `box` in turn, and answers whether its link read as lost after each.
+    fn lost_after(steps: &[Value]) -> Vec<bool> {
+        let mut all = Servers::default();
+        let sandbox = json!({ "cloud": true, "kind": "boat" });
+        let said = steps.iter().map(|step| {
+            let mut now = sandbox.as_object().unwrap().clone();
+            now.extend(step.as_object().unwrap().clone());
+            all.relist(vec![server("box", now.into())]);
+            all.link_lost("box")
+        });
+        said.collect()
+    }
+
+    fn down(error: &str) -> Value {
+        json!({ "status": "disconnected", "error": error })
+    }
+
+    fn phase(status: &str, phase: &str) -> Value {
+        let boat = json!({ "phase": phase, "stopsAt": null, "warning": false, "note": null });
+        json!({ "status": status, "boat": boat })
+    }
+
+    #[test]
+    fn a_sandbox_whose_reconnect_failed_lost_its_link_until_it_is_back() {
+        let (up, trying) = (json!({}), json!({ "status": "connecting" }));
+        let steps = [&up, &down("connection lost"), &trying, &down("no answer"), &trying, &up].map(Value::clone);
+        assert_eq!(lost_after(&steps), [false, false, false, true, true, false]);
+        // A blip: the first try gets through.
+        let steps = [&up, &down("connection lost"), &trying, &up].map(Value::clone);
+        assert!(!lost_after(&steps).contains(&true));
+        // Turned off is no lost link.
+        let steps = [
+            &up,
+            &trying,
+            &down("no answer"),
+            &json!({ "on": false, "status": "disconnected" }),
+        ]
+        .map(Value::clone);
+        assert_eq!(lost_after(&steps), [false, false, true, false]);
+    }
+
+    #[test]
+    fn a_sandbox_that_stopped_or_wakes_did_not_lose_its_link() {
+        let (up, trying) = (json!({}), json!({ "status": "connecting" }));
+        let stopped = [phase("connecting", "stopped"), phase("disconnected", "stopped")];
+        let mut steps = vec![up, down("connection lost"), trying.clone()];
+        steps.extend(stopped.clone());
+        steps.push(phase("connecting", "resuming"));
+        assert!(!lost_after(&steps).contains(&true));
+        // Found stopped once the provider can be asked again.
+        let mut steps = vec![json!({}), trying.clone(), down("no answer"), trying];
+        steps.extend(stopped);
+        assert_eq!(lost_after(&steps), [false, false, true, true, false, false]);
+    }
+
+    #[test]
+    fn a_sandbox_not_connected_yet_in_this_run_did_not_lose_its_link() {
+        let trying = json!({ "status": "connecting" });
+        let steps = [trying.clone(), down("no answer"), trying, down("no answer")];
+        assert!(!lost_after(&steps).contains(&true));
+    }
+
+    #[test]
+    fn a_sandbox_behind_another_server_lost_its_link_only_where_that_server_is_gone() {
+        let via = |more: Value| {
+            let mut step = json!({ "via": "vps", "viaMachine": "m" });
+            step.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            step
+        };
+        let (up, trying) = (via(json!({})), via(json!({ "status": "connecting" })));
+        let (cut, gone) = (via(down("connection lost")), via(down(PARENT_DOWN)));
+        let silent = via(down("It did not answer in time."));
+        let said = lost_after(&[up.clone(), cut.clone(), gone.clone(), trying.clone(), up.clone()]);
+        assert_eq!(said, [false, false, true, true, false]);
+        let stopped_since = [&up, &gone, &trying, &silent, &trying].map(Value::clone);
+        assert_eq!(lost_after(&stopped_since), [false, true, true, false, false]);
+        assert!(!lost_after(&[up, cut, trying, silent, gone]).contains(&true));
+    }
+
+    #[test]
+    fn only_a_sandbox_is_followed() {
+        for more in [json!({ "cloud": false }), json!({ "kind": "cloud" })] {
+            let mut trying = json!({ "status": "connecting" });
+            let mut gone = down("no answer");
+            for step in [&mut trying, &mut gone] {
+                step.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            }
+            assert!(!lost_after(&[more, trying, gone]).contains(&true));
+        }
     }
 
     #[test]

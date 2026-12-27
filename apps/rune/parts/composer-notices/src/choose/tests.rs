@@ -44,6 +44,7 @@ fn server(status: Status, phase: Option<Phase>) -> Server {
         boat: phase.map(|phase| Boat { phase, note: None }),
         cloud: false,
         cloud_bot: false,
+        lost: false,
     }
 }
 
@@ -153,6 +154,40 @@ fn an_unreachable_server_blocks_a_task_and_never_a_new_one() {
         name_at(Some(&own), "claude_code", None, &held, &at(cloud)).0,
         "continue"
     );
+}
+
+#[test]
+fn a_sandboxs_chat_says_its_link_is_lost_and_nothing_before_or_after() {
+    let mut app = App::bare();
+    app.store.sessions = vec![session(json!({}))];
+    app.wire().note_session("s", "box");
+    let hears = |app: &mut App, more: Value| {
+        let mut info = json!({ "cloud": true, "kind": "boat", "provider": "boat" });
+        info.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        let list = json!([ui_base::servers::fixture::server_json("box", info)]);
+        app.heard_from("local", "servers_changed", list, &mut rune::Tx::default());
+        current(app, Some("s"))
+    };
+    let trying = json!({ "status": "connecting" });
+    let failed = json!({ "status": "disconnected", "error": "no answer" });
+    // Still connecting, as the app opens.
+    assert_eq!(hears(&mut app, trying.clone()), None);
+    assert_eq!(hears(&mut app, failed.clone()), None);
+    assert_eq!(hears(&mut app, json!({})), None);
+    // Its link cut.
+    assert_eq!(hears(&mut app, trying.clone()), None);
+    let notice = hears(&mut app, failed.clone()).expect("a notice");
+    assert!(matches!(&notice, Notice::ServerOffline(s) if s.name == "Boat"));
+    // A send is held for a sandbox, as before.
+    assert!(!notice.blocks());
+    assert_eq!(current(&app, None), None);
+    assert!(hears(&mut app, trying.clone()).is_some());
+    assert_eq!(hears(&mut app, json!({})), None);
+    // Stopped.
+    let boat = json!({ "phase": "stopped", "stopsAt": null, "warning": false, "note": null });
+    assert_eq!(hears(&mut app, trying), None);
+    let stopped = json!({ "status": "disconnected", "error": "Stopped", "boat": boat });
+    assert_eq!(hears(&mut app, stopped), None);
 }
 
 #[test]

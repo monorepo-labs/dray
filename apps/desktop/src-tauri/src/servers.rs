@@ -66,7 +66,7 @@ const MAX_BACKOFF: Duration = Duration::from_secs(10);
 const MAX_RELAYED_BACKOFF: Duration = Duration::from_secs(60);
 
 /// What a relayed machine's row says while its parent can't be reached.
-const PARENT_DOWN: &str = "Its server is not connected.";
+pub const PARENT_DOWN: &str = "Its server is not connected.";
 
 /// A remote socket can die without closing — the Mac sleeps, the network
 /// moves, a tunnel drops it — and then nothing reaches `run`'s retry and a
