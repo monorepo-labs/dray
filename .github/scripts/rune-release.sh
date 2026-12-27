@@ -29,7 +29,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 conf=$here/../../apps/rune/packaging/bundle/tauri.conf.json
 # Where the app is until `main` has it, and `main`.
-branches='["main", "worktree-ivory-topaz-lagoon"]'
+branches='["main", "worktree-ivory-topaz-lagoon", "worktree-mellow-indigo-fjord"]'
 actions=repos/${GITHUB_REPOSITORY:-}/actions
 
 # A run's artifacts by name. Run again, it has two of one, and the last counts.
