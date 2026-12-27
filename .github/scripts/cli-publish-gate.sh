@@ -30,7 +30,7 @@ speaks() { [ "$(protocol_at "$1" || true)" -ge "$2" ] 2>/dev/null; }
 
 # One look. Prints "done <why>", "wait <why>" or "fail <why>".
 check() {
-  local want=$1 version tag coming run status conclusion
+  local want=$1 version tag coming run status conclusion id out
   version=$(curl -fsS --retry 3 "$feed" | jq -r '.version // empty') || version=
   [ -n "$version" ] || { echo "wait $feed could not be read"; return; }
   git fetch -q origin 'refs/tags/rune-v*:refs/tags/rune-v*' 2>/dev/null || true
@@ -48,9 +48,16 @@ check() {
 
   # The runs read answers the latest attempt, so a re-run release counts.
   run=$(gh api "repos/$repo/actions/workflows/release-rune.yml/runs?event=push&branch=$coming&per_page=1" \
-    --jq '.workflow_runs[0] // empty | [.status, .conclusion // ""] | @tsv') || run=
-  IFS=$'\t' read -r status conclusion <<< "$run"
+    --jq '.workflow_runs[0] // empty | [.status, .conclusion // "-", .id] | @tsv') || run=
+  IFS=$'\t' read -r status conclusion id <<< "$run"
+  # A run also ends red over a spare Mac GitHub never had, with the app out.
+  # `publish` says whether it is, and Beta may offer it a minute later.
+  out=true
   if [ "$status" = completed ] && [ "$conclusion" != success ]; then
+    out=$(gh api "repos/$repo/actions/runs/$id/jobs?per_page=100" \
+      --jq 'any(.jobs[]; .name == "publish" and .conclusion == "success")') || out=true
+  fi
+  if [ "$out" = false ]; then
     echo "fail $coming's Release Rune run ended $conclusion"
   else
     echo "wait $coming is not on Beta yet, its run is ${status:-not started}"
