@@ -21,7 +21,6 @@ What the React app does here. Paths are under `apps/desktop/src` unless they say
 - Checks running: dashed circle, yellow, 3s spin.
 - Issue state (14px): triage ¼ wedge, started ½, unstarted empty ring, backlog dashed, completed check, canceled cross; tracker colour adjusted for light mode, else Linear defaults.
 - Priority (16px): none = 3 faint dashes, low/medium/high = 1–3 lit bars (rest 25%), urgent = filled red square with bang that stays red on a focused menu row.
-- Subtask spinner: 6-arm asterisk, 16px, graded opacity (floor 0.2), steps a sixth per frame over 0.9s; still under reduced motion.
 - Tracker: linear, github, gitlab built in; plugin image; else first letter.
 - MachineIcon: laptop for this machine, boat for sandbox, rack otherwise; by name, "Mac"/"this machine" mean local. MachineMark: 12px server glyph, tooltip "Runs on X", nothing for this Mac.
 - KindIcon by server kind: mac, linux, windows, boat, cloud, server.

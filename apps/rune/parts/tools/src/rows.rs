@@ -61,7 +61,7 @@ fn file(whose: &Whose, path: &str, ink: rune::Color) -> El {
 
 /// A run handed on: its label, settings and whole brief as one sentence, which
 /// is one line until it is opened.
-fn brief(look: &Look, row_: &Row, open: bool) -> El {
+fn brief(look: &Look, key: &str, row_: &Row, open: bool) -> El {
     let c = &look.c;
     let ink = if row_.alarming {
         c.destructive
@@ -99,7 +99,7 @@ fn brief(look: &Look, row_: &Row, open: bool) -> El {
         return flow.wrap_anywhere();
     }
     // Only whole lines can shimmer, so the label stands beside the rest of its own.
-    let light = (lit && !label.is_empty()).then(|| row().child(kit::shimmer(look, label, type_::CHAT)));
+    let light = (lit && !label.is_empty()).then(|| row().child(kit::shimmer(look, key, label, type_::CHAT)));
     row()
         .shrink()
         .min_w(0.0)
@@ -109,15 +109,15 @@ fn brief(look: &Look, row_: &Row, open: bool) -> El {
 }
 
 /// The words of a row: its label and what it acted on.
-fn words(look: &Look, whose: &Whose, row_: &Row, open: bool) -> Vec<El> {
+fn words(look: &Look, whose: &Whose, key: &str, row_: &Row, open: bool) -> Vec<El> {
     let c = &look.c;
     if row_.face == Face::Brief {
-        return vec![brief(look, row_, open)];
+        return vec![brief(look, key, row_, open)];
     }
     let mut out = Vec::new();
     if let Some(label) = &row_.label {
         out.push(if row_.pending {
-            row().child(kit::shimmer(look, label, type_::CHAT))
+            row().child(kit::shimmer(look, key, label, type_::CHAT))
         } else {
             let ink = if row_.alarming {
                 c.destructive
@@ -138,8 +138,8 @@ fn words(look: &Look, whose: &Whose, row_: &Row, open: bool) -> Vec<El> {
         c.muted_foreground
     };
     let e = match &row_.face {
-        Face::File(path) if bare && row_.pending => kit::shimmer(look, basename(path), MONO),
-        _ if bare && row_.pending => kit::shimmer(look, summary, MONO),
+        Face::File(path) if bare && row_.pending => kit::shimmer(look, key, basename(path), MONO),
+        _ if bare && row_.pending => kit::shimmer(look, key, summary, MONO),
         Face::File(path) => file(whose, path, ink),
         Face::Named(server, method) => {
             let dim = Span::new(0, server.len()).color(fade(c.muted_foreground, 0.6));
@@ -155,7 +155,7 @@ fn words(look: &Look, whose: &Whose, row_: &Row, open: bool) -> Vec<El> {
     out
 }
 
-fn head(look: &Look, whose: &Whose, row_: &Row, open: bool) -> El {
+fn head(look: &Look, whose: &Whose, key: &str, row_: &Row, open: bool) -> El {
     let c = &look.c;
     let tall = open && row_.face == Face::Brief;
     let exit = row_.exit.map(|code| {
@@ -172,7 +172,7 @@ fn head(look: &Look, whose: &Whose, row_: &Row, open: bool) -> El {
         .w_full()
         .gap(8.0)
         .children(row_.orb.then(|| Orb::new(OrbState::Gyro).el(look)))
-        .children(words(look, whose, row_, open))
+        .children(words(look, whose, key, row_, open))
         .children(row_.changes.map(|n| counts(look, n)))
         .child(if row_.opens {
             fold_chevron(look, open)
@@ -249,7 +249,7 @@ fn one(app: &App, session: &str, event: &Event, call: &Call, key: &str, open: bo
         local: true,
         open: None,
     };
-    let head = head(look, &whose, &row_, open);
+    let head = head(look, &whose, key, &row_, open);
     let id = call.id.to_string();
     let head = if row_.opens {
         let said = [row_.label.as_deref(), row_.summary.as_deref()];
@@ -397,7 +397,7 @@ fn group_head(
         .gap(8.0)
         .items_center()
         .child(if pending {
-            row().child(kit::shimmer(look, &label, type_::CHAT))
+            row().child(kit::shimmer(look, &group.key, &label, type_::CHAT))
         } else {
             quiet(label)
         })
@@ -436,7 +436,7 @@ pub fn run(app: &App, session: &str, run: &Run) -> El {
         .items_center()
         .children(running.then(|| Orb::new(OrbState::Gyro).el(look)))
         .child(if running {
-            kit::shimmer(look, detail, type_::CHAT)
+            kit::shimmer(look, &run.id, detail, type_::CHAT)
         } else {
             swept(text(detail))
                 .cursor(cursor)
@@ -488,7 +488,7 @@ fn writing(look: &Look, name: &str, json: &str) -> El {
         .w_full()
         .gap(8.0)
         .items_center()
-        .child(row().child(kit::shimmer(look, &label, type_::CHAT)))
+        .child(row().child(kit::shimmer(look, "writing", &label, type_::CHAT)))
         .children(now.target.map(|t| mono(&t, look.c.muted_foreground)))
         .children(changes.map(|n| counts(look, n)))
         .child(no_chevron())

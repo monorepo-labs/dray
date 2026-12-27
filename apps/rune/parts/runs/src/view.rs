@@ -185,7 +185,7 @@ fn scroller(session: &str, events: Vec<Event>, results: Rc<Transcript>, foot: Op
         move |app: &App, i| {
             let drawn = match (events.get(i), &foot) {
                 (Some(e), _) => event::draw(app, &session, &results, e),
-                (None, Some(foot)) => foot_row(app, foot),
+                (None, Some(foot)) => foot_row(app, &session, foot),
                 (None, None) => el(),
             };
             // Half of the 16 between rows on each side of one.
@@ -206,7 +206,7 @@ fn scroller(session: &str, events: Vec<Event>, results: Rc<Transcript>, foot: Op
         .child(list)
 }
 
-fn foot_row(app: &App, foot: &Foot) -> El {
+fn foot_row(app: &App, id: &str, foot: &Foot) -> El {
     let look = app.look();
     match foot {
         Foot::Working(status) => {
@@ -217,7 +217,7 @@ fn foot_row(app: &App, foot: &Foot) -> El {
                 .items_center()
                 .live_region(LiveRegion::Polite)
                 .child(faces::orb(look, 20.0))
-                .child(kit::shimmer(look, label, type_::CHAT))
+                .child(kit::shimmer(look, id, label, type_::CHAT))
         }
         Foot::Failed(why) => text(why.clone())
             .font(type_::UI)

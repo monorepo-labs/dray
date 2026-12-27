@@ -11,6 +11,7 @@ ui-theme.workspace = true
 ui-icons.workspace = true
 ui-turns.workspace = true
 log.workspace = true
+unicode-segmentation = "1"
 
 # For `./snap kit` alone: the snapshot runner lives in base, which draws with this.
 [dev-dependencies]

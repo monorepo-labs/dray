@@ -5,7 +5,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use rune::{Anim, Curve, Easing, El, Side, Transition, Tx, el, icon, row, text};
 use ui_base::dray_core::store::{SessionIndexItem, SessionStatus};
-use ui_base::icons::{PrMark, checks_running, hero, lucide, subtask_spinner};
+use ui_base::icons::{PrMark, checks_running, hero, lucide};
 use ui_base::kit::{At, Button, Look, Size, Variant, burst_confetti};
 use ui_base::store::one_line;
 use ui_base::store::order::Row;
@@ -197,7 +197,7 @@ fn draw(look: &Look, f: Facts) -> El {
         .children(f.pull.map(|(number, pr)| pull_mark(look, number, pr).key("pull")))
         .children(
             f.kids
-                .then(|| subtask_spinner(look).key("kids").mr(4.0).help_delay(TITLE)),
+                .then(|| faces::subtask_spinner(look).key("kids").mr(4.0).help_delay(TITLE)),
         )
         .child(title(&f.title, ink, lit, live))
         .child(trail(look, &f, lit, live))

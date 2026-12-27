@@ -18,7 +18,6 @@ mod ink;
 mod machine;
 mod pr;
 mod sandbox;
-mod subtask;
 mod tracker;
 
 pub use agent::{AgentIcon, CLAUDE_RUST, provider_glyph};
@@ -30,7 +29,6 @@ pub use ink::Ink;
 pub use machine::{Machine, ServerKind, kind_glyph, machine_glyph, machine_mark, machine_named};
 pub use pr::{PrMark, checks_running};
 pub use sandbox::sandbox_icon;
-pub use subtask::subtask_spinner;
 pub use tracker::tracker_icon;
 
 use rune::{Color, El, Icon, el, icon};

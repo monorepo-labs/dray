@@ -252,13 +252,13 @@ pub fn reply(app: &App, session: &str, (key, message): (&str, &str), said: &str,
 }
 
 /// The turning mark beside a lit word.
-fn orb_line(look: &Theme, state: OrbState, label: &str) -> El {
+fn orb_line(look: &Theme, id: &str, state: OrbState, label: &str) -> El {
     row()
         .w_full()
         .gap(8.0)
         .items_center()
         .child(Orb::new(state).el(look))
-        .child(kit::shimmer(look, label, type_::CHAT))
+        .child(kit::shimmer(look, id, label, type_::CHAT))
 }
 
 const WAITS: [&str; 4] = ["Working", "Cooking", "Brewing", "Thinking"];
@@ -280,11 +280,11 @@ pub fn working(app: &App, id: &str, before: u64, tokens: u64) -> El {
             })
             .color(fade(look.c.muted_foreground, 0.6))
     });
-    orb_line(look, OrbState::Working, word).children(count)
+    orb_line(look, id, OrbState::Working, word).children(count)
 }
 
-pub fn compacting(app: &App) -> El {
-    orb_line(app.look(), OrbState::Compacting, "Compacting context")
+pub fn compacting(app: &App, id: &str) -> El {
+    orb_line(app.look(), id, OrbState::Compacting, "Compacting context")
 }
 
 /// Whether a compaction runs: the last word on one is that it started.
@@ -334,15 +334,15 @@ pub fn retrying(chat: &Chat) -> Option<String> {
     Some(format!("Retrying{count}{cause}"))
 }
 
-pub fn retry(app: &App, label: &str) -> El {
-    orb_line(app.look(), OrbState::Retrying, label)
+pub fn retry(app: &App, id: &str, label: &str) -> El {
+    orb_line(app.look(), id, OrbState::Retrying, label)
 }
 
 /// What still runs behind the chat. A press shows it in the panel, under `tab`.
-pub fn tasks(app: &App, count: usize, tab: PanelTab) -> El {
+pub fn tasks(app: &App, id: &str, count: usize, tab: PanelTab) -> El {
     let look = app.look();
     let s = if count == 1 { "" } else { "s" };
-    let e = orb_line(look, OrbState::Background, &format!("{count} Background Task{s}"))
+    let e = orb_line(look, id, OrbState::Background, &format!("{count} Background Task{s}"))
         .key("tasks")
         .role("button")
         .label(format!("Show {count} background task{s} in the subagent panel"))

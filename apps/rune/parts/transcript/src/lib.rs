@@ -524,10 +524,10 @@ fn draw_tail(app: &App, id: &str, asked: &Turns, tail: Tail) -> Option<El> {
                 .session(id)
                 .is_some_and(|s| app.store.bot_at(&s.cwd).is_some());
             let tab = if bot { PanelTab::Tasks } else { PanelTab::More };
-            Some(note::tasks(app, app.store.tasks.get(id)?.len(), tab))
+            Some(note::tasks(app, id, app.store.tasks.get(id)?.len(), tab))
         }
-        Tail::Compacting => Some(note::compacting(app)),
-        Tail::Retry => Some(note::retry(app, &note::retrying(chat)?)),
+        Tail::Compacting => Some(note::compacting(app, id)),
+        Tail::Retry => Some(note::retry(app, id, &note::retrying(chat)?)),
     }
 }
 

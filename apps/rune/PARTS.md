@@ -39,6 +39,7 @@ Both repos are pinned in [Cargo.toml](Cargo.toml) and move together: OpenCode's 
 | `terminal` | The emulator (`term`) | Its `VtCore` alone, without its sessions: `term` feeds it bytes, sends its replies to the shell and draws the grid itself. Its first build fetches Zig and Ghostty's source. |
 | `browser-pane`, `browser-policy`, `apps/browser-engine` | The browser (`pages`) | The client is direct and builds. The engine is a CEF program of 128–142 MB, fetched on first use from an address fixed at build time, so we need our own index and signing. What it lacked for Dray is in [our changes to it](crates/pages/engine/README.md). |
 | `rune-window`, patched | Rune's windows and keys | Fast typing through IBus on X11 came out in the wrong order. [Our patch](patches/rune-window/README.md) puts it right until Rune does; it goes along with the pin. |
+| `rune-runtime`, patched | Rune's frames | A picture drawn again beside a shape or a loop had the whole window walked, for every frame of a bot's face. [Our patch](patches/rune-runtime/README.md) swaps it in place; it goes along with the pin. |
 | `rune-media-av`, patched | Videos and their stills | On a Mac the system kept a copy of the last 32 stills Rune drew, up to 8 MB each. [Our patch](patches/rune-media-av/README.md) reads them another way. |
 | `session-view` | **Not used** | Its rows, folding and data are OpenCode's own. Nothing in it can be told to draw Dray's. |
 | `hex-client` | **Not used** | It is their dictation client. Dray's own engine stays. |
@@ -159,9 +160,9 @@ Files: `components/ui/context-menu.tsx` `components/ui/dropdown-menu.tsx` `compo
 
 `crates/icons` · needs `theme` · [cases](port/icons.md) · 1,405 lines
 
-Every glyph, file icon and mark. **Done.** `scripts/icons.mjs` generates the drawings from React's own components; the marks take what they stand for and answer a glyph or an `El`: `AgentIcon`, `PrMark`, `kind_glyph`, `machine_mark`, `sandbox_icon`, `tracker_icon`, `file_icon` (`file_pixels` for a chip in the editor), `app_icon`, `subtask_spinner`. What a server says of a plugin, a machine or an added agent is the caller's to pass in: a tracker's mark with its plugin's picture is `ui_issues::tracker_icon(app, …)`, a sandbox's `ui_plugins::sandbox_icon(app, …)`. A menu's row that turns its marks with it passes `Ink::lit(rest, lit)` for a colour. `./snap icons` draws them all. Issue status and priority marks are `issue-data`'s.
+Every glyph, file icon and mark. **Done.** `scripts/icons.mjs` generates the drawings from React's own components; the marks take what they stand for and answer a glyph or an `El`: `AgentIcon`, `PrMark`, `kind_glyph`, `machine_mark`, `sandbox_icon`, `tracker_icon`, `file_icon` (`file_pixels` for a chip in the editor), `app_icon`. What a server says of a plugin, a machine or an added agent is the caller's to pass in: a tracker's mark with its plugin's picture is `ui_issues::tracker_icon(app, …)`, a sandbox's `ui_plugins::sandbox_icon(app, …)`. A menu's row that turns its marks with it passes `Ink::lit(rest, lit)` for a colour. `./snap icons` draws them all. Issue status and priority marks are `issue-data`'s.
 
-Files: `components/AgentIcon.tsx` `components/AppIcon.tsx` `components/DrayIcons.tsx` `components/FileIcon.tsx` `components/GitHubIcon.tsx` `components/GitLabIcon.tsx` `components/LinearIcon.tsx` `components/TrackerIcon.tsx` `components/MachineIcon.tsx` `components/MachineMark.tsx` `components/SandboxIcon.tsx` `components/SubtaskIcons.tsx` `components/PrStateIcon.tsx` `components/icons/*` `components/settings/ServerIcons.tsx` `lib/fileIcon.ts`
+Files: `components/AgentIcon.tsx` `components/AppIcon.tsx` `components/DrayIcons.tsx` `components/FileIcon.tsx` `components/GitHubIcon.tsx` `components/GitLabIcon.tsx` `components/LinearIcon.tsx` `components/TrackerIcon.tsx` `components/MachineIcon.tsx` `components/MachineMark.tsx` `components/SandboxIcon.tsx` `components/PrStateIcon.tsx` `components/icons/*` `components/settings/ServerIcons.tsx` `lib/fileIcon.ts`
 
 ### faces
 
@@ -171,12 +172,14 @@ Bot faces, people, the working orb. **Done.** See them with `./snap faces`.
 
 - **A face**: `Face::new(&bot.id, Some(&avatar)).size(…).mood(…).el(look)`. The id sets where in its breath it starts, so prefer it to `bot_face`. Faces of one bot drawn by one line of code, as in a list of its messages or a picker's shapes, want a `.key(…)` each, or they move as one. `.still()` for a face that says who, `.motion(Motion::Subtle)` for the bot's page. `face_of` picks the mood from what a bot is doing.
 - **An orb**: `Orb::new(OrbState::Searching).size(…).label(…).el(look)`; `orb` is the working one with no label, for beside words.
+- **A task whose subtasks work**: `subtask_spinner`.
 - **A person**: `person_photo(look, name, size, url)`, with `avatar_url(email)` for a commit's author. The picture is fetched once it is on screen.
 - **The switchers' dots**: `dot_track`.
+- **What moves redraws itself alone**: a body breathes in a picture of its own (`grown.rs`), the rest are shapes of a constant number of pieces. Rune then swaps those and leaves the window be; `.live_scale` is for the pointer's touch only.
 - They rest while the window is off screen: `hide`, which `base` calls.
 - `set_finish` is the dev build's Faces switch; `sidebar-bots` draws the switch and keeps the pick.
 
-Files: `components/BotFace.css` `components/BotFace.tsx` `components/BotAvatar.tsx` `components/Avatar.tsx` `components/SessionAvatar.tsx` `components/Orb.tsx` `components/DotTrack.tsx` `hooks/useAvatar.ts` `lib/avatar.ts` `lib/botAvatar.ts` `lib/botShapes.ts` `lib/faceFinish.ts` `lib/covered.ts`
+Files: `components/BotFace.css` `components/BotFace.tsx` `components/BotAvatar.tsx` `components/Avatar.tsx` `components/SessionAvatar.tsx` `components/Orb.tsx` `components/DotTrack.tsx` `components/SubtaskIcons.tsx` `hooks/useAvatar.ts` `lib/avatar.ts` `lib/botAvatar.ts` `lib/botShapes.ts` `lib/faceFinish.ts` `lib/covered.ts`
 
 ### turns
 

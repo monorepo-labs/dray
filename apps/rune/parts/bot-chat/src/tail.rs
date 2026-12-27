@@ -145,7 +145,7 @@ pub fn tails(app: &App, id: &str, after: Option<&Row>) -> Vec<Tail> {
 
 pub fn draw(app: &App, id: &str, tail: &Tail, column: f32, root: &Root) -> Option<El> {
     let chat = app.store.chats.get(id)?;
-    let orb = |state, label: &str| orb_line(app, state, label);
+    let orb = |state, label: &str| orb_line(app, id, state, label);
     match tail {
         Tail::Saying { .. } => {
             let block = chat.streaming.as_ref()?;
@@ -158,21 +158,21 @@ pub fn draw(app: &App, id: &str, tail: &Tail, column: f32, root: &Root) -> Optio
         Tail::Queued => ui_talk::queued(app, id, column, Some(root)),
         Tail::Foot => app.draw(Place::Waiting(id)),
         Tail::Ask(asked, i) => app.draw(Place::Ask(asked.asks.get(*i)?)),
-        Tail::Tasks => Some(tasks(app, app.store.tasks.get(id)?.len())),
+        Tail::Tasks => Some(tasks(app, id, app.store.tasks.get(id)?.len())),
         Tail::Compacting => Some(orb(OrbState::Compacting, "Compacting context")),
         Tail::Retry => Some(orb(OrbState::Retrying, &retry(&chat.retrying()?))),
     }
 }
 
 /// The turning mark beside a lit word.
-fn orb_line(app: &App, state: OrbState, label: &str) -> El {
+fn orb_line(app: &App, id: &str, state: OrbState, label: &str) -> El {
     let look = app.look();
     row()
         .w_full()
         .gap(8.0)
         .items_center()
         .child(Orb::new(state).el(look))
-        .child(kit::shimmer(look, label, type_::CHAT))
+        .child(kit::shimmer(look, id, label, type_::CHAT))
 }
 
 /// What the line says: the call being composed as its preview row would say it,
@@ -246,9 +246,9 @@ fn retry(of: &Retry) -> String {
 
 /// What still runs behind the chat. A press shows it in the panel, where a
 /// bot's tasks have a tab of their own.
-fn tasks(app: &App, count: usize) -> El {
+fn tasks(app: &App, id: &str, count: usize) -> El {
     let s = if count == 1 { "" } else { "s" };
-    let e = orb_line(app, OrbState::Background, &format!("{count} Background Task{s}"))
+    let e = orb_line(app, id, OrbState::Background, &format!("{count} Background Task{s}"))
         .key("tasks")
         .role("button")
         .label(format!("Show {count} background task{s} in the subagent panel"))

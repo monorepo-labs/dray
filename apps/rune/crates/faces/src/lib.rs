@@ -10,11 +10,13 @@ mod avatar;
 mod clock;
 mod face;
 mod generated;
+mod grown;
 mod marble;
 mod motion;
 mod orb;
 mod paint;
 mod person;
+mod spinner;
 mod track;
 
 use rune::El;
@@ -28,6 +30,7 @@ pub use marble::marble;
 pub use orb::{Orb, OrbState};
 pub use paint::{Finish, finish, set_finish, swatch};
 pub use person::{avatar_url, person, person_lettered, person_photo, pictured};
+pub use spinner::subtask_spinner;
 pub use track::dot_track;
 
 /// A bot's face, `size` points square. Two alike on one screen move as one, so a face
