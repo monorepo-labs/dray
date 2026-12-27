@@ -34,6 +34,8 @@ pub struct Servers {
 pub(crate) enum Dropped {
     /// Nothing yet.
     Unsaid,
+    /// Behind another server, it did not answer that server once.
+    Silent,
     /// Its link is lost.
     Lost,
     /// It may be stopped, and nothing here can say.
@@ -115,8 +117,8 @@ impl Servers {
     ///
     /// The connection asks a sandbox's provider whether it is stopped before
     /// each try, so a try that failed with no such answer is a lost link. One
-    /// reached through another server is never asked about: only that server
-    /// being gone too says it is the link.
+    /// reached through another server is never asked about, but that server says
+    /// how its own try failed ([`unanswered`]).
     pub(crate) fn relist(&mut self, list: Vec<ServerInfo>) -> Vec<ServerInfo> {
         let was = std::mem::replace(&mut self.list, list);
         let before = std::mem::take(&mut self.dropped);
@@ -137,9 +139,14 @@ impl Servers {
             let next = match (known, now.via.is_some()) {
                 _ if now.status == ServerStatus::Connected => continue,
                 (Dropped::Unsaid, false) if failed => Dropped::Lost,
-                (Dropped::Unsaid, true) if parent_gone => Dropped::Lost,
-                // That server answers, for a sandbox that does not.
-                (_, true) if failed && !parent_gone => Dropped::Unknown,
+                (Dropped::Unsaid | Dropped::Silent, true) if parent_gone => Dropped::Lost,
+                (_, true) if failed && !parent_gone => match known {
+                    _ if !unanswered(now) => Dropped::Unknown,
+                    // Twice, as one on its way to a stop may miss a try.
+                    Dropped::Unsaid => Dropped::Silent,
+                    Dropped::Silent => Dropped::Lost,
+                    Dropped::Lost | Dropped::Unknown => known,
+                },
                 _ => known,
             };
             self.dropped.insert(now.id.clone(), next);
@@ -226,6 +233,14 @@ impl Servers {
         let boat = self.get(id).and_then(|s| s.boat.as_ref());
         boat.is_some_and(|b| b.phase != BoatPhase::Running) || (self.cloud(id) && !self.connected(id))
     }
+}
+
+/// Whether the server `sandbox` is behind got no answer from it. Boat's own
+/// front door answers at once for a stopped sandbox ("HTTP error: 302 Found").
+/// What another provider does for one is not known, so it never counts.
+fn unanswered(sandbox: &ServerInfo) -> bool {
+    let said = sandbox.error.as_deref().unwrap_or_default();
+    sandbox.provider == Some(Provider::Boat) && said.contains("did not answer in time")
 }
 
 /// `prev` with `server`'s share replaced by `next`, which is how a list merged
@@ -411,21 +426,58 @@ mod tests {
         assert!(!lost_after(&steps).contains(&true));
     }
 
+    /// `step` as said of a sandbox of `provider` behind another server.
+    fn behind(provider: &str, step: Value) -> Value {
+        let mut all = json!({ "via": "vps", "viaMachine": "m", "provider": provider });
+        all.as_object_mut().unwrap().extend(step.as_object().unwrap().clone());
+        all
+    }
+
+    const STOPPED: &str = "could not reach box: HTTP error: 302 Found";
+    const SILENT: &str = "box did not answer in time";
+
     #[test]
-    fn a_sandbox_behind_another_server_lost_its_link_only_where_that_server_is_gone() {
-        let via = |more: Value| {
-            let mut step = json!({ "via": "vps", "viaMachine": "m" });
-            step.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
-            step
+    fn a_sandbox_behind_another_server_lost_its_link_where_it_stays_silent() {
+        let (up, trying) = (json!({}), json!({ "status": "connecting" }));
+        let (cut, silent) = (down("connection lost"), down(SILENT));
+        let steps = [&up, &cut, &trying, &silent, &trying, &silent, &trying, &up];
+        let said = lost_after(&steps.map(|s| behind("boat", s.clone())));
+        assert_eq!(said, [false, false, false, false, false, true, true, false]);
+        // Nobody knows how another provider's stopped sandbox answers.
+        let said = lost_after(&steps.map(|s| behind("e2b", s.clone())));
+        assert!(!said.contains(&true));
+    }
+
+    #[test]
+    fn a_stopped_sandbox_behind_another_server_did_not_lose_its_link() {
+        let (up, trying) = (json!({}), json!({ "status": "connecting" }));
+        let (cut, silent, stopped) = (down("connection lost"), down(SILENT), down(STOPPED));
+        let boat = |steps: &[&Value]| {
+            let steps: Vec<_> = steps.iter().map(|s| behind("boat", (*s).clone())).collect();
+            lost_after(&steps)
         };
-        let (up, trying) = (via(json!({})), via(json!({ "status": "connecting" })));
-        let (cut, gone) = (via(down("connection lost")), via(down(PARENT_DOWN)));
-        let silent = via(down("It did not answer in time."));
-        let said = lost_after(&[up.clone(), cut.clone(), gone.clone(), trying.clone(), up.clone()]);
-        assert_eq!(said, [false, false, true, true, false]);
-        let stopped_since = [&up, &gone, &trying, &silent, &trying].map(Value::clone);
-        assert_eq!(lost_after(&stopped_since), [false, true, true, false, false]);
-        assert!(!lost_after(&[up, cut, trying, silent, gone]).contains(&true));
+        assert!(!boat(&[&up, &cut, &trying, &stopped, &trying, &silent, &trying, &silent]).contains(&true));
+        // Silent once on its way to the stop.
+        assert!(!boat(&[&up, &cut, &trying, &silent, &trying, &stopped]).contains(&true));
+        // Stopped while its link was lost.
+        let said = boat(&[&up, &trying, &silent, &trying, &silent, &trying, &stopped]);
+        assert_eq!(said, [false, false, false, false, true, true, false]);
+    }
+
+    #[test]
+    fn a_sandbox_behind_a_server_that_is_gone_lost_its_link() {
+        let (up, trying) = (json!({}), json!({ "status": "connecting" }));
+        let (cut, gone, stopped) = (down("connection lost"), down(PARENT_DOWN), down(STOPPED));
+        let said = |steps: [&Value; 5]| lost_after(&steps.map(|s| behind("e2b", s.clone())));
+        assert_eq!(
+            said([&up, &cut, &gone, &trying, &up]),
+            [false, false, true, true, false]
+        );
+        assert_eq!(
+            said([&up, &gone, &trying, &stopped, &trying]),
+            [false, true, true, false, false]
+        );
+        assert!(!said([&up, &cut, &trying, &stopped, &gone]).contains(&true));
     }
 
     #[test]
