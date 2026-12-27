@@ -2,7 +2,7 @@
 
 Rune's window crate at the commit `apps/rune/Cargo.toml` pins, with `keys-in-order.patch` on it. The workspace's `[patch]` puts it in place of Rune's own, for OpenCode's crates too.
 
-Nothing of Rune is copied into this repo. `build.rs` takes the source from Cargo's own checkout of Rune, patches the copy in `target` and compiles that. It needs `git`, and no network.
+Nothing of Rune is copied into this repo. `build.rs`, through [patched.rs](../patched.rs), takes the source from Cargo's own checkout of Rune, patches the copy in `target` and compiles that. It needs `git`, and no network.
 
 ## What it fixes
 
@@ -45,7 +45,7 @@ It types plain text, shortcuts, a held key, dead keys, Compose, Korean, Japanese
 
 `build.rs` reads the new commit by itself. Change the `rev` of every `rune-*` line in `apps/rune/Cargo.toml`, these included, then:
 
-1. **Does Rune have the fix?** Take out the `[patch]` line and run the test. If it passes, delete this folder, the `[patch]` table and the eight pins under "What our patched `rune-window` is built on".
+1. **Does Rune have the fix?** Take out the `[patch]` line and run the test. If it passes, delete this folder, its `[patch]` line and the pins under "What our patched crates of Rune are built on" that no other folder here names.
 2. **"no longer applies"**: in a clone of Rune at the new commit, `git apply --3way --directory=crates/rune-window/src keys-in-order.patch`, fix, then write it again with `git diff --relative=crates/rune-window/src HEAD`.
 3. **Features or dependencies changed**: compare `Cargo.toml` here with Rune's `crates/rune-window/Cargo.toml` and bring them over. Ours leaves out the web.
 
