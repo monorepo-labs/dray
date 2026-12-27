@@ -412,3 +412,407 @@ fn a_very_long_picture_draws() {
     mount(&mut app, &picture, "a", None, View::Visible, false);
     assert!(shown(&app, &picture.key).image.is_some());
 }
+
+/// The sides of the pixels held for `key`.
+fn held(app: &App, key: &str) -> Option<[f32; 2]> {
+    shown(app, key)
+        .image
+        .map(|image| image.size().unwrap().map(|n| n as f32))
+}
+
+#[test]
+fn a_picture_is_held_little_larger_than_a_retina_screen_draws_it() {
+    let key = fixture("wide.png");
+    let rt = run(App::bare(), |app, _| proof(app, fixture("wide.png")));
+    let [w, h] = held(&rt.state, &key).unwrap();
+    assert!(w <= 1383.0 && h <= 864.0, "{w}×{h}");
+    assert!(w >= 1382.0, "{w}: half as many again as such a screen has");
+    assert_eq!(shown(&rt.state, &key).size, Some(Size { w: 1600, h: 1000 }));
+}
+
+#[test]
+fn a_viewer_has_every_pixel_and_gives_them_back() {
+    let key = fixture("wide.png");
+    let mut rt = run(App::bare(), |app, _| proof(app, fixture("wide.png")));
+    let (picture, id) = (Picture::file(key.as_str()), copy_id("p", &key));
+    on_screen(&mut rt, |app| {
+        laid_out(app, &id, [0.0, 0.0, 202.0, 127.0]);
+        assert_eq!(held(app, &picture.key).unwrap()[0], 600.0);
+        mount(app, &picture, "viewer", None, View::Viewing, false);
+        assert_eq!(held(app, &picture.key), Some([1600.0, 1000.0]));
+        unmount(app, "viewer");
+        assert_eq!(held(app, &picture.key).unwrap()[0], 600.0);
+    });
+}
+
+/// The small one stays up till the large one is in, so opening blanks nothing.
+#[test]
+fn the_pixels_held_stay_until_the_larger_ones_are_in() {
+    let key = fixture("wide.png");
+    let mut rt = run(App::bare(), |app, _| proof(app, fixture("wide.png")));
+    let small = held(&rt.state, &key);
+    let picture = Picture::file(key.as_str());
+    on_screen(&mut rt, |app| {
+        hold_work(app);
+        mount(app, &picture, "viewer", None, View::Viewing, false);
+        assert_eq!(held(app, &picture.key), small);
+        settle_all(app);
+        assert_eq!(held(app, &picture.key), Some([1600.0, 1000.0]));
+    });
+}
+
+/// A message is one row of its chat, however many pictures it names.
+#[test]
+fn a_long_message_holds_the_pictures_near_the_window_alone() {
+    fn message(_: &App, _: &mut rune::Cx<App>) -> rune::El {
+        let room = crate::Room::Within(f32::INFINITY, 288.0);
+        let near = crate::placed(
+            rune::el().size(400.0, 288.0),
+            "near",
+            &Picture::file(fixture("wide.png")),
+            room,
+        );
+        let far = crate::placed(
+            rune::el().size(400.0, 288.0),
+            "far",
+            &Picture::file(fixture("tall.png")),
+            room,
+        );
+        let asks = [fixture("wide.png"), fixture("tall.png")].map(|path| crate::ask("m", &Picture::file(path), room));
+        let page = col()
+            .children(asks)
+            .child(near)
+            .child(rune::el().h(3000.0).w(10.0))
+            .child(far);
+        col()
+            .size(600.0, 600.0)
+            .key("page")
+            .scroll(rune::ScrollSpec::default())
+            .child(page)
+    }
+    let mut rt = run(App::bare(), message);
+    let (near, far) = (fixture("wide.png"), fixture("tall.png"));
+    frames(&mut rt, 5);
+    assert!(held(&rt.state, &near).is_some());
+    assert!(held(&rt.state, &far).is_none());
+    assert!(shown(&rt.state, &far).size.is_some(), "its place is known all the same");
+    rt.update(|_, tx| tx.scroll_to_instant("page", 0.0, 3000.0));
+    frames(&mut rt, 5);
+    assert!(held(&rt.state, &far).is_some());
+    assert!(held(&rt.state, &near).is_none());
+}
+
+/// Zooming in, or moving to a sharper display.
+#[test]
+fn a_denser_window_brings_the_pixels_it_needs() {
+    let key = fixture("wide.png");
+    let mut rt = run(App::bare(), |app, _| proof(app, fixture("wide.png")));
+    for density in [1.0, 1.5, 2.0, 1.0] {
+        on_screen(&mut rt, |app| {
+            let scale = density;
+            app.window.set(ui_base::WindowFacts {
+                scale,
+                ..app.window.get()
+            });
+            see_display(app);
+        });
+        let [_, h] = held(&rt.state, &key).unwrap();
+        assert!((h - 288.0 * 1.5 * density).abs() <= 1.0, "{h} at {density}");
+    }
+}
+
+#[test]
+fn a_narrower_column_holds_fewer_pixels_and_a_wider_one_all_it_needs() {
+    let key = fixture("wide.png");
+    let mut rt = run(App::bare(), |app, _| proof(app, fixture("wide.png")));
+    let id = copy_id("p", &key);
+    on_screen(&mut rt, |app| {
+        laid_out(app, &id, [0.0, 0.0, 202.0, 127.0]);
+        assert_eq!(held(app, &key).unwrap()[0], 600.0);
+        laid_out(app, &id, [0.0, 0.0, 182.0, 114.0]);
+        assert_eq!(held(app, &key).unwrap()[0], 600.0, "near enough");
+        laid_out(app, &id, [0.0, 0.0, 302.0, 189.0]);
+        assert_eq!(held(app, &key).unwrap()[0], 900.0);
+    });
+}
+
+/// Its machine may be out of reach by the time the viewer asks for all of it.
+#[test]
+fn a_picture_that_cannot_be_read_larger_stays_as_it_is() {
+    let key = fixture("wide.png");
+    let mut rt = run(App::bare(), |app, _| proof(app, fixture("wide.png")));
+    let small = held(&rt.state, &key);
+    let of = Picture::file(key.as_str());
+    on_screen(&mut rt, |app| {
+        hold_work(app);
+        mount(app, &of, "viewer", None, View::Viewing, false);
+        app.part_mut::<Pictures>().held_work = None;
+        decoded(app, &of.key, Source::File, None);
+    });
+    frames(&mut rt, 3);
+    let seen = shown(&rt.state, &key);
+    assert!(!seen.failed);
+    assert_eq!(held(&rt.state, &key), small);
+}
+
+/// How the pixels held for `key` were made.
+fn pixels<'a>(app: &'a App, key: &str) -> Option<&'a Pixels> {
+    app.part::<Pictures>()?.pics.get(key)?.image.as_ref()
+}
+
+fn mount_room(app: &mut App, key: &str, id: &str, room: Room, asks: bool) {
+    let (probe, border) = (asks, 0.0);
+    let drawing = Drawing {
+        room,
+        probe,
+        asks,
+        border,
+    };
+    mount_in(app, &Picture::file(key), id, None, View::Visible, drawing);
+}
+
+/// What draws it comes a frame later, and would read and decode it all again.
+#[test]
+fn what_asked_for_a_picture_holds_it_till_something_draws_it() {
+    let mut app = App::bare();
+    let (key, room) = (fixture("wide.png"), Room::Within(f32::INFINITY, 288.0));
+    mount_room(&mut app, &key, "ask", room, true);
+    assert!(shown(&app, &key).size.is_some());
+    assert!(held(&app, &key).is_some(), "though nothing draws it yet");
+    app.now += HANDS_OVER_MS;
+    settle(&mut app);
+    assert!(held(&app, &key).is_none(), "and nothing did");
+    mount_room(&mut app, &key, "again", room, true);
+    assert!(held(&app, &key).is_none(), "its size was known all along");
+}
+
+#[test]
+fn a_picture_shown_small_and_large_at_once_has_smaller_copies_of_itself() {
+    let mut app = App::bare();
+    let key = fixture("wide.png");
+    mount_room(&mut app, &key, "reply", Room::Within(f32::INFINITY, 288.0), false);
+    assert!(!pixels(&app, &key).unwrap().mips);
+    mount_room(&mut app, &key, "tile", Room::Square(80.0), false);
+    assert!(pixels(&app, &key).unwrap().mips);
+    assert_eq!(held(&app, &key).unwrap()[1], 864.0);
+}
+
+#[test]
+fn an_animation_costs_the_same_whether_or_not_it_is_held() {
+    let mut app = App::bare();
+    let gif = std::fs::read(fixture("moves.gif")).unwrap();
+    let body = base64::engine::general_purpose::STANDARD.encode(gif);
+    let picture = Picture::url(&format!("data:image/gif;base64,{body}"));
+    let small = Room::Square(1.0);
+    let drawing = Drawing {
+        room: small,
+        probe: false,
+        asks: false,
+        border: 0.0,
+    };
+    mount_in(&mut app, &picture, "a", None, View::Visible, drawing);
+    let price = |app: &App| {
+        let p = app.part::<Pictures>().unwrap();
+        drawn_size(&p.sizes, &p.pics, &p.copies, &picture.key)
+    };
+    let whole = shown(&app, &picture.key).size;
+    assert_eq!(price(&app), whole);
+    app.part_mut::<Pictures>().pic(&picture.key).image = None;
+    assert_eq!(price(&app), whole);
+}
+
+#[test]
+fn a_pane_being_dragged_has_pictures_decoded_once_it_stops() {
+    let need = |scale: f32| Some(Need { scale, varied: false });
+    let mut resizing = Resizing::default();
+    assert_eq!(resizing.when(need(0.5), 1000), When::Now, "the first at once");
+    assert_eq!(resizing.when(need(0.5), 1010), When::Now, "while that is on its way");
+    assert_eq!(resizing.when(need(0.6), 1100), When::In(HOLDS_STILL_MS));
+    assert_eq!(resizing.when(need(0.7), 1200), When::In(HOLDS_STILL_MS));
+    assert_eq!(resizing.when(need(0.7), 1350), When::Then);
+    assert_eq!(resizing.when(need(0.7), 1450), When::Now);
+    assert_eq!(resizing.when(need(1.0), 5000), When::Now);
+}
+
+fn drawn_side(app: &App, key: &str) -> u32 {
+    let (w, h) = shown(app, key).layers().expect("it is drawn").pixels.size();
+    w.max(h)
+}
+
+/// The card lets go of them all with the window hidden, and one it has none of is
+/// an empty box till it is decoded again.
+#[test]
+fn a_picture_the_graphics_card_has_none_of_is_drawn_small() {
+    let key = fixture("wide.png");
+    let mut rt = run(App::bare(), |app, _| proof(app, fixture("wide.png")));
+    let whole = drawn_side(&rt.state, &key);
+    on_screen(&mut rt, |app| {
+        let before = version(app);
+        app.part_mut::<Pictures>().gpu = true;
+        copies(app);
+        assert!(see_gpu(app));
+        assert_ne!(version(app), before, "a row kept by it is drawn again");
+        assert!(!see_gpu(app), "once");
+    });
+    assert_eq!(drawn_side(&rt.state, &key), 200);
+    assert_eq!(held(&rt.state, &key).unwrap()[0] as u32, whole, "and is still held");
+    on_screen(&mut rt, |app| {
+        app.part_mut::<Pictures>().gpu = false;
+        assert!(see_gpu(app));
+    });
+    assert_eq!(drawn_side(&rt.state, &key), whole);
+}
+
+#[test]
+fn a_hidden_window_leaves_its_pictures_for_the_system_to_take() {
+    let GpuBudget { resident, volatile } = budget(128 << 20);
+    assert!(resident >= 128 << 20);
+    assert_eq!(volatile, resident, "with less, the ones in view would go");
+}
+
+#[test]
+fn the_picture_after_the_one_in_view_is_so_far_off_it() {
+    let mut app = App::bare();
+    let (key, root) = (fixture("wide.png"), Root::new("chat"));
+    let within = |app: &App, off| {
+        let p = app.part::<Pictures>().unwrap();
+        p.copies.within(&p.roots, off).contains(&key)
+    };
+    mount(
+        &mut app,
+        &Picture::file(&key),
+        "a",
+        Some(&root),
+        View::Unreported,
+        false,
+    );
+    assert!(!within(&app, 1e9), "not laid out yet");
+    app.part_mut::<Pictures>()
+        .roots
+        .insert("chat".into(), [0.0, 0.0, 600.0, 400.0]);
+    laid_out(&mut app, "a", [0.0, 550.0, 200.0, 100.0]);
+    assert!(!within(&app, 149.0));
+    assert!(within(&app, 150.0));
+    laid_out(&mut app, "a", [0.0, 350.0, 200.0, 100.0]);
+    assert!(within(&app, 0.0));
+}
+
+/// Drawn, it is read again, and Rune lets go of each at once then: on and on.
+#[test]
+fn a_window_out_of_sight_draws_the_small_copy_alone() {
+    let mut app = App::bare();
+    let key = fixture("wide.png");
+    mount_room(&mut app, &key, "a", Room::Within(600.0, 288.0), false);
+    app.part_mut::<Pictures>().gpu = true;
+    copies(&mut app);
+    see_gpu(&mut app);
+    let whole = |app: &App| shown(app, &key).layers().unwrap().over.is_some();
+    assert!(whole(&app), "over the small one, which has it read");
+    app.buried(true, &mut Tx::default());
+    let before = version(&app);
+    window_shown(&mut app, false);
+    assert!(!whole(&app));
+    assert_ne!(version(&app), before);
+    app.buried(false, &mut Tx::default());
+    assert!(whole(&app));
+}
+
+/// Not the small copy, which can be seen to turn sharp.
+#[test]
+fn what_was_in_view_comes_back_whole() {
+    let mut app = App::bare();
+    let (seen, below, root) = (fixture("wide.png"), fixture("square.png"), Root::new("chat"));
+    for (key, id, y) in [(&seen, "a", 0.0), (&below, "b", 900.0)] {
+        let drawing = Drawing {
+            room: Room::Within(600.0, 288.0),
+            probe: false,
+            asks: false,
+            border: 0.0,
+        };
+        mount_in(&mut app, &Picture::file(key), id, Some(&root), View::Visible, drawing);
+        app.part_mut::<Pictures>()
+            .roots
+            .insert("chat".into(), [0.0, 0.0, 600.0, 400.0]);
+        laid_out(&mut app, id, [0.0, y, 200.0, 100.0]);
+    }
+    let drawn = |app: &App, key: &str| shown(app, key).layers().map(|l| l.pixels.size().0);
+    let whole = held(&app, &seen).unwrap()[0] as u32;
+    assert!(whole > 200 && held(&app, &below).is_some());
+
+    app.part_mut::<Pictures>().gpu = true;
+    app.buried(true, &mut Tx::default());
+    window_shown(&mut app, false);
+    see_gpu(&mut app);
+    assert_eq!(drawn(&app, &seen), Some(200), "nobody sees it");
+    app.buried(false, &mut Tx::default());
+    window_shown(&mut app, true);
+    assert_eq!(drawn(&app, &seen), Some(whole));
+    assert_eq!(drawn(&app, &below), Some(200), "one out of view takes no memory");
+
+    // As once the graphics card has it.
+    app.part_mut::<Pictures>().gpu = false;
+    see_gpu(&mut app);
+    let pics = &app.part::<Pictures>().unwrap().pics;
+    assert!(pics.values().all(|pic| pic.image.as_ref().unwrap().held.is_none()));
+}
+
+/// Sent or read while nobody looks, it is as likely gone by the time somebody does.
+#[test]
+fn a_picture_read_while_hidden_is_held_too() {
+    let mut app = App::bare();
+    let (key, root) = (fixture("wide.png"), Root::new("chat"));
+    app.part_mut::<Pictures>().gpu = true;
+    app.buried(true, &mut Tx::default());
+    window_shown(&mut app, false);
+    let drawing = Drawing {
+        room: Room::Within(600.0, 288.0),
+        probe: false,
+        asks: false,
+        border: 0.0,
+    };
+    mount_in(&mut app, &Picture::file(&key), "a", Some(&root), View::Visible, drawing);
+    app.part_mut::<Pictures>()
+        .roots
+        .insert("chat".into(), [0.0, 0.0, 600.0, 400.0]);
+    let mut held_at = |y: f32| {
+        laid_out(&mut app, "a", [0.0, y, 200.0, 100.0]);
+        let pic = &app.part::<Pictures>().unwrap().pics[&key];
+        let pixels = pic.image.as_ref().unwrap();
+        assert!(pixels.unsure);
+        pixels.held.is_some()
+    };
+    assert!(held_at(0.0));
+    assert!(!held_at(-900.0), "the chat went on, and it is out of view");
+    assert!(held_at(0.0));
+}
+
+/// All at once, those in view would wait for the rest.
+#[test]
+fn back_on_screen_only_pictures_near_are_asked_for() {
+    let mut app = App::bare();
+    let (key, root) = (fixture("wide.png"), Root::new("chat"));
+    mount(&mut app, &Picture::file(&key), "a", Some(&root), View::Visible, false);
+    let next = app.window.get().size.1;
+    app.part_mut::<Pictures>().gpu = true;
+    app.part_mut::<Pictures>()
+        .roots
+        .insert("chat".into(), [0.0, 0.0, 600.0, 400.0]);
+    laid_out(&mut app, "a", [0.0, 0.0, 200.0, 100.0]);
+    // One in view, still on its way.
+    let seen = fixture("square.png");
+    mount(&mut app, &Picture::file(&seen), "b", Some(&root), View::Visible, false);
+    laid_out(&mut app, "b", [0.0, 0.0, 200.0, 100.0]);
+    let mut asked_at = |off: f32| {
+        let at = [0.0, 400.0 + off, 200.0, 100.0];
+        app.part_mut::<Pictures>().copies.all.get_mut("a").unwrap().rect = Some(at);
+        app.part_mut::<Pictures>().pic(&key).image.as_mut().unwrap().unsure = true;
+        see_gpu(&mut app);
+        !app.part::<Pictures>().unwrap().pics[&key]
+            .image
+            .as_ref()
+            .unwrap()
+            .unsure
+    };
+    assert!(!asked_at(next + 1.0));
+    assert!(asked_at(next));
+}

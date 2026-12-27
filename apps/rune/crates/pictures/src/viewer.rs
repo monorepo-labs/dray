@@ -9,8 +9,8 @@ use rune::{El, Tx};
 use ui_base::{Action, App, Part, Place, Shown};
 
 use crate::cache::{View, viewed_around};
-use crate::load::{self, Pictures, copy_failed, copy_id};
-use crate::{Media, Picture};
+use crate::load::{self, Drawing, Pictures, copy_failed, copy_id};
+use crate::{Media, Picture, Room, near};
 
 /// One message's pictures and recordings, in the order it draws them. Each adds
 /// itself as it is drawn, and clicking any opens a viewer over them all: an
@@ -121,7 +121,15 @@ impl Part for PictureViewer {
         app.draw(Place::Viewer(&items, viewer.at))
     }
 
+    fn frame(&self, _: f64, app: &mut App, _: &mut Tx) -> bool {
+        // Not `||`: each has something to note.
+        near::frame(app) | load::see_gpu(app)
+    }
+
     fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
+        if let Action::WindowShown(shown) = action {
+            load::window_shown(app, *shown);
+        }
         // Another list's viewer is that list's to move.
         if !app.part::<Pictures>().is_some_and(|p| p.viewer.open) {
             return false;
@@ -204,6 +212,9 @@ fn hold(app: &mut App) {
     keep(app, "viewer", &want, on.as_deref());
 }
 
+/// The most of the window a viewer draws a picture over.
+const VIEWED: f32 = 0.8;
+
 /// Keeps `pictures` read for `who`, and lets go of what it kept before: the one
 /// on show is `on`, and the rest are what it steps to next. None is read again,
 /// since a viewer shows what is on the page.
@@ -214,7 +225,13 @@ pub fn keep(app: &mut App, who: &'static str, pictures: &[Picture], on: Option<&
         let view = if on == Some(key) { View::Visible } else { View::Viewing };
         let kept = app.part_mut::<Pictures>().kept.entry(who).or_default();
         if kept.insert(key.clone()) {
-            load::hold(app, picture, &copy(key), None, view, false);
+            let drawing = Drawing {
+                room: Room::Window(VIEWED),
+                probe: false,
+                asks: false,
+                border: 0.0,
+            };
+            load::hold(app, picture, &copy(key), None, view, drawing);
         } else {
             load::see(app, &copy(key), view);
         }

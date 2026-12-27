@@ -20,9 +20,10 @@ use rune::{
 use ui_base::App;
 
 use crate::load::{background, decoder};
+use crate::source::limits;
 
 /// The longest side of the copy kept decoded, and of a still that needs no other.
-const SMALL: u32 = 200;
+pub(crate) const SMALL: u32 = 200;
 const QUALITY: u8 = 88;
 /// How long a player that has opened has to bring its first frame.
 const PATIENCE: Duration = Duration::from_secs(8);
@@ -59,7 +60,7 @@ impl Rested {
         if self.whole.is_none()
             && let Some(file) = &self.file
         {
-            self.whole = Some(decoder(app).load(file.clone()));
+            self.whole = Some(decoder(app).load_with_limits(file.clone(), limits()));
         }
     }
 
@@ -264,7 +265,7 @@ fn shrink(frame: &VideoFrame, size: (u32, u32)) -> Option<Rgb> {
 
 /// Averages `src`, of `from` pixels and `stride` bytes a row, down to `to`.
 /// Where `to` is the larger way across, a pixel stands for its neighbours.
-fn boxes(src: &[u8], stride: usize, channels: usize, from: (u32, u32), to: (u32, u32)) -> Vec<u8> {
+pub(crate) fn boxes(src: &[u8], stride: usize, channels: usize, from: (u32, u32), to: (u32, u32)) -> Vec<u8> {
     let span = |i: usize, from: u32, to: u32| {
         let at = |i: usize| i * from as usize / to as usize;
         at(i)..at(i + 1).max(at(i) + 1)
