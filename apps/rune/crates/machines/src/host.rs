@@ -148,7 +148,7 @@ fn fold<H: Host>(app: &mut H, server: &str, name: &str, payload: &mut Value) {
             };
             let servers = &mut machines.servers;
             servers.listed = true;
-            let was = std::mem::replace(&mut servers.list, list);
+            let was = servers.relist(list);
             let up = |s: &&ServerInfo| s.status == ServerStatus::Connected;
             let back: Vec<String> = servers
                 .list

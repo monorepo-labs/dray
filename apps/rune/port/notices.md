@@ -25,6 +25,7 @@ What the React app does here. Paths are under `apps/desktop/src` unless they say
 - Login expired: "{agent} isn't logged in" plus hint; "Copy command" and "Log in"; either clears it; a failed launch keeps it, red, with error tooltip for 4s. Cloud bot signs in in-app.
 - ACP sign-in: "{agent} isn't signed in", "Sign in" (terminal or login icon), "Dismiss" when no method.
 - Server offline: orb while reconnecting; else icon, subject · reason, "Try again" or "Turn on". 28px row.
+- **A sandbox that was connected and lost its link while still running wears it too**, where React says nothing. A stop ends the connection just as a cut link does, so it waits for the first try to connect again to fail: the provider is asked before each one. It does not block Send. A sandbox reached through another server wears it while that server is out of reach as well, or, for a Boat, once it has twice given that server no answer: Boat answers at once for a stopped one. A Dray Cloud machine never does: nothing here can say in time that it is not stopped.
 - Sandbox: "X is stopped · Sending a message resumes it." plus "Resume"; "Resuming X · This can take a few minutes…".
 - Cloud: "Starting a cloud machine", "Cloning onto its …"; failure in red with Retry and X; "not set up for Cloud" with "Start anyway" and "Set up".
 - Auto-continue: "Continues automatically at {time}" with "Cancel"; cancelled: "Continue when limit resets". 28px bottom margin so handoff hover does not cover it.

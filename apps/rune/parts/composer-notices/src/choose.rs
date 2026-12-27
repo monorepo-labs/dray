@@ -38,12 +38,14 @@ pub enum Notice {
 }
 
 impl Notice {
-    /// The rest say what waits; a send may still go.
+    /// The rest say what waits; a send may still go. One to a sandbox is held
+    /// until its link is back.
     pub fn blocks(&self) -> bool {
-        matches!(
-            self,
-            Notice::ServerOffline(_) | Notice::AgentMissing(_) | Notice::LoginExpired { .. }
-        )
+        match self {
+            Notice::ServerOffline(server) => !server.cloud,
+            Notice::AgentMissing(_) | Notice::LoginExpired { .. } => true,
+            _ => false,
+        }
     }
 
     /// The React component that draws it.
@@ -96,8 +98,9 @@ pub fn current(app: &App, session: Option<&str>) -> Option<Notice> {
 fn choose(f: &Facts) -> Option<Notice> {
     let away = &f.held.away;
     let new_task = f.session.is_none();
-    // A cloud machine is neither offline nor asleep: a send wakes it.
-    let server = f.reach.server.as_ref().filter(|s| !s.cloud);
+    // A cloud machine is never asleep, as a send wakes it, and offline only
+    // once its link is known to be lost.
+    let server = f.reach.server.as_ref().filter(|s| !s.cloud || s.lost);
     let asleep = server.filter(|s| s.asleep());
     let agent = f.agents.iter().find(|a| a.harness == f.harness);
     let moving = f.session.is_some_and(|s| s.harness != f.harness);

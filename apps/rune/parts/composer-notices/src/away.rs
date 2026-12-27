@@ -36,7 +36,11 @@ impl Reach {
     pub fn at(app: &App, active: String) -> Reach {
         let servers = &app.machines.servers;
         let info = servers.list.iter().find(|s| s.id == active);
-        let server = info.and_then(|s| serde_json::from_value(serde_json::to_value(s).ok()?).ok());
+        let mut server: Option<Server> = info.and_then(|s| serde_json::from_value(serde_json::to_value(s).ok()?).ok());
+        if let Some(sandbox) = server.as_mut().filter(|s| s.cloud) {
+            sandbox.lost = servers.link_lost(&active);
+            sandbox.name = servers.name(&active);
+        }
         Reach { active, server }
     }
 }
@@ -84,6 +88,9 @@ pub struct Server {
     pub cloud: bool,
     #[serde(default)]
     pub cloud_bot: bool,
+    /// A sandbox that was connected and lost its link while still running.
+    #[serde(skip)]
+    pub lost: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
