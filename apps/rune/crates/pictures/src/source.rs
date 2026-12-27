@@ -15,7 +15,7 @@ use ui_wire::Wire;
 use crate::cache::fingerprint;
 use crate::clip::is_far;
 use crate::media_path::basename;
-use crate::rested::{SMALL, boxes};
+use crate::rested::SMALL;
 use crate::size::Seen;
 use crate::{Room, Size, header_size};
 
@@ -324,10 +324,9 @@ pub(crate) struct Decoded {
     pub mips: bool,
     /// What it was decoded from, which Rune keeps as well.
     pub bytes: Arc<[u8]>,
-    /// What stands in while the graphics card has none of `image`. `None` for what
-    /// needs none: an animation, a drawing, one with `mips`, whose smallest stay
-    /// there, and one as small as [`KEPT`].
-    pub small: Option<rune::Pixels>,
+    /// The graphics card alone holds it, and nothing of it once let go of there. Not so
+    /// for an animation, a drawing, one with `mips` or one as small as [`KEPT`].
+    pub gpu_only: bool,
 }
 
 /// Decodes `bytes` for `rooms`, and no larger than a texture goes. An animation
@@ -355,9 +354,9 @@ pub(crate) fn decode(decoder: &ImageCache, bytes: Arc<[u8]>, rooms: &[Room], see
         Some(_) => decoder.load_with_limits(bytes.clone(), limits),
         None => decoder.load(bytes.clone()),
     };
-    // Before a wait for it, by the end of which its pixels may be gone.
-    let small = needed.filter(|_| !mips).and_then(|_| shrunk(decoder, &image, &bytes));
-    image.wait().ok()?;
+    // Nothing more here: a flick waits for it.
+    let [w, h] = image.wait().ok()?;
+    let gpu_only = needed.is_some() && !mips && w.max(h) > KEPT;
     let whole = || {
         let [w, h] = image.intrinsic_size()?;
         Size::new(w.round() as u32, h.round() as u32)
@@ -368,65 +367,25 @@ pub(crate) fn decode(decoder: &ImageCache, bytes: Arc<[u8]>, rooms: &[Room], see
         mips,
         bytes,
         image,
-        small,
+        gpu_only,
     })
 }
 
 /// The longest side of what Rune leaves on the graphics card, window hidden or not.
 const KEPT: u32 = 64;
 
-/// A copy of `image`, which is `bytes`, no larger than [`SMALL`]. Pixels of our own,
-/// as Rune lets go of its images' together.
-fn shrunk(decoder: &ImageCache, image: &Image, bytes: &Arc<[u8]>) -> Option<rune::Pixels> {
-    let (w, h, rgba) = loop {
-        if let Some(rgba) = image.pixels().to_rgba() {
-            break rgba;
-        }
-        if image.is_ready() {
-            // The graphics card has them already, and they went.
-            let [w, h] = image.size().filter(|[w, h]| *w.max(h) > KEPT)?;
-            let limits = limits().with_gpu_only(false);
-            let side = [w.max(h).min(SMALL) as f32; 2];
-            let again = decoder.load_resized_with_limits(bytes.clone(), side, 1.0, SurfaceFit::Fit, limits);
-            again.wait().ok()?;
-            let (w, h, rgba) = again.pixels().to_rgba()?;
-            return Some(rune::Pixels::from_rgba(w, h, rgba));
-        }
-        std::thread::sleep(Duration::from_micros(300));
-    };
-    let long = w.max(h);
-    if long <= KEPT {
-        return None;
-    }
-    let side = |n: u32| (n * long.min(SMALL) / long).max(1);
-    let (sw, sh) = (side(w), side(h));
-    Some(rune::Pixels::from_rgba(sw, sh, averaged(rgba, (w, h), (sw, sh))))
+/// The picture `bytes` hold, no larger than [`SMALL`]: [`copy`].
+pub(crate) fn small(bytes: &[u8]) -> Option<rune::Pixels> {
+    let Size { w, h } = upright(bytes)?;
+    let side = |n: u32| (n * w.max(h).min(SMALL) / w.max(h).max(1)).max(1);
+    copy(bytes, [side(w), side(h)])
 }
 
-/// All of the picture `bytes` hold at `size`, in pixels of our own.
+/// All of the picture `bytes` hold at `size`, in pixels of our own: Rune lets go of its
+/// images' together. Decoded apart from those, which are waited for.
 pub(crate) fn copy(bytes: &[u8], [w, h]: [u32; 2]) -> Option<rune::Pixels> {
     let (w, h, rgba) = rune::image::raster_rgba_contain(bytes, w, h, limits().with_gpu_only(false)).ok()?;
     Some(rune::Pixels::from_rgba(w, h, rgba))
-}
-
-/// [`boxes`] for colours with an alpha. A clear pixel is black, which would darken
-/// the edge it is averaged into, so each counts by its alpha.
-fn averaged(mut rgba: Vec<u8>, from: (u32, u32), to: (u32, u32)) -> Vec<u8> {
-    // A screenshot, mostly, and read while a flick waits for it.
-    if rgba.as_chunks::<4>().0.iter().all(|[.., alpha]| *alpha == 255) {
-        return boxes(&rgba, from.0 as usize * 4, 4, from, to);
-    }
-    let each = |rgba: &mut [u8], of: fn(u32, u32) -> u32| {
-        for [colour @ .., alpha] in rgba.as_chunks_mut::<4>().0 {
-            for value in colour {
-                *value = of(u32::from(*value), u32::from(*alpha)).min(255) as u8;
-            }
-        }
-    };
-    each(&mut rgba, |value, alpha| (value * alpha + 127) / 255);
-    let mut small = boxes(&rgba, from.0 as usize * 4, 4, from, to);
-    each(&mut small, |value, alpha| (value * 255 + alpha / 2) / alpha.max(1));
-    small
 }
 
 /// Has the graphics card take `image` in, and waits till it has: one put on screen

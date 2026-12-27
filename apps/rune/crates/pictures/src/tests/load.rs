@@ -649,6 +649,7 @@ fn a_picture_the_graphics_card_has_none_of_is_drawn_small() {
     on_screen(&mut rt, |app| {
         let before = version(app);
         app.part_mut::<Pictures>().gpu = true;
+        copies(app);
         assert!(see_gpu(app));
         assert_ne!(version(app), before, "a row kept by it is drawn again");
         assert!(!see_gpu(app), "once");
@@ -703,6 +704,7 @@ fn a_window_out_of_sight_draws_the_small_copy_alone() {
     let key = fixture("wide.png");
     mount_room(&mut app, &key, "a", Room::Within(600.0, 288.0), false);
     app.part_mut::<Pictures>().gpu = true;
+    copies(&mut app);
     see_gpu(&mut app);
     let whole = |app: &App| shown(app, &key).layers().unwrap().over.is_some();
     assert!(whole(&app), "over the small one, which has it read");

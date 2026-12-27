@@ -124,28 +124,21 @@ fn an_animation_is_known_by_what_its_header_says() {
 }
 
 #[test]
-fn a_picture_comes_with_a_small_copy_of_itself() {
+fn a_picture_the_graphics_card_alone_holds_has_a_small_copy() {
     let decoder = ImageCache::new(Arc::new(|| {}));
     let seen = Seen {
         density: 2.0,
         window: (1200.0, 800.0),
     };
-    let small_in = |name: &str, room| {
-        let bytes = std::fs::read(format!("{}/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
-        decode(&decoder, bytes.into(), &[room], seen).unwrap().small
-    };
-    let small = |name| small_in(name, Room::Within(600.0, 288.0));
-    assert_eq!(small("wide.png").unwrap().size(), (200, 125));
-    assert_eq!(small("small.png").unwrap().size(), (120, 60), "no larger than it is");
-    assert!(small("moves.gif").is_none(), "an animation keeps its pixels");
+    let read = |name: &str| std::fs::read(format!("{}/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let alone = |name: &str, room| decode(&decoder, read(name).into(), &[room], seen).unwrap().gpu_only;
+    assert!(alone("wide.png", Room::Within(600.0, 288.0)));
     assert!(
-        small_in("wide.png", Room::Whole).is_none(),
-        "it has smaller ones already"
+        !alone("moves.gif", Room::Within(600.0, 288.0)),
+        "an animation keeps its pixels"
     );
-}
-
-#[test]
-fn a_see_through_edge_keeps_its_colour_in_the_small_copy() {
-    let edge = [[200, 100, 40, 255], [0, 0, 0, 0]].concat();
-    assert_eq!(averaged(edge, (2, 1), (1, 1)), [199, 100, 40, 128]);
+    assert!(!alone("wide.png", Room::Whole), "it has smaller ones already");
+    let side = |name: &str| small(&read(name)).unwrap().size();
+    assert_eq!(side("wide.png"), (200, 125));
+    assert_eq!(side("small.png"), (120, 60), "no larger than it is");
 }

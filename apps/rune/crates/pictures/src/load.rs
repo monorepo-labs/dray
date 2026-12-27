@@ -56,8 +56,10 @@ pub struct Pictures {
     loaded: bool,
     probing: bool,
     saving: bool,
-    /// One in view is being decoded to be held ([`keep_in_view`]).
-    holding: bool,
+    /// A copy is being made ([`copies`]), or due to be.
+    copying: bool,
+    /// When a picture last came in.
+    landed: i64,
     /// When the next look for pictures kept too long is due.
     sweep: Option<i64>,
     version: u64,
@@ -186,7 +188,9 @@ struct Pixels {
     bytes: Arc<[u8]>,
     /// What it could not be decoded again for, so what there is has to do.
     stuck: Option<Need>,
-    /// [`source::Decoded::small`], drawn while `bare`.
+    /// [`source::Decoded::gpu_only`].
+    gpu_only: bool,
+    /// A small copy, drawn while `bare`. Made once no picture is on its way ([`copies`]).
     small: Option<rune::Pixels>,
     /// All of it, drawn in place of `small`. Only while the window is hidden, for a
     /// picture that was in view, and until the graphics card has `image` again.
@@ -261,6 +265,8 @@ pub struct Drawn<'a> {
     pub size: Option<Size>,
     /// Every copy on the page found no picture, and none has come since.
     pub failed: bool,
+    /// [`Pixels::bare`].
+    bare: bool,
     small: Option<&'a rune::Pixels>,
     held: Option<&'a rune::Pixels>,
     /// Nobody can see the window.
@@ -271,21 +277,18 @@ impl Drawn<'_> {
     /// What to draw of it, once it is in.
     pub fn layers(&self) -> Option<Layers> {
         let whole = self.image?.pixels();
-        Some(match self.small {
-            // Drawn out of sight it would be read again, which Rune lets go of at once
-            // there, on and on.
-            Some(small) if self.unseen => Layers {
+        // Drawn out of sight it would be read again, which Rune lets go of at once
+        // there, on and on.
+        if self.bare && self.unseen {
+            return self.small.map(|small| Layers {
                 pixels: small.clone(),
                 over: None,
-            },
-            Some(small) => Layers {
-                pixels: self.held.unwrap_or(small).clone(),
-                over: Some(whole.clone()),
-            },
-            None => Layers {
-                pixels: whole.clone(),
-                over: None,
-            },
+            });
+        }
+        let copy = self.held.or(self.small).filter(|_| self.bare);
+        Some(Layers {
+            pixels: copy.unwrap_or(whole).clone(),
+            over: copy.map(|_| whole.clone()),
         })
     }
 }
@@ -331,7 +334,8 @@ pub fn shown<'a>(app: &'a App, key: &str) -> Drawn<'a> {
         image: decoded.or_else(carried),
         size: held.and_then(|p| p.sizes.known(key)),
         failed: held.is_some_and(|p| p.all_failed(key)),
-        small: of.filter(|pixels| pixels.bare).and_then(|pixels| pixels.small.as_ref()),
+        bare: of.is_some_and(|pixels| pixels.bare),
+        small: of.and_then(|pixels| pixels.small.as_ref()),
         held: of.and_then(|pixels| pixels.held.as_ref()),
         unseen: app.out_of_sight(),
     }
@@ -447,9 +451,9 @@ fn make_room(app: &App) {
 
 /// Room for `drawn` bytes of pictures on the graphics card.
 ///
-/// As much may stay there with the window hidden, for the system to take should it
-/// run short: macOS counts none of that as the app's, and has it all back on screen
-/// in the first frame. Elsewhere there is no such memory, and Rune lets it go.
+/// As much may stay there with the window hidden, for the system to take as it likes:
+/// macOS counts none of that as the app's, and has been seen to empty it in a second.
+/// Elsewhere there is no such memory, and Rune lets it go.
 fn budget(drawn: usize) -> GpuBudget {
     /// For what else the app draws: avatars, icons and stills.
     const OTHERS: usize = 48 * 1024 * 1024;
@@ -493,12 +497,14 @@ pub(crate) fn see_gpu(app: &mut App) -> bool {
                 pixels.image.warm();
             }
         }
-        let bare = gpu && pixels.small.is_some() && (pixels.unsure || !pixels.image.is_resident());
+        let bare = gpu && pixels.gpu_only && (pixels.unsure || !pixels.image.is_resident());
+        waiting |= bare && near;
+        // With no copy to change to, the rows it is in need no drawing for it.
+        let copied = pixels.small.is_some() || pixels.held.is_some();
+        changed |= std::mem::replace(&mut pixels.bare, bare) != bare && copied;
         if seen && !(bare && near) {
             pixels.held = None;
         }
-        waiting |= bare && near;
-        changed |= std::mem::replace(&mut pixels.bare, bare) != bare;
     }
     // A Mac may still have the rest, of chats left and panes hidden, so asking is cheap.
     if cfg!(target_os = "macos") && gpu && seen && !waiting {
@@ -529,54 +535,83 @@ pub(crate) fn window_shown(app: &mut App, shown: bool) {
     for pixels in pictures.pics.values_mut().filter_map(|pic| pic.image.as_mut()) {
         pixels.unsure = true;
     }
-    keep_in_view(app);
+    copies(app);
 }
 
-/// Has the pictures in view held while the window is hidden, one after another.
-fn keep_in_view(app: &mut App) {
-    let hidden = app.out_of_sight() && on_gpu(app);
+/// Makes the copies pictures are drawn by while the graphics card has none of them, one
+/// after another: with the window hidden, whole ones of those in view, then a small one of
+/// each. In sight it waits till pictures stop coming, or a flick would share the processor.
+fn copies(app: &mut App) {
+    let (gpu, hidden, now) = (on_gpu(app), app.out_of_sight(), now(app));
+    let live = app.handle().is_some();
     let pictures = app.part_mut::<Pictures>();
-    if !hidden || pictures.holding {
+    if !gpu || pictures.copying {
         return;
     }
-    let in_view = pictures.copies.within(&pictures.roots, 0.0);
-    // A chat goes on with nobody looking, and scrolls to its end.
-    for (key, pic) in &mut pictures.pics {
-        if let Some(pixels) = pic.image.as_mut().filter(|_| !in_view.contains(key)) {
-            pixels.held = None;
+    let in_view = match hidden {
+        true => pictures.copies.within(&pictures.roots, 0.0),
+        false => HashSet::new(),
+    };
+    if hidden {
+        for (key, pic) in &mut pictures.pics {
+            if let Some(pixels) = pic.image.as_mut().filter(|_| !in_view.contains(key)) {
+                pixels.held = None;
+            }
         }
     }
+    let images = || {
+        pictures
+            .pics
+            .iter()
+            .filter_map(|(key, pic)| Some((key, pic.image.as_ref()?)))
+    };
     let bytes = |(w, h): (u32, u32)| w as usize * h as usize * 4;
-    let held = pictures
-        .pics
-        .values()
-        .filter_map(|pic| pic.image.as_ref()?.held.as_ref());
+    let held = images().filter_map(|(_, pixels)| pixels.held.as_ref());
     let left = HELD_BYTES.saturating_sub(held.map(|held| bytes(held.size())).sum());
-    let next = pictures.pics.iter().find_map(|(key, pic)| {
-        let pixels = pic.image.as_ref().filter(|p| p.small.is_some() && p.held.is_none())?;
-        let size = pixels.image.size().filter(|[w, h]| bytes((*w, *h)) <= left)?;
-        in_view
-            .contains(key)
-            .then(|| (key.clone(), pixels.image.id(), pixels.bytes.clone(), size))
+    let whole = images().find_map(|(key, pixels)| {
+        let due = pixels.gpu_only && pixels.held.is_none() && in_view.contains(key);
+        let size = pixels.image.size().filter(|[w, h]| due && bytes((*w, *h)) <= left)?;
+        Some((key, pixels, Some(size)))
     });
-    let Some((key, id, bytes, size)) = next else { return };
-    pictures.holding = true;
+    let small = || images().find(|(_, pixels)| pixels.gpu_only && pixels.small.is_none());
+    let Some((key, pixels, size)) = whole.or_else(|| small().map(|(key, pixels)| (key, pixels, None))) else {
+        return;
+    };
+    let (key, id, bytes) = (key.clone(), pixels.image.id(), pixels.bytes.clone());
+    let busy = pictures.pics.values().any(|pic| pic.decoding.is_some()) || now - pictures.landed < HOLDS_STILL_MS;
+    pictures.copying = true;
+    if live && !hidden && busy {
+        return later(app, HOLDS_STILL_MS as u64, |app| {
+            app.part_mut::<Pictures>().copying = false;
+            copies(app);
+            false
+        });
+    }
     let land = move |app: &mut App, copy: Option<rune::Pixels>, _: &mut Tx| {
         let hidden = app.out_of_sight();
         let pictures = app.part_mut::<Pictures>();
-        pictures.holding = false;
-        let pic = pictures.pics.get_mut(&key);
-        // Back already, it may still be missing.
-        if let Some(pixels) = pic.and_then(|pic| pic.image.as_mut())
-            && pixels.image.id() == id
-            && (hidden || pixels.bare)
-        {
-            pixels.held = copy.or_else(|| pixels.small.clone());
-            pictures.touch();
+        pictures.copying = false;
+        let (pic, made) = (pictures.pics.get_mut(&key), copy.is_some());
+        if let Some(pixels) = pic.and_then(|pic| pic.image.as_mut()).filter(|p| p.image.id() == id) {
+            match size {
+                // Back already, it may still be missing.
+                Some(_) if hidden || pixels.bare => pixels.held = copy.or_else(|| pixels.small.clone()),
+                Some(_) => {}
+                None => pixels.small = copy,
+            }
+            // Not to be tried again and again.
+            pixels.gpu_only &= made || pixels.small.is_some();
+            if pixels.bare {
+                pictures.touch();
+            }
         }
-        keep_in_view(app);
+        copies(app);
     };
-    background(app, move || source::copy(&bytes, size), land);
+    let work = move || match size {
+        Some(size) => source::copy(&bytes, size),
+        None => source::small(&bytes),
+    };
+    background(app, work, land);
 }
 
 pub(crate) fn now(app: &App) -> i64 {
@@ -812,7 +847,7 @@ pub(crate) fn moved(app: &mut App, which: impl Fn(&str, &Copy) -> bool) -> bool 
     if crossed {
         settle(app);
     }
-    keep_in_view(app);
+    copies(app);
     app.part_mut::<Pictures>().version != before
 }
 
@@ -979,7 +1014,7 @@ fn decode(app: &mut App, key: &str, source: Source) {
             (None, None) => source::read_own(&wire, &path, || true)?,
         };
         let decoded = source::decode(&decoder, bytes, &rooms, seen)?;
-        if waits && decoded.small.is_some() {
+        if waits && decoded.gpu_only {
             source::upload(&decoded.image);
         }
         Some(decoded)
@@ -1027,7 +1062,7 @@ fn decoded(app: &mut App, key: &str, source: Source, image: Option<source::Decod
         };
     };
     note(app, key, image.size);
-    let hidden = app.out_of_sight();
+    let (hidden, now) = (app.out_of_sight(), now(app));
     let pictures = app.part_mut::<Pictures>();
     let pic = pictures.pic(key);
     (pic.came, pic.one_size) = (true, image.scale.is_none());
@@ -1040,7 +1075,7 @@ fn decoded(app: &mut App, key: &str, source: Source, image: Option<source::Decod
             scale,
             mips,
             bytes,
-            small,
+            gpu_only,
             ..
         } = image;
         let of = source;
@@ -1051,16 +1086,18 @@ fn decoded(app: &mut App, key: &str, source: Source, image: Option<source::Decod
             mips,
             bytes,
             stuck: None,
-            small,
+            gpu_only,
+            small: None,
             held: None,
             bare: false,
             unsure: hidden,
         });
         pictures.carried.retain(|(path, _)| path != key);
+        pictures.landed = now;
         pictures.touch();
         make_room(app);
         see_gpu(app);
-        keep_in_view(app);
+        copies(app);
     }
     settle(app);
     // A newer read may have landed while this one decoded.
