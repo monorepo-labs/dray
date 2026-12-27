@@ -60,7 +60,7 @@ pub use radio::segmented_radio;
 pub use rail::{rail_pop, rail_trigger};
 pub use reorder::{Axis, Drags, Move, Reorder};
 pub use search::{Debounced, SEARCH_DEBOUNCE, debounce, page_search, select_page_search};
-pub use shimmer::shimmer;
+pub use shimmer::{shimmer, shimmer_dot};
 pub use swipe::{HAS_SWIPE, Swipe};
 pub use tabs::{Segment, icon_toggle, pill_segmented, segmented, tab_button};
 pub use tick::swipe_tick;

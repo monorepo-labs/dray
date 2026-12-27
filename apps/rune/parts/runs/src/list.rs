@@ -205,7 +205,7 @@ fn words(app: &App, run: &Run, shell: bool) -> El {
     let title = if run.done {
         line(c.muted_foreground)
     } else if shell {
-        kit::shimmer(look, title, type_::UI)
+        kit::shimmer(look, &run.id, title, type_::UI)
     } else {
         line(look.var("--sidebar-foreground"))
     };
@@ -226,7 +226,7 @@ fn words(app: &App, run: &Run, shell: bool) -> El {
             row()
                 .w_full()
                 .min_w(0.0)
-                .child(kit::shimmer(look, s.as_str(), type_::XS))
+                .child(kit::shimmer(look, &run.id, s, type_::XS))
         }))
 }
 

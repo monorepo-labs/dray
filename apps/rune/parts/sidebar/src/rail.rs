@@ -1,15 +1,14 @@
 //! The sidebar at 56px: the same strip, bots and runs, as icons (`RailTask`,
 //! and the rail half of `Sidebar`).
 
-use rune::{Anim, Curve, Easing, El, LoopSpec, Side, Tx, col, el, row};
+use rune::{Anim, Curve, Easing, El, Side, Tx, col, el, row};
 use ui_base::dray_core::store::SessionStatus;
 use ui_base::icons::hero;
-use ui_base::kit::{At, Button, Size, TRANSITION, Tip, Variant};
+use ui_base::kit::{At, Button, Size, TRANSITION, Tip, Variant, shimmer_dot};
 use ui_base::shell::SIDEBAR_RAIL;
 use ui_base::store::one_line;
 use ui_base::store::order::{Row, Stage};
 use ui_base::store::time::same_day;
-use ui_base::theme::Theme;
 use ui_base::{Action, App, DraftRow, Page, Place, Shortcut, fade, hint, radius};
 
 use crate::list::{limited, scrolled};
@@ -95,7 +94,7 @@ fn task(app: &App, r: &Row, settled: bool, aside: bool) -> El {
         dot.fill(fade(c.foreground, 0.7))
     };
     if working {
-        dot = dot.clip_rounded(DOT / 2.0).child(shimmer(look));
+        dot = dot.child(shimmer_dot(look, DOT));
     }
 
     let dim = if !settled && (aside || item.aside) {
@@ -173,19 +172,6 @@ fn slot(app: &App, key: String, title: &str, active: bool, open: bool, mark: El)
             .hover_motion(TRANSITION, TRANSITION)
     };
     pressable(app, e)
-}
-
-/// `shimmer-mask`: a band of light crossing the dot. Its mask is twice the
-/// dot's width and moves four of them in two seconds, so one passes a second.
-fn shimmer(look: &Theme) -> El {
-    const TILE: f32 = DOT * 2.0;
-    const BAND: f32 = TILE * 0.3;
-    let across = TILE / BAND;
-    el().absolute(-DOT / 2.0 - BAND / 2.0, 0.0)
-        .size(BAND, DOT)
-        .fill(look.c.foreground)
-        .mask_linear(std::f32::consts::FRAC_PI_2, [(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)])
-        .looping(LoopSpec::slide(1.0, [0.0, 0.0], [across, 0.0]).easing(rune::Easing::LINEAR))
 }
 
 /// The cards' buttons, the space and the gear. It slides in once the sidebar has

@@ -1,40 +1,20 @@
-use std::f32::consts::FRAC_PI_2;
-
-use rune::{Easing, El, LineCap, LoopSpec, Shape, TextStyle, canvas, col, el, icon, row, text};
+use rune::{El, LineCap, LoopSpec, Shape, TextStyle, canvas, col, el, icon, row, text};
 use ui_icons::lucide;
 use ui_theme::{fade, type_};
 use ui_turns::todos::{Status, Todo};
 
+use crate::shimmer::{MASKS, laid, light, name};
 use crate::{Button, Look, Size, TRANSITION, Variant};
 
 /// [`crate::shimmer`] that wraps, for a todo longer than its line.
-fn wrapping_shimmer(look: &Look, words: &str, font: TextStyle) -> El {
-    // The lit band is 0.6 of the words' width and passes once a second. A window
-    // that wide slides across the muted words while a bright copy inside it slides
-    // back as fast, so the copy never leaves them.
-    const BAND: f32 = 0.6;
-    let (from, to) = (-0.8, 1.2);
-    let slide = |from: f32, to: f32| LoopSpec::slide(1.0, [from, 0.0], [to, 0.0]).easing(Easing::LINEAR);
-    let lit = text(words)
-        .key("lit")
-        .font(font)
-        .wrap()
-        .color(look.c.foreground)
-        .absolute(0.0, 0.0)
-        .w_frac(1.0 / BAND)
-        .looping(slide(-from, -to));
-    let window = el()
-        .key("light")
-        .a11y_hidden()
-        .absolute(0.0, 0.0)
-        .w_frac(BAND)
-        .h_full()
-        .clip_rounded(0.0)
-        .mask_linear(FRAC_PI_2, [(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)])
-        .looping(slide(from / BAND, to / BAND))
-        .child(lit);
-    let words = text(words).font(font).wrap().color(look.c.muted_foreground);
-    col().clip_rounded(0.0).child(words).child(window)
+fn wrapping_shimmer(look: &Look, id: &str, words: &str, font: TextStyle) -> El {
+    let line = |ink| text(words).font(font).wrap().color(ink);
+    let key = name(id, words);
+    let wide = laid(&key);
+    let lit = |wide| light(wide, MASKS, line(look.c.foreground).w_full());
+    col()
+        .child(line(look.c.muted_foreground).key(key))
+        .children(wide.map(lit))
 }
 
 /// A todo's box. Drawn here since Lucide's three would come out three sizes.
@@ -68,7 +48,7 @@ pub fn todo_list(look: &Look, todos: &[Todo], live: bool) -> El {
             Status::Completed | Status::Pending => fade(c.foreground, 0.9),
         };
         let words = if live && todo.status == Status::InProgress {
-            wrapping_shimmer(look, &todo.content, font)
+            wrapping_shimmer(look, &i.to_string(), &todo.content, font)
         } else {
             text(&todo.content).font(font).wrap().color(ink)
         };

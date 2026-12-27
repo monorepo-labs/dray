@@ -24,6 +24,7 @@ What the React app does here. Paths are under `apps/desktop/src` unless they say
 - Pointer over a moving face: eyes turn on a sphere (radius 36, ±32 degrees, tilt 0.6), face grows 6%, critically damped spring 48 rad/s; CSS motion pauses; returns on leave; off under reduced motion.
 - Reduced motion stops all face animation.
 - `faceOf`: busy → working; asking → alive 0.5; unread → alive 0; else idle.
+- Subtask spinner: 6-arm asterisk, 16px, graded opacity (floor 0.2), steps a sixth per frame over 0.9s; still under reduced motion.
 - SessionAvatar: a still 16px seeded face from the session id.
 - Person avatar: 16px circle, initial underneath, image covers it when loaded, stays initial on error.
 - Email → GitHub noreply id first, else Gravatar SHA-256 of trimmed lowercase with `d=404`, size 48; cached per process.

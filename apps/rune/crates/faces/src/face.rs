@@ -7,11 +7,12 @@ use std::collections::HashMap;
 use std::panic::Location;
 use std::rc::{Rc, Weak};
 
-use rune::{Color, El, LineCap, Live, LiveRev, Shape as Drawing, canvas_with_live, el};
+use rune::{Color, El, LineCap, Live, LiveRev, Pixels, Shape as Drawing, canvas_with_live, el};
 use ui_theme::Theme;
 
 use crate::avatar::{Avatar, Shape};
 use crate::clock::{self, Mover, Seen};
+use crate::grown::Grown;
 use crate::motion::{Affine, Fade, Follow, Pace, Pose, compose, eye_transform, phase, typing_dot};
 use crate::paint::{self, Finish, Ink};
 
@@ -163,15 +164,23 @@ impl Face {
         let body = paint::body(&self.avatar, look.dark, finish, px);
         let (shape, ink) = (self.avatar.shape(), paint::ink(&self.avatar, look.dark, finish));
 
+        // Asleep it shares the picture every body like it has.
+        let (body, room) = match pace.is_some() && self.mood != Mood::Idle {
+            true => alive.own(body),
+            false => alive.share(body),
+        };
+        let wide = size + 2.0 * size * room;
+
         let drawn = alive.clone();
         let eyes = canvas_with_live(&alive.rev, move |_, _, drawing| {
             drawn.seen.paint();
-            draw_eyes(drawing, size, shape, ink, &drawn.at(clock::now()))
+            let now = drawn.at(clock::now());
+            draw_eyes(drawing, size, shape, ink, &now, drawn.drawn_at(&now))
         });
         let full = |e: El| e.absolute(0.0, 0.0).size(size, size);
         let figure = full(el())
             .live_scale(&alive.scale)
-            .child(full(el().pixels(&body)))
+            .child(el().absolute(-size * room, -size * room).size(wide, wide).pixels(&body))
             .child(full(eyes));
         let shown = alive.clone();
         let holder = el()
@@ -211,7 +220,11 @@ impl Face {
 /// A face on screen and where it is in its motion.
 struct Alive {
     rev: LiveRev,
+    /// What Rune scales it by: its growth under the pointer, and its breath too with no
+    /// `body` to draw that in.
     scale: Live<f32>,
+    /// While it breathes.
+    body: RefCell<Option<Grown>>,
     seen: Seen,
     state: RefCell<State>,
 }
@@ -260,6 +273,7 @@ impl Alive {
             let alive = Rc::new(Alive {
                 rev: LiveRev::new(),
                 scale: Live::new(1.0),
+                body: RefCell::default(),
                 seen: Seen::default(),
                 state: RefCell::new(State {
                     pace,
@@ -277,7 +291,7 @@ impl Alive {
                     moving: false,
                 }),
             });
-            alive.scale.set(alive.at(now).scale);
+            alive.resize();
             clock::join(&(alive.clone() as Rc<dyn Mover>));
             FACES.with_borrow_mut(|all| {
                 all.retain(|_, a| a.strong_count() > 0);
@@ -287,6 +301,45 @@ impl Alive {
         });
         alive.become_(face, pace);
         alive
+    }
+
+    /// A picture of `body` of its own, to breathe in, and the room around it.
+    fn own(&self, body: Pixels) -> (Pixels, f32) {
+        let mut own = self.body.borrow_mut();
+        if !own.as_ref().is_some_and(|own| own.is_of(&body)) {
+            *own = Grown::new(&body);
+        }
+        let shown = own.as_ref().map_or((body, 0.0), |own| {
+            let (picture, room) = own.picture();
+            (picture.clone(), room)
+        });
+        drop(own);
+        self.resize();
+        shown
+    }
+
+    fn share(&self, body: Pixels) -> (Pixels, f32) {
+        self.body.take();
+        self.resize();
+        (body, 0.0)
+    }
+
+    /// How much of its size at `now` its own drawing has in it. The pointer's growth is
+    /// left to Rune, for it takes a face past the room its picture has.
+    fn drawn_at(&self, now: &Now) -> f32 {
+        match now.look.is_none() && self.body.borrow().is_some() {
+            true => now.scale,
+            false => 1.0,
+        }
+    }
+
+    fn resize(&self) {
+        let now = self.at(clock::now());
+        let drawn = self.drawn_at(&now);
+        if let Some(body) = &*self.body.borrow() {
+            body.grow(drawn);
+        }
+        self.scale.set(now.scale / drawn);
     }
 
     /// Takes on what the view now says of it. A change of mood is what starts and stops it.
@@ -392,7 +445,7 @@ impl Mover for Alive {
 
     fn redraw(&self) {
         self.seen.ask(clock::now());
-        self.scale.set(self.at(clock::now()).scale);
+        self.resize();
         self.rev.bump();
     }
 }
@@ -431,7 +484,7 @@ fn about([cx, cy]: [f32; 2], sx: f32, sy: f32, dx: f32, dy: f32) -> Affine {
     [sx, 0.0, 0.0, sy, cx - sx * cx + dx, cy - sy * cy + dy]
 }
 
-fn fill(drawing: Drawing, rect: [f32; 4], m: Affine, ink: Ink, opacity: f32) -> Drawing {
+fn fill(drawing: Drawing, rect: [f32; 4], m: Affine, ink: Ink, opacity: f32, turn: usize) -> Drawing {
     if opacity <= 0.0 {
         return drawing;
     }
@@ -448,8 +501,6 @@ fn fill(drawing: Drawing, rect: [f32; 4], m: Affine, ink: Ink, opacity: f32) -> 
     // In bands, for Rune cuts a long thin polygon into slivers whose edges come out
     // ragged, and a band can carry its own share of the glow.
     let (mut points, mut inks) = (Vec::new(), Vec::new());
-    // A big face shows the corners a small one hides.
-    let turn = ((w * m[0].hypot(m[1])) as usize).clamp(6, 24);
     for (above, below) in pill(rect, turn).zip(pill(rect, turn).skip(1)) {
         if below.0 - above.0 < 1e-4 {
             continue;
@@ -468,11 +519,16 @@ fn fill(drawing: Drawing, rect: [f32; 4], m: Affine, ink: Ink, opacity: f32) -> 
     drawing.triangles(points, inks)
 }
 
-fn draw_eyes(mut drawing: Drawing, size: f32, shape: &Shape, ink: Ink, now: &Now) -> Drawing {
+/// `scale` is how much of the face's own growth to draw them at.
+fn draw_eyes(mut drawing: Drawing, size: f32, shape: &Shape, ink: Ink, now: &Now, scale: f32) -> Drawing {
     let [w, h, gap, centre] = shape.eyes;
     // In points, not in a view box, which Rune scales a line's ends by but not its width.
-    let k = size / 100.0;
-    let glance = [k, 0.0, 0.0, k, now.glance * k, 0.0];
+    let k = size / 100.0 * scale;
+    let edge = (size - 100.0 * k) / 2.0;
+    let glance = [k, 0.0, 0.0, k, edge + now.glance * k, edge];
+    // A big face shows the corners a small one hides. As many whatever its scale: Rune
+    // swaps what it draws alone only while that stays the same number of pieces.
+    let turn = |w: f32| ((w * size / 100.0) as usize).clamp(6, 24);
     let looking = |at: [f32; 2]| match now.look {
         Some(look) => compose(glance, eye_transform(at, look)),
         None => glance,
@@ -482,7 +538,7 @@ fn draw_eyes(mut drawing: Drawing, size: f32, shape: &Shape, ink: Ink, now: &Now
         let at = [x + w / 2.0, centre];
         let shut = about(at, 1.0, (1.0 - 0.54 * typing) * now.lids, 2.2 * side * typing, 0.0);
         let rect = [x, centre - h / 2.0, w, h];
-        drawing = fill(drawing, rect, compose(looking(at), shut), ink, 1.0 - typing);
+        drawing = fill(drawing, rect, compose(looking(at), shut), ink, 1.0 - typing, turn(w));
     }
     if typing > 0.0 {
         // A dot a little wider than an eye, the outer two a little past where the eyes were.
@@ -497,7 +553,7 @@ fn draw_eyes(mut drawing: Drawing, size: f32, shape: &Shape, ink: Ink, now: &Now
             let x = 50.0 + (i as f32 - 1.0) * step;
             let risen = compose(m, [1.0, 0.0, 0.0, 1.0, 0.0, *up]);
             let rect = [x - r, centre - r, 2.0 * r, 2.0 * r];
-            drawing = fill(drawing, rect, risen, ink, opacity * typing);
+            drawing = fill(drawing, rect, risen, ink, opacity * typing, turn(2.0 * r));
         }
     }
     drawing

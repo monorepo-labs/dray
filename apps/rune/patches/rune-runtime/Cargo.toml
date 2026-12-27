@@ -1,0 +1,82 @@
+# Stands in for Rune's `rune-runtime`, through `[patch]` in the workspace's Cargo.toml.
+# README.md says why, and how it moves with the pin. Not a member of the workspace, so
+# `cargo fmt` and clippy leave Rune's code alone and its profile is Rune's.
+[package]
+name = "rune-runtime"
+version = "0.0.1"
+edition = "2024"
+publish = false
+license = "MIT"
+
+# Rune's own tests run in Rune.
+[lib]
+path = "lib.rs"
+test = false
+doctest = false
+
+# The same as Rune's, bar the hot reload and test helpers, which this app never turns on.
+[features]
+default = [
+    "a11y-tree",
+    "accessibility",
+    "dbus",
+    "desktop-shell",
+    "devtools",
+    "headless",
+    "hunspell",
+    "json",
+    "media",
+    "retained-paint",
+    "spellcheck",
+    "text-edit",
+    "text-full",
+    "text-selection",
+    "virtual-list",
+    "web-video",
+]
+a11y-tree = ["dep:rune-a11y", "rune-el/a11y-tree"]
+accessibility = ["a11y-tree", "rune-a11y?/android", "rune-el/accessibility"]
+dbus = ["rune-el/dbus"]
+desktop-shell = ["rune-el/desktop-shell"]
+devtools = ["headless", "json", "rune-el/devtools"]
+frame-profile = ["rune-el/frame-profile", "rune-render-core/frame-profile"]
+headless = ["static-html-snapshot", "rune-el/headless"]
+hunspell = ["spellcheck", "rune-spell?/hunspell"]
+json = ["dep:rune-json", "rune-core/json", "rune-edit?/json", "rune-image/json", "rune-el/json"]
+media = ["dep:rune-media-surface", "rune-render-core/media", "rune-el/media"]
+retained-paint = []
+spellcheck = ["dep:rune-spell", "rune-el/spellcheck"]
+static-html-snapshot = ["rune-el/static-html-snapshot"]
+text-edit = ["text-selection", "dep:rune-edit", "rune-el/text-edit"]
+text-full = ["rune-text/text-full"]
+text-selection = []
+tooling = ["devtools", "headless", "rune-el/tooling"]
+virtual-list = []
+web-video = ["media", "rune-media-surface?/web-video"]
+windows-system-material = ["desktop-shell"]
+
+[dependencies]
+bytemuck = { version = "1.25", features = ["min_const_generics"] }
+procwatch = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec" }
+rune-a11y = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec", default-features = false, optional = true }
+rune-core = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec", default-features = false }
+rune-edit = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec", default-features = false, optional = true }
+rune-el = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec", default-features = false }
+rune-image = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec", default-features = false }
+rune-json = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec", optional = true }
+rune-layout = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec", default-features = false, features = ["block-layout"] }
+rune-media-surface = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec", default-features = false, optional = true }
+rune-motion = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec" }
+rune-paint = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec" }
+rune-present = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec", default-features = false }
+rune-render-core = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec", default-features = false }
+rune-spell = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec", default-features = false, optional = true }
+rune-text = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec", default-features = false, features = ["lite-api"] }
+rune-transfer = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec", default-features = false }
+
+# Unused: it changes with the pin, and that is what runs build.rs again.
+[build-dependencies]
+rune-alloc = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec" }
+
+[lints.cargo]
+unused_dependencies = "allow"

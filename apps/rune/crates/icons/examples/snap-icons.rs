@@ -5,7 +5,7 @@ use ui_base::dray_core::github::PrChecksState as Checks;
 use ui_base::dray_core::harness::Harness;
 use ui_base::dray_core::issues::IssueTracker as Tracker;
 use ui_base::theme::{Theme, radius, type_};
-use ui_base::{App, snapshot};
+use ui_base::{App, faces, snapshot};
 use ui_icons::*;
 
 /// A one-colour registry icon, and a plugin's in colours of its own.
@@ -110,7 +110,7 @@ fn marks(app: &App) -> El {
                 "apps",
                 [app_icon(Some(PHOTO.trim()), 16.0, ink), app_icon(None, 16.0, quiet)],
             ),
-            line(look, "subtasks", [subtask_spinner(look)]),
+            line(look, "subtasks", [faces::subtask_spinner(look)]),
         ],
     )
 }

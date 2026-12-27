@@ -283,3 +283,61 @@ fn a_still_face_and_a_moving_one_of_the_same_bot_keep_apart() {
         assert_eq!(now.iter().filter(|n| n.look.is_some()).count(), follows, "over {y}");
     }
 }
+
+#[test]
+fn a_breath_is_drawn_and_not_scaled() {
+    let mut rt = window(face);
+    rt.update(|app, _| app.mood = Mood::Alive(1.0));
+    let mut widest = 1f32;
+    for _ in 0..120 {
+        run(&mut rt, 1.0 / 30.0);
+        assert_eq!(only().scale.get(), 1.0);
+        widest = widest.max(only().at(rt.clock()).scale);
+    }
+    assert!(widest > 1.02, "{widest}");
+    let mut sizes = std::collections::HashSet::new();
+    for _ in 0..30 {
+        run(&mut rt, 1.0 / 30.0);
+        let own = only();
+        let body = own.body.borrow();
+        let (w, h, _) = body.as_ref().unwrap().picture().0.to_rgba().unwrap();
+        sizes.insert((w, h));
+    }
+    assert_eq!(sizes.len(), 1);
+    rt.update(|app, _| app.mood = Mood::Idle);
+    run(&mut rt, 0.1);
+    assert!(only().body.borrow().is_none(), "asleep it shares its body's picture");
+}
+
+/// Rune swaps a shape alone only while it keeps its number of parts.
+#[test]
+fn a_breath_never_changes_how_many_parts_the_eyes_have() {
+    use rune::shape::Op;
+    let mut rt = window(face);
+    run(&mut rt, 0.1);
+    let mut now = only().at(rt.clock());
+    now.lids = 1.0;
+    for (dark, name) in [(true, "blue"), (false, "blue"), (false, "yellow")] {
+        let avatar = Avatar {
+            colour: Some(name.into()),
+            ..Avatar::default()
+        };
+        let ink = paint::ink(&avatar, dark, Finish::Gradient);
+        for size in [16.0, 24.0, 32.0, 96.0] {
+            for typing in [0.0, 1.0] {
+                now.typing = typing;
+                let mut parts = std::collections::HashSet::new();
+                for step in 0..=50 {
+                    let scale = 1.0 + 0.105 * step as f32 / 50.0;
+                    let drawn = draw_eyes(Drawing::new(), size, avatar.shape(), ink, &now, scale);
+                    let of = |op: &Op| match op {
+                        Op::Tris(tris) => tris.points.len(),
+                        _ => 1,
+                    };
+                    parts.insert(drawn.ops.iter().map(of).collect::<Vec<_>>());
+                }
+                assert_eq!(parts.len(), 1, "{size} {typing} {ink:?}");
+            }
+        }
+    }
+}

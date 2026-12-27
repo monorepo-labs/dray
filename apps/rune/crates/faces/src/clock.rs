@@ -76,6 +76,9 @@ pub fn reduce_motion(on: bool) {
 
 /// How long a mover nobody saw painted waits before it tries again.
 const UNSEEN: f64 = 1.0;
+/// How long a paint may take to come. Drawing with the processor, Rune may poll again
+/// before it, and one taken for unseen then would miss the next frame.
+const COMES: f64 = 0.05;
 
 /// Whether a mover is on screen: whatever it asked to be drawn was drawn. An element is
 /// told when it comes into view but not when it is taken off the page, so what is
@@ -108,8 +111,33 @@ impl Seen {
 
     /// When to look again, for one off screen. None while it is on.
     pub fn off(&self, now: f64) -> Option<f64> {
-        let again = self.asked.get() + UNSEEN;
-        // The same moment twice is one frame, whose paint is still to come.
-        (!self.painted.get() && now > self.asked.get() && now < again).then_some(again)
+        let since = now - self.asked.get();
+        if self.painted.get() || since <= 0.0 || since >= UNSEEN {
+            return None;
+        }
+        Some(if since < COMES { now } else { self.asked.get() + UNSEEN })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_paint_still_to_come_is_waited_for() {
+        let seen = Seen::default();
+        seen.ask(1.0);
+        assert_eq!(seen.off(1.0), None, "the frame it asked in");
+        assert_eq!(seen.off(1.002), Some(1.002), "polled again before the paint");
+        seen.paint();
+        assert_eq!(seen.off(1.016), None);
+    }
+
+    #[test]
+    fn one_never_painted_rests_for_a_second() {
+        let seen = Seen::default();
+        seen.ask(1.0);
+        assert_eq!(seen.off(1.1), Some(2.0));
+        assert_eq!(seen.off(2.0), None, "it tries again");
     }
 }

@@ -873,10 +873,6 @@ pub mod dray {
         "dray-star",
         r##"<svg viewBox="0 0 24 24" fill="currentColor"><g><path d="m12 2.8 2.8 5.7 6.3.9-4.55 4.45 1.07 6.25L12 17.1l-5.62 2.95 1.07-6.25L2.9 9.4l6.3-.9z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"></path></g></svg>"##,
     );
-    pub static SUBTASKS: Icon = Icon::svg(
-        "dray-subtasks",
-        r##"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"><path d="M8.00 6.50L8.00 2.00" stroke-opacity="1"></path><path d="M9.30 7.25L13.20 5.00" stroke-opacity="0.2"></path><path d="M9.30 8.75L13.20 11.00" stroke-opacity="0.33333333333333337"></path><path d="M8.00 9.50L8.00 14.00" stroke-opacity="0.5"></path><path d="M6.70 8.75L2.80 11.00" stroke-opacity="0.6666666666666667"></path><path d="M6.70 7.25L2.80 5.00" stroke-opacity="0.8333333333333334"></path></svg>"##,
-    );
     pub static TAILNET: Icon = Icon::svg(
         "dray-tailnet",
         r##"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5.5" r="2"></circle><circle cx="5.5" cy="17.5" r="2"></circle><circle cx="18.5" cy="17.5" r="2"></circle><path d="M11 7.3 6.5 15.7M13 7.3l4.5 8.4M7.5 17.5h9"></path></svg>"##,
@@ -1181,7 +1177,6 @@ pub static ALL: &[&rune::Icon] = &[
     &dray::SPACES,
     &dray::STANDING,
     &dray::STAR,
-    &dray::SUBTASKS,
     &dray::TAILNET,
     &dray::TERMINAL,
     &dray::TERMINAL_CUT,
