@@ -158,7 +158,7 @@ Files: `components/ui/context-menu.tsx` `components/ui/dropdown-menu.tsx` `compo
 
 ### icons
 
-`crates/icons` · needs `theme` · [cases](port/icons.md) · 1,405 lines
+`crates/icons` · needs `theme` · [cases](port/icons.md) · 1,363 lines
 
 Every glyph, file icon and mark. **Done.** `scripts/icons.mjs` generates the drawings from React's own components; the marks take what they stand for and answer a glyph or an `El`: `AgentIcon`, `PrMark`, `kind_glyph`, `machine_mark`, `sandbox_icon`, `tracker_icon`, `file_icon` (`file_pixels` for a chip in the editor), `app_icon`. What a server says of a plugin, a machine or an added agent is the caller's to pass in: a tracker's mark with its plugin's picture is `ui_issues::tracker_icon(app, …)`, a sandbox's `ui_plugins::sandbox_icon(app, …)`. A menu's row that turns its marks with it passes `Ink::lit(rest, lit)` for a colour. `./snap icons` draws them all. Issue status and priority marks are `issue-data`'s.
 
@@ -166,7 +166,7 @@ Files: `components/AgentIcon.tsx` `components/AppIcon.tsx` `components/DrayIcons
 
 ### faces
 
-`crates/faces` · needs `theme` · [cases](port/faces.md) · 1,273 lines
+`crates/faces` · needs `theme` · [cases](port/faces.md) · 1,315 lines
 
 Bot faces, people, the working orb. **Done.** See them with `./snap faces`.
 
