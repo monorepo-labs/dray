@@ -7,16 +7,16 @@ use ui_base::cloud::{
     BotsHours, BotsPlan, CloudBots, CloudBotsState, SIGN_IN_AGENTS, Server, ServerStatus, SignInAgent,
 };
 use ui_base::kit::{At, Item, Look, Menu, Variant, menu_trigger, spinner};
-use ui_base::{Action, App, icons, type_};
+use ui_base::{App, icons, type_};
 
 use crate::agents::{MORE, more_on};
 use crate::marks::mark;
 use crate::rows::{button, failure, sized};
 use crate::state::{self, Body, CloudTab, Page, Signs};
 use crate::words::{hours_of, short_date, usd};
-use crate::{glyphs, intro, rows, setup, signin};
+use crate::{glyphs, intro, setup, signin};
 use icons::{dray, lucide};
-use ui_settings_rows::{CardRow, IconTile, Section, Words, card};
+use ui_settings_rows::{CardRow, IconTile, Section, Words, card, signed_out, unread};
 
 /// What every machine sold is, said wherever one is named.
 pub const SPECS: &str = "2 vCPU · 4 GB · 20 GB";
@@ -43,10 +43,13 @@ fn sections(app: &App, page: &Page) -> Vec<El> {
     let look = app.look();
     let CloudBotsState { bots, error } = app.cloud.cloud_bots();
     if state::signed_out(error.as_deref()) {
-        return vec![signed_out(look)];
+        return vec![signed_out(look, "cloud/sign-in", &dray::CLOUD)];
     }
     let Some(account) = &bots else {
-        return error.iter().map(|e| failed(look, e)).collect();
+        return error
+            .iter()
+            .map(|e| unread(look, "cloud/retry", e, state::retry))
+            .collect();
     };
     let machine = state::machine(app);
     let machine = machine.as_ref();
@@ -69,30 +72,6 @@ fn sections(app: &App, page: &Page) -> Vec<El> {
     }
     signin::draw(app);
     out
-}
-
-fn signed_out(look: &Look) -> El {
-    let ask = button("cloud/sign-in", "Sign in", Variant::Default)
-        .build(look)
-        .on_press(|app: &mut App, tx: &mut rune::Tx| app.act(Action::SignIn, tx));
-    let row = CardRow::new("Signed out")
-        .icon(IconTile::new(&dray::CLOUD).dim(true).build(look))
-        .dim(true)
-        .child(ask);
-    card(look, [row.build(look)])
-}
-
-fn failed(look: &Look, error: &str) -> El {
-    let retry = button("cloud/retry", "Retry", Variant::Outline)
-        .build(look)
-        .on_press(|app: &mut App| state::retry(app));
-    row()
-        .w_full()
-        .px(4.0)
-        .gap(8.0)
-        .items_center()
-        .child(rows::failed(look, error).grow(1.0).min_w(0.0))
-        .child(retry)
 }
 
 fn plan_section(look: &Look, account: &CloudBots, plan: &BotsPlan, error: Option<&String>) -> El {

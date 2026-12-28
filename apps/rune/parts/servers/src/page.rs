@@ -53,8 +53,6 @@ pub fn body(app: &App) -> El {
         .instant_changes()
         .children(cards)
         .child(foot(app))
-        // After the notes: "End-to-end encrypted" is true of servers, not of these.
-        .children(app.draw(Place::Assistants))
         .on_mount(|app: &mut App, _: &mut Tx| state::mount(app))
         .on_unmount(state::unmount)
 }

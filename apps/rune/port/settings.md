@@ -16,9 +16,10 @@ What the React app does here. Paths are under `apps/desktop/src` unless they say
 
 | Tab (id, label) | Rows and sections | Draws |
 |---|---|---|
-| servers, Servers | Header: org filter, Add server. A card per org and "No organization" with a row per server; four notes; Assistants section | servers; Assistants by accounts; vault unlock by secrets |
+| servers, Servers | Header: org filter, Add server. A card per org and "No organization" with a row per server; four notes | servers; vault unlock by secrets |
 | sandboxes, Sandboxes | Provider account card (Connect, Replace key, Remove, Default size), Sign-ins, Project bases, Add from GitHub, plugin marketplace | sandboxes |
 | projects, Projects | One row per project: name, repo slug, "Bot tasks" machine menu, update line | settings |
+| mcp, MCP | Header: Connect. A row per assistant. With none, no Connect: the dialog's own two rows, read again every 5s until one connects. Signed out, Sign in; unread, why and Retry. Rune only: in React it is a section, last on Servers | assistants |
 | import, Import | Header: Import / Import N. From (machines with counts), Projects (checkable, agent icons), Onto | settings |
 | accounts, Agents | Header: server picker, Add agent, Refresh. "Update agents automatically", Auto merge, a section per agent, ACP agents, GitHub, two notes | accounts; Auto merge by bots |
 | cloud, Cloud | Signed out, or Set up steps, Plan, Extra hours, Machine and sign-ins | sandboxes (CloudBots*) |
@@ -49,7 +50,7 @@ The account card above the tabs is drawn by accounts. `CloudSettings.tsx` is not
 - Column max 640px, centred, 32px side padding, 64px bottom, 16px gaps. Title 32px tall with a header-action slot at its end; Projects draws its own title.
 - Card: filled, borderless, 12px radius, rows split by the page colour. Row min 48px, 8px padding, 32px icon tile with 16px icon, 12px gap; connection dot 8px (green, yellow, red). Label truncates.
 - Note lines are 12px with 12px icons under the cards.
-- Platform gating: no Island tab without an island; Labs only in the desktop app; Transcription only with dictation.
+- Platform gating: no Island tab without an island; Labs only in the desktop app; Transcription only with dictation; MCP only with `REMOTE_MCP`.
 - Mode is System/Light/Dark from the chosen mode, not the resolved one. A dark-only theme removes the control and its chord and says "This theme is dark only."
 - Zoom row shows only the chords; holiday row exists only on holiday dates.
 - Segmented radios: arrows move and pick, only the picked one is a tab stop.

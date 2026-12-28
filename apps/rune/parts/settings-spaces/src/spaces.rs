@@ -105,7 +105,7 @@ fn space_blocks(app: &App, spaces: &[String]) -> Vec<El> {
         blocks.push(col().padding(8.0).child(name_field(app, "New space", "Create")));
     }
     if spaces.is_empty() && naming.is_none() {
-        blocks.push(rows::empty_row(look, &dray::SPACES, "No spaces yet").build(look));
+        blocks.push(ui_settings_rows::empty_row(look, &dray::SPACES, "No spaces yet").build(look));
     }
     if !spaces.is_empty() {
         let list = RowReorder::new(app, "spaces", spaces.iter().cloned(), |app, moved: Moved, _| {
@@ -163,7 +163,7 @@ fn project_block(app: &App, spaces: &[String]) -> El {
     let look = app.look();
     let projects = ops::projects(app);
     if projects.is_empty() {
-        return rows::empty_row(look, &dray::FOLDER, "No projects attached yet")
+        return ui_settings_rows::empty_row(look, &dray::FOLDER, "No projects attached yet")
             .detail("Attach one from the composer, then file it into a space here.")
             .build(look);
     }

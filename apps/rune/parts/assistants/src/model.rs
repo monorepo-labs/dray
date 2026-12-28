@@ -4,9 +4,6 @@ use serde::{Deserialize, Serialize};
 use ui_base::dray_core::harness::Harness;
 use ui_base::store::time::relative;
 
-/// Remote MCP's UI. `dray_proto::REMOTE_MCP` is the server's half; flip both together.
-pub const REMOTE_MCP: bool = true;
-
 /// Which servers an assistant reaches: any the account may use, now and later,
 /// or the ids ticked.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]

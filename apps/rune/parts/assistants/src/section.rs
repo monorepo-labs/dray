@@ -1,19 +1,23 @@
 //! The assistants connected to the reader's Dray account, each with servers of
-//! its own (`AssistantsSettings.tsx`). Draws nothing signed out, or where the
-//! site runs no MCP service.
+//! its own (`AssistantsSettings.tsx`). All its tab has, so signed out or
+//! unread it says so.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use rune::{El, Side, Tx, col, el, icon, row, text};
+use rune::{El, Side, Tx, col, icon, row, text};
 use ui_base::icons::{AgentIcon, dray, lucide};
-use ui_base::kit::{At, Button, Dialog, Entry, Item, Menu, Size, Variant, menu_trigger};
-use ui_base::{App, error_text, json, radius, type_};
-use ui_settings_rows::{CancelOrConfirm, CardRow, IconTile, Section, card, prompts};
+use ui_base::kit::{At, Button, Dialog, Entry, Item, Menu, Size, Variant, menu_trigger, spinner};
+use ui_base::{App, error_text, json, type_};
+use ui_settings_rows::{CancelOrConfirm, CardRow, IconTile, card, header_action, prompts, signed_out, unread};
 
 use crate::model::{Assistant, AssistantServer, Assistants, Reach, mark_of, reach_said, server_label, used_said};
 use crate::roster::{Change, Roster, Ticket};
 use crate::{account, later};
+
+/// How often an empty list is read again: the first assistant connects somewhere
+/// else, and this page is what the reader has open beside it.
+const WATCH: Duration = Duration::from_secs(5);
 
 /// How long a copy button says so.
 const COPIED: Duration = Duration::from_millis(1600);
@@ -38,6 +42,8 @@ pub struct State {
     pub connecting: bool,
     pub copied: Option<Copied>,
     copies: u64,
+    /// A read of the empty list is due.
+    watching: bool,
 }
 
 impl State {
@@ -53,13 +59,16 @@ fn state(app: &App) -> &State {
     app.part::<State>().expect("made in init")
 }
 
-/// Drops the question and the menu of a row that is gone, so neither is up
-/// when it comes back.
+/// Drops the question and the menu of a row that is gone, and the dialog of an
+/// empty list, so none is up when it comes back.
 fn tidy(app: &mut App) {
     let state = app.part_mut::<State>();
     let found = state.roster.found.as_ref();
     let here: HashSet<String> = found.iter().flat_map(|f| &f.assistants).map(|a| a.id.clone()).collect();
     state.asking.retain(|id| here.contains(id));
+    if here.is_empty() {
+        state.connecting = false;
+    }
     let of_row = |id: &str| {
         id.strip_prefix("assistant/")?
             .strip_suffix("/servers")
@@ -114,8 +123,23 @@ fn fetch(app: &mut App, ticket: Ticket) {
         if state.visit == visit {
             state.roster.land(&ticket, reply);
             tidy(app);
+            watch(app);
         }
     });
+}
+
+/// Has an empty list read again in a while. One read is due at a time.
+fn watch(app: &mut App) {
+    let state = app.part_mut::<State>();
+    let empty = state.roster.found.as_ref().is_some_and(|f| f.assistants.is_empty());
+    if empty && !std::mem::replace(&mut state.watching, true) {
+        later(app, WATCH, look_again);
+    }
+}
+
+fn look_again(app: &mut App) {
+    app.part_mut::<State>().watching = false;
+    load(app);
 }
 
 /// Paints a change now and sends it once the ones before it are answered.
@@ -143,7 +167,7 @@ fn settled(app: &mut App, visit: u64, reply: Result<(), String>) {
         return send(app, visit, next);
     }
     if state.visit == visit {
-        let ticket = state.roster.load_after_change();
+        let ticket = state.roster.load();
         tidy(app);
         if let Some(ticket) = ticket {
             fetch(app, ticket);
@@ -178,26 +202,45 @@ fn hide(app: &mut App) {
     }
 }
 
-/// The section, or an empty element out of its column's flow where there is none to draw.
+/// Reads it at the reader's word, the last failure gone from the page while it does.
+fn retry(app: &mut App) {
+    // Who is signed in may be what failed, or what the site has changed its mind on.
+    account::read(app, true);
+    if let Some(ticket) = state(app).roster.load() {
+        app.part_mut::<State>().roster.unread = None;
+        fetch(app, ticket);
+    }
+}
+
+/// The tab's body.
 pub fn section(app: &App) -> El {
-    let found = state(app).roster.found.as_ref();
-    let body = account::user(app).zip(found).map(|(user, found)| {
-        let who = user.email.as_deref().unwrap_or(&user.name);
-        list(app, who, found)
-    });
-    let place = if body.is_some() {
-        col().w_full()
-    } else {
-        el().absolute(0.0, 0.0)
+    let look = app.look();
+    let Roster { found, unread: why, .. } = &state(app).roster;
+    let why = why.as_deref().or(account::unread(app));
+    let body = match (found, why) {
+        _ if account::signed_out(app) => signed_out(look, "assistants/sign-in", &dray::PLUGIN),
+        (Some(found), _) if found.assistants.is_empty() => card(look, ways_in(app, &found.url)),
+        (Some(found), _) => list(app, found),
+        (None, Some(why)) => {
+            let said = match why {
+                "not_found" => "MCP isn't available",
+                // The gate won't come up until the account's own read hears of it.
+                "signed_out" => "Signed out",
+                _ => why,
+            };
+            unread(look, "assistants/retry", said, retry)
+        }
+        (None, None) => row().w_full().child(spinner(16.0, look.c.muted_foreground)),
     };
-    place
+    col()
+        .w_full()
         .key("assistants")
-        .children(body)
+        .child(body)
         .on_mount(|app: &mut App, _| show(app))
         .on_unmount(|app: &mut App, _| hide(app))
 }
 
-fn list(app: &App, who: &str, found: &Assistants) -> El {
+fn list(app: &App, found: &Assistants) -> El {
     let look = app.look();
     if state(app).connecting {
         connect_dialog(app, &found.url);
@@ -205,28 +248,40 @@ fn list(app: &App, who: &str, found: &Assistants) -> El {
     let connect = Button::new("assistants/connect")
         .label("Connect")
         .icon(&lucide::PLUS)
-        .variant(Variant::Ghost)
-        .muted()
+        .variant(Variant::Secondary)
         .size(Size::Sm)
         .build(look)
-        .pl(9.0)
         .on_press(|app: &mut App| app.part_mut::<State>().connecting = true);
-    let mut lines: Vec<El> = found
-        .assistants
-        .iter()
-        .map(|a| assistant_row(app, a, &found.servers))
-        .collect();
-    if lines.is_empty() {
-        let none = text("No assistants connected")
-            .font(type_::UI)
-            .color(look.c.muted_foreground);
-        lines.push(CardRow::new(none).build(look));
-    }
-    Section::new(format!("Assistants on {who}"))
-        .icon(&dray::AGENTS)
-        .action(connect)
-        .child(card(look, lines))
-        .build(look)
+    header_action(connect);
+    let rows = found.assistants.iter();
+    card(look, rows.map(|a| assistant_row(app, a, &found.servers)))
+}
+
+/// The two ways to connect one: an empty list's place, and the Connect dialog.
+fn ways_in(app: &App, url: &str) -> [El; 2] {
+    let look = app.look();
+    let copied = state(app).copied;
+    let button = |key: &str, mark: Copied, label: &str, words: String| {
+        Button::new(key)
+            .label(if copied == Some(mark) { "Copied" } else { label })
+            .variant(Variant::Secondary)
+            .size(Size::Sm)
+            .build(look)
+            .on_press(move |_: &mut App, tx: &mut Tx| copy(tx, &words, mark))
+    };
+    let tile = |glyph| IconTile::new(icon(glyph, 16.0).color(look.c.foreground)).build(look);
+    let address = text(url).font(type_::XS).color(look.c.muted_foreground).wrap_anywhere();
+    let prompt = prompts::CONNECT_ASSISTANT.to_string();
+    let rows = [
+        CardRow::new("Custom connector")
+            .icon(tile(&dray::PLUGIN))
+            .detail(address)
+            .child(button("assistants/copy-url", Copied::Url, "Copy", url.to_string())),
+        CardRow::new("Set up in your agent")
+            .icon(tile(&dray::AGENTS))
+            .child(button("assistants/copy-prompt", Copied::Prompt, "Copy prompt", prompt)),
+    ];
+    rows.map(|r| r.build(look))
 }
 
 fn assistant_row(app: &App, assistant: &Assistant, servers: &[AssistantServer]) -> El {
@@ -376,63 +431,13 @@ fn reach_menu(app: &App, key: &str, assistant: &Assistant, servers: &[AssistantS
 
 fn connect_dialog(app: &App, url: &str) {
     let look = app.look();
-    let copied = state(app).copied;
-    let quiet = |said: &str| text(said).font(type_::UI).color(look.c.muted_foreground);
-    let glyph = if copied == Some(Copied::Url) {
-        &lucide::CHECK
-    } else {
-        &lucide::COPY
-    };
-    let address = url.to_string();
-    let copy_address = Button::new("assistants/copy-url")
-        .name("Copy address")
-        .icon(glyph)
-        .variant(Variant::Ghost)
-        .size(Size::IconXs)
-        .build(look)
-        .on_press(move |_: &mut App, tx: &mut Tx| copy(tx, &address, Copied::Url));
-    let field = row()
-        .w_full()
-        .h(32.0)
-        .min_w(0.0)
-        .items_center()
-        .gap(8.0)
-        .pl(13.0)
-        .pr(5.0)
-        .radius(radius::MD)
-        .border(1.0, if look.dark { look.c.input } else { look.c.border })
-        .child(
-            text(url)
-                .font(type_::UI)
-                .color(look.var("--popover-foreground"))
-                .truncate()
-                .grow(1.0)
-                .min_w(0.0),
-        )
-        .child(copy_address);
-    let copy_prompt = Button::new("assistants/copy-prompt")
-        .label(if copied == Some(Copied::Prompt) {
-            "Copied"
-        } else {
-            "Copy prompt"
-        })
-        .variant(Variant::Secondary)
-        .size(Size::Sm)
-        .build(look)
-        .on_press(|_: &mut App, tx: &mut Tx| copy(tx, prompts::CONNECT_ASSISTANT, Copied::Prompt));
-    let address = col().w_full().gap(8.0).child(quiet("Custom connector")).child(field);
+    // A dialog is the card's own colour, so its rows need none, and their
+    // padding goes out past its text.
+    let ways = col().mx(-8.0).children(ways_in(app, url));
     app.float(|layer| {
         Dialog::new("assistants/dialog", "Connect an assistant")
             .width(440.0)
-            .child(address)
-            .child(
-                row()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .child(quiet("Coding agent"))
-                    .child(copy_prompt),
-            )
+            .child(ways)
             .build(look, layer, |app: &mut App, _| {
                 let state = app.part_mut::<State>();
                 state.connecting = false;
@@ -486,5 +491,32 @@ mod tests {
         settled(&mut app, visit, Err("offline".into()));
         assert_eq!(state(&app).roster.error, None);
         assert!(state(&app).left.is_empty());
+    }
+
+    #[test]
+    fn an_empty_list_is_read_again_until_the_first_one_connects() {
+        let mut app = App::with_parts(&[&crate::Assistants]);
+        app.store.connected();
+        let answer = |app: &mut App, assistants: ui_base::Value| {
+            app.answers(&[
+                ("account_state", json!({ "user": { "id": "u1", "name": "Ada" } })),
+                ("org_link_state", json!({ "linked": null })),
+                (
+                    "mcp_assistants",
+                    json!({ "url": "", "assistants": assistants, "servers": [] }),
+                ),
+            ]);
+        };
+        answer(&mut app, json!([]));
+        show(&mut app);
+        assert!(state(&app).watching);
+        look_again(&mut app);
+        assert!(state(&app).watching, "still empty, so once more");
+        let one = json!([{ "id": "a1", "name": "Claude", "access": "full", "servers": "any", "usedAt": "" }]);
+        answer(&mut app, one);
+        look_again(&mut app);
+        let found = state(&app).roster.found.as_ref().expect("a list");
+        assert_eq!(found.assistants.len(), 1);
+        assert!(!state(&app).watching);
     }
 }

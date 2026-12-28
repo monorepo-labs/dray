@@ -55,10 +55,11 @@ enum Target {
 }
 
 /// Every tab Settings has on a desktop, by id (`lib/settingsTabs.ts`).
-const TABS: [&str; 19] = [
+const TABS: [&str; 20] = [
     "servers",
     "sandboxes",
     "projects",
+    "mcp",
     "import",
     "accounts",
     "cloud",
@@ -387,6 +388,7 @@ mod tests {
         assert_eq!(Target::read("new-task"), Some(Target::NewTask));
         assert_eq!(Target::read("new-bot"), Some(Target::NewBot));
         assert_eq!(Target::read("settings/servers"), Some(Target::Settings("servers")));
+        assert_eq!(Target::read("settings/mcp"), Some(Target::Settings("mcp")));
         let url = "https://drayhq.com/docs";
         assert_eq!(Target::read(url), Some(Target::Web(url.into())));
         for odd in ["settings/hats", "settings/", "http://drayhq.com", "servers", ""] {

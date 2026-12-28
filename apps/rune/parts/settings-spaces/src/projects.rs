@@ -20,7 +20,7 @@ pub fn tab(app: &App) -> El {
     let look = app.look();
     let projects = ops::projects(app);
     let rows = if projects.is_empty() {
-        vec![rows::empty_row(look, &dray::FOLDER, "No projects").build(look)]
+        vec![ui_settings_rows::empty_row(look, &dray::FOLDER, "No projects").build(look)]
     } else {
         projects.iter().map(|p| project_row(app, p)).collect()
     };

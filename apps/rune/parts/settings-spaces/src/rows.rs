@@ -4,7 +4,6 @@ use rune::{Cursor, El, Icon, col, icon, row, text};
 use ui_base::icons::lucide;
 use ui_base::kit::{Button, Look, Size, Variant, focus_ring, kbd};
 use ui_base::type_;
-use ui_settings_rows::{CardRow, IconTile};
 
 /// The tab's body. Commits land at once in it, as a web page's do, bar what
 /// asks to glide.
@@ -23,13 +22,6 @@ pub fn name(look: &Look, name: &str) -> El {
 /// The quiet line under a name.
 pub fn detail(look: &Look, line: &str) -> El {
     text(line.to_string()).font(type_::XS).color(look.c.muted_foreground)
-}
-
-/// The one row of an empty list.
-pub fn empty_row(look: &Look, glyph: &'static Icon, title: &str) -> CardRow {
-    CardRow::new(title)
-        .icon(IconTile::new(glyph).dim(true).build(look))
-        .dim(true)
 }
 
 /// A bare icon at a row's end.

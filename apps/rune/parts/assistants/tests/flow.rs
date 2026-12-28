@@ -3,8 +3,9 @@
 use std::sync::{Arc, Mutex};
 
 use part_assistants::{Assistants, account, section};
-use rune::{Key, KeyEvent, Runtime, col};
+use rune::{El, Key, KeyEvent, Runtime, col};
 use ui_base::{Action, App, Part, Place, Value, json};
+use ui_settings_rows::with_heading;
 
 /// What reached the server, in order.
 type Log = Arc<Mutex<Vec<(String, Value)>>>;
@@ -37,6 +38,12 @@ const COMMANDS: &[&str] = &[
 
 fn user(id: &str, name: &str) -> Value {
     json!({ "user": { "id": id, "name": name, "email": "ada@example.com" } })
+}
+
+/// The tab under what it puts beside its title.
+fn tab(app: &App) -> El {
+    let (tab, heading) = with_heading(|| app.draw(Place::SettingsTab("mcp")));
+    col().w_full().children(heading.actions).children(tab)
 }
 
 struct Window {
@@ -77,7 +84,7 @@ impl Window {
             col()
                 .w_full()
                 .children(app.draw(Place::SettingsAccount))
-                .children(app.draw(Place::Assistants))
+                .child(tab(app))
         });
         let mut window = Window {
             rt: ui_base::offscreen(app),
@@ -175,7 +182,7 @@ fn a_page_left_with_a_menu_open_comes_back_without_it() {
     w.rt.update(|app, _| app.stage((800.0, 700.0), |_| col()));
     w.settle();
     w.rt.update(|app, _| assert_eq!(app.menu, None));
-    w.rt.update(|app, _| app.stage((800.0, 700.0), |app| col().children(app.draw(Place::Assistants))));
+    w.rt.update(|app, _| app.stage((800.0, 700.0), tab));
     w.settle();
     assert!(w.shows("assistant/a2/sign-out"));
     assert!(!w.shows("assistant/a1/servers/menu/0"));
@@ -207,6 +214,9 @@ fn a_change_of_account_reads_its_own_assistants() {
     });
     w.settle();
     assert!(!w.shows("assistants/connect") && !w.shows("account/trigger"));
+    // Signed out, the page is the way in rather than nothing.
+    w.click("assistants/sign-in");
+    w.rt.update(|app, _| assert_eq!(app.part_mut::<Asked>().0, [Action::SignIn]));
     w.rt.update(|app, tx| {
         app.answer_with(COMMANDS, |cmd, _| match cmd {
             "mcp_assistants" => Ok(json!({ "url": "", "assistants": [], "servers": [] })),
@@ -215,7 +225,8 @@ fn a_change_of_account_reads_its_own_assistants() {
         Assistants.event("account_changed", &Value::Null, app, tx);
     });
     w.settle();
-    assert!(w.shows("assistants/connect") && w.shows("account/trigger"));
+    assert!(w.shows("assistants/copy-url") && w.shows("account/trigger"));
+    assert!(!w.shows("assistants/sign-in"));
 }
 
 #[test]
@@ -227,14 +238,73 @@ fn the_window_coming_back_reads_the_list_again() {
         Assistants.focus(true, app, tx);
     });
     w.settle();
-    assert!(w.shows("assistants/connect") && !w.shows("assistant/a1"));
-    // A site with no MCP service draws nothing at all.
+    // With none, the page is the dialog's own two ways in, and no button to it.
+    assert!(w.shows("assistants/copy-url") && w.shows("assistants/copy-prompt"));
+    assert!(!w.shows("assistants/connect") && !w.shows("assistant/a1"));
+    // A site with no MCP service says so in the list's place.
     w.rt.update(|app, tx| {
         app.answer_with(COMMANDS, |_, _| Err(json!("not_found")));
         Assistants.focus(true, app, tx);
     });
     w.settle();
-    assert!(!w.shows("assistants/connect"));
+    assert!(!w.shows("assistants/connect") && !w.shows("assistants/sign-in"));
+    assert!(w.shows("assistants/retry"));
+}
+
+#[test]
+fn a_first_read_that_fails_says_why_and_reads_again() {
+    let mut w = Window::open();
+    let fail = |why: &'static str| {
+        move |cmd: &str, _: &Value| match cmd {
+            "mcp_assistants" => Err(json!(why)),
+            _ => Ok(user("u2", "Grace")),
+        }
+    };
+    let change = |w: &mut Window, why| {
+        w.rt.update(|app, tx| {
+            app.answer_with(COMMANDS, fail(why));
+            Assistants.event("account_changed", &Value::Null, app, tx);
+        });
+        w.settle();
+    };
+    change(&mut w, "Couldn't reach drayhq.com");
+    assert!(w.shows("assistants/retry") && !w.shows("assistants/connect"));
+    w.rt.update(|app, _| {
+        let none = json!({ "url": "", "assistants": [], "servers": [] });
+        app.answers(&[("mcp_assistants", none)]);
+    });
+    w.click("assistants/retry");
+    assert!(w.shows("assistants/copy-url") && !w.shows("assistants/retry"));
+    // Turned away by the site, Sign in would do nothing until the account's own
+    // read hears of it, so it is Retry until then.
+    w.rt.update(|app, tx| {
+        app.answer_with(COMMANDS, fail("signed_out"));
+        Assistants.focus(true, app, tx);
+    });
+    w.settle();
+    assert!(w.shows("assistants/retry") && !w.shows("assistants/sign-in"));
+    w.rt.update(|app, _| app.answer_with(COMMANDS, |_, _| Ok(json!({ "user": null }))));
+    w.click("assistants/retry");
+    assert!(w.shows("assistants/sign-in") && !w.shows("assistants/retry"));
+}
+
+#[test]
+fn an_account_that_cannot_be_read_says_why_and_reads_again() {
+    let mut w = Window::open();
+    w.rt.update(|app, tx| {
+        app.answer_with(COMMANDS, |_, _| Err(json!("unknown command")));
+        Assistants.event("account_changed", &Value::Null, app, tx);
+    });
+    w.settle();
+    assert!(w.shows("assistants/retry") && !w.shows("assistants/sign-in"));
+    w.rt.update(|app, _| {
+        app.answer_with(COMMANDS, |cmd, _| match cmd {
+            "mcp_assistants" => Ok(json!({ "url": "", "assistants": [], "servers": [] })),
+            _ => Ok(user("u1", "Ada Lovelace")),
+        });
+    });
+    w.click("assistants/retry");
+    assert!(w.shows("assistants/copy-url") && !w.shows("assistants/retry"));
 }
 
 #[test]
