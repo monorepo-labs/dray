@@ -75,8 +75,7 @@ pub static PARTS: &[&dyn Part] = &[
     &part_plugin_market::PluginMarket,
     &part_updates::Updates,
     &part_updater::SelfUpdate,
-    // Off while the new task page tries its own beam: both are its backdrop.
-    // &part_holiday::Holiday,
+    &part_holiday::Holiday,
     // The last page is on top: setup, then the gate, then the bot's pages.
     &part_first_run::FirstRun,
     &part_sign_in::SignIn,

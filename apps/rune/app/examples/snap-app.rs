@@ -72,6 +72,15 @@ fn dictated(app: &mut App, page: Page, peak: f32) {
     app.part_mut::<Recorder>().hold_beam(peak);
 }
 
+/// [`dictated`] on the new task page with the Christmas scene at rest.
+fn festive(app: &mut App, peak: f32) {
+    dictated(app, Page::NewTask, peak);
+    app.prefs.set("dray.pretendHoliday", true);
+    app.prefs.set("dray.holidayMoves", true);
+    let (seconds, cursor) = (22.0, |_| None);
+    part_holiday::pose(app, part_holiday::Moment { seconds, cursor });
+}
+
 fn main() {
     snapshot::run(&[
         ("chat", world::fill),
@@ -83,6 +92,8 @@ fn main() {
         ("new-task-heard", |app| dictated(app, Page::NewTask, 0.03)),
         ("new-task-spoken", |app| dictated(app, Page::NewTask, 0.08)),
         ("new-task-loud", |app| dictated(app, Page::NewTask, 1.0)),
+        ("new-task-holiday-quiet", |app| festive(app, 0.0)),
+        ("new-task-holiday-loud", |app| festive(app, 1.0)),
         ("task-loud", |app| dictated(app, Page::Task, 1.0)),
         ("chat-task-quiet", |app| chat(app, "done", None, 0.0)),
         ("chat-task-spoken", |app| chat(app, "done", None, 0.08)),
