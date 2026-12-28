@@ -296,7 +296,9 @@ fn fs_page(in: RuneShaderIn) -> @location(0) vec4<f32> {
     c = over(line * (ring * select(1.0, 0.5, light)), c);
 
     // Most of the way up is a fade, slower the higher it gets, so no eye finds its end.
-    c *= b.a * select(0.8, 1.0, light) * pow(1.0 - up, 2.2);
+    // White swallows more of it than a dark page does, so light has more paint, further up.
+    c *= b.a * select(0.8, 1.3, light) * pow(1.0 - up, select(2.2, 1.8, light));
+    c /= max(c.a, 1.0);
     // A fade this long is under a level of colour a pixel, and bands without a grain. The
     // page under it is rounded on its own, so the alpha has one too: a level of a dark
     // page is a tenth of a level's worth of its colour.

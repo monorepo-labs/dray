@@ -54,7 +54,7 @@ impl Ear {
         }
         let db = 20.0 * peak.log10();
         let off = db - self.room;
-        self.room += if off < 0.0 { off * 0.35 } else { off.min(0.15) };
+        self.room += if off < 0.0 { off * 0.35 } else { off.min(0.05) };
         self.room = self.room.clamp(ROOM_DB[0], ROOM_DB[1]);
         let from = self.room + CLEAR_DB;
         ((db - from) / (SHOUT_DB - from)).clamp(0.0, 1.0)
@@ -103,6 +103,12 @@ pub const OUT: f32 = 0.0005;
 const QUIET: [f32; 4] = [0.09, 0.155, 0.11, 0.135];
 const LOUD: [f32; 4] = [0.34, 0.96, 0.50, 0.74];
 
+/// How high a voice stands for how loud it is. Nobody shouts at a laptop, so an
+/// ordinary voice already comes near the top. The light keeps to the voice itself.
+fn lift(v: f32) -> f32 {
+    1.0 - (1.0 - v).powi(3)
+}
+
 /// How far a full voice has each wander, as a share of its height.
 const WANDER: [f32; 4] = [0.11, 0.06, 0.11, 0.09];
 
@@ -126,7 +132,7 @@ impl Crest {
     /// Moves one 60th of a second towards `target`.
     pub fn step(&mut self, on: bool, target: f32) {
         for (heard, rate) in self.heard.iter_mut().zip(FOLLOWS) {
-            let rate = if target > *heard { rate } else { rate * 0.4 };
+            let rate = if target > *heard { rate } else { rate * 0.3 };
             *heard += (target - *heard) * rate;
         }
         // Two in a row, so it gathers speed rather than jumping off.
@@ -153,7 +159,7 @@ impl Crest {
     /// The four heights.
     pub fn heights(&self) -> [f32; 4] {
         std::array::from_fn(|i| {
-            let v = self.heard[i];
+            let v = lift(self.heard[i]);
             let wander = (self.sway * [0.9, 1.3, 1.1, 1.7][i] + [0.0, 1.0, 4.0, 2.5][i]).sin();
             let height = QUIET[i] + (LOUD[i] - QUIET[i]) * v;
             // Sinks as it fades, and never quite flat, or its edge would be a line.
@@ -240,6 +246,32 @@ mod tests {
         let (_, plain) = after(talk(-22.0));
         let (_, loud) = after(talk(-10.0));
         assert!(soft > 0.1 && plain > soft + 0.2 && loud == 1.0, "{soft} {plain} {loud}");
+    }
+
+    #[test]
+    fn an_ordinary_voice_stands_near_a_loud_one() {
+        let tallest = |loud: f32| {
+            let (mut ear, mut crest) = (Ear::settled(), Crest::default());
+            let (mut sum, mut voice) = (0.0, 0.0);
+            // Ten seconds of syllables, with a breath in every third second.
+            for frame in 0..600 {
+                let quiet = frame % 180 > 150;
+                let peak = if quiet {
+                    -52.0
+                } else {
+                    loud - [0.0, 3.0, 9.0, 5.0][frame / 9 % 4]
+                };
+                if frame % 3 == 0 {
+                    voice = ear.hear(db(peak));
+                }
+                crest.step(true, voice);
+                sum += crest.heights()[1];
+            }
+            sum / 600.0
+        };
+        let (plain, loud, silent) = (tallest(-22.0), tallest(-8.0), tallest(-60.0));
+        assert!(plain > loud * 0.8, "{plain} of {loud}");
+        assert!(silent < 0.17, "{silent}");
     }
 
     #[test]
