@@ -38,6 +38,30 @@ reads:
   to a line or two. A release with no highlights for an app gets the small
   card there instead, when it carries `notify`.
 
+## 0.53.0 · 2026-12-28 · notify
+
+### New
+
+- **Less memory, more speed (Rewritten in Rune).**
+  ![Memory, Open remote task, Open app and Open long task, before and now, with how many times less each takes](changelog/less-memory.png)
+  <!-- highlight: desktop -->
+- **MCP has its own page in Settings.** See which assistants are connected to
+  your account, and connect another.
+
+### Improved
+
+- **Tasks on other machines open at once.** Their chat shows as you click,
+  even with a long turn running.
+- **Long lists of subtasks fold.** A bot's Tasks tab shows a task's first
+  three, and the rest at a click.
+
+### Fixed
+
+- **Updates finish on Windows.** Restart to update no longer closes Dray and
+  leaves it on the old version.
+- **A sandbox checks your key.** One its vendor refuses is no longer saved as
+  signed in.
+
 ## 1.0.0-beta.4 · 2026-12-28 · notify
 
 ### New
