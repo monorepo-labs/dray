@@ -13,7 +13,7 @@
 #     What CHANGELOG.md says of <version>. Fails where it says nothing.
 #   rune-stable.sh links <feed.json>
 #     Points the files the site links to, which have no version in their names,
-#     at that feed's.
+#     at that feed's. Fails, once done, where it lacks one.
 #   rune-stable.sh alone
 #     Fails while a `v*` tag's release runs: its gate may have passed before this
 #     one is on Stable. Wants GH_TOKEN.
@@ -110,6 +110,12 @@ case "${1:-}" in
       --content-type application/x-apple-diskimage --cache-control "public, max-age=300"
     "$here/linux-release.sh" latest "$names" "$tag"
     "$here/windows-release.sh" latest "$names" "$tag"
+    # What the site has for a system this one lacks is the release taken back.
+    left=()
+    [ "$("$here/linux-release.sh" files "$names" | wc -l)" -eq 4 ] || left+=(Linux)
+    [ "$("$here/windows-release.sh" files "$names" | wc -l)" -eq 2 ] || left+=(Windows)
+    [ "${#left[@]}" -eq 0 ] ||
+      { echo "::error::$tag has not every file for ${left[*]}: the site still hands out another release's there. Copy an older one over it by hand." >&2; exit 1; }
     ;;
 
   alone)
