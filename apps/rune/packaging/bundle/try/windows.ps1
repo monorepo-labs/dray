@@ -1,0 +1,415 @@
+# One published Dray for Windows, installed clean and updated into the Beta that
+# is out, from the real feed and through the app's own button. It runs on one of
+# GitHub's runners alone, which is thrown away: it installs Dray for real.
+#
+#   windows.ps1 -Case beta|setup|msi -Shots <folder>
+#
+# beta: this app's last Beta. setup: today's app by its setup .exe, put on Beta
+# in its settings. msi: the same by its MSI. For Windows PowerShell 5.1, which
+# has UI Automation and Windows' own text reading. ASCII only: 5.1 reads a file
+# with no mark as ANSI.
+param(
+  [Parameter(Mandatory)][ValidateSet('beta', 'setup', 'msi')][string]$Case,
+  [Parameter(Mandatory)][string]$Shots
+)
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'only on a runner of GitHub''s, which is thrown away' }
+
+$from = @{
+  beta  = @{ version = '1.0.0-beta.2'; url = 'https://downloads.drayhq.com/rune-v1.0.0-beta.2/Dray_1.0.0-beta.2_x64-setup.exe'; sha = '37f2609141e651130f3a14bea17aeb9e096af1fc7b49f3b0d57f984ddaac256e' }
+  setup = @{ version = '0.52.3'; url = 'https://downloads.drayhq.com/v0.52.3/Dray_0.52.3_x64-setup.exe'; sha = 'b3addf54bea2d79d488569d8d854d64c58f00fe6e43de9795634a04744609596' }
+  msi   = @{ version = '0.52.3'; url = 'https://downloads.drayhq.com/v0.52.3/Dray_0.52.3_x64_en-US.msi'; sha = '084a93ff4c9c0f3de9fc099bfa5cdc37f51f969c8d8d49289e296b2795084caa' }
+}[$Case]
+$old = $Case -ne 'beta'
+$dray = Join-Path $env:USERPROFILE '.dray'
+$profileDir = Join-Path $env:LOCALAPPDATA 'com.yogesh.dray\EBWebView\Default'
+$helper = Join-Path $PSScriptRoot 'windows.mjs'
+$title = 'Made before the update'
+$work = Join-Path $env:RUNNER_TEMP 'try'
+New-Item -ItemType Directory -Force $work, $Shots | Out-Null
+$Shots = (Resolve-Path $Shots).Path
+$env:TRY_MODULES = $work
+$env:DRAY_NO_ANALYTICS = '1'
+
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing, UIAutomationClient, UIAutomationTypes
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class Win {
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr w);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, uint d, UIntPtr e);
+  [DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, UIntPtr e);
+  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr w, uint m, IntPtr a, IntPtr b);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr w, out Rect r);
+  public struct Rect { public int Left, Top, Right, Bottom; }
+}
+'@
+
+$checks = New-Object System.Collections.ArrayList
+function Say([string]$text) { Write-Host ''; Write-Host "== $text" }
+function Check([string]$what, [bool]$ok, [string]$seen = '') {
+  [void]$checks.Add([pscustomobject]@{ what = $what; ok = $ok; seen = $seen })
+  Write-Host ("{0}  {1}  {2}" -f $(if ($ok) { 'PASS' } else { 'FAIL' }), $what, $seen)
+}
+$script:n = 0
+function Shot([string]$name) {
+  $script:n++
+  try {
+    $all = [System.Windows.Forms.SystemInformation]::VirtualScreen
+    $to = New-Object System.Drawing.Bitmap $all.Width, $all.Height
+    $pen = [System.Drawing.Graphics]::FromImage($to)
+    $pen.CopyFromScreen($all.Location, [System.Drawing.Point]::Empty, $all.Size)
+    $to.Save((Join-Path $Shots ('{0:00}-{1}.png' -f $script:n, $name)))
+    $pen.Dispose(); $to.Dispose()
+  } catch { Write-Host "no screenshot ${name}: $_" }
+}
+function Within([double]$seconds, [scriptblock]$test) {
+  $end = (Get-Date).AddSeconds($seconds)
+  do {
+    try { $r = & $test; if ($r) { return $r } } catch { $script:lastError = $_ }
+    Start-Sleep -Milliseconds 250
+  } while ((Get-Date) -lt $end)
+  return $null
+}
+# node and npm write their notices to stderr, which 5.1 would stop on.
+function Run([string]$exe, [string[]]$with) {
+  $ErrorActionPreference = 'Continue'
+  $out = & $exe @with 2>&1 | ForEach-Object { "$_" }
+  $script:code = $LASTEXITCODE
+  return ($out -join "`n")
+}
+# 5.1 drops the quotes inside an argument unless they are escaped.
+function Node([string[]]$with) {
+  $said = Run 'node' (@('--no-warnings', $helper) + ($with | ForEach-Object { $_ -replace '"', '\"' }))
+  if ($script:code) { throw "windows.mjs $($with[0]): $said" }
+  return $said
+}
+function Server([string]$cmd, [string]$with = '{}') { return Node @('call', $dray, $cmd, $with) }
+
+# --- What of Dray is on the machine
+# 5.1 gives a lone object of these no Count: always ask as @(...).
+
+function Programs {
+  $setup = '(?i)^(dray.*|msiexec\.exe)$'
+  Get-CimInstance Win32_Process | Where-Object { $_.Name -match $setup -and $_.CommandLine -notmatch '\\msiexec\.exe" /V|msiexec\.exe /V' } |
+    Select-Object ProcessId, Name, CreationDate, ExecutablePath, CommandLine
+}
+function Windows { @(Get-Process dray-app -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 }) }
+function Servers { @(Programs | Where-Object { $_.Name -eq 'dray-app.exe' -and $_.CommandLine -match '--serve' }) }
+function Installed {
+  $in = 'HKCU:', 'HKLM:' | ForEach-Object { "$_\Software\Microsoft\Windows\CurrentVersion\Uninstall\*"; "$_\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*" }
+  @(Get-ItemProperty $in -ErrorAction SilentlyContinue | Where-Object { $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -match '^Dray' } |
+    Select-Object DisplayName, DisplayVersion, InstallLocation, PSPath)
+}
+function Shortcuts {
+  $shell = New-Object -ComObject WScript.Shell
+  $menus = "$env:APPDATA\Microsoft\Windows\Start Menu", "$env:ProgramData\Microsoft\Windows\Start Menu"
+  @(Get-ChildItem $menus -Recurse -Filter '*.lnk' -ErrorAction SilentlyContinue | ForEach-Object {
+      [pscustomobject]@{ file = $_.FullName; target = $shell.CreateShortcut($_.FullName).TargetPath }
+    } | Where-Object { (Split-Path $_.file -Leaf) -match 'Dray' -or $_.target -match '\\dray' })
+}
+# An MSI's shortcut names no target a script can read, so the folder is asked too.
+function Folder {
+  @("$env:LOCALAPPDATA\Dray", "$env:ProgramFiles\Dray") | Where-Object { Test-Path "$_\dray-app.exe" } | Select-Object -First 1
+}
+
+# --- Reading and pressing what is on screen
+
+$cache = New-Object System.Windows.Automation.CacheRequest
+foreach ($p in 'NameProperty', 'BoundingRectangleProperty', 'IsOffscreenProperty', 'ControlTypeProperty') {
+  $cache.Add([System.Windows.Automation.AutomationElement]::$p)
+}
+$cache.Add([System.Windows.Automation.InvokePattern]::Pattern)
+function Elements {
+  $w = Windows | Select-Object -First 1
+  if (-not $w) { return @() }
+  $held = $cache.Activate()
+  try {
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($w.MainWindowHandle)
+    $all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+  } finally { $held.Dispose() }
+  foreach ($e in $all) {
+    $box = $e.Cached.BoundingRectangle
+    if ($e.Cached.Name -and -not $box.IsEmpty -and $box.Width -gt 0) {
+      [pscustomobject]@{ name = $e.Cached.Name; type = $e.Cached.ControlType.ProgrammaticName -replace 'ControlType\.', ''; box = $box; off = $e.Cached.IsOffscreen; el = $e }
+    }
+  }
+}
+# The first on screen whose name is like $name, a control before the words in it.
+function Find([string]$name) {
+  $hits = @(Elements | Where-Object { $_.name -like $name -and -not $_.off })
+  $pressed = @($hits | Where-Object { $_.type -notin 'Text', 'Group', 'Pane', 'Document', 'Window', 'Image' })
+  return @($pressed + $hits)[0]
+}
+function Names([string]$to) { @(Elements | ForEach-Object { "$($_.type)`t$($_.off)`t$([int]$_.box.X),$([int]$_.box.Y)`t$($_.name)" }) | Set-Content -Encoding UTF8 (Join-Path $Shots $to) }
+function Front {
+  $w = Windows | Select-Object -First 1
+  if (-not $w -or [Win]::GetForegroundWindow() -eq $w.MainWindowHandle) { return }
+  # Windows lets only whoever had the last key bring a window forward.
+  [Win]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero); [Win]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero)
+  [void][Win]::SetForegroundWindow($w.MainWindowHandle)
+  Start-Sleep -Milliseconds 400
+}
+function Click([int]$x, [int]$y) {
+  [void][Win]::SetCursorPos($x, $y); Start-Sleep -Milliseconds 200
+  [Win]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 60
+  [Win]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+}
+function Press([string]$name, [double]$seconds = 20) {
+  Front
+  $it = Within $seconds { Find $name }
+  if (-not $it) { Names "names-without-$($name -replace '\W', '').txt"; Shot 'not-found'; throw "nothing on screen is named '$name'" }
+  Write-Host "press: $($it.type) '$($it.name)' at $([int]$it.box.X),$([int]$it.box.Y)"
+  Click ([int]($it.box.X + $it.box.Width / 2)) ([int]($it.box.Y + $it.box.Height / 2))
+}
+function Keys([string]$keys) { Front; [System.Windows.Forms.SendKeys]::SendWait($keys); Start-Sleep -Milliseconds 800 }
+
+# --- Opening and closing it, as a reader does
+
+# From the Start menu. Answers how long the window took, and until it drew words.
+function Open([double]$seconds = 90) {
+  $link = Shortcuts | Select-Object -First 1
+  if (-not $link) { throw 'no Dray in the Start menu' }
+  $began = Get-Date
+  Start-Process explorer.exe -ArgumentList "`"$($link.file)`""
+  if (-not (Within $seconds { @(Windows).Count })) { Shot 'no-window'; throw 'no window opened' }
+  $window = ((Get-Date) - $began).TotalSeconds
+  $drawn = Within 60 { @(Elements | Where-Object { $_.type -ne 'TitleBar' }).Count -gt 5 }
+  $words = if ($drawn) { ((Get-Date) - $began).TotalSeconds } else { -1 }
+  Write-Host ('opened: window {0:0.0}s, words {1:0.0}s' -f $window, $words)
+  return [pscustomobject]@{ window = $window; words = $words }
+}
+function Quit {
+  $w = Windows | Select-Object -First 1
+  if (-not $w) { return }
+  Front
+  [void][Win]::PostMessage($w.MainWindowHandle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
+  # It asks first, but not from the pages before sign-in.
+  $gone = Within 3 { -not (Get-Process -Id $w.Id -ErrorAction SilentlyContinue) }
+  if (-not $gone) { Press 'Quit' 15 }
+  if (-not (Within 30 { -not (Get-Process -Id $w.Id -ErrorAction SilentlyContinue) })) { Shot 'did-not-quit'; throw 'the app did not quit' }
+}
+function About([string]$shot) {
+  Keys '^,'
+  if (-not (Within 8 { Find 'About' })) { Press 'Settings' }
+  Press 'About'
+  [void](Within 15 { Find 'Beta updates' })
+  Start-Sleep -Seconds 1
+  Shot $shot
+  Names "$shot.txt"
+}
+function SessionRow {
+  $said = Run (Join-Path (Folder) 'dray-cli.exe') @('session', 'ls', '--all', '--json')
+  if ($script:code) { throw "dray-cli session ls: $said" }
+  # Assigned first: 5.1 hands a JSON array on as one thing.
+  $all = $said | ConvertFrom-Json
+  return $all | Where-Object { $_.title -eq $title } | Select-Object -First 1
+}
+function Prefs { Get-Content (Join-Path $dray 'rune-ui.json') -Raw -Encoding UTF8 | ConvertFrom-Json }
+function Pref([string]$key) { $p = Prefs; if ($p.PSObject.Properties[$key]) { return $p.$key } }
+
+# --- The run
+
+function Try-Update {
+  Say "a machine with no Dray, and what the test needs"
+  try { Set-DisplayResolution -Width 1920 -Height 1080 -Force | Out-Null } catch { Write-Host "the screen stays as it is: $_" }
+  Start-Sleep 2
+  if ((Folder) -or (Test-Path $dray) -or @(Installed).Count) { throw 'Dray is on this machine already' }
+  # Analytics off for what the installer opens too: Explorer hears of this.
+  [Environment]::SetEnvironmentVariable('DRAY_NO_ANALYTICS', '1', 'User')
+  Write-Host (Run 'npm.cmd' @('install', '--prefix', $work, '--no-audit', '--no-fund', '--ignore-scripts', 'classic-level@3.0.0'))
+  if ($script:code) { throw 'npm install classic-level' }
+  # A real agent, signed in to nothing: its one turn ends saying so.
+  Write-Host (Run 'npm.cmd' @('install', '-g', '--no-audit', '--no-fund', '@anthropic-ai/claude-code@2.1.358'))
+  if ($script:code) { throw 'npm install claude-code' }
+  $project = Join-Path $env:USERPROFILE 'try-project'
+  New-Item -ItemType Directory $project | Out-Null
+  [void](Run 'git' @('-C', $project, 'init', '-q'))
+  [void](Run 'git' @('-C', $project, '-c', 'user.name=try', '-c', 'user.email=try@example.com', 'commit', '-q', '--allow-empty', '-m', 'init'))
+  $feed = Invoke-RestMethod 'https://monorepo-labs.github.io/dray/beta.json'
+  $to = $feed.version
+  Write-Host "the live Beta feed offers $to, for Windows: $(@($feed.platforms.PSObject.Properties.Name | Where-Object { $_ -like 'windows*' }) -join ', ')"
+  (New-Object -ComObject Shell.Application).MinimizeAll()
+
+  Say "install $($from.version), from $($from.url)"
+  $file = Join-Path $work ($from.url -split '/')[-1]
+  Invoke-WebRequest $from.url -OutFile $file -UseBasicParsing
+  $sum = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
+  if ($sum -ne $from.sha) { throw "not the published file: $sum" }
+  # Its own pages with nobody to press Next: /P and /passive show the progress alone.
+  if ($Case -eq 'msi') { $p = Start-Process msiexec.exe -ArgumentList '/i', "`"$file`"", '/passive', '/norestart' -PassThru -Wait }
+  else { $p = Start-Process $file -ArgumentList '/P' -PassThru -Wait }
+  if ($p.ExitCode) { throw "the installer ended with $($p.ExitCode)" }
+  $dir = Folder
+  Write-Host "installed in $dir"
+  Installed | Format-List | Out-String | Write-Host
+  Shortcuts | Format-List | Out-String | Write-Host
+
+  Say 'first opening'
+  [void](Open)
+  if (-not (Within 60 { Test-Path "$dray\serve-port" })) { throw 'the app started no server' }
+  Start-Sleep 12
+  Shot 'first-opening'
+  Names 'first-opening.txt'
+  # Onboarding ends only with a signed-in agent and GitHub, which a runner has
+  # none of. So it is marked done, with sign-in skipped, while the app is closed.
+  Quit
+  if ($old) {
+    [void](Within 20 { -not (Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { $_.CommandLine -match 'com\.yogesh\.dray' }) })
+    $stores = Node @('store', $profileDir, 'dray.onboarded=1', 'dray.signInSkipped=1', 'ade.changelogSeen="0.52.3"')
+    Write-Host "today's app keeps its settings in: $stores"
+  } else {
+    $ui = "$dray\rune-ui.json"
+    $now = if (Test-Path $ui) { Prefs } else { [pscustomobject]@{} }
+    @{ 'dray.onboarded' = '1'; 'dray.signInSkipped' = '1'; 'ade.changelogSeen' = '0.52.3'; 'ade.changelogSeenOwn' = $from.version }.GetEnumerator() |
+      ForEach-Object { $now | Add-Member -Force -NotePropertyName $_.Key -NotePropertyValue $_.Value }
+    [System.IO.File]::WriteAllText($ui, ($now | ConvertTo-Json -Depth 30 -Compress))
+  }
+
+  Say 'a project, a session and settings of the reader''s'
+  $first = Open
+  Start-Sleep 6
+  Shot 'opened-before'
+  Names 'opened-before.txt'
+  Write-Host (Server 'set_analytics_enabled' '{"on":false}')
+  Write-Host (Server 'add_project' (@{ path = $project } | ConvertTo-Json -Compress))
+  $made = Run "$dir\dray-cli.exe" @('session', 'new', '--project', $project, '--no-worktree', '--harness', 'claude_code', '--model', 'haiku', '--effort', 'low', '--title', $title, 'Reply with pong and nothing else.')
+  Write-Host "session new: $made"
+  if ($script:code) { throw 'no session was made' }
+  $row = Within 90 { $r = SessionRow; if ($r -and $r.status -ne 'in_progress') { $r } }
+  if (-not $row) { throw 'the session never settled' }
+  Write-Host "session $($row.sessionId): $($row.status)"
+  $log = "$dray\sessions\$($row.sessionId).jsonl"
+  $lines = @(Get-Content $log).Count
+  Keys '^='
+  Start-Sleep 1
+  Shot 'with-a-session'
+
+  Say 'on Beta, and offered the update'
+  About 'about-before'
+  if ($old) {
+    Press 'Beta updates'
+    Press 'Confirm'
+    Start-Sleep 2
+    Shot 'beta-confirmed'
+  }
+  if ($Case -eq 'msi') {
+    Start-Sleep 20
+    if (Find 'Check for updates') { Press 'Check for updates' }
+    $said = Within 15 { Find 'Up to date' }
+    Shot 'msi-checked'
+    Check 'the check answers "Up to date"' ([bool]$said)
+  }
+  $offer = Within $(if ($Case -eq 'msi') { 60 } else { 300 }) { Find '*Restart to update*' }
+  Shot 'offered'
+  Names 'offered.txt'
+  Check "the app offers $to by itself" ([bool]$offer -and $offer.name -match [regex]::Escape($to)) $(if ($offer) { $offer.name } else { 'nothing offered' })
+  if ($old) {
+    # A copy, since the app holds its own open. What the new app has to carry over.
+    $copy = Join-Path $work 'store'
+    New-Item -ItemType Directory -Force "$copy\Local Storage" | Out-Null
+    Copy-Item "$profileDir\Local Storage\leveldb" "$copy\Local Storage" -Recurse -ErrorAction SilentlyContinue
+    Copy-Item "$profileDir\LocalStorage*" $copy -ErrorAction SilentlyContinue
+    try { Write-Host "today's app holds, before the update: $(Node @('store', $copy))" } catch { Write-Host "its settings could not be read: $_" }
+  } else { Write-Host "this app holds, before the update: $(Prefs | ConvertTo-Json -Compress)" }
+  if (-not $offer) {
+    $still = @(Installed)[0].DisplayVersion
+    Check "it is still $($from.version), and still open" ($still -eq $from.version -and @(Windows).Count -eq 1) $still
+    return
+  }
+
+  Say 'Restart to update'
+  $before = @(Programs)
+  $before | Format-Table ProcessId, Name, CreationDate, CommandLine -AutoSize -Wrap | Out-String -Width 220 | Write-Host
+  $pressed = Get-Date
+  Press '*Restart to update*'
+  foreach ($i in 1..4) { Start-Sleep -Milliseconds 1500; Shot "updating-$i" }
+  $ids = @($before | Where-Object { $_.Name -eq 'dray-app.exe' } | ForEach-Object { $_.ProcessId })
+  $new = Within 180 { Windows | Where-Object { $_.Id -notin $ids } | Select-Object -First 1 }
+  Check 'it closes, installs and opens again by itself' ([bool]$new) ('{0:0}s after the press' -f ((Get-Date) - $pressed).TotalSeconds)
+  if (-not $new) { Shot 'not-reopened'; Names 'not-reopened.txt'; return }
+  Start-Sleep 20
+  Shot 'updated'
+  Names 'updated.txt'
+
+  Say 'after it'
+  $dir = Folder
+  $entries = @(Installed)
+  $entries | Format-List | Out-String | Write-Host
+  Check 'one Dray in installed apps, the new one' ($entries.Count -eq 1 -and $entries[0].DisplayVersion -eq $to) (($entries | ForEach-Object { "$($_.DisplayName) $($_.DisplayVersion)" }) -join '; ')
+  $links = @(Shortcuts)
+  $links | Format-List | Out-String | Write-Host
+  Check 'one Dray in the Start menu' ($links.Count -eq 1) (($links | ForEach-Object { "$($_.file) -> $($_.target)" }) -join '; ')
+  Get-ChildItem $dir | Format-Table Name, Length, LastWriteTime | Out-String | Write-Host
+
+  $running = @(Programs)
+  $running | Format-Table ProcessId, Name, CreationDate, CommandLine -AutoSize -Wrap | Out-String -Width 220 | Write-Host
+  $stale = @($running | Where-Object { $_.CreationDate -lt $pressed -or ($_.ExecutablePath -and $_.ExecutablePath -notlike "$dir\*") })
+  Check 'no old process, installer or other copy runs' ($stale.Count -eq 0) (($stale | ForEach-Object { "$($_.ProcessId) $($_.ExecutablePath)" }) -join '; ')
+  $app = @($running | Where-Object { $_.Name -eq 'dray-app.exe' })
+  Check 'one app and one server' ($app.Count -eq 2 -and @(Servers).Count -eq 1 -and @(Windows).Count -eq 1) "$($app.Count) processes, $(@(Servers).Count) of them servers"
+  $copies = @(Get-ChildItem $env:LOCALAPPDATA, $env:ProgramFiles, $dray -Recurse -Include 'dray*.exe' -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notlike "$work*" } | ForEach-Object { $_.FullName })
+  Write-Host "every Dray program on the disk:`n$($copies -join "`n")"
+  Write-Host "Run key: $((Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run').Dray)"
+
+  $row = Within 30 { SessionRow }
+  Check 'its server answers dray-cli session ls, with the session' ([bool]$row) $(if ($row) { "$($row.sessionId) $($row.status)" } else { "$script:lastError" })
+  Check 'dray-cli runs' ((Run "$dir\dray-cli.exe" @('--version')) -match '\d+\.\d+' -and -not $script:code) (Run "$dir\dray-cli.exe" @('--version'))
+  Check 'the session''s transcript is whole' (@(Get-Content $log).Count -ge $lines) "$lines lines before, $(@(Get-Content $log).Count) after"
+  $projects = Server 'list_projects'
+  Check 'the project is there' ($projects -match 'try-project') $projects
+  $settings = Get-Content "$dray\settings.json" -Raw | ConvertFrom-Json
+  Check 'a server setting is kept (analytics off)' ($settings.analyticsEnabled -eq $false) "$($settings.analyticsEnabled)"
+  Start-Sleep 2
+  Check 'the app''s own settings are kept: Beta' ((Pref 'ade.updateChannel') -eq 'beta') "$(Pref 'ade.updateChannel')"
+  Check 'the app''s own settings are kept: zoom' ((Pref 'ade.zoom') -eq 1.15) "$(Pref 'ade.zoom')"
+  Check 'the reader is not asked to start over (onboarding, sign-in)' ("$(Pref 'dray.onboarded')" -eq '1' -and "$(Pref 'dray.signInSkipped')" -eq '1') "onboarded $(Pref 'dray.onboarded'), skipped $(Pref 'dray.signInSkipped')"
+  if ($old) { Check 'settings came over from today''s app' ((Pref 'dray.carried') -eq 'all') "dray.carried: $(Pref 'dray.carried')" }
+  Check 'the session is in the sidebar' ([bool](Within 15 { Find "*$title*" }))
+
+  Say 'the version on screen'
+  try {
+    About 'about-after'
+    Check "About says $to" ([bool](Find "*$to*"))
+    $again = Find '*Restart to update*'
+    Check 'nothing more is offered' (-not $again)
+  } catch { Check 'About opens' $false "$_" }
+
+  Say 'a second start'
+  $was = @(Windows)[0].Id
+  $link = @(Shortcuts)[0].file
+  Start-Process explorer.exe -ArgumentList "`"$link`""
+  Start-Sleep 6
+  Check 'starting it while open brings that one forward' (@(Windows).Count -eq 1 -and @(Windows)[0].Id -eq $was) "$(@(Windows).Count) window(s)"
+  $serverWas = @(Servers)[0].ProcessId
+  Quit
+  Start-Sleep 3
+  Check 'the server stays when the app quits' (@(Servers).Count -eq 1 -and @(Servers)[0].ProcessId -eq $serverWas)
+  $second = Open
+  Shot 'second-start'
+  Start-Sleep 8
+  Shot 'second-start-settled'
+  Check 'a second start opens at once' ($second.window -lt 10 -and $second.words -ge 0 -and $second.words -lt 15) ('window {0:0.0}s, drawn {1:0.0}s; the old one took {2:0.0}s, {3:0.0}s' -f $second.window, $second.words, $first.window, $first.words)
+  Check 'on the same server, still one app' (@(Servers).Count -eq 1 -and @(Servers)[0].ProcessId -eq $serverWas -and @(Programs | Where-Object { $_.Name -eq 'dray-app.exe' }).Count -eq 2)
+}
+
+$broke = $null
+try { Try-Update } catch {
+  $broke = "$_"
+  Write-Host "STOPPED: $_`n$($_.ScriptStackTrace)"
+  Check 'the test ran to its end' $false $broke
+  Shot 'stopped'
+  try { Names 'stopped.txt' } catch { Write-Host "no names: $_" }
+  Programs | Format-Table ProcessId, Name, CreationDate, CommandLine -AutoSize -Wrap | Out-String -Width 220 | Write-Host
+}
+# By name: the folder also holds the server's token.
+foreach ($f in 'server.log', 'rune-ui.json', 'settings.json', 'projects.json') { Copy-Item "$dray\$f" $Shots -ErrorAction SilentlyContinue }
+$checks | ConvertTo-Json | Set-Content -Encoding UTF8 (Join-Path $Shots 'checks.json')
+$table = @("### $Case, from $($from.version)", '', '| | Check | Seen |', '|---|---|---|')
+$table += $checks | ForEach-Object { "| $(if ($_.ok) { 'pass' } else { '**fail**' }) | $($_.what) | $($_.seen -replace '\|', '/' -replace '\s+', ' ') |" }
+if ($env:GITHUB_STEP_SUMMARY) { [System.IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY, ($table -join "`n") + "`n") }
+if (@($checks | Where-Object { -not $_.ok }).Count) { exit 1 }
+exit 0

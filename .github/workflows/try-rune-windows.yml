@@ -1,0 +1,45 @@
+# The published Windows builds of Dray updating themselves into the Beta that is
+# out, one runner each: this app's last Beta, and today's app by both of its
+# installers. windows.ps1 says how. It builds, signs and publishes nothing, and
+# reads only what any reader can. A push to this one branch runs it.
+name: Try Rune's update on Windows
+
+on:
+  push:
+    branches: [worktree-merry-ochre-delta]
+    paths:
+      - .github/workflows/try-rune-windows.yml
+      - apps/rune/packaging/bundle/try/windows.*
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  update:
+    name: update (${{ matrix.case }})
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [beta, setup, msi]
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: apps/rune/packaging/bundle/try
+      # Windows' own PowerShell, for UI Automation.
+      - name: Install, update and look
+        shell: powershell
+        run: .\apps\rune\packaging\bundle\try\windows.ps1 -Case ${{ matrix.case }} -Shots "$env:RUNNER_TEMP\shots"
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: update-windows-${{ matrix.case }}
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: warn
+          retention-days: 14
