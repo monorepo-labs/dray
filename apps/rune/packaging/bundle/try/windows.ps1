@@ -31,7 +31,7 @@ $ProgressPreference = 'SilentlyContinue'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'only on a runner of GitHub''s, which is thrown away' }
 
 # With this file here, that is asked instead, on every one of the runners.
-if (Test-Path "$PSScriptRoot\wait") { & "$PSScriptRoot\windows-wait.ps1" -Built $Built -Shots $Shots; exit $LASTEXITCODE }
+if (Test-Path "$PSScriptRoot\wait") { & "$PSScriptRoot\windows-wait.ps1" -Built $Built -Shots $Shots -Only $(if ($OnBeta) { 'waits' } else { 'released' }); exit $LASTEXITCODE }
 
 $from = @{
   beta  = @{ version = '1.0.0-beta.3'; url = 'https://downloads.drayhq.com/rune-v1.0.0-beta.3/Dray_1.0.0-beta.3_x64-setup.exe'; sha = 'dc065d5732208cb8ecf192dcfa8e51bcb251eed86388e0dde3d5f6e9f6c2c732' }

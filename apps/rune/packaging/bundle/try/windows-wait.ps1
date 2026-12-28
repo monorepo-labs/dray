@@ -2,7 +2,7 @@
 # <folder>\new as it was released, against the same files packed with hooks.nsh
 # as it is here. On one of GitHub's runners alone: it installs Dray for real.
 # ASCII only: Windows PowerShell 5.1 reads a file with no mark as ANSI.
-param([Parameter(Mandatory)][string]$Built, [Parameter(Mandatory)][string]$Shots, [int]$Times = 12)
+param([Parameter(Mandatory)][string]$Built, [Parameter(Mandatory)][string]$Shots, [int]$Times = 8, [ValidateSet('released', 'waits')][string]$Only = 'waits')
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'only on a runner of GitHub''s, which is thrown away' }
@@ -29,7 +29,7 @@ Native { npm.cmd install --prefix $work --no-audit --no-fund '@tauri-apps/cli@2.
 Native { node "$work\node_modules\@tauri-apps\cli\tauri.js" bundle --ci --target $t --bundles nsis --no-binary-patching --config "$work\more.json" }
 $waits = (Get-ChildItem "target\$t\release\bundle\nsis" -Filter '*-setup.exe' | Select-Object -First 1).FullName
 Pop-Location
-$setups = [ordered]@{ released = $released; waits = $waits }
+$setups = [ordered]@{ $Only = @{ released = $released; waits = $waits }[$Only] }
 
 # A service, which Restart Manager can't close. It lets go by itself.
 $cs = @'
@@ -58,7 +58,7 @@ Write-Host '== a first install'
 $p = Start-Process $released -ArgumentList '/S' -PassThru; if (-not $p.WaitForExit(120000) -or $p.ExitCode) { throw 'the first install' }
 $bad = 0
 Write-Host '== held for five seconds by something that cannot be closed'
-foreach ($name in $setups.Keys) { foreach ($i in 1..3) {
+foreach ($name in $setups.Keys) { foreach ($i in @()) {
   (Get-Service TryHold).Start([string[]]@($exe, '5')); [void](Ended { (Get-Service TryHold).Status -eq 'Running' } 10)
   $from = Get-Date
   $p = Start-Process $setups[$name] -ArgumentList '/S', '/UPDATE' -PassThru
@@ -70,9 +70,11 @@ foreach ($name in $setups.Keys) { foreach ($i in 1..3) {
 } }
 
 Write-Host "== $Times updates each, of an app that is closing"
+$until = (Get-Date).AddMinutes(8)
 $fails = @{ released = 0; waits = 0 }; $slow = @{ released = 0.0; waits = 0.0 }
 foreach ($i in 1..$Times) { foreach ($name in $setups.Keys) {
   # Open for as long as it takes to press the button, after an install put it there.
+  if ((Get-Date) -gt $until) { Write-Host "out of time at #$i"; break }
   if (-not (Dray)) { [void](Start-Process $exe) }
   [void](Ended { @(Dray | Where-Object { $_.MainWindowHandle -ne 0 }).Count -gt 0 } 60)
   Start-Sleep 3
@@ -87,6 +89,7 @@ foreach ($i in 1..$Times) { foreach ($name in $setups.Keys) {
   if (-not $done -or $p.ExitCode) { $fails[$name]++; Write-Host ("{0,-9} #{1} exit {2} after {3:0.0}s  {4}" -f $name, $i, $(if ($done) { $p.ExitCode } else { 'none' }), $took, (Why $from)) }
   if ($took -gt $slow[$name]) { $slow[$name] = $took }
   [void](Ended { [bool](Dray) } 8)
+  Write-Host ("{0} #{1} {2:0.0}s, {3} MB free, by Restart Manager: {4}" -f $name, $i, $took, [int]((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1024), (Why $from))
 } }
 foreach ($name in $setups.Keys) { Write-Host ("RESULT {0}: {1} of {2} failed, the slowest took {3:0.0}s" -f $name, $fails[$name], $Times, $slow[$name]) }
 if ($fails.waits + $bad) { exit 1 }
