@@ -8,7 +8,7 @@ name: Build Rune
 # release would refuse what those make.
 on:
   push:
-    branches: [main, worktree-ivory-topaz-lagoon]
+    branches: [main, worktree-ivory-topaz-lagoon, rune-0.53.0]
     # Too few costs a release its head start and nothing else.
     paths:
       - "apps/rune/**"

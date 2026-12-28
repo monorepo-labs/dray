@@ -52,6 +52,8 @@ pub struct Roster {
     account: Option<String>,
     /// `None` until the site answers, signed out, and while it runs no MCP service.
     pub found: Option<Assistants>,
+    /// Why the last read failed. Gone once one lands.
+    pub unread: Option<String>,
     /// Which assistant the last failed change was to, and why.
     pub error: Option<(String, String)>,
     /// What the site last said, to go back to when a change fails: a tick that
@@ -60,8 +62,6 @@ pub struct Roster {
     /// Writes go out one at a time, the first here being out now: two quick
     /// ticks could land in either order.
     queue: VecDeque<Change>,
-    /// Whose assistants the newest change was to.
-    changed_by: Option<String>,
     /// Changes ever made, since a read sent before one can land after it saved.
     changes: u64,
 }
@@ -78,6 +78,7 @@ impl Roster {
         self.account = account;
         self.saved = None;
         self.found = None;
+        self.unread = None;
         self.error = None;
         self.load()
     }
@@ -97,14 +98,6 @@ impl Roster {
         })
     }
 
-    /// [`Roster::load`] once the last change is answered. `None` where the
-    /// account moved on meanwhile: React's read is still the old account's, so
-    /// the new one's list waits for the window to come back. Kept as it is there.
-    #[must_use]
-    pub fn load_after_change(&self) -> Option<Ticket> {
-        self.load().filter(|_| self.changed_by == self.account)
-    }
-
     pub fn land(&mut self, ticket: &Ticket, reply: Result<Assistants, String>) {
         if self.account.as_ref() != Some(&ticket.account) {
             return;
@@ -113,11 +106,16 @@ impl Roster {
             Ok(now) if self.queue.is_empty() && self.changes == ticket.changes => {
                 self.saved = Some(now.clone());
                 self.found = Some(now);
+                self.unread = None;
             }
             Ok(_) => {}
             // Any other failure keeps what is on screen.
-            Err(e) if e == "not_found" || e == "signed_out" => self.found = None,
-            Err(_) => {}
+            Err(e) => {
+                if e == "not_found" || e == "signed_out" {
+                    self.found = None;
+                }
+                self.unread = Some(e);
+            }
         }
     }
 
@@ -130,7 +128,6 @@ impl Roster {
             change.apply(found);
         }
         self.changes += 1;
-        self.changed_by = self.account.clone();
         self.queue.push_back(change);
         (self.queue.len() == 1).then(|| self.queue[0].clone())
     }
@@ -228,6 +225,9 @@ mod tests {
         assert!(r.found.is_some());
         r.land(&ticket, Err("not_found".into()));
         assert_eq!(r.found, None);
+        assert_eq!(r.unread.as_deref(), Some("not_found"));
+        r.land(&ticket, Ok(holding(&["mac"])));
+        assert_eq!(r.unread, None);
     }
 
     #[test]
@@ -241,16 +241,11 @@ mod tests {
     }
 
     #[test]
-    fn a_change_answered_after_the_account_moved_on_reads_nothing() {
+    fn a_change_answered_after_the_account_moved_on_reads_the_new_ones() {
         let mut r = roster();
         let _ = r.change(reach(&[]));
         assert_eq!(r.sign_in(Some("you".into())), None);
         assert_eq!(r.settled(Ok(())), None);
-        assert_eq!(r.load_after_change(), None);
-        // The window comes back.
-        assert!(r.load().is_some());
-        let _ = r.change(reach(&[]));
-        assert_eq!(r.settled(Ok(())), None);
-        assert!(r.load_after_change().is_some());
+        assert_eq!(r.load().map(|t| t.account).as_deref(), Some("you"));
     }
 }

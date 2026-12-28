@@ -47,6 +47,8 @@ pub struct State {
     visit: u64,
     /// `None` until the server answers, and for one too old to know the command.
     account: Option<Account>,
+    /// Why it isn't known, where the read failed.
+    unread: Option<String>,
     linked: bool,
     /// "Sign out of Dray?" is up.
     pub asking: bool,
@@ -60,6 +62,16 @@ pub fn user(app: &App) -> Option<&User> {
     state(app).account.as_ref()?.user.as_ref()
 }
 
+/// Nobody is signed in, and the server has said so.
+pub fn signed_out(app: &App) -> bool {
+    matches!(state(app).account, Some(Account { user: None }))
+}
+
+/// Why nobody can say who is signed in.
+pub fn unread(app: &App) -> Option<&str> {
+    state(app).unread.as_deref()
+}
+
 /// One of the two places came on screen.
 pub fn show(app: &mut App) {
     let state = app.part_mut::<State>();
@@ -67,6 +79,7 @@ pub fn show(app: &mut App) {
     if state.shown == 1 {
         state.visit += 1;
         state.account = None;
+        state.unread = None;
         state.linked = false;
         read(app, false);
         recheck(app);
@@ -124,11 +137,17 @@ fn read_account(app: &mut App, keep: bool) {
             .map_err(|e| error_text(&e))
             .and_then(|r| serde_json::from_value(r).map_err(|e| e.to_string()));
         match reply {
-            Ok(account) => app.part_mut::<State>().account = Some(account),
+            Ok(account) => {
+                let state = app.part_mut::<State>();
+                state.account = Some(account);
+                state.unread = None;
+            }
             Err(_) if keep => return,
             Err(e) => {
                 log::debug!("account_state: {e}");
-                app.part_mut::<State>().account = None;
+                let state = app.part_mut::<State>();
+                state.account = None;
+                state.unread = Some(e);
             }
         }
         // The menu goes with the card, or it would be up again when the card is.

@@ -333,7 +333,7 @@ Files: `components/IssueLabelChip.tsx` `components/IssueMenus.tsx` `components/I
 
 `crates/settings-rows` · needs `kit-controls` · [cases](port/settings.md) · 643 lines
 
-The rows, cards and confirms every Settings tab is made of, the tab list, the org badge, copy prompts. **Done.** A tab puts a control beside the page's title with `header_action` (`header_lead` ahead of it), and `settings` draws the tab inside `with_heading` to collect it. A list that drags is `RowReorder`; move its `Writing` into the write's reply. One stand-in to swap out: `slide.rs` for `kit-lists`' drag to reorder. See it with `./snap settings-rows`.
+The rows, cards and confirms every Settings tab is made of, the tab list, the org badge, copy prompts, and what a tab shows in place of a list (`empty_row`, `signed_out`, `unread`). **Done.** A tab puts a control beside the page's title with `header_action` (`header_lead` ahead of it), and `settings` draws the tab inside `with_heading` to collect it. A list that drags is `RowReorder`; move its `Writing` into the write's reply. One stand-in to swap out: `slide.rs` for `kit-lists`' drag to reorder. See it with `./snap settings-rows`.
 
 Files: `components/settings/SettingRow.tsx` `components/settings/SettingsCard.tsx` `components/settings/InRowConfirm.tsx` `components/settings/headerAction.tsx` `components/settings/rowReorder.tsx` `components/settings/CommandChip.tsx` `components/settings/OrgBadge.tsx` `lib/settingsTabs.ts` `lib/copyPrompts.ts`
 
@@ -958,7 +958,7 @@ Files: `components/chat/MergeCard.tsx` `components/chat/AutoMergeHint.tsx` `comp
 
 `parts/bot-tasks` · needs `prs` `faces` `store-index` · [cases](port/right-panel.md) · 830 lines
 
-A bot's Tasks tab and the crew beside a chat. **Done.** Rows and cards read `ui_prs` marks, so they stay bare until `pulls` watches the repos. Settling is `notices`' (`Action::Settle`). What waits: `right-panel` counts the tab with `counts`, `tabs` takes `Action::OpenTask`, and `bot-panel` draws at `Place::BotRuns`. See it with `./snap bot-tasks`.
+A bot's Tasks tab and the crew beside a chat. **Done.** Rows and cards read `ui_prs` marks, so they stay bare until `pulls` watches the repos. Settling is `notices`' (`Action::Settle`). What waits: `right-panel` counts the tab with `counts`, `tabs` takes `Action::OpenTask`, and `bot-panel` draws at `Place::BotRuns`. See it with `./snap bot-tasks`. Subtasks past the first 3 fold behind "Show all N", which React does not do.
 
 Files: `components/TasksPanel.tsx` `components/Crew.tsx`
 
@@ -1012,7 +1012,7 @@ Files: `components/settings/AccountsSettings.tsx` `components/settings/AcpAgents
 
 `parts/assistants` · needs `settings-rows` · [cases](port/accounts.md) · 528 lines
 
-The Dray account card and the assistants connected to it. **Done.** `settings` draws the card over its tabs; `servers` draws the assistants, `Place::Assistants`, under its notes.
+The Dray account card and the assistants connected to it. **Done.** `settings` draws the card over its tabs, and the assistants as its MCP tab, which React has at the end of Servers. With none connected the tab shows the Connect dialog's controls.
 
 Left: read the link off `app.machines.links`, which `account.rs` still reads itself; use `kit::Copied` with `App::copy`, `App::after`, and `Button::cancel` and `action` in place of its own; its Google mark is also in `sign-in`, and `initials` in `settings`.
 
@@ -1030,7 +1030,7 @@ Files: `components/settings/SecretDialog.tsx` `components/settings/SecretsSettin
 
 `parts/servers` · needs `settings-rows` `machines` · [cases](port/servers.md) · 1,603 lines
 
-Settings' Servers tab: rows, menus, updates, remote access, the pairing code. **Done.** The tab puts its filter and Add server beside the title with `header_action`. It asks `add-server` for its dialogs with `Action::Server`, and draws that part's Tailscale controls and `assistants`' section as places.
+Settings' Servers tab: rows, menus, updates, remote access, the pairing code. **Done.** The tab puts its filter and Add server beside the title with `header_action`. It asks `add-server` for its dialogs with `Action::Server`, and draws that part's Tailscale controls as places.
 
 The rows are `app.machines.servers.list`, and `src/model.rs` holds only what the page asks of each server. This machine's dot has no yellow for a try under way: the link says up or down alone.
 

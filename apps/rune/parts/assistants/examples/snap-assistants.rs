@@ -1,12 +1,13 @@
-//! `./snap assistants`: the account card, then the assistants under Settings' servers.
+//! `./snap assistants`: the account card, then the assistants on Settings' MCP tab.
 
 use part_assistants::model::Reach;
 use part_assistants::roster::Change;
 use part_assistants::{Assistants, account, section};
-use rune::{El, Side, col};
+use rune::{El, Side, col, row};
 use ui_base::kit::At;
 use ui_base::theme::Theme;
 use ui_base::{App, Place, Value, json, snapshot};
+use ui_settings_rows::with_heading;
 
 fn answers() -> Vec<(&'static str, Value)> {
     let held = include_str!("../fixtures/assistants.json");
@@ -91,20 +92,31 @@ fn page_then(app: &mut App, then: fn(&mut App)) {
 #[derive(Default)]
 struct Then(Option<fn(&mut App)>);
 
-/// Under a dialog, which centres on the window.
-fn window(app: &mut App) {
+/// The Connect dialog, which centres on the window.
+fn dialog(app: &mut App, copied: Option<section::Copied>) {
     setup(app);
-    app.stage((1200.0, 800.0), |app| sheet(app).items_center());
+    app.part_mut::<Copy>().0 = copied;
+    app.stage((1200.0, 800.0), |app| {
+        // Once the list has landed: it takes the dialog of an empty one down.
+        let up = rune::el().on_mount(|app: &mut App, _| {
+            let copied = app.part_mut::<Copy>().0;
+            let state = app.part_mut::<section::State>();
+            state.connecting = true;
+            state.copied = copied;
+        });
+        sheet(app).items_center().child(up)
+    });
 }
+
+#[derive(Default)]
+struct Copy(Option<section::Copied>);
 
 fn sheet(app: &App) -> El {
     let look: &Theme = app.look();
-    col()
-        .w_full()
-        .h_full()
-        .padding(16.0)
-        .fill(look.sheet())
-        .child(col().w_full().max_w(688.0).children(app.draw(Place::Assistants)))
+    let (tab, heading) = with_heading(|| app.draw(Place::SettingsTab("mcp")));
+    let head = row().w_full().h(32.0).justify_end().children(heading.actions);
+    let column = col().w_full().max_w(688.0).gap(16.0).child(head).children(tab);
+    col().w_full().h_full().padding(16.0).fill(look.sheet()).child(column)
 }
 
 fn servers_menu(app: &mut App, id: &str) {
@@ -207,15 +219,16 @@ fn main() {
                 _ => Err(json!("Could not reach drayhq.com")),
             });
         }),
-        ("connect", |app| {
-            window(app);
-            app.part_mut::<section::State>().connecting = true;
-        }),
-        ("connect-copied", |app| {
-            window(app);
-            let state = app.part_mut::<section::State>();
-            state.connecting = true;
-            state.copied = Some(section::Copied::Url);
+        ("connect", |app| dialog(app, None)),
+        ("connect-copied", |app| dialog(app, Some(section::Copied::Url))),
+        ("unread", |app| {
+            page(app);
+            let held = answers();
+            let cmds: Vec<_> = held.iter().map(|(cmd, _)| *cmd).collect();
+            app.answer_with(&cmds, move |cmd, _| match held.iter().find(|(name, _)| *name == cmd) {
+                Some((_, reply)) if cmd != "mcp_assistants" => Ok(reply.clone()),
+                _ => Err(json!("Couldn't reach drayhq.com")),
+            });
         }),
         ("signed-out", |app| {
             page(app);

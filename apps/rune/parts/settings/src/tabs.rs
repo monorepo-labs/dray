@@ -14,6 +14,7 @@ const TABS: [Tab; ALL_SETTINGS_TABS.len()] = [
     tab("servers", "Servers", &dray::SERVERS),
     tab("sandboxes", "Sandboxes", &dray::BOAT),
     tab("projects", "Projects", &dray::FOLDER),
+    tab("mcp", "MCP", &dray::PLUGIN),
     tab("import", "Import", &dray::DOWNLOAD),
     tab("accounts", "Agents", &dray::AGENTS),
     tab("cloud", "Cloud", &dray::CLOUD),
@@ -69,6 +70,7 @@ mod tests {
     #[test]
     fn a_route_names_its_tab() {
         assert_eq!(tab_of(&at(Some("about"))).label, "About");
+        assert_eq!(tab_of(&at(Some("mcp"))).label, "MCP");
         assert_eq!(tab_of(&at(Some("spaces/new"))).id, "spaces");
     }
 

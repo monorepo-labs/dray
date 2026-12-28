@@ -32,7 +32,7 @@ What the React app does here. Paths are under `apps/desktop/src` unless they say
 - "Starting remote access. The first time takes about 30 seconds." (relay). Tailscale needs: install, start, sign_in, https, operator, taken, each with its line, guide button and action or command.
 - Share servers chip only while Remote is on; green when on, tooltip explains.
 - Update line: "Checking for updates…", "Up to date." (clears after 4s), agent results (8s), "Updated. Restarts once its agents finish." with Restart now then "Stops running agents."; another Mac's app says "vX is out · update Dray on that Mac" with Ignore. A row with nothing to say keeps its height.
-- Four notes: shared servers, end-to-end encrypted, ask your bot, Tailscale setup guide. Assistants section comes after them.
+- Four notes: shared servers, end-to-end encrypted, ask your bot, Tailscale setup guide. React draws the Assistants section after them; here it is the MCP tab.
 - Add dialog: Organization (segmented for two, menu for more; last one remembered), SSH line or address plus token (masked), optional Name. Pasting a full connect line fills the token. Button: Add, stage text, Try again.
 - Cancel during an add calls `cancel_add_server` and a late answer is ignored. Not dismissible by outside click once started.
 - A missing-Dray failure closes it and opens setup. A host-key failure opens "Is this the right server?" with fingerprint, `ssh-keygen -lf` command, "Trust and connect", then retries.

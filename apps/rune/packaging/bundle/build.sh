@@ -3,7 +3,7 @@
 # Tauri's bundler makes them, as it makes today's, from the binaries built here:
 # it needs a config and a binary, not a Tauri app.
 #
-#   build.sh             Mac: .app, .dmg. Windows: NSIS, and an MSI if stable
+#   build.sh             Mac: .app, .dmg. Windows: NSIS, and an MSI but for a beta
 #   build.sh --compile   the first half alone, which wants no key
 #   build.sh --bundle    the second, from what the first or the last run compiled
 #
@@ -80,8 +80,17 @@ case "$(uname -s)" in
       cp "$repo/apps/island-linux/target/$target/release/dray-island.exe" "$beside/dray-island-$target.exe"
       licences "$target"
     fi
-    # WiX takes a version of numbers alone.
-    case "$VERSION" in *-*) bundles=nsis ;; *) bundles=nsis,msi ;; esac
+    # WiX takes a version of numbers alone, so a beta has no MSI. But 1.0.0-beta.4
+    # is the way to 0.53.0 for every Dray on Beta: its MSI has a number between
+    # that and the Tauri app's.
+    case "$VERSION" in
+      1.0.0-beta.*)
+        bundles=nsis,msi
+        args+=(--config "{\"bundle\":{\"windows\":{\"wix\":{\"version\":\"0.52.$((9000 + ${VERSION##*.}))\"}}}}")
+        ;;
+      *-*) bundles=nsis ;;
+      *) bundles=nsis,msi ;;
+    esac
     if [ -n "${WINDOWS_SIGN_COMMAND:-}" ]; then
       command=${WINDOWS_SIGN_COMMAND//\\/\\\\}
       args+=(--config "{\"bundle\":{\"windows\":{\"signCommand\":\"${command//\"/\\\"}\"}}}")

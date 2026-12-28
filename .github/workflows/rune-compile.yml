@@ -276,17 +276,17 @@ jobs:
           if (-not (Test-Path "$env:DRAY_HOME\serve-port")) { throw "the app started no server" }
           Stop-Process -Id $app.Id -Force
           foreach ($f in 'dray-cli.exe', 'dray-island.exe') { if (-not (Test-Path "$dir\$f")) { throw "the installer has no $f" } }
-      # A stable version has an MSI too, which is only unpacked: the runner has
-      # the app by now.
+      # The MSI, where build.sh makes one, is only unpacked: the runner has the app
+      # by now.
       - name: Gather the installers
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $out = New-Item -ItemType Directory "$env:RUNNER_TEMP\packed"
           Copy-Item "$env:BUNDLE/nsis/*-setup.exe" $out
-          $stable = (Get-Content apps/rune/VERSION -Raw) -notmatch '-'
+          $wanted = (Get-Content apps/rune/VERSION -Raw) -match '^(1\.0\.0-beta\.\d+|[\d.]+)\s*$'
           $msi = @(Get-ChildItem "$env:BUNDLE/msi/*.msi" -ErrorAction SilentlyContinue)
-          if ($msi.Count -ne [int]$stable) { throw "$($msi.Count) MSIs, for a stable version: $stable" }
+          if ($msi.Count -ne [int]$wanted) { throw "$($msi.Count) MSIs, and there is to be one: $wanted" }
           foreach ($m in $msi) {
             # Backslashes: msiexec takes a `/` in TARGETDIR for nowhere.
             $to = "$env:RUNNER_TEMP\unpacked"

@@ -244,8 +244,6 @@ pub enum Place<'a> {
     Handoff(&'a str),
     /// At the right end of the line under the new task's box: its agent has an update.
     AgentUpdate,
-    /// The assistants connected to the account, last on Settings' servers tab.
-    Assistants,
     /// What a tab dragged out into a card of its own shows, by its row's session
     /// and its key there: one open file (`file:<path>`), or a bot's pick
     /// (`pick:<id>`) whether or not it is the one lit.

@@ -2,15 +2,15 @@
 //! it, checking it was ours, and putting it in place of this one.
 //!
 //! The Tauri app does this with Tauri's updater plugin (`updater.rs`). This is
-//! the same feed, the same signing key and the same files, so either app can
-//! update into the other: Beta offers this one, and Stable goes back to that.
+//! the same feeds, the same signing key and the same files, so either app can
+//! update into the other.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, PoisonError};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use ui_base::dray_core::analytics;
+use ui_base::dray_core::{analytics, releases};
 use ui_base::{App, Part, Prefs, VERSION, Work};
 use ui_updates::updater::{self as shown, Channel};
 
@@ -105,7 +105,8 @@ fn install(channel: Channel, left: impl Fn()) -> Result<(), Failed> {
         return Err(Failed::Install("no update has been downloaded".into()));
     };
     updater.verify(pending).map_err(Failed::Install)?;
-    let back = pending.version < updater.running;
+    // By its number, not a lower one: 0.53.0 is this app, and follows 1.0.0-beta.N.
+    let back = releases::is_tauri(&pending.version);
     if back {
         // The stable app reads a channel of its own, which still says Beta.
         if let Err(e) = ui_carry::back_on_stable(&ui_base::home()) {
