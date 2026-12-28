@@ -3,15 +3,19 @@
 # GitHub's runners alone, which is thrown away: it installs Dray for real.
 #
 #   windows.ps1 -Case beta|setup|msi -Shots <folder>
+#   windows.ps1 -Case stable-msi -Msi <folder> -Shots <folder>
 #
 # beta: this app's last Beta. setup: today's app by its setup .exe, put on Beta
 # in its settings. msi: the same by its MSI, which Beta has none of, so it is to
-# stay as it is. For Windows PowerShell 5.1, which
-# has UI Automation and Windows' own text reading. ASCII only: 5.1 reads a file
-# with no mark as ANSI.
+# stay as it is. stable-msi: today's app by its MSI and left on Stable, into the
+# MSI in <folder>, a stable Rune no feed offers yet: so this does what that
+# app's updater does from the press on, and not the finding and fetching. For
+# Windows PowerShell 5.1, which has UI Automation and Windows' own text reading.
+# ASCII only: 5.1 reads a file with no mark as ANSI.
 param(
-  [Parameter(Mandatory)][ValidateSet('beta', 'setup', 'msi')][string]$Case,
-  [Parameter(Mandatory)][string]$Shots
+  [Parameter(Mandatory)][ValidateSet('beta', 'setup', 'msi', 'stable-msi')][string]$Case,
+  [Parameter(Mandatory)][string]$Shots,
+  [string]$Msi
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -21,7 +25,8 @@ $from = @{
   beta  = @{ version = '1.0.0-beta.2'; url = 'https://downloads.drayhq.com/rune-v1.0.0-beta.2/Dray_1.0.0-beta.2_x64-setup.exe'; sha = '37f2609141e651130f3a14bea17aeb9e096af1fc7b49f3b0d57f984ddaac256e' }
   setup = @{ version = '0.52.3'; url = 'https://downloads.drayhq.com/v0.52.3/Dray_0.52.3_x64-setup.exe'; sha = 'b3addf54bea2d79d488569d8d854d64c58f00fe6e43de9795634a04744609596' }
   msi   = @{ version = '0.52.3'; url = 'https://downloads.drayhq.com/v0.52.3/Dray_0.52.3_x64_en-US.msi'; sha = '084a93ff4c9c0f3de9fc099bfa5cdc37f51f969c8d8d49289e296b2795084caa' }
-}[$Case]
+}[$Case -replace '^stable-', '']
+$stable = $Case -eq 'stable-msi'
 $old = $Case -ne 'beta'
 $dray = Join-Path $env:USERPROFILE '.dray'
 $profileDir = Join-Path $env:LOCALAPPDATA 'com.yogesh.dray\EBWebView\Default'
@@ -214,6 +219,25 @@ function SessionRow {
 function Prefs { Get-Content (Join-Path $dray 'rune-ui.json') -Raw -Encoding UTF8 | ConvertFrom-Json }
 function Pref([string]$key) { $p = Prefs; if ($p.PSObject.Properties[$key]) { return $p.$key } }
 
+# What 0.52.3 does once Restart to update is pressed (launchd::stop, then
+# tauri-plugin-updater 2.14.1's install_inner): its server is killed with all it
+# started, the fetched MSI is run through the shell, and the app ends.
+function Install-AsUpdater([string]$msi, [string]$version) {
+  $folder = Join-Path $env:TEMP "Dray-$version-updater-try"
+  New-Item -ItemType Directory -Force $folder | Out-Null
+  $file = Join-Path $folder "Dray-$version-installer.msi"
+  Copy-Item $msi $file
+  $app = @(Windows)[0].Id
+  [void](Run 'taskkill.exe' @('/T', '/F', '/PID', "$(@(Servers)[0].ProcessId)"))
+  $with = "/i `"$file`" /passive /promptrestart AUTOLAUNCHAPP=True LAUNCHAPPARGS=`"`""
+  Write-Host "$env:SYSTEMROOT\System32\msiexec.exe $with"
+  # UseShellExecute is ShellExecuteW, with the one string as it is.
+  $start = New-Object System.Diagnostics.ProcessStartInfo "$env:SYSTEMROOT\System32\msiexec.exe", $with
+  $start.UseShellExecute = $true
+  $script:installer = [System.Diagnostics.Process]::Start($start)
+  Stop-Process -Id $app -Force
+}
+
 # --- The run
 
 function Try-Update {
@@ -234,6 +258,11 @@ function Try-Update {
   [void](Run 'git.exe' @('-C', $project, '-c', 'user.name=try', '-c', 'user.email=try@example.com', 'commit', '-q', '--allow-empty', '-m', 'init'))
   $feed = Invoke-RestMethod 'https://monorepo-labs.github.io/dray/beta.json'
   $to = $feed.version
+  if ($stable) {
+    $next = Get-ChildItem $Msi -Recurse -Filter '*.msi' | Select-Object -First 1
+    $to = [regex]::Match($next.Name, '^Dray_([^_]+)_').Groups[1].Value
+    Write-Host "to update into: $($next.Name), $((Get-FileHash $next.FullName).Hash)"
+  }
   Write-Host "the live Beta feed offers $to, for Windows: $(@($feed.platforms.PSObject.Properties.Name | Where-Object { $_ -like 'windows*' }) -join ', ')"
   (New-Object -ComObject Shell.Application).MinimizeAll()
 
@@ -243,7 +272,7 @@ function Try-Update {
   $sum = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
   if ($sum -ne $from.sha) { throw "not the published file: $sum" }
   # Its own pages with nobody to press Next: /P and /passive show the progress alone.
-  if ($Case -eq 'msi') { $p = Start-Process msiexec.exe -ArgumentList '/i', "`"$file`"", '/passive', '/norestart' -PassThru -Wait }
+  if ($Case -like '*msi') { $p = Start-Process msiexec.exe -ArgumentList '/i', "`"$file`"", '/passive', '/norestart' -PassThru -Wait }
   else { $p = Start-Process $file -ArgumentList '/P' -PassThru -Wait }
   if ($p.ExitCode) { throw "the installer ended with $($p.ExitCode)" }
   $dir = Folder
@@ -291,9 +320,10 @@ function Try-Update {
   Start-Sleep 1
   Shot 'with-a-session'
 
-  Say 'on Beta, and offered the update'
+  Say $(if ($stable) { 'left on Stable' } else { 'on Beta, and offered the update' })
   About 'about-before'
-  if ($old) {
+  if ($stable) { Press 'Back' }
+  elseif ($old) {
     Press 'Beta updates'
     Press 'Confirm'
     Start-Sleep 4
@@ -313,22 +343,25 @@ function Try-Update {
       Check 'the check answers "Up to date"' ([bool]$said)
     }
   }
-  $offer = Within $(if ($Case -eq 'msi') { 60 } else { 300 }) { Find '*Restart to update*' }
-  Shot 'offered'
-  Names 'offered.txt'
-  $said = if ($offer) { $offer.name } else { 'nothing offered' }
-  # Beta has no MSI, so that reader is to stay where they are.
-  if ($Case -eq 'msi') { Check 'nothing is offered, as Beta has no MSI' (-not $offer) $said }
-  else { Check "the app offers $to by itself" ([bool]$offer) $said }
+  if (-not $stable) {
+    $offer = Within $(if ($Case -eq 'msi') { 60 } else { 300 }) { Find '*Restart to update*' }
+    Shot 'offered'
+    Names 'offered.txt'
+    $said = if ($offer) { $offer.name } else { 'nothing offered' }
+    # Beta has no MSI, so that reader is to stay where they are.
+    if ($Case -eq 'msi') { Check 'nothing is offered, as Beta has no MSI' (-not $offer) $said }
+    else { Check "the app offers $to by itself" ([bool]$offer) $said }
+  }
   if ($old) {
     # A copy, since the app holds its own open. What the new app has to carry over.
     $copy = Join-Path $work 'store'
     New-Item -ItemType Directory -Force "$copy\Local Storage" | Out-Null
+    Start-Sleep 6
     Copy-Item "$profileDir\Local Storage\leveldb" "$copy\Local Storage" -Recurse -ErrorAction SilentlyContinue
     Copy-Item "$profileDir\LocalStorage*" $copy -ErrorAction SilentlyContinue
     try { Write-Host "today's app holds, before the update: $(Helper @('store', $copy))" } catch { Write-Host "its settings could not be read: $_" }
   } else { Write-Host "this app holds, before the update: $(Prefs | ConvertTo-Json -Compress)" }
-  if (-not $offer) {
+  if (-not $stable -and -not $offer) {
     $still = @(Installed)[0].DisplayVersion
     if ($Case -ne 'msi') { return }
     Check "it is still $($from.version), and still open" ($still -eq $from.version -and @(Windows).Count -eq 1) $still
@@ -339,11 +372,12 @@ function Try-Update {
   $before = @(Programs)
   $before | Format-Table ProcessId, Name, CreationDate, CommandLine -AutoSize -Wrap | Out-String -Width 220 | Write-Host
   $pressed = Get-Date
-  Press '*Restart to update*'
+  if ($stable) { Install-AsUpdater $next.FullName $to } else { Press '*Restart to update*' }
   foreach ($i in 1..4) { Start-Sleep -Milliseconds 1500; Shot "updating-$i" }
   $ids = @($before | Where-Object { $_.Name -eq 'dray-app.exe' } | ForEach-Object { $_.ProcessId })
   $new = Within 180 { Windows | Where-Object { $_.Id -notin $ids } | Select-Object -First 1 }
   Check 'it closes, installs and opens again by itself' ([bool]$new) ('{0:0}s after the press' -f ((Get-Date) - $pressed).TotalSeconds)
+  if ($stable) { [void]$script:installer.WaitForExit(60000); Check 'the MSI says it went in' ($script:installer.HasExited -and $script:installer.ExitCode -eq 0) "msiexec: $(if ($script:installer.HasExited) { $script:installer.ExitCode } else { 'still running' })" }
   if (-not $new) { Shot 'not-reopened'; Names 'not-reopened.txt'; return }
   Start-Sleep 20
   Shot 'updated'
@@ -378,7 +412,8 @@ function Try-Update {
   $settings = Get-Content "$dray\settings.json" -Raw | ConvertFrom-Json
   Check 'a server setting is kept (analytics off)' ($settings.analyticsEnabled -eq $false) "$($settings.analyticsEnabled)"
   Start-Sleep 2
-  Check 'the app''s own settings are kept: Beta' ((Pref 'ade.updateChannel') -eq 'beta') "$(Pref 'ade.updateChannel')"
+  if ($stable) { Check 'the reader is still on Stable' ((Pref 'ade.updateChannel') -ne 'beta') "$(Pref 'ade.updateChannel')" }
+  else { Check 'the app''s own settings are kept: Beta' ((Pref 'ade.updateChannel') -eq 'beta') "$(Pref 'ade.updateChannel')" }
   Check 'the app''s own settings are kept: zoom' ((Pref 'ade.zoom') -eq 1.15) "$(Pref 'ade.zoom')"
   Check 'the reader is not asked to start over (onboarding, sign-in)' ("$(Pref 'dray.onboarded')" -eq '1' -and "$(Pref 'dray.signInSkipped')" -eq '1') "onboarded $(Pref 'dray.onboarded'), skipped $(Pref 'dray.signInSkipped')"
   if ($old) { Check 'settings came over from today''s app' ((Pref 'dray.carried') -eq 'all') "dray.carried: $(Pref 'dray.carried')" }
