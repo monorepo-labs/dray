@@ -124,7 +124,7 @@ One line per session: id, status, title, branch. A session created by another on
 
 Status is `idle`, `in_progress` or `completed`. `completed` means the turn finished and nobody has opened the session since. Settled sessions are not listed.
 
-`dray --machine <name> session ls` lists another machine's sessions, and `dray session ls --machine all` lists this machine's and every connected machine's together.
+`dray --machine <name> session ls` lists another machine's sessions, and `dray session ls --machine all` lists this machine's and every connected machine's together. Listing them all leaves a stopped sandbox stopped and says so.
 
 A session nobody watches reports back to nobody, unless a bot started it. To find out when one finishes, check `dray session ls`, or have the session [message you](#send-a-message).
 

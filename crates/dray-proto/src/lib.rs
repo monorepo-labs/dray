@@ -1234,7 +1234,8 @@ pub struct ServerSummary {
     pub name: String,
     /// `ssh user@host` or the URL.
     pub address: String,
-    /// `connected`, `connecting`, `disconnected` or `off`.
+    /// `connected`, `connecting`, `disconnected`, `off`, or `stopped` for a
+    /// sandbox at rest, which the next request to it wakes.
     pub status: String,
     /// Why the last connect failed.
     #[serde(default)]

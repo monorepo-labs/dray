@@ -464,3 +464,62 @@ fn the_daily_check_updates_dray_on_a_resting_sign_ins_sandbox() {
         assert!(std::fs::read_to_string(fake.home(&id).join(".local/bin/dray-serve")).unwrap().contains("0.32.0"));
     });
 }
+
+/// A look over every machine leaves a stopped sandbox stopped and says so; a
+/// request for that one machine wakes it (#2813).
+#[test]
+fn only_a_request_for_one_machine_wakes_a_stopped_sandbox() {
+    alone("only_a_request_for_one_machine_wakes_a_stopped_sandbox", |fake| async move {
+        use crate::orchestration::elsewhere::{forward_to, list_everywhere, locate, prepare, Located};
+        use dray_proto::{ListSessions, Request, Response};
+        // Or the wake waits 30s for a dray-serve the fake sandbox never runs.
+        std::env::set_var("DRAY_FAKE_SERVES", "1");
+        let id = fake.sandbox("boat", "stopped");
+        let row = json!({ "id": "m1", "name": "box", "url": server_in(&fake, &id).await, "byo": id });
+        let saved: Saved = serde_json::from_value(row).unwrap();
+        machines::save(|_| vec![saved.clone()]).await.unwrap();
+        let state = || fake.boxes()[&id].clone();
+        let all = || ListSessions { all: true, project_path: None, parent_session_id: None };
+
+        let Response::Listed { unanswered, .. } = list_everywhere(all()).await.unwrap() else { panic!("not a listing") };
+        assert_eq!(unanswered, ["box: its sandbox is stopped"]);
+        assert_eq!(locate("nobody").await, Located::Missing(vec![("box".into(), "box: its sandbox is stopped".into())]));
+        let listed = machines::list().await;
+        assert_eq!((listed[0].status, &listed[0].error), ("stopped", &None));
+        assert_eq!(state(), "stopped", "no look woke it");
+
+        // Off the list, so the wake can't move it from its stand-in address.
+        machines::save(|_| Vec::new()).await.unwrap();
+        let forward = prepare(Request::ListSessions(all())).await.unwrap();
+        assert!(matches!(forward_to(&saved, &forward).await.unwrap(), Response::Listed { .. }));
+        assert_eq!(state(), "running", "a request for it did");
+    });
+}
+
+/// The Dray server inside sandbox `id`, hanging up unless the sandbox runs.
+async fn server_in(fake: &Fake, id: &str) -> String {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    let (fake, id) = (fake.clone(), id.to_string());
+    tokio::spawn(async move {
+        while let Ok((tcp, _)) = listener.accept().await {
+            if fake.boxes()[&id] != "running" {
+                continue;
+            }
+            tokio::spawn(async move {
+                let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+                ws.next().await;
+                ws.send(Message::text(json!({ "v": crate::serve::PROTOCOL }).to_string())).await.unwrap();
+                while let Some(Ok(asked)) = ws.next().await {
+                    if asked.is_text() {
+                        let ok = dray_proto::Response::Listed { sessions: Vec::new(), unanswered: Vec::new() };
+                        ws.send(Message::text(json!({ "id": 1, "ok": ok }).to_string())).await.unwrap();
+                    }
+                }
+            });
+        }
+    });
+    url
+}
