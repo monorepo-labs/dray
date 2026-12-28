@@ -16,6 +16,24 @@ use serde_json::Value;
 const MANIFESTS: &str = "https://monorepo-labs.github.io/dray";
 const API: &str = "https://api.github.com/repos/monorepo-labs/dray/releases?per_page=100";
 
+/// Beta's feed for the app. `beta.json` stays at the last `1.0.0-beta.N` for
+/// good: a build from before that one takes nothing numbered lower.
+pub const APP_BETA: &str = "rune-beta.json";
+
+/// Where a version of the app sorts. The first betas of the new one were
+/// `1.0.0-beta.N`, and 0.53.0 is what came after them.
+pub fn place(v: &semver::Version) -> semver::Version {
+    if (v.major, v.minor, v.patch) != (1, 0, 0) || !v.pre.starts_with("beta.") {
+        return v.clone();
+    }
+    semver::Version::parse(&format!("0.53.0-0.{}", v.pre)).unwrap_or_else(|_| v.clone())
+}
+
+/// Whether `v` is the Tauri app's, which ends below 0.53.0.
+pub fn is_tauri(v: &semver::Version) -> bool {
+    place(v) < semver::Version::parse("0.53.0-0").expect("a version")
+}
+
 /// The newest releases out, each channel's: CLI ones, which a `dray-serve`
 /// ships in, and app ones, which another Mac's Dray.app serves from.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -58,7 +76,7 @@ impl Releases {
     /// releases too, so whichever is newer.
     pub fn newest(&self, beta: bool, app: bool) -> Option<&semver::Version> {
         let (stable, pre) = if app { (&self.app_stable, &self.app_beta) } else { (&self.stable, &self.beta) };
-        if beta { stable.as_ref().max(pre.as_ref()) } else { stable.as_ref() }
+        if beta { stable.iter().chain(pre).max_by_key(|v| place(v)) } else { stable.as_ref() }
     }
 
     fn slots(&mut self) -> [&mut Option<semver::Version>; 4] {
@@ -78,7 +96,7 @@ impl Releases {
 
 /// Each slot's manifest on the `updates` branch, in [`Releases::slots`] order.
 /// A stable release writes both of its kind, a beta only the beta one.
-const FILES: [&str; 4] = ["stable.json", "beta.json", "cli-stable.json", "cli-beta.json"];
+const FILES: [&str; 4] = ["stable.json", APP_BETA, "cli-stable.json", "cli-beta.json"];
 
 /// What could be read, and why anything could not. A failed slot is `None`,
 /// so a caller keeping an older reading fills it with [`Releases::or`].
@@ -256,7 +274,7 @@ pub(crate) mod tests {
         // Every manifest there: the API is never asked.
         let (base, asked) = stub(vec![
             ("/stable.json", 200, r#"{"version":"0.43.0"}"#),
-            ("/beta.json", 200, r#"{"version":"0.44.0-beta.1"}"#),
+            ("/rune-beta.json", 200, r#"{"version":"0.44.0-beta.1"}"#),
             ("/cli-stable.json", 200, r#"{"version":"0.27.0"}"#),
             ("/cli-beta.json", 200, r#"{"version":"0.27.0"}"#),
             ("/api", 403, "{}"),
@@ -270,7 +288,7 @@ pub(crate) mod tests {
 
         // CLI manifests missing, API refusing: the app's still read, the
         // CLI's said why, and the API left alone on the next read.
-        let (base, asked) = stub(vec![("/stable.json", 200, r#"{"version":"0.43.0"}"#), ("/beta.json", 200, r#"{"version":"0.43.0"}"#), ("/api", 403, "{}")]).await;
+        let (base, asked) = stub(vec![("/stable.json", 200, r#"{"version":"0.43.0"}"#), ("/rune-beta.json", 200, r#"{"version":"0.43.0"}"#), ("/api", 403, "{}")]).await;
         let (found, err) = read_from(&base, &format!("{base}/api")).await;
         assert_eq!(found.app_stable, v("0.43.0"));
         assert_eq!(found.stable, None);
@@ -283,7 +301,7 @@ pub(crate) mod tests {
         *BACKOFF.lock().unwrap() = None;
         let (base, _) = stub(vec![
             ("/stable.json", 200, r#"{"version":"0.43.0"}"#),
-            ("/beta.json", 200, r#"{"version":"0.43.0"}"#),
+            ("/rune-beta.json", 200, r#"{"version":"0.43.0"}"#),
             ("/api", 200, r#"[{"tag_name":"cli-v0.27.0"},{"tag_name":"cli-v0.28.0-beta.1"},{"tag_name":"v0.99.0"}]"#),
         ])
         .await;
@@ -291,6 +309,18 @@ pub(crate) mod tests {
         assert_eq!(err, None);
         assert_eq!(found, Releases { stable: v("0.27.0"), beta: v("0.28.0-beta.1"), app_stable: v("0.43.0"), app_beta: v("0.43.0") });
         assert!(BACKOFF.lock().unwrap().is_none(), "a good read clears the wait");
+    }
+
+    #[test]
+    fn the_first_betas_sort_right_below_0_53_0() {
+        let order = ["0.52.3", "0.52.10", "1.0.0-beta.1", "1.0.0-beta.4", "1.0.0-beta.10", "0.53.0-beta.1", "0.53.0", "0.54.0-beta.1", "0.54.0", "1.0.0", "1.0.1-beta.1"];
+        let placed: Vec<_> = order.iter().map(|s| place(&v(s).unwrap())).collect();
+        assert!(placed.is_sorted_by(|a, b| a < b), "{placed:?}");
+        let tauri: Vec<_> = order.into_iter().filter(|s| is_tauri(&v(s).unwrap())).collect();
+        assert_eq!(tauri, ["0.52.3", "0.52.10"]);
+        let out = |stable, beta| Releases { app_stable: v(stable), app_beta: v(beta), ..Default::default() }.newest(true, true).cloned();
+        assert_eq!(out("0.53.0", "1.0.0-beta.4"), v("0.53.0"));
+        assert_eq!(out("0.52.3", "1.0.0-beta.4"), v("1.0.0-beta.4"));
     }
 
     #[test]

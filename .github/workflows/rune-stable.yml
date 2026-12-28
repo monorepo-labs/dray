@@ -3,7 +3,7 @@ name: Rune to Stable
 # Puts a release that is on Beta on Stable: the very files release-rune.yml made,
 # checked again, and nothing built. Started by hand:
 #
-#   gh workflow run rune-stable.yml -f version=1.0.0
+#   gh workflow run rune-stable.yml -f version=0.53.0
 #
 # `check` stops before anything changes. Run again for the version Stable has, it
 # finishes what an earlier run did not. The same run puts the site's downloads

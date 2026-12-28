@@ -9,7 +9,7 @@
 //! struct the frontend is handed.
 
 use crate::machines::{admit_with, credential_name, default_name, normalize, try_admit, BoatLink, Miss, Saved, Socket, Welcome, ADMIT, REFUSED};
-use crate::releases::Releases;
+use crate::releases::{place, Releases};
 use crate::byo_boat::sandbox::Provider;
 use crate::{boat, cloud, sink::Sink, ssh, store};
 use chrono::{DateTime, Utc};
@@ -485,7 +485,7 @@ fn behind(met: &Welcome, beta: bool, releases: &Releases) -> bool {
         return true;
     }
     let running = if app { met.version.as_deref() } else { met.release.as_deref() };
-    running.and_then(|r| semver::Version::parse(r).ok()).is_some_and(|r| r < *newest)
+    running.and_then(|r| semver::Version::parse(r).ok()).is_some_and(|r| place(&r) < place(newest))
 }
 
 /// How long one reading of the releases stands.

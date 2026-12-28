@@ -293,7 +293,7 @@ mod tests {
                 "signature": signed()["signatures"][signed_as],
             });
             let feed = json!({ "version": version, "notes": "New", "platforms": { key: file } });
-            self.serve(&format!("/{}.json", channel.id()), feed.to_string().as_bytes());
+            self.serve(&format!("/{}", feed::name(channel)), feed.to_string().as_bytes());
         }
 
         fn fetched(&self) -> usize {
@@ -471,7 +471,7 @@ mod tests {
     #[test]
     fn a_feed_with_nothing_for_this_system_says_so() {
         let (site, spool) = world();
-        site.serve("/beta.json", br#"{"version":"1.0.0-beta.2","platforms":{}}"#);
+        site.serve("/rune-beta.json", br#"{"version":"1.0.0-beta.2","platforms":{}}"#);
         let done = check(&updater(&site, &spool), Channel::Beta).0;
         assert_eq!(done.is_ok(), cfg!(windows));
         assert!(

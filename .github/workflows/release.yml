@@ -47,11 +47,11 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
-  # Nothing older than what is out. The Rune app is 1.0.0 and up, released by
-  # release-rune.yml: with it on Stable a `v0.x` tag would reach nobody, and
-  # GitHub would show it as the latest Dray. The manifests refuse one by
-  # themselves below; this is before a file of it is out. Taken back to 0.x, this
-  # app can release again.
+  # This app ends below 0.53.0: from there on Dray is the Rune app, released by
+  # release-rune.yml, and a newer tag here would take its readers back to this
+  # one. Nothing older than what is out either: it would reach nobody, and GitHub
+  # would show it as the latest Dray. The manifests refuse that by themselves
+  # below; this is before a file of it is out.
   gate:
     runs-on: ubuntu-latest
     steps:
@@ -59,6 +59,8 @@ jobs:
         run: |
           set -euo pipefail
           V="${GITHUB_REF_NAME#v}"
+          [ -n "$(npx --yes semver@7.7.3 -p -r "<0.53.0-0" "$V")" ] ||
+            { echo "::error::$V is the Rune app's number, and its releases are release-rune.yml's."; exit 1; }
           FEEDS=(stable)
           [[ "$V" != *-* ]] || FEEDS+=(beta)
           for f in "${FEEDS[@]}"; do
