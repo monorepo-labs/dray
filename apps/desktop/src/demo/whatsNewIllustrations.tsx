@@ -1852,7 +1852,7 @@ const ROWS: {
   title: string;
   takes: Record<string, { name: string; Art: () => ReactNode; ground?: boolean; card?: boolean; bleed?: boolean; pad?: boolean }>;
 }[] = [
-  { title: "Less memory, more speed", takes: { ...LESS_MEMORY, "less-memory": { name: "Rejected · Bars in grey boxes", Art: LessMemory, pad: true } } },
+  { title: "Less memory, more speed", takes: { ...LESS_MEMORY, "less-memory-boxes": { name: "Rejected · Bars in grey boxes", Art: LessMemory, pad: true } } },
   { title: "MCP", takes: { "mcp-address": { name: "Claude, ChatGPT and Grok Bot on the one address", Art: McpAddress, pad: true } } },
   { title: "Issue trackers", takes: { trackers: { name: "Jira, Trello and a slot for any other", Art: Trackers, pad: true } } },
   { title: "Import sessions", takes: { "import-sessions": { name: "Seven agents' sessions flowing into Dray", Art: ImportSessions, pad: true } } },

@@ -2,7 +2,8 @@ import type { ReactNode } from "react";
 
 import { BEFORE_AND_NOW } from "@/demo/whatsNewData";
 
-/// Takes on the 0.53.0 highlight's picture: `?art=less-memory-bars-1` to `-3`,
+/// The 0.53.0 highlight's picture, `?art=less-memory`, and the takes before it:
+/// three with multipliers, `?art=less-memory-bars-1` to `-3`,
 /// and the five before them, `?art=less-memory-1` to `-5`.
 /// Each draws in card pixels: the 504×262.5 a What's New card leaves inside its
 /// 24px padding, so a size here is the size a reader sees.
@@ -38,6 +39,7 @@ function Word({
   end,
   struck,
   tight = -0.03,
+  weight = 300,
   children,
 }: {
   x: number;
@@ -47,6 +49,7 @@ function Word({
   end?: boolean;
   struck?: boolean;
   tight?: number;
+  weight?: number;
   children: ReactNode;
 }) {
   return (
@@ -55,7 +58,7 @@ function Word({
       y={y}
       fill={fill}
       textAnchor={end ? "end" : "start"}
-      style={{ fontFamily: "Inter, sans-serif", fontWeight: 300, fontSize: size, letterSpacing: `${tight}em`, ...(struck && STRUCK) }}
+      style={{ fontFamily: "Inter, sans-serif", fontWeight: weight, fontSize: size, letterSpacing: `${tight}em`, ...(struck && STRUCK) }}
     >
       {children}
     </text>
@@ -384,7 +387,47 @@ function Traces() {
   );
 }
 
+/// The pick · Bars 1's pairs, thicker, in Bars 2's rows: the old number inside
+/// its bar, the new one just past the end of its own.
+function Rows() {
+  const gap = 3;
+  const tall = (H - gap * 3) / 4;
+  const pad = 10;
+  const bar = (tall - pad * 2 - 2) / 2;
+  const left = 257;
+  const long = W - 14 - left;
+  const size = 52;
+  const inBar = (bar + 15 * CAP) / 2;
+  return (
+    <Sheet>
+      {ALL.map((m, i) => {
+        const now = (long * m.now) / m.before;
+        return (
+          <g key={m.label} transform={`translate(0 ${i * (tall + gap)})`}>
+            <rect width={W} height={tall} fill="#F0F0FF" />
+            <Word x={12} y={(tall + size * CAP) / 2} size={size} fill={BLUE} tight={-0.05} weight={500}>
+              {times(m)}
+            </Word>
+            <Word x={122} y={(tall + 15 * CAP) / 2} size={15} tight={-0.01}>
+              {m.label}
+            </Word>
+            <rect x={left} y={pad} width={long} height={bar} fill="#BFBFFA" />
+            <Word x={W - 14 - 8} y={pad + inBar} size={15} end tight={-0.01}>
+              {said(m.before, m.unit)}
+            </Word>
+            <rect x={left} y={tall - pad - bar} width={now} height={bar} fill={BLUE} />
+            <Word x={left + now + 8} y={tall - pad - bar + inBar} size={15} fill={BLUE} tight={-0.01}>
+              {said(m.now, m.unit)}
+            </Word>
+          </g>
+        );
+      })}
+    </Sheet>
+  );
+}
+
 export const LESS_MEMORY = {
+  "less-memory": { name: "The pick · A pair of bars a row", Art: Rows, pad: true },
   "less-memory-bars-1": { name: "Bars 1 · Hairlines", Art: Hairlines, pad: true },
   "less-memory-bars-2": { name: "Bars 2 · Bands", Art: Bands, pad: true },
   "less-memory-bars-3": { name: "Bars 3 · Traces", Art: Traces, pad: true },
