@@ -527,15 +527,19 @@ fn the_app_answers_every_dictation_command() {
 #[test]
 fn a_wave_greets_words_on_the_new_task_page_and_nothing_else() {
     let words = || json!({ "kind": "text", "value": "a new idea" });
-    let greeted = |app: &App| landing(app).and_then(|l| l.words.clone());
+    let greeted = |app: &App| landing(app).map(|l| l.words.clone());
     let new_task = || {
         let mut app = app(None);
         app.nav.page = Page::NewTask;
         app
     };
 
+    // Nothing while they are being written, however long that takes.
     let mut heard = new_task();
-    dictate(&mut heard, words());
+    record(&mut heard);
+    recorder::toggle(&mut heard, &mut Tx::default());
+    assert!(phase(&heard) == Phase::Transcribing && landing(&heard).is_none());
+    answer(&mut heard, "stop_transcription", Ok(words()));
     assert_eq!(greeted(&heard).as_deref(), Some("a new idea"));
 
     let mut chat = app(Some("a"));

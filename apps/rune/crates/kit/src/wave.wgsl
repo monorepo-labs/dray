@@ -1,7 +1,7 @@
 // The beam's light leaving the foot of the new task page and going up through it: after
 // `beam.wgsl`, whose colours and first four params these have.
 //
-// params[4] how far up its middle is, as a share of the page, and how strong (live)
+// params[4] how far up its middle is, as a share of the page (live)
 // params[5] `fs_words`: their box on the page, as shares of it
 // params[6] `fs_words`: where the first of them stands in it, in px (live); a line's height
 
@@ -21,7 +21,7 @@ fn fs_wave(in: RuneShaderIn) -> @location(0) vec4<f32> {
     let box = u_rune.params[3].zw;
     let off = past(in.uv, foot) / 0.2;
     // Dense in the middle and long gone on both sides.
-    let band = exp(-off * off) * u_rune.params[4].y;
+    let band = exp(-off * off);
     let p = vec2(in.uv.x * box.x, box.y * (0.95 - 0.35 * min(off * off * 0.4, 1.0)));
     let c = page_colours(p, beam_now(), rune_sample_srgb(p / u_rune.size));
     let thin = min(select(0.8, 1.3, light) * c.a * band, 1.0);
@@ -32,14 +32,17 @@ fn fs_wave(in: RuneShaderIn) -> @location(0) vec4<f32> {
     return rune_from_srgb(vec4(c.rgb / max(c.a, 0.0001) + tint / max(a, 0.01), max(a + cover, 0.0)));
 }
 
-// What stands on the page as the wave passes: out of focus and a little lifted for a
-// moment, and as it was behind it.
+// What stands on the page as the wave passes, seen through it as through moving water:
+// carried up, spread from the middle, rippled and out of focus, and as it was behind it.
 @fragment
 fn fs_bend(in: RuneShaderIn) -> @location(0) vec4<f32> {
     let u = (past(in.uv, u_rune.params[2].x / u_rune.size.y) + 0.2) / 0.5;
     if (u <= 0.0 || u >= 1.0) { return rune_sample(in.uv); }
-    let k = sin(3.14159265 * u) * sin(3.14159265 * u) * u_rune.params[4].y;
-    let at = in.uv + 5.0 * k * vec2(0.5 - in.uv.x, 1.0) / u_rune.size;
+    let k = sin(3.14159265 * u) * sin(3.14159265 * u);
+    let p = in.uv * u_rune.size;
+    let ripple = vec2(sin(p.y / 17.0 + 9.0 * u), sin(p.x / 46.0 + 7.0 * u));
+    let bend = vec2(60.0 * (0.5 - in.uv.x), 26.0) + vec2(9.0, 7.0) * ripple;
+    let at = in.uv + k * bend / u_rune.size;
     var c = vec4<f32>(0.0);
     for (var i = 0; i < 20; i++) {
         let turn = 2.3999632 * f32(i);

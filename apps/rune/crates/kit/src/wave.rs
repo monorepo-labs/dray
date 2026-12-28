@@ -17,8 +17,8 @@ static WORDS: LazyLock<ShaderSpec> = LazyLock::new(|| ShaderSpec::with_entry_poi
 /// How far up the wave has gone, in pages, once none of it is left on this one.
 pub const WAVE_END: f32 = 1.6;
 
-/// How far up the page the wave is, and how strong.
-pub type Wave = Live<[f32; 2]>;
+/// How far up the page the wave is.
+pub type Wave = Live<f32>;
 
 /// What the three draw with, to compile before the first words land.
 pub fn wave_shaders() -> [ShaderSpec; 3] {
@@ -34,12 +34,12 @@ pub fn page_wave(look: &Look, key: &str, wave: &Wave, foot: f32) -> El {
         .inert()
         .a11y_hidden()
         .child(page_bloom(light()))
-        .shader(moving(&WAVE, light().live_vec2(wave)))
+        .shader(moving(&WAVE, light().live_f32(wave)))
 }
 
 /// `page` as [`page_wave`] passes behind it, over the same box.
 pub fn bent(look: &Look, page: El, wave: &Wave, foot: f32) -> El {
-    page.shader(ElementShader::new(&*BEND).uniforms(page_light(look, foot).live_vec2(wave)))
+    page.shader(ElementShader::new(&*BEND).uniforms(page_light(look, foot).live_f32(wave)))
 }
 
 /// Text that has just landed on a page.
@@ -57,8 +57,8 @@ pub struct Landed<'a> {
 /// A box of text whose new words show as the wave passes them.
 pub fn landed(look: &Look, words: El, at: Landed) -> El {
     let uniforms = page_light(look, at.foot)
-        .live_vec2(at.wave)
-        .vec2([0.0; 2])
+        .live_f32(at.wave)
+        .bytes(&[0; 12])
         .vec4(at.place)
         .live_vec2(at.start)
         .f32(at.line);

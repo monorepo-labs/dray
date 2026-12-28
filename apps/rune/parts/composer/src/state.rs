@@ -266,7 +266,7 @@ pub fn append(app: &mut App, key: &Key, more: &str, tx: &mut Tx) {
 /// the draft: then they are as any others.
 pub fn landed<'a>(app: &'a App, key: &Key) -> Option<(&'a Landing, usize)> {
     let landing = landing(app).filter(|l| l.composer == *key)?;
-    let before = text(app, key).strip_suffix(landing.words.as_deref()?)?;
+    let before = text(app, key).strip_suffix(&*landing.words)?;
     Some((landing, before.len()))
 }
 
