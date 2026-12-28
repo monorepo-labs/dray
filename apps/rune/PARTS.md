@@ -958,7 +958,7 @@ Files: `components/chat/MergeCard.tsx` `components/chat/AutoMergeHint.tsx` `comp
 
 `parts/bot-tasks` · needs `prs` `faces` `store-index` · [cases](port/right-panel.md) · 830 lines
 
-A bot's Tasks tab and the crew beside a chat. **Done.** Rows and cards read `ui_prs` marks, so they stay bare until `pulls` watches the repos. Settling is `notices`' (`Action::Settle`). What waits: `right-panel` counts the tab with `counts`, `tabs` takes `Action::OpenTask`, and `bot-panel` draws at `Place::BotRuns`. See it with `./snap bot-tasks`.
+A bot's Tasks tab and the crew beside a chat. **Done.** Rows and cards read `ui_prs` marks, so they stay bare until `pulls` watches the repos. Settling is `notices`' (`Action::Settle`). What waits: `right-panel` counts the tab with `counts`, `tabs` takes `Action::OpenTask`, and `bot-panel` draws at `Place::BotRuns`. See it with `./snap bot-tasks`. Subtasks past the first 3 fold behind "Show all N", which React does not do.
 
 Files: `components/TasksPanel.tsx` `components/Crew.tsx`
 

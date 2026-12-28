@@ -10,6 +10,8 @@ mod row;
 mod status;
 mod tasks;
 
+use std::collections::HashSet;
+
 use rune::{El, Tx};
 use serde_json::Value;
 use ui_base::dray_core::github::PrMark;
@@ -34,6 +36,8 @@ struct State {
     focused: Option<String>,
     /// Delete was pressed once, on this task's menu.
     armed: Option<String>,
+    /// The tasks whose subtasks are all listed, past the first few.
+    unfolded: HashSet<String>,
     /// The task whose card is up, held by id: a newer one moves the count and
     /// never the card.
     picked: Option<String>,

@@ -181,6 +181,25 @@ fn nested(app: &mut App) {
     app.stage((320.0, 420.0), panel);
 }
 
+/// A task with 40 subtasks, a folded one at work, and one after it.
+fn many(app: &mut App) {
+    let mut tasks = vec![json!({ "id": "1", "title": "Test every settings page on a phone" })];
+    tasks.extend((1..=40).map(|n| {
+        let status = if n == 12 { "in_progress" } else { "idle" };
+        let item = json!({ "parentSessionId": id("1"), "status": status });
+        json!({ "id": format!("-{n}"), "title": format!("Test session {n}"), "item": item })
+    }));
+    tasks.push(json!({ "id": "2", "title": "Tidy the release script" }));
+    seed(app, &tasks);
+    app.stage((320.0, 240.0), panel);
+}
+
+/// The same with every subtask listed.
+fn many_open(app: &mut App) {
+    many(app);
+    app.stage((320.0, 1300.0), panel);
+}
+
 /// Tasks on other machines, one of them down.
 fn machines(app: &mut App) {
     seed(
@@ -252,6 +271,8 @@ fn main() {
         ("all", all),
         ("empty", empty),
         ("nested", nested),
+        ("many", many),
+        ("many-open", many_open),
         ("machines", machines),
         ("hundreds", hundreds),
         ("menu", menu),
