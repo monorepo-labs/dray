@@ -14,7 +14,7 @@ It takes the place of the Tauri app and does not sit beside it: the same name, i
 | `server/` | The crate that keeps a server running for an installed app. |
 | `updater/` | The crate that finds, checks and installs an update. |
 
-**What has been run**: every package, installed and opened on a clean machine by [release-rune.yml](../../../.github/workflows/release-rune.yml). Updated out of the last Tauri app: the Mac app on arm64, the Linux x86_64 `.deb` and AppImage, and on Windows the setup and the MSI. Into the version after, and back: the Mac and Linux ones, and the Windows setup into the version after. **What has not**: an update on Linux arm64.
+**What has been run**: every package, installed and opened on a clean machine by [release-rune.yml](../../../.github/workflows/release-rune.yml). Updated out of the last Tauri app: the Mac app on both chips, the Linux x86_64 `.deb` and AppImage, and on Windows the setup and the MSI. Into the version after, and back: the Mac and Linux ones, and the Windows setup into the version after. **What has not**: an update on Linux arm64.
 
 ## What is in each
 
