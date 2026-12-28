@@ -1,0 +1,108 @@
+name: Rune to Stable
+
+# Puts a release that is on Beta on Stable: the very files release-rune.yml made,
+# checked again, and nothing built. Started by hand, on the branch this app is on:
+#
+#   gh workflow run rune-stable.yml --ref <branch> -f version=1.0.0
+#
+# `check` stops before anything changes. Run again for the version Stable has, it
+# finishes what an earlier run did not. The same run puts the site's downloads
+# back once a bad release was taken off stable.json
+# (apps/rune/packaging/README.md#to-withdraw-a-bad-one).
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The version on Beta to put on Stable
+        type: string
+        required: true
+      check:
+        description: Only check that it could go there
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# Never while release-rune.yml publishes, or a tag's.
+concurrency:
+  group: release-rune-tag
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  stable:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ inputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: updates
+          path: updates
+      - run: sudo apt-get install -y -q minisign >/dev/null
+      - name: Check it may go to Stable
+        id: check
+        run: |
+          set -euo pipefail
+          tag="$(.github/scripts/rune-release.sh stable "$VERSION" updates "$RUNNER_TEMP/feed.json")"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          # From `main`, which the site and the apps' What's New read.
+          gh api -H "Accept: application/vnd.github.raw" "repos/$GITHUB_REPOSITORY/contents/apps/desktop/CHANGELOG.md?ref=main" > "$RUNNER_TEMP/changelog.md"
+          .github/scripts/rune-release.sh notes "$VERSION" "$RUNNER_TEMP/changelog.md" | tee "$RUNNER_TEMP/notes.md"
+      - name: Check its files are the ones released
+        run: .github/scripts/rune-release.sh same "$RUNNER_TEMP/feed.json"
+      - name: Point the site's downloads at it
+        if: ${{ !inputs.check }}
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          # R2 refuses the checksum headers newer CLIs send by default.
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+        run: .github/scripts/rune-release.sh links "$RUNNER_TEMP/feed.json"
+      # release.yml and release-cli.yml push here too, so a lost push starts
+      # again from the branch as it now is.
+      - name: Offer it on Stable
+        if: ${{ !inputs.check }}
+        working-directory: updates
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for try in 1 2 3 4 5; do
+            git fetch --depth 1 origin updates
+            git reset --hard origin/updates
+            [ "$(jq -r .version stable.json)" != "$VERSION" ] || exit 0
+            ../.github/scripts/rune-release.sh stable "$VERSION" . "$RUNNER_TEMP/now.json"
+            # Beta may have been given other files since they were checked.
+            cmp "$RUNNER_TEMP/now.json" "$RUNNER_TEMP/feed.json"
+            jq --rawfile notes "$RUNNER_TEMP/notes.md" '.notes = ($notes | rtrimstr("\n"))' "$RUNNER_TEMP/feed.json" > stable.json
+            git add stable.json
+            git commit -m "rune-v$VERSION on Stable"
+            git push origin HEAD:updates && exit 0
+            sleep $((try * 5))
+          done
+          echo "could not push stable.json" >&2
+          exit 1
+      - name: Make it GitHub's latest release
+        if: ${{ !inputs.check }}
+        env:
+          TAG: ${{ steps.check.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # One that was full before has its notes, and may have more in them.
+          notes=()
+          [ "$(gh release view "$TAG" --json isPrerelease --jq .isPrerelease)" = false ] || notes=(--notes-file "$RUNNER_TEMP/notes.md")
+          gh release edit "$TAG" --prerelease=false --latest "${notes[@]}"

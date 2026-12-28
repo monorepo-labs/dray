@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # The Beta that is out updates into this one with a page open. Then, on a clean
-# slate, today's shipped Dray into this one, this one into the next, and back to
-# Stable. From the real files over the real addresses, on a Mac to throw away: it
-# trusts a certificate of its own and takes over two hosts.
+# slate, the last Tauri Dray into this one, this one into the next, and back to
+# Stable. A stable version is taken by a Tauri Dray on Stable, as once it is
+# there, and nobody on it is offered an older one. From the real files over the
+# real addresses, on a Mac to throw away: it trusts a certificate of its own and
+# takes over two hosts.
 #
 #   mac.sh <app-mac> <beta.json> <shots> <engines>
 #
@@ -23,7 +25,8 @@ site=$work/site certs=$work/certs
 feeds=$site/monorepo-labs.github.io/dray downloads=$site/downloads.drayhq.com
 mkdir -p "$feeds" "$downloads" "$certs"
 app=/Applications/Dray.app
-version=$(jq -r .version "$feed") next=${TRY_NEXT:-1.0.0-beta.999}
+version=$(jq -r .version "$feed")
+case $version in *-*) next=${version%%-*}-beta.999 ;; *) next=${version%.*}.$((${version##*.} + 1))-beta.1 ;; esac
 
 n=0
 shot() { n=$((n + 1)); screencapture -x "$shots/$(printf %02d $n)-$1.png" || true; }
@@ -61,8 +64,11 @@ engine_pid() { engines_log | sed -n 's/.* pid=\([0-9]*\) listening.*/\1/p' | tai
 engine_runs() { pgrep -f "/browser-engine/$1/" >/dev/null; }
 fetched() { grep -q "GET /browser-engine/$1/.*-macos-" "$shots/requests.log"; }
 
-# Today's Dray, installed as a reader has it and on Beta, up to its offer of $1.
+# The last Tauri Dray, installed as a reader has it, up to its offer of $1. On
+# Stable unless $2 is `beta`.
 shipped_offers() {
+  local told=
+  [ -z "${2:-}" ] || told="ade.updateChannel=\"$2\""
   hdiutil attach -nobrowse -readonly -mountpoint "$work/image" "$work/shipped.dmg" >/dev/null
   ditto "$work/image/Dray.app" "$app"
   hdiutil detach "$work/image" >/dev/null
@@ -73,12 +79,12 @@ shipped_offers() {
   quit
   store=$(find ~/Library/WebKit/com.yogesh.dray -name localstorage.sqlite3 | head -1)
   [ -n "$store" ] || fail "no store of today's app"
-  python3 "$here/seed.py" "$store" dray.onboarded=1 dray.signInSkipped=1 'ade.updateChannel="beta"' ade.zoom=1.1
+  python3 "$here/seed.py" "$store" dray.onboarded=1 dray.signInSkipped=1 ade.zoom=1.1 $told
   echo kept > ~/.dray/marker
   open "$app"
   within 60 up || fail "today's app did not open again"
   old=$(server)
-  "$work/see" "restart to update" 180 || fail "$stable was not offered $1"
+  "$work/see" "restart to update" 180 || fail "$shipped was not offered $1"
   shot offered-by-stable
 }
 
@@ -125,6 +131,18 @@ under_a_page() {
   spctl --assess --type exec "$app"
 }
 
+# The app that runs, on Stable, looks and is offered nothing.
+offered_nothing() {
+  quit
+  settings '.["ade.updateChannel"] = "stable"'
+  : > "$shots/requests.log"
+  open "$app"
+  within 60 grep -q "GET /dray/stable.json" "$shots/requests.log" || fail "it did not look"
+  ! "$work/see" "restart to update" 45 || fail "$version was offered $(jq -r .version "$feeds/stable.json")"
+  is "$version" || fail "it is $(installed) by now"
+  shot "$1"
+}
+
 # As a Mac that never had Dray.
 clean() {
   quit
@@ -138,13 +156,15 @@ clean() {
 say "a feed of our own"
 curl -fsS -o "$feeds/stable.json" https://monorepo-labs.github.io/dray/stable.json
 stable=$(jq -r .version "$feeds/stable.json")
+case $stable in 0.*) shipped=$stable ;; *) shipped=0.52.3 ;; esac
 curl -fsS -o "$work/out.json" https://monorepo-labs.github.io/dray/beta.json
 out=$(jq -r .version "$work/out.json")
 [[ "$out" == 1.* ]] || fail "the Beta that is out is $out, which is not this app"
-mkdir -p "$downloads/v$stable" "$downloads/rune-v$out" "$downloads/rune-v$version" "$downloads/rune-v$next"
+stable_url=$(jq -r '.platforms["darwin-aarch64"].url' "$feeds/stable.json")
+mkdir -p "$(dirname "$site/${stable_url#https://}")" "$downloads/rune-v$out" "$downloads/rune-v$version" "$downloads/rune-v$next"
 curl -fsS -o "$downloads/rune-v$out/Dray_universal.app.tar.gz" "$(jq -r '.platforms["darwin-aarch64"].url' "$work/out.json")"
-curl -fsS -o "$downloads/v$stable/Dray_universal.app.tar.gz" "$(jq -r '.platforms["darwin-aarch64"].url' "$feeds/stable.json")"
-curl -fsSL -o "$work/shipped.dmg" "https://github.com/monorepo-labs/dray/releases/download/v$stable/Dray_${stable}_universal.dmg"
+curl -fsS -o "$site/${stable_url#https://}" "$stable_url"
+curl -fsSL -o "$work/shipped.dmg" "https://github.com/monorepo-labs/dray/releases/download/v$shipped/Dray_${shipped}_universal.dmg"
 cp "$work/out.json" "$feeds/beta.json"
 # Not over the one that is out, which the feed out there signs.
 [ "$out" = "$version" ] || cp "$made/Dray_universal.app.tar.gz" "$downloads/rune-v$version/"
@@ -195,7 +215,7 @@ jq --arg v "$next" --arg sig "$(cat "$file.sig")" --arg url "https://downloads.d
 launchctl setenv DRAY_NO_ANALYTICS 1
 
 say "the Beta that is out, $out, into $version with a page open"
-shipped_offers "$out"
+shipped_offers "$out" beta
 take "$out"
 sleep 12
 page 150
@@ -205,14 +225,23 @@ under_a_page "$engine_was" "$engine" from-the-beta-out
 is "$version" || fail "still $(installed)"
 [ -f ~/.dray/marker ] || fail "~/.dray did not survive"
 jq -e '.["ade.updateChannel"] == "beta" and .["ade.zoom"] == 1.1' ~/.dray/rune-ui.json || fail "the settings did not survive"
+if [[ "$version" != *-* ]]; then
+  say "Beta off on $version, with $stable on Stable and then itself"
+  offered_nothing "beta-off-under-$stable"
+  cp "$feed" "$feeds/stable.json"
+  offered_nothing beta-off
+fi
 clean
 cat "$shots/requests.log" > "$shots/requests-from-beta.log"
 : > "$shots/requests.log"
 
-say "today's Dray, $stable, into $version"
+[[ "$version" == *-* ]] && on=beta || on=
+say "the last Tauri Dray, $shipped, on ${on:-Stable}, into $version"
 cp "$made/Dray_universal.app.tar.gz" "$downloads/rune-v$version/"
 cp "$feed" "$feeds/beta.json"
-shipped_offers "$version"
+# With notes, as rune-stable.yml writes it.
+[ -n "$on" ] || jq '.notes = "### New\n\n- **A title.** And `more`."' "$feed" > "$feeds/stable.json"
+shipped_offers "$version" $on
 take "$version"
 sleep 12
 shot updated
@@ -222,7 +251,7 @@ spctl --assess --verbose=2 --type exec "$app"
 within 60 eval '! kill -0 '"$old" || fail "the old server stayed"
 within 30 serving || fail "no server"
 [ -f ~/.dray/marker ] || fail "~/.dray did not survive"
-jq -e '.["ade.updateChannel"] == "beta"' ~/.dray/rune-ui.json || fail "Beta was not carried over"
+jq -e --arg on "$on" '(.["ade.updateChannel"] // "") as $is | $is == $on or ($on == "" and $is == "stable")' ~/.dray/rune-ui.json || fail "it is on another channel"
 # Beta alone proves nothing: the app picks it by itself where nothing says.
 jq -e '.["ade.zoom"] == 1.1 and .["dray.carried"] == "all"' ~/.dray/rune-ui.json || fail "the settings were not carried over"
 cp ~/.dray/rune-ui.json "$shots/ui-after-update.json"
@@ -235,7 +264,11 @@ engine_runs "$engine" || fail "the page is not in engine $engine"
 
 say "into the version after"
 cp "$work/next.json" "$feeds/beta.json"
+[ -n "$on" ] || { quit; settings '.["ade.updateChannel"] = "beta"'; open "$app"; within 60 up || fail "it did not open"; }
 under_a_page "$engine" "$engine" the-next
+# The next is this very app under a higher number, so a stable one has no beta to
+# leave: that was tried above.
+if [ -z "$on" ]; then say "all of it passed"; exit; fi
 cp "$feed" "$feeds/beta.json"
 
 say "back to Stable"

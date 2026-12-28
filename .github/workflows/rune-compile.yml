@@ -275,10 +275,33 @@ jobs:
           if ($app.HasExited) { throw "the app exited with $($app.ExitCode)" }
           if (-not (Test-Path "$env:DRAY_HOME\serve-port")) { throw "the app started no server" }
           Stop-Process -Id $app.Id -Force
+          foreach ($f in 'dray-cli.exe', 'dray-island.exe') { if (-not (Test-Path "$dir\$f")) { throw "the installer has no $f" } }
+      # A stable version has an MSI too, which is only unpacked: the runner has
+      # the app by now.
+      - name: Gather the installers
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = New-Item -ItemType Directory "$env:RUNNER_TEMP\packed"
+          Copy-Item "$env:BUNDLE/nsis/*-setup.exe" $out
+          $stable = (Get-Content apps/rune/VERSION -Raw) -notmatch '-'
+          $msi = @(Get-ChildItem "$env:BUNDLE/msi/*.msi" -ErrorAction SilentlyContinue)
+          if ($msi.Count -ne [int]$stable) { throw "$($msi.Count) MSIs, for a stable version: $stable" }
+          foreach ($m in $msi) {
+            # Backslashes: msiexec takes a `/` in TARGETDIR for nowhere.
+            $to = "$env:RUNNER_TEMP\unpacked"
+            $p = Start-Process msiexec -Wait -PassThru -ArgumentList '/a', "`"$($m.FullName)`"", '/qn', "TARGETDIR=`"$to`""
+            if ($p.ExitCode) { throw "msiexec /a failed with $($p.ExitCode)" }
+            foreach ($f in 'dray-app.exe', 'dray-cli.exe', 'dray-island.exe') {
+              if (-not (Get-ChildItem -Recurse $to -Filter $f)) { throw "the MSI has no $f" }
+            }
+            Copy-Item $m.FullName $out
+          }
+          Get-ChildItem $out
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: packed-windows
-          path: ${{ env.BUNDLE }}/nsis/*-setup.exe
+          path: ${{ runner.temp }}/packed
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
