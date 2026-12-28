@@ -9,6 +9,7 @@
 # Beta, which finds the new one by the version between, with Stable still at the
 # Tauri app's; then Beta turned off.
 set -euo pipefail
+[ ! -f "$(dirname "$0")/wait" ] || exit 0 # Windows alone
 [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] || { echo "only on a Mac of GitHub's, which is thrown away" >&2; exit 1; }
 way=$1 made=$(cd "$2" && pwd)
 here=$(cd "$(dirname "$0")" && pwd)
