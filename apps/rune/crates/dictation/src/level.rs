@@ -133,6 +133,15 @@ const WANDER: [f32; 4] = [0.11, 0.06, 0.11, 0.09];
 /// How fast each of the four follows the voice, so they never rise as one.
 const FOLLOWS: [f32; 4] = [0.07, 0.15, 0.08, 0.11];
 
+/// What the page's light is for: a voice, the words being written, or nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Glow {
+    On,
+    /// Sinks over a second and a half to a dim rest, and stays.
+    Waiting,
+    Off,
+}
+
 /// The page beam's frame loop. It moves slower than [`Swell`]: a whole page
 /// jumping with each syllable would flicker.
 #[derive(Clone, Copy, Debug, Default)]
@@ -148,14 +157,18 @@ pub struct Crest {
 
 impl Crest {
     /// Moves one 60th of a second towards `target`.
-    pub fn step(&mut self, on: bool, target: f32) {
+    pub fn step(&mut self, light: Glow, target: f32) {
         for (heard, rate) in self.heard.iter_mut().zip(FOLLOWS) {
             let rate = if target > *heard { rate } else { rate * 0.3 };
             *heard += (target - *heard) * rate;
         }
         // Two in a row, so it gathers speed rather than jumping off.
-        let rate = if on { 0.16 } else { 0.1 };
-        self.rise += (on as u32 as f32 - self.rise) * rate;
+        let (to, rate) = match light {
+            Glow::On => (1.0, 0.16),
+            Glow::Waiting => (0.5, 0.055),
+            Glow::Off => (0.0, 0.1),
+        };
+        self.rise += (to - self.rise) * rate;
         self.up += (self.rise - self.up) * rate;
         self.sway += (0.5 + 2.2 * self.heard[1]) / 60.0;
     }
@@ -296,7 +309,7 @@ mod tests {
                 if frame % 3 == 0 {
                     voice = ear.hear(db(peak));
                 }
-                crest.step(true, voice);
+                crest.step(Glow::On, voice);
                 sum += crest.heights()[1];
             }
             sum / 600.0
@@ -310,11 +323,16 @@ mod tests {
     fn the_page_beam_is_up_in_half_a_second_and_then_goes_out() {
         let mut crest = Crest::default();
         for _ in 0..30 {
-            crest.step(true, 0.6);
+            crest.step(Glow::On, 0.6);
         }
         assert!(crest.up > 0.9, "{crest:?}");
+        // The words are being written: down to its rest over a second and a half.
+        for frame in 1..=600 {
+            crest.step(Glow::Waiting, 0.0);
+            assert!(crest.up > 0.49 && (frame < 90 || crest.up < 0.55), "{frame} {crest:?}");
+        }
         let frames = (0..300).find(|_| {
-            crest.step(false, 0.0);
+            crest.step(Glow::Off, 0.0);
             crest.is_out()
         });
         assert!(frames.is_some_and(|n| n > 40), "{frames:?}");
@@ -325,7 +343,7 @@ mod tests {
         for level in [0.0, 0.5, 1.0] {
             let mut crest = Crest::held(level);
             for _ in 0..3600 {
-                crest.step(true, level);
+                crest.step(Glow::On, level);
                 let [left, tall, dip, right] = crest.heights();
                 assert!(left < dip && dip < right && right < tall, "{crest:?}");
                 assert!(tall < 1.1, "{tall}");

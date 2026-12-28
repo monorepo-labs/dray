@@ -3,7 +3,7 @@
 use rune::{Anim, Color, Cursor, Curve, Easing, El, Icon, Spring, Tx, col, el, icon, row, text};
 use ui_base::dray_core::store::SessionStatus;
 use ui_base::icons::lucide;
-use ui_base::kit::{Button, Size, Tip, Variant, focus_ring, grow, kbd, shadows, veiled};
+use ui_base::kit::{self, Button, Size, Tip, Variant, focus_ring, grow, kbd, shadows, veiled};
 use ui_base::shell::COLUMN;
 use ui_base::{Action, App, Landmark, Place, Shortcut, Start, Tray, fade, json, keycaps, radius, taggable, type_};
 use ui_editor::{Editor, Field};
@@ -215,14 +215,20 @@ fn field(app: &App, key: &Key, new: bool) -> El {
         None => field.placeholder(target.unwrap_or_else(|| placeholder(app, key, new))),
     };
     let (files, asks) = (key.clone(), key.clone());
-    field
+    let landing = state::landed(app, key).filter(|_| new);
+    let field = field
+        .mark(landing.map(|(_, from)| from))
         .on_files(move |app: &mut App, content, tx| {
             ui_attachments::paste(app, files.as_deref(), content, tx, {
                 let asks = asks.clone();
                 move |app, words, tx| state::pasted(app, &asks, words, tx)
             })
         })
-        .build(look)
+        .build(look);
+    match landing {
+        Some((l, _)) => kit::landed(look, field, &l.now, &l.start, type_::PROMPT.line_height),
+        None => field,
+    }
 }
 
 /// What the box says while empty. The two that are always there lead, so the

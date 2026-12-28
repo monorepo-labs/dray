@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 
+use ui_base::landing::landing;
 use ui_base::rune::Tx;
 use ui_base::{json, Action, App, Page, Part, Reply, Sound, Start, Value};
 
@@ -521,4 +522,38 @@ fn the_app_answers_every_dictation_command() {
         assert!(answered || *cmd == "transcription_level", "{cmd}");
     }
     assert!(crate::engine::work("list_projects", &json!({})).is_none());
+}
+
+#[test]
+fn a_wave_greets_words_on_the_new_task_page_and_nothing_else() {
+    let words = || json!({ "kind": "text", "value": "a new idea" });
+    let greeted = |app: &App| landing(app).map(|l| l.words.clone());
+    let new_task = || {
+        let mut app = app(None);
+        app.nav.page = Page::NewTask;
+        app
+    };
+
+    let mut heard = new_task();
+    dictate(&mut heard, words());
+    assert_eq!(greeted(&heard).as_deref(), Some("a new idea"));
+
+    let mut chat = app(Some("a"));
+    dictate(&mut chat, words());
+    let mut silent = new_task();
+    dictate(&mut silent, json!({ "kind": "empty" }));
+    let mut lost = new_task();
+    dictate(&mut lost, failed("no", None));
+    let mut cancelled = new_task();
+    record(&mut cancelled);
+    recorder::cancel(&mut cancelled, &mut Tx::default());
+    answer(&mut cancelled, "cancel_transcription", Ok(Value::Null));
+    let mut still = new_task();
+    let mut facts = still.window.get();
+    facts.reduced_motion = true;
+    still.window.set(facts);
+    dictate(&mut still, words());
+    for app in [chat, silent, lost, cancelled, still] {
+        assert_eq!(greeted(&app), None);
+    }
 }
