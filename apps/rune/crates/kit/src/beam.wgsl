@@ -5,8 +5,7 @@
 // params[1] stretch, light, brightness, 1 where the clock drives the travel
 // params[2] the mask: solid to, gone by (shares of the height, from the edge),
 //           then gone at, solid from (px in from each side); for `fs_page`, the
-//           most it covers of a light page with words on it, 0 with none,
-//           the px up from the element's foot it rises from, and those hidden above that
+//           px up from the element's foot it rises from, and those hidden above that
 // params[3] 1 flips it onto the top edge; empty px past the lit edge;
 //           then the box `fs_page` draws the beam in before widening it
 // params[4] `fs_page`: its top's height at the far left, tallest, dip and right (live)
@@ -281,11 +280,11 @@ fn fs_page(in: RuneShaderIn) -> @location(0) vec4<f32> {
     let light = how.y > 0.5;
     let b = beam_now();
     let box = u_rune.params[3].zw;
-    let foot = u_rune.params[2].y;
+    let foot = u_rune.params[2].x;
     let px = (1.0 - in.uv.y) * u_rune.size.y - foot;
     // All of it as far as it is hidden, or at rest the best of it is never seen.
     let tall = crest(in.uv.x) * (u_rune.size.y - foot);
-    let under = min(u_rune.params[2].z, 0.6 * tall);
+    let under = min(u_rune.params[2].y, 0.6 * tall);
     let up = max(px - under, 0.0) / (tall - under);
     if (up >= 1.0) { return vec4<f32>(0.0); }
     let p = vec2(in.uv.x * box.x, box.y * (1.0 - 0.85 * up));
@@ -312,9 +311,6 @@ fn fs_page(in: RuneShaderIn) -> @location(0) vec4<f32> {
         let thin = min(1.3 * paint * pow(1.0 - up, 1.8), 1.0);
         let thick = min(1.3 * paint * pow(1.0 - up, 1.8 + 0.8 * voiced), 1.0);
         a = mix(thin, 1.0 - pow(1.0 - thick, 1.0 + 2.0 * voiced), 2.0 / 3.0);
-        // Levels off at `most`, so the foot gives way and the faint top hardly does.
-        let most = u_rune.params[2].x;
-        if (most > 0.0) { a = mix(a, most * (1.0 - pow(1.0 - a, 0.7 / most)), voiced); }
     }
     // Out again below its foot, or it would end in a line where what hides that thins.
     if (px < 0.0) { a *= 1.0 + px / foot; }

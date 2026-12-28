@@ -16,7 +16,7 @@ pub(crate) fn on() -> bool {
 pub(crate) fn answer(cmd: &str) -> Option<Reply> {
     match cmd {
         "start_transcription" | "cancel_transcription" => Some(Ok(Value::Null)),
-        "stop_transcription" => Some(Ok(json!({ "kind": "text", "value": "Make the beam the page's own." }))),
+        "stop_transcription" => Some(Ok(json!({ "kind": "text", "value": "Words nobody said." }))),
         _ => None,
     }
 }

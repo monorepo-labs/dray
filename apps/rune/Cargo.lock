@@ -3426,7 +3426,6 @@ dependencies = [
  "ui-base",
  "ui-breaks",
  "ui-dictation",
- "ui-splits",
 ]
 
 [[package]]

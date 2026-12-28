@@ -1,8 +1,7 @@
 //! The microphone button, and the beam that shows it hears you.
 //!
-//! Draws the composer's [`Place::ComposerSend`], and the beam behind the page or
-//! the chat being dictated in, on [`Place::Backdrop`] and [`Place::ChatBackdrop`].
-//! Chats that share one composer have it in that box instead, on [`Place::ComposerGlow`].
+//! Draws the composer's [`Place::ComposerSend`] and [`Place::ComposerGlow`], and the
+//! new task page's own beam behind it all, on [`Place::Backdrop`].
 //! What a press does, and where the words go, is `ui_dictation::recorder`.
 
 mod control;
@@ -13,7 +12,6 @@ use ui_base::kit::{page_beam, page_beam_shaders, voice_beam};
 use ui_base::{Action, App, HostCall, Page, Part, Place, Shortcut, View, Work, holiday, pressed};
 use ui_dictation::engine;
 use ui_dictation::recorder::{self, Recorder};
-use ui_splits::groups;
 
 pub struct Dictation;
 
@@ -58,22 +56,16 @@ impl Part for Dictation {
         match place {
             Place::ComposerSend(composer) => Some(control::draw(app, composer)),
             Place::Backdrop(Page::NewTask) => {
-                let voice = app.part::<Recorder>()?.page_beam()?;
+                let voice = app.part::<Recorder>()?.page_beam(&recorder::composer(app))?;
                 Some(page_beam(
                     app.look(),
                     "dictation/page-beam",
                     voice,
-                    false,
                     holiday::horizon(app),
                 ))
             }
-            // The words land where the recording began, and only there does it glow.
-            Place::ChatBackdrop(chat) if !shares_box(app, chat) => {
-                let here = chat.map(str::to_string).or_else(|| recorder::composer(app));
-                let voice = app.part::<Recorder>()?.page_beam_in(&here)?;
-                Some(page_beam(app.look(), "dictation/page-beam", voice, true, [0.0; 2]))
-            }
-            Place::ComposerGlow(chat) if shares_box(app, chat) => {
+            // A new task has the page's instead, bar one that is a bot's first message.
+            Place::ComposerGlow(chat) if chat.is_some() || app.welcome_bot().is_some() => {
                 let light = app.part::<Recorder>()?.beam()?;
                 Some(voice_beam(app.look(), "dictation/beam", light))
             }
@@ -102,8 +94,7 @@ impl Part for Dictation {
 
     /// Dictating into a new task warms its agent, the way typing does.
     fn frame(&self, _: f64, app: &mut App, tx: &mut Tx) -> bool {
-        if matches!(app.nav.page, Page::NewTask | Page::Task) && !std::mem::replace(&mut app.part_mut::<Warm>().0, true)
-        {
+        if app.nav.page == Page::NewTask && !std::mem::replace(&mut app.part_mut::<Warm>().0, true) {
             tx.prewarm_shaders(page_beam_shaders());
         }
         let on = app.on_screen().is_none() && recorder::dictating(app);
@@ -131,11 +122,6 @@ impl Part for Dictation {
         }
         escaped(app, key, tx)
     }
-}
-
-/// Whether `chat` is in a grid, whose panes have one composer between them.
-fn shares_box(app: &App, chat: Option<&str>) -> bool {
-    chat.is_some_and(|id| groups::active(app).is_some_and(|grid| grid.holds(id)))
 }
 
 fn escaped(app: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
@@ -246,38 +232,17 @@ mod tests {
     }
 
     #[test]
-    fn only_the_chat_dictated_in_glows() {
+    fn a_new_task_is_dark_while_a_chat_is_dictated_in() {
         let mut app = app();
         app.nav.page = Page::Task;
         app.nav.session = Some("a".into());
-        let glows = |app: &App, chat| Dictation.draw(Place::ChatBackdrop(chat), app).is_some();
-        assert!(!glows(&app, Some("a")));
         mod_d(&mut app);
-        assert!(glows(&app, Some("a")) && !glows(&app, Some("b")));
-        // Its words still land in the first, whichever is open by then.
-        app.nav.session = Some("b".into());
-        assert!(!glows(&app, Some("b")));
-    }
-
-    #[test]
-    fn chats_that_share_a_box_have_the_beam_in_it() {
-        let mut app = app();
-        ui_base::fixture::world(&mut app);
-        app.answers(&[("start_transcription", Value::Null)]);
-        app.nav.page = Page::Task;
-        app.nav.session = Some("idle".into());
+        let lit = |app: &App| Dictation.draw(Place::Backdrop(Page::NewTask), app).is_some();
+        app.nav.page = Page::NewTask;
+        assert!(!lit(&app));
+        app.part_mut::<Recorder>().phase = Phase::Idle;
         mod_d(&mut app);
-        let drawn = |app: &App| {
-            let at = |place| Dictation.draw(place, app).is_some();
-            [
-                at(Place::ChatBackdrop(Some("idle"))),
-                at(Place::ComposerGlow(Some("idle"))),
-            ]
-        };
-        assert_eq!(drawn(&app), [true, false]);
-        let group = serde_json::json!([{ "id": 1, "columns": [["idle"], ["done"]], "space": null }]);
-        app.prefs.set(ui_base::store::split::GROUPS_KEY, group);
-        assert_eq!(drawn(&app), [false, true]);
+        assert!(lit(&app));
     }
 
     #[test]

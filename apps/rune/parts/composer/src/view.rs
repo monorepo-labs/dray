@@ -1,13 +1,11 @@
 //! The composer drawn.
 
-use rune::{Anim, Color, Cursor, Curve, Easing, El, Icon, Shadow, Spring, Tx, col, el, icon, row, text};
+use rune::{Anim, Color, Cursor, Curve, Easing, El, Icon, Spring, Tx, col, el, icon, row, text};
 use ui_base::dray_core::store::SessionStatus;
 use ui_base::icons::lucide;
 use ui_base::kit::{Button, Size, Tip, Variant, focus_ring, grow, kbd, shadows, veiled};
 use ui_base::shell::COLUMN;
-use ui_base::{
-    Action, App, Landmark, Place, Shortcut, Start, Tray, fade, json, keycaps, over, radius, taggable, type_,
-};
+use ui_base::{Action, App, Landmark, Place, Shortcut, Start, Tray, fade, json, keycaps, radius, taggable, type_};
 use ui_editor::{Editor, Field};
 
 use crate::state::{self, Key};
@@ -136,21 +134,12 @@ fn card(app: &App, session: Option<&str>, key: &Key, new: bool) -> El {
     let mut card = col().key("card").w_full().radius(radius::XXL);
     if !new {
         let own = look.shadow("--shadow-composer");
-        let mut shadow = if own.is_empty() {
+        let shadow = if own.is_empty() {
             look.shadow("--shadow-surface")
         } else {
             own
         };
-        let mut fill = look.c.composer;
-        // A glow behind the chat would light up the box's see-through edge, so both it
-        // and the fill lie on the bare page's colour there.
-        if app.draw(Place::ChatBackdrop(session)).is_some() {
-            let page = look.tab();
-            fill = over(fill, page);
-            // Rune paints the first of them lowest.
-            shadow.splice(0..0, rims(&shadow, page));
-        }
-        card = veiled(shadows(card, shadow), fill)
+        card = veiled(shadows(card, shadow), look.c.composer)
             .border(1.0, look.var("--edge-surface"))
             .border_layout();
     }
@@ -166,16 +155,6 @@ fn card(app: &App, session: Option<&str>, key: &Key, new: bool) -> El {
         .children(app.draw(Place::Attachments(tray)))
         .child(line(app, session, key, new))
         .children(app.draw(Place::DropToAttach))
-}
-
-/// The rings among `shadows`, in `under` alone, to lie beneath them.
-fn rims(shadows: &[Shadow], under: Color) -> Vec<Shadow> {
-    let ring = |s: &&Shadow| !s.inset && s.blur == 0.0 && (s.x, s.y) == (0.0, 0.0);
-    shadows
-        .iter()
-        .filter(ring)
-        .map(|s| Shadow { color: under, ..*s })
-        .collect()
 }
 
 /// The text and the controls: beside each other, or the text's own whole line
@@ -521,21 +500,4 @@ fn settled_bar(app: &App, id: &str) -> El {
         .px(16.0)
         .pb(50.0)
         .child(bar)
-}
-
-#[cfg(test)]
-mod tests {
-    use ui_base::theme::{Palette, Theme};
-
-    use super::*;
-
-    #[test]
-    fn only_a_ring_gets_a_rim() {
-        for dark in [true, false] {
-            let shadow = Theme::new(Palette::Default, dark, false).shadow("--shadow-composer");
-            let rims = rims(&shadow, Color::WHITE);
-            assert_eq!(rims.len(), 1, "dark={dark}");
-            assert_eq!((rims[0].spread, rims[0].color), (1.0, Color::WHITE));
-        }
-    }
 }

@@ -177,9 +177,6 @@ fn frame(app: &App) -> El {
     if shell.backdrop.is_some() {
         shell.main = over_backdrop(shell.main);
     }
-    if !centered && !paged(page) && view(app) == View::Chat {
-        shell.backdrop = app.draw(Place::ChatBackdrop(session));
-    }
     if let Some(id) = session {
         shell.share = app.panes.share;
         let cards = |left| (0..).map_while(move |n| app.draw(Place::SplitCards(id, left, n)));

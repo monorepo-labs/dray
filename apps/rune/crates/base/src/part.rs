@@ -275,9 +275,6 @@ pub enum Place<'a> {
     Cover,
     /// The mute button in the titlebar row of a full-window page. Exactly one part answers it.
     MuteButton,
-    /// Behind a chat, its composer included, filling its pane and taking no click.
-    /// `None` is a bot's chat before its first message.
-    ChatBackdrop(Option<&'a str>),
     /// Behind a page's contents, on its card, clipped with it and taking no
     /// click. Every part's is drawn, the first of them lowest. The card is wrapped in
     /// [`crate::over_backdrop`] while there is one.

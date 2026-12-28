@@ -54,10 +54,6 @@ impl Default for PageVoice {
     }
 }
 
-/// The most of a light page a beam with words on it covers. The muted ink on it then
-/// still stands out more than dark mode's does on its own.
-const TEXT_COVER: f32 = 0.25;
-
 struct Shape {
     stretch: f32,
     brightness: f32,
@@ -153,17 +149,16 @@ pub fn page_beam_shaders() -> [ShaderSpec; 2] {
 }
 
 /// [`voice_beam`] along the whole foot of a page, uneven at the top. It fills its
-/// parent and takes no click. Draw it only while it is lit, too. `under_text` holds
-/// it back in light mode, where small grey words are lost on it. It rises from the
+/// parent and takes no click. Draw it only while it is lit, too. It rises from the
 /// first of `foot`, in points up the page, behind what hides it as far as the second.
-pub fn page_beam(look: &Look, key: &str, voice: &PageVoice, under_text: bool, foot: [f32; 2]) -> El {
+pub fn page_beam(look: &Look, key: &str, voice: &PageVoice, foot: [f32; 2]) -> El {
     let [w, h] = PAGE_BOX;
     let [foot, clear] = foot;
     let uniforms = || {
         ShaderUniforms::new()
             .live_vec4(&voice.light)
             .vec4([1.0, !look.dark as u32 as f32, 1.0, 0.0])
-            .vec4([if under_text { TEXT_COVER } else { 0.0 }, foot, clear - foot, 0.0])
+            .vec4([foot, clear - foot, 0.0, 0.0])
             .vec4([0.0, SPILL, w, h])
     };
     let shader = |spec: &ShaderSpec, uniforms| {

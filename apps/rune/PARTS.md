@@ -432,6 +432,7 @@ The window's frame. **Done.** What other jobs hang on it:
 - **What `Place::AboveComposer` answers lies straight in the main column**, over the composer's row, as in React. A task's card takes at most 70% of the column and scrolls past that: in a wrapper of its own it lifted the composer over its buttons (#2780). One taller than its room opens on its question. `app/src/foot.rs` holds every card to it.
 - The new task has a view of its own, `app.new_task_view()`: a terminal lit in its row, or the browser. `Action::Show` sets it while the new task is up, and a task's view otherwise.
 - `app.nav.main()` is the page the frame shows, under New bot and Settings. Ask it, not `nav.page`, for what is on screen.
+- **`Place::Backdrop` is every part's, the first in `PARTS` lowest**: the voice's glow, then the holiday scene.
 - On glass the frame's own pieces wear `Theme::frame_scrim`. `DRAY_UI_GLASS=1 ./snap <part>` draws a Mac's window.
 - `Place::PagePanel` is a page's panel, a sheet of its own beside the page's, and `None` with nothing picked.
 - The branch button knows git's own reading of the branch only from the pull request on it (`branch.rs`); a checkout moved by hand shows the recorded name until `pr-panel` shares its `head`.
@@ -825,7 +826,14 @@ Files: `components/UpdateRow.tsx` `components/ServerUpdateDialog.tsx` `component
 
 The microphone button, its beam, dictating into the composer. The engine is Rust in `src-tauri`, app-only.
 
-The button and the shortcut are `parts/dictation`. What they do is `crates/dictation`, which the composer reads too: `recorder` is `useRecorder`, and `engine` compiles the desktop's own capture, live decode and model by path. The part answers the app's own transcription commands (`Part::answer`), so `dictation-settings` asks with a plain `app.call`. Dray Island dictates through `Part::host` and `engine::answer_host`: one recorder, two clients, and neither may stop the other's. The beam is `ui_kit::{voice_beam, agent_beam}`; `tabs` and `pages` want the second.
+The button and the shortcut are `parts/dictation`. What they do is `crates/dictation`, which the composer reads too: `recorder` is `useRecorder`, and `engine` compiles the desktop's own capture, live decode and model by path. The part answers the app's own transcription commands (`Part::answer`), so `dictation-settings` asks with a plain `app.call`. Dray Island dictates through `Part::host` and `engine::answer_host`: one recorder, two clients, and neither may stop the other's.
+
+**The new task page's light is the page's own, unlike React's**, which keeps it in the box, as chats do here too. All of it is in `kit/src/beam.rs`: `page_beam` is the page's, `voice_beam` the box's, and `agent_beam` is for `tabs` and `pages`.
+
+- It lies behind the page (`Place::Backdrop`), and only while the words are for that page's own draft.
+- It hears through `level::Ear`, which learns the room's own noise: in silence it rests as a faint band at the foot. `level::Crest` moves its top.
+- With the holiday scene up it rises from just under the snow's edge (`ui_base::holiday::horizon`).
+- `DRAY_VOICE=1` in a dev build dictates a made-up voice, with no microphone. `./snap app voice-new-task-loud` and its neighbours draw it.
 
 The composer hides Send while `Part::dictating` says so and offers Esc through `Part::typing_key`; the draft is followed by its `Typed` and `Compose`.
 
@@ -843,7 +851,7 @@ Files: `components/AccountGate.tsx` `components/SignInGate.tsx` `lib/signInGate.
 
 `parts/holiday` · needs `theme` · [cases](port/holiday.md) · 2,644 lines
 
-The Christmas scene. **Done.** The frame draws its scene, and `new-task` its foot. The days and the pref are `ui_base::holiday`, which `Holiday mode` in Settings sets. It waits on `composer`: draw `Place::OnWordmark` over the 120×40 wordmark, and send `Action::Lies` with where the whole form (wordmark, toolbar and box) and its open list lie, `None` once gone.
+The Christmas scene. **Done.** The frame draws its scene, over the voice's glow, and `new-task` its foot. It says where its snow ends in `ui_base::holiday::set_horizon`, which the glow rises from. The days and the pref are `ui_base::holiday`, which `Holiday mode` in Settings sets. It waits on `composer`: draw `Place::OnWordmark` over the 120×40 wordmark, and send `Action::Lies` with where the whole form (wordmark, toolbar and box) and its open list lie, `None` once gone.
 
 `examples/live-holiday.rs` runs it in a window of its own until then; `DRAY_HOLIDAY=moves` or `still` picks the version.
 

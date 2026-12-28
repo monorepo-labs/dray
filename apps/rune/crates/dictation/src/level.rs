@@ -23,7 +23,15 @@ pub struct Ear {
     /// How loud the room is on its own, in dB: down at once with a quiet moment,
     /// up slowly, so speech never passes for it.
     room: f32,
+    /// The voice last heard, how many readings ago, and for how many it holds.
+    last: f32,
+    ago: u32,
+    holds: u32,
 }
+
+/// PulseAudio gives cpal its sound in blocks of 2s, with nothing to read in between
+/// (`docs/transcription.md`). Elsewhere no sound is silence at once.
+const HOLDS: u32 = if cfg!(target_os = "linux") { 45 } else { 0 };
 
 /// The quietest and loudest a room is taken for. Quieter, and a rustle would be
 /// a voice; louder, and a voice would be the room.
@@ -36,28 +44,38 @@ const SHOUT_DB: f32 = -12.0;
 impl Default for Ear {
     /// A room not heard yet is taken for a middling one.
     fn default() -> Ear {
-        Ear { room: -45.0 }
+        Ear {
+            room: -45.0,
+            last: 0.0,
+            ago: 0,
+            holds: HOLDS,
+        }
     }
 }
 
 impl Ear {
     /// One that has been in a quiet room for a while.
     pub fn settled() -> Ear {
-        Ear { room: ROOM_DB[0] }
+        Ear {
+            room: ROOM_DB[0],
+            ..Ear::default()
+        }
     }
 
     /// The voice in the last 50ms' `peak`, 0 to 1.
     pub fn hear(&mut self, peak: f32) -> f32 {
         // No sound at all is a microphone not giving any yet, not a quiet room.
         if peak.is_nan() || peak <= 0.0 {
-            return 0.0;
+            self.ago += 1;
+            return if self.ago <= self.holds { self.last } else { 0.0 };
         }
         let db = 20.0 * peak.log10();
         let off = db - self.room;
         self.room += if off < 0.0 { off * 0.35 } else { off.min(0.05) };
         self.room = self.room.clamp(ROOM_DB[0], ROOM_DB[1]);
         let from = self.room + CLEAR_DB;
-        ((db - from) / (SHOUT_DB - from)).clamp(0.0, 1.0)
+        (self.last, self.ago) = (((db - from) / (SHOUT_DB - from)).clamp(0.0, 1.0), 0);
+        self.last
     }
 }
 
@@ -236,6 +254,20 @@ mod tests {
         }
         assert_eq!(after(|_| 0.0).1, 0.0);
         assert_eq!(after(|_| f32::NAN).1, 0.0);
+    }
+
+    #[test]
+    fn a_voice_given_in_blocks_holds_from_one_to_the_next() {
+        let mut ear = Ear {
+            holds: 45,
+            ..Ear::settled()
+        };
+        for _ in 0..3 {
+            let voice = ear.hear(db(-22.0));
+            assert!(voice > 0.3);
+            assert!((0..39).all(|_| ear.hear(0.0) == voice));
+        }
+        assert_eq!((0..10).map(|_| ear.hear(0.0)).last(), Some(0.0));
     }
 
     #[test]

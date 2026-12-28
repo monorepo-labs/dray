@@ -64,14 +64,9 @@ impl Recorder {
         self.beam.lit.then_some(&self.beam.now.light)
     }
 
-    /// The same light as the new task page wears it.
-    pub fn page_beam(&self) -> Option<&PageVoice> {
-        self.beam.lit.then_some(&self.beam.now.page)
-    }
-
-    /// [`Recorder::page_beam`], where it is `target` that is dictated in.
-    pub fn page_beam_in(&self, target: &Target) -> Option<&PageVoice> {
-        self.page_beam().filter(|_| self.target == *target)
+    /// The same light as the new task page wears it, where it is `target` that is dictated in.
+    pub fn page_beam(&self, target: &Target) -> Option<&PageVoice> {
+        (self.beam.lit && self.target == *target).then_some(&self.beam.now.page)
     }
 
     /// Holds the beam where a voice this loud would, for a picture of it.

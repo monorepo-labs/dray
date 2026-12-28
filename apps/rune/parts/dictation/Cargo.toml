@@ -11,7 +11,6 @@ serde_json.workspace = true
 ui-base.workspace = true
 ui-breaks.workspace = true
 ui-dictation.workspace = true
-ui-splits.workspace = true
 
 [lints]
 workspace = true
