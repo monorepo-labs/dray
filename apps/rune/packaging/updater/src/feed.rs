@@ -92,4 +92,14 @@ mod tests {
         assert!(!is_wanted("0.52.1", "1.0.0", None, Channel::Stable));
         assert!(is_wanted("1.0.1", "1.0.0", None, Channel::Stable));
     }
+
+    /// 1.0.0 is on Beta first, and the same one on Stable days later.
+    #[test]
+    fn a_stable_build_that_was_on_beta_first() {
+        for channel in [Channel::Beta, Channel::Stable] {
+            assert!(is_wanted("1.0.0", "1.0.0-beta.3", None, channel));
+            assert!(!is_wanted("1.0.0", "1.0.0", None, channel), "the same, now on Stable");
+            assert!(!is_wanted("0.52.3", "1.0.0", None, channel), "still or again on Stable");
+        }
+    }
 }

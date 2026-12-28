@@ -2,9 +2,9 @@
 # What release-rune.yml works out about a release.
 #
 #   rune-release.sh newer <version> [<feeds>]
-#     Fails unless <version> is a beta that every reader on Beta would take:
-#     no lower than either channel's, read from the folder <feeds> or from
-#     where the apps read them.
+#     Fails unless every reader on Beta would take <version>: no lower than
+#     either channel's, read from the folder <feeds> or from where the apps read
+#     them.
 #   rune-release.sh feed <version> <dir> <url-base> <out.json>
 #     Writes beta.json for the files under <dir>, URLs under <url-base>, once
 #     each one's signature is found to be ours, over that file, for <version>.
@@ -58,14 +58,13 @@ artifacts() { # <run>
 case "${1:-}" in
   newer)
     version=$2 feeds=${3:-}
-    [[ "$version" == *-* ]] || { echo "$version is no beta, and this app is only for Beta" >&2; exit 1; }
     for channel in stable beta; do
       if [ -n "$feeds" ]; then
         out=$(jq -r .version "$feeds/$channel.json")
       else
         out=$(curl -fsS "https://monorepo-labs.github.io/dray/$channel.json" | jq -r .version)
       fi
-      # Prints the range's match, and nothing for none. `-p` as both are betas.
+      # Prints the range's match, and nothing for none. `-p` as betas are asked too.
       [ -n "$(npx --yes semver@7.7.3 -p -r ">=$out" "$version")" ] ||
         { echo "$version is older than $channel's $out: raise apps/rune/VERSION" >&2; exit 1; }
       echo "$version is no older than $channel's $out"
@@ -96,8 +95,9 @@ case "${1:-}" in
     fi
     [ -z "$("$here/linux-release.sh" files "$dir")" ] || "$here/linux-release.sh" entries "$out" "$dir" "$base"
     [ -z "$("$here/windows-release.sh" files "$dir")" ] || "$here/windows-release.sh" entries "$out" "$dir" "$base"
-    # Four for the Mac, three an arch for Linux, one for Windows: no MSI on a beta.
-    if [ "${GITHUB_REF_TYPE:-}" = tag ] && [ "$(jq '.platforms | length' "$out")" != 11 ]; then
+    # Four for the Mac, three an arch for Linux, two for Windows: no MSI on a beta.
+    [[ "$version" == *-* ]] && every=11 || every=12
+    if [ "${GITHUB_REF_TYPE:-}" = tag ] && [ "$(jq '.platforms | length' "$out")" != "$every" ]; then
       echo "a release wants every system, and has $(jq -c '.platforms | keys' "$out")" >&2
       exit 1
     fi
