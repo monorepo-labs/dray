@@ -19,7 +19,9 @@ impl Part for Scene {
     }
 
     fn draw(&self, place: Place, _: &App) -> Option<El> {
-        let count = |_: &mut App, _: &mut Tx| drop(CHANGES.fetch_add(1, Relaxed));
+        let count = |_: &mut App, _: &mut Tx| {
+            CHANGES.fetch_add(1, Relaxed);
+        };
         matches!(place, Place::Backdrop(Page::NewTask))
             .then(|| el().key("scene").w_full().h_full().on_mount(count).on_unmount(count))
     }
