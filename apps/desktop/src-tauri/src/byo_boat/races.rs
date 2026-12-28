@@ -203,7 +203,7 @@ fn an_update_cut_off_leaves_the_next_jobs_sandbox_alone() {
         let (was, now) = (left.clone(), next.clone());
         tokio::task::spawn_blocking(move || {
             tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
-                drop_cut_off_agents(&c).await;
+                drop_cut_off_upkeep(&c).await;
                 std::fs::write(&path, std::fs::read_to_string(&path).unwrap().replace(&was, &now)).unwrap();
                 tokio::time::sleep(Duration::from_secs(1)).await;
             });
@@ -463,6 +463,139 @@ fn the_daily_check_updates_dray_on_a_resting_sign_ins_sandbox() {
         assert_eq!((home.dray.as_deref(), home.dray_tried.as_deref()), (Some("0.32.0"), Some("0.37.0-beta.1")));
         assert!(std::fs::read_to_string(fake.home(&id).join(".local/bin/dray-serve")).unwrap().contains("0.32.0"));
     });
+}
+
+/// Has `tar` on sandbox `id` run `body` after noting the call: a shell function,
+/// so it stands in front of the host's own.
+fn with_tar(fake: &Fake, id: &str, body: &str) {
+    let profile = fake.home(id).join(".bash_profile");
+    let text = std::fs::read_to_string(&profile).unwrap();
+    let text = text.split("tar()").next().unwrap();
+    std::fs::write(&profile, format!("{text}tar() {{ echo >>~/tars; {body}; }}\n")).unwrap();
+}
+
+fn tars(fake: &Fake, id: &str) -> usize {
+    std::fs::read_to_string(fake.home(id).join("tars")).unwrap_or_default().lines().count()
+}
+
+/// A sign-ins sandbox holding a login, and a good base with its last build's
+/// steps on it.
+async fn signed_in_base(fake: &Fake) -> (String, String) {
+    let p = Account::first(Provider::Boat);
+    let (home, kept) = (fake.sandbox("boat", "stopped"), fake.sandbox("boat", "stopped"));
+    std::fs::create_dir_all(fake.home(&home).join(".codex")).unwrap();
+    std::fs::write(fake.home(&home).join(".codex/auth.json"), "new").unwrap();
+    edit_home(p, |h| h.sandbox = Some(home.clone())).await.unwrap();
+    saved(p, |b| {
+        (b.status, b.kept, b.built_at) = (BaseStatus::Ready, Some(kept.clone()), Some(BUILT.into()));
+        b.steps = vec![BuildStep { name: "Install".into(), detail: None, state: StepState::Done, log: None }];
+    })
+    .await;
+    (home, kept)
+}
+
+/// Waits on the row: it says a job runs before the job's handle is kept.
+async fn job_ends(c: &Conn) {
+    soon("the job ends", async || the_base(c).await.job.is_none()).await;
+}
+
+/// The first read after a wake packs everything and still exits 1 (#2822).
+#[cfg(unix)]
+#[test]
+fn a_sign_ins_read_that_fails_after_a_wake_is_tried_again() {
+    alone("a_sign_ins_read_that_fails_after_a_wake_is_tried_again", |fake| async move {
+        let c = on(Provider::Boat);
+        let (home, _) = signed_in_base(&fake).await;
+        let base = fake.sandbox("boat", "running");
+        with_tar(&fake, &home, "command tar \"$@\"; [ $(wc -l <~/tars) -gt 1 ]");
+        assert!(copy_logins(&c, &base).await.unwrap());
+        assert_eq!(tars(&fake, &home), 2);
+        assert_eq!(std::fs::read_to_string(fake.home(&base).join(".codex/auth.json")).unwrap(), "new");
+        assert!(c.get(&home).await.unwrap().stopped(), "it rests again");
+
+        with_tar(&fake, &home, "echo secret; return 1");
+        assert_eq!(copy_logins(&c, &base).await.unwrap_err(), "Couldn't read the sign-ins on Boat.");
+        assert_eq!(tars(&fake, &home), 2 + READ_TRIES, "no more tries than that");
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_sign_ins_job_nobody_asked_for_leaves_a_good_base_as_it_was() {
+    alone("a_sign_ins_job_nobody_asked_for_leaves_a_good_base_as_it_was", |fake| async move {
+        let c = on(Provider::Boat);
+        let (home, kept) = signed_in_base(&fake).await;
+        with_tar(&fake, &home, "return 1");
+        // As a build whose own copy failed leaves it.
+        edit_base(c.account, REPO, |b| b.logins_due = true).await.unwrap();
+        let was = the_base(&c).await;
+        copy_logins_due(&c).await;
+        assert_eq!(the_base(&c).await.job, Some(BaseJob::SignIns));
+        job_ends(&c).await;
+        assert_eq!(tars(&fake, &home), READ_TRIES);
+        let base = the_base(&c).await;
+        assert_eq!((base.status, &base.error, &base.steps), (BaseStatus::Ready, &None, &was.steps));
+        assert!(base.logins_due && base.kept.as_deref() == Some(kept.as_str()));
+        copy_logins_due(&c).await;
+        assert_eq!(the_base(&c).await.job, None, "not again at once");
+
+        // The reader signs in: that one starts at once, and says it failed.
+        logins_changed(&c).await.unwrap();
+        soon("the asked job", async || the_base(&c).await.job == Some(BaseJob::SignIns)).await;
+        job_ends(&c).await;
+        let base = the_base(&c).await;
+        assert_eq!((base.status, base.error.as_deref()), (BaseStatus::Failed, Some("Couldn't read the sign-ins on Boat.")));
+        assert_eq!(base.steps[1].state, StepState::Failed);
+
+        // One nobody asked for, on a failed base, mends it where it works.
+        with_tar(&fake, &home, "command tar \"$@\"");
+        edit_base(c.account, REPO, |b| b.logins_due = true).await.unwrap();
+        copy_logins_due(&c).await;
+        job_ends(&c).await;
+        let base = the_base(&c).await;
+        assert_eq!((base.status, base.error, base.logins_due), (BaseStatus::Ready, None, false));
+    });
+}
+
+/// A sign-in finished during another job is still the reader's, once that ends.
+#[cfg(unix)]
+#[test]
+fn a_sign_in_during_a_build_shows_its_failure_after() {
+    alone("a_sign_in_during_a_build_shows_its_failure_after", |fake| async move {
+        let c = on(Provider::Boat);
+        let (home, _) = signed_in_base(&fake).await;
+        with_tar(&fake, &home, "return 1");
+        edit_base(c.account, REPO, |b| b.status = BaseStatus::Building).await.unwrap();
+        logins_changed(&c).await.unwrap();
+        edit_base(c.account, REPO, |b| b.status = BaseStatus::Ready).await.unwrap();
+        copy_logins_due(&c).await;
+        job_ends(&c).await;
+        assert_eq!(the_base(&c).await.status, BaseStatus::Failed);
+    });
+}
+
+#[test]
+fn a_sign_ins_copy_cut_off_by_a_restart_stays_due_on_a_ready_base() {
+    alone("a_sign_ins_copy_cut_off_by_a_restart_stays_due_on_a_ready_base", |fake| async move {
+        let c = on(Provider::Boat);
+        signed_in_base(&fake).await;
+        edit_base(c.account, REPO, |b| (b.status, b.job) = (BaseStatus::Building, Some(BaseJob::SignIns))).await.unwrap();
+        let base = boat_bases(None).await.unwrap().remove(0);
+        assert_eq!((base.status, base.job, base.error, base.logins_due), (BaseStatus::Ready, None, None, true));
+    });
+}
+
+#[test]
+fn a_sign_ins_wait_doubles_to_a_day() {
+    let mut wait = LoginsWait { asked: true, held: None };
+    assert!(wait.over());
+    let mut waits = Vec::new();
+    for _ in 0..10 {
+        wait = wait.longer();
+        assert!(!wait.over() && !wait.asked);
+        waits.push(wait.held.unwrap().1.as_secs() / 60);
+    }
+    assert_eq!(waits, [10, 20, 40, 80, 160, 320, 640, 1280, 1440, 1440]);
 }
 
 /// A look over every machine leaves a stopped sandbox stopped and says so; a
