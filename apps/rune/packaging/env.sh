@@ -33,6 +33,10 @@ target_flags() {
   # program, and 10 MB of other languages left in the build folder. Dray never
   # picks one.
   export OPENCODE_RUNE_BUNDLE_I18N=1
+  # The terminal's emulator, a library that crate's build script leaves in the
+  # user's own cache folder and never looks for again. Beside the rest of the
+  # build, so whoever keeps one keeps both (cache.sh).
+  export GHOSTTY_VT_CACHE_DIR="${CARGO_TARGET_DIR:-$rune/target}/ghostty-vt"
   # Off, or the app's server would count itself a `dray-serve` release and be
   # offered that channel's updates.
   unset DRAY_CLI_VERSION

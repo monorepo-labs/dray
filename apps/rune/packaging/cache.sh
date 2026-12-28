@@ -56,6 +56,8 @@ trim() {
     # cargo cleans only a folder it made or one marked so, and linux/build.sh
     # makes this one for Docker.
     [ -f "$at/CACHEDIR.TAG" ] || echo 'Signature: 8a477f597d28d172789f06886806bc55' > "$at/CACHEDIR.TAG"
+    # The terminal's library stays, and not the Zig that built it: 530 MB.
+    rm -rf "$at"/ghostty-vt/zig-* "$at"/ghostty-vt/.work-*
     ours=()
     while IFS= read -r name; do ours+=("$name"); done < <(
       cd "$w" && cargo metadata --locked --format-version 1 --filter-platform "$triple" | jq -r '.packages[] | select(.source == null) | .name' | tr -d '\r' | sort -u)
