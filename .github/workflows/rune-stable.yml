@@ -23,9 +23,10 @@ on:
 permissions:
   contents: read
 
-# Never while release-rune.yml publishes: this is the name its tags have.
+# A group of its own: GitHub drops the older of two runs waiting in one, so in
+# release-rune.yml's a check here could drop a release.
 concurrency:
-  group: release-rune-tag
+  group: rune-stable-${{ inputs.check && github.run_id || 'release' }}
   cancel-in-progress: false
 
 defaults:
@@ -38,8 +39,10 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: write
+      actions: read
     env:
       VERSION: ${{ inputs.version }}
+      CHECK: ${{ inputs.check }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -54,23 +57,14 @@ jobs:
           set -euo pipefail
           tag="$(.github/scripts/rune-stable.sh may "$VERSION" updates "$RUNNER_TEMP/feed.json")"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          # From `main`, which the site and the apps' What's New read.
+          # From `main`, which the site and the apps' What's New read. The site
+          # shows a section as soon as it is there, so a check asks for none.
           gh api -H "Accept: application/vnd.github.raw" "repos/$GITHUB_REPOSITORY/contents/apps/desktop/CHANGELOG.md?ref=main" > "$RUNNER_TEMP/changelog.md"
-          .github/scripts/rune-stable.sh notes "$VERSION" "$RUNNER_TEMP/changelog.md" | tee "$RUNNER_TEMP/notes.md"
+          .github/scripts/rune-stable.sh notes "$VERSION" "$RUNNER_TEMP/changelog.md" | tee "$RUNNER_TEMP/notes.md" || [ "$CHECK" = true ]
       - name: Check its files are the ones released
         run: .github/scripts/rune-stable.sh same "$RUNNER_TEMP/feed.json"
-      - name: Point the site's downloads at it
-        if: ${{ !inputs.check }}
-        env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          AWS_DEFAULT_REGION: auto
-          # R2 refuses the checksum headers newer CLIs send by default.
-          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
-          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
-          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
-          R2_BUCKET: ${{ vars.R2_BUCKET }}
-        run: .github/scripts/rune-stable.sh links "$RUNNER_TEMP/feed.json"
+      - name: Check no older release is on its way
+        run: .github/scripts/rune-stable.sh alone
       # release.yml and release-cli.yml push here too, so a lost push starts
       # again from the branch as it now is.
       - name: Offer it on Stable
@@ -95,6 +89,19 @@ jobs:
           done
           echo "could not push stable.json" >&2
           exit 1
+      # After the feed, so the site never has what Stable does not.
+      - name: Point the site's downloads at it
+        if: ${{ !inputs.check }}
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          # R2 refuses the checksum headers newer CLIs send by default.
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+        run: .github/scripts/rune-stable.sh links "$RUNNER_TEMP/feed.json"
       - name: Make it GitHub's latest release
         if: ${{ !inputs.check }}
         env:
