@@ -6422,6 +6422,7 @@ dependencies = [
  "serde_json",
  "ui-base",
  "ui-theme",
+ "zstd",
 ]
 
 [[package]]

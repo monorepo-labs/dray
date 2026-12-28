@@ -3,7 +3,7 @@ use ui_base::App;
 use ui_base::onboarding::{bot_due, launch, setup_due};
 
 use super::*;
-use crate::stores::{NAMED, WINDOWS_ORIGIN, again, chromium, webkit, webkit_stores};
+use crate::stores::{NAMED, WINDOWS_ORIGIN, again, chromium, chromium_stores, in_use, webkit, webkit_stores};
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures").join(name)
@@ -102,6 +102,68 @@ fn chromiums_own_store_is_read_for_its_page_alone() {
             .unwrap()
             .is_none()
     );
+}
+
+#[test]
+fn chromiums_newer_store_is_read_with_what_it_packs() {
+    let store = fixture("chromium-sqlite");
+    let read = chromium(&store, WINDOWS_ORIGIN).unwrap();
+    let projects: Vec<_> = (0..40).map(|i| format!("/a/projects/number-{i}")).collect();
+    let all = [
+        ("ade.projectOrder", &*json!(projects).to_string()),
+        ("ade.space", "\"B\u{fc}ro\""),
+        ("ade.spaces", "[\"Home\",\"\u{4ed5}\u{4e8b}\"]"),
+        ("ade.updateChannel", "\"beta\""),
+        ("ade.zoom", "1.15"),
+        ("dray.onboarded", "1"),
+    ];
+    assert_eq!(read, kept(&all));
+    assert_eq!(chromium(&store, "http://localhost").unwrap(), BTreeMap::new());
+}
+
+/// That app is open: a change of its is in the log alone.
+#[test]
+fn chromiums_newer_store_is_read_with_its_log_and_left_as_it_is() {
+    let folder = Folder::new("chromium-in-use");
+    let store = folder.put("LocalStorage", std::fs::read(fixture("chromium-sqlite")).unwrap());
+    let app = rusqlite::Connection::open(&store).unwrap();
+    app.pragma_update(None, "journal_mode", "wal").unwrap();
+    let zoom = "UPDATE map_entries SET value = x'01312e33' WHERE key = CAST(x'01' || 'ade.zoom' AS BLOB)";
+    assert_eq!(app.execute(zoom, []).unwrap(), 1);
+    let before = std::fs::read(&store).unwrap();
+    assert_eq!(chromium(&store, WINDOWS_ORIGIN).unwrap()["ade.zoom"], "1.3");
+    assert_eq!(std::fs::read(&store).unwrap(), before);
+}
+
+#[test]
+fn of_chromiums_two_stores_the_one_still_written_is_read() {
+    let folder = Folder::new("two-kinds");
+    let found = || chromium_stores(&folder.0);
+    assert!(found().is_empty());
+    std::fs::create_dir_all(folder.0.join("Local Storage/leveldb")).unwrap();
+    assert!(found().is_empty(), "an empty folder is no store");
+
+    let old = folder.0.join("Local Storage/leveldb");
+    for file in std::fs::read_dir(fixture("chromium-leveldb")).unwrap().flatten() {
+        std::fs::copy(file.path(), old.join(file.file_name())).unwrap();
+    }
+    assert_eq!(found(), std::slice::from_ref(&old));
+    let new = folder.put("LocalStorage", std::fs::read(fixture("chromium-sqlite")).unwrap());
+    assert_eq!(found().len(), 2);
+
+    let day = |n: u64| std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(n * 86_400);
+    let written = |file: &Path, n| {
+        let file = File::options().write(true).open(file).unwrap();
+        file.set_modified(day(n)).unwrap();
+    };
+    for file in std::fs::read_dir(&old).unwrap().flatten() {
+        written(&file.path(), 3);
+    }
+    written(&new, 2);
+    assert_eq!(in_use(found()), Some(old.clone()));
+    // Its log counts.
+    written(&folder.put("LocalStorage-wal", ""), 4);
+    assert_eq!(in_use(found()), Some(new));
 }
 
 /// One of each, as that app writes it, and what this one is to hold.

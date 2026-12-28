@@ -1119,7 +1119,7 @@ Files: `components/onboarding/BotSteps.tsx` `components/onboarding/FirstTask.tsx
 
 `crates/carry` · needs `first-run` · [cases](port/carry.md) · 0 lines
 
-A reader who moves from today's app finds their settings as they left them. **Done**, tried on Linux alone: macOS and Windows want one launch each before release. `ui_carry::over` runs once, before the app reads a preference, and [port/carry.md](port/carry.md) says what comes over, what stays and why.
+A reader who moves from today's app finds their settings as they left them. **Done**, tried on Linux and, from its LevelDB, Windows: macOS wants one launch before release. `ui_carry::over` runs once, before the app reads a preference, and [port/carry.md](port/carry.md) says what comes over, what stays and why.
 
 - The names are React's, so a setting added there needs one line in `forms.rs`. A test reads `apps/desktop/src` and fails until it has one.
 - Try it with a debug build: `DRAY_CARRY_FROM=<a home folder> ./scratch app`. A debug build carries nothing otherwise.

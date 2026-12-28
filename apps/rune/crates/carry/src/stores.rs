@@ -59,7 +59,6 @@ impl Places {
 
 /// Everything the other app's page kept, or `None` where it never ran.
 pub fn read(places: &Places) -> Result<Option<Kept>, Error> {
-    let store = place(places);
     let reads = |store: &Path| {
         if cfg!(windows) {
             chromium(store, WINDOWS_ORIGIN)
@@ -67,22 +66,35 @@ pub fn read(places: &Places) -> Result<Option<Kept>, Error> {
             webkit(store)
         }
     };
-    store.map_or(Ok(None), |store| again(&store, reads))
+    in_use(stores(places)).map_or(Ok(None), |store| again(&store, reads))
 }
 
-/// The store that app's page is kept in, where it has one.
-pub fn place(places: &Places) -> Option<PathBuf> {
+/// Every store that app's page has been kept in.
+pub fn stores(places: &Places) -> Vec<PathBuf> {
     if cfg!(windows) {
-        return Some(places.data.join("EBWebView/Default/Local Storage/leveldb"));
-    }
-    let folder = if cfg!(target_os = "macos") {
-        "WebsiteData"
+        chromium_stores(&places.data.join("EBWebView/Default"))
+    } else if cfg!(target_os = "macos") {
+        webkit_stores(&places.data.join("WebsiteData"), 5)
     } else {
-        "localstorage"
-    };
-    // An upgraded Mac may hold both, and the newer one is the one still written.
-    let stores = webkit_stores(&places.data.join(folder), 5);
+        webkit_stores(&places.data.join("localstorage"), 5)
+    }
+}
+
+/// The one of `stores` that app reads. An upgraded Mac may hold two, and so may
+/// Windows, where Microsoft picks which kind WebView2 opens: it is the one still
+/// written.
+pub fn in_use(stores: Vec<PathBuf>) -> Option<PathBuf> {
     stores.into_iter().max_by_key(|store| touched(store))
+}
+
+/// Chromium's in the profile at `profile`: a LevelDB, a SQLite file, or both. Which
+/// it opens then goes by a setting Microsoft moves, so neither kind is favoured.
+pub fn chromium_stores(profile: &Path) -> Vec<PathBuf> {
+    let old = profile.join("Local Storage/leveldb");
+    let new = profile.join("LocalStorage");
+    let holds = std::fs::read_dir(&old).is_ok_and(|mut files| files.next().is_some());
+    let old = holds.then_some(old);
+    old.into_iter().chain(new.is_file().then_some(new)).collect()
 }
 
 /// Reads `store`, where there is one. That app may be running, and rewrite it as
@@ -132,9 +144,13 @@ impl Drop for Copy {
     }
 }
 
-/// When a store was last written, by the later of its table and the log beside it.
+/// When a store was last written, by the latest of its files.
 fn touched(store: &Path) -> Option<SystemTime> {
     let when = |file: &Path| file.metadata().and_then(|m| m.modified()).ok();
+    if store.is_dir() {
+        let files = std::fs::read_dir(store).into_iter().flatten().flatten();
+        return files.filter_map(|file| when(&file.path())).max();
+    }
     when(store).max(when(&beside(store, "-wal")))
 }
 
@@ -173,10 +189,8 @@ fn is_the_apps(folder: &Path) -> bool {
     origin.is_some_and(|bytes| has(&bytes, b"tauri") && has(&bytes, b"localhost"))
 }
 
-/// WebKit's is a SQLite table of UTF-16 values, the newest of them in the log
-/// beside it.
-pub fn webkit(store: &Path) -> Result<Kept, Error> {
-    use rusqlite::types::ValueRef;
+/// A SQLite store opened as a copy, with the newest of it in the log beside it.
+fn opened(store: &Path) -> Result<(Copy, rusqlite::Connection), Error> {
     use rusqlite::{Connection, OpenFlags};
     let files: Vec<_> = [store.to_path_buf(), beside(store, "-wal"), beside(store, "-journal")]
         .into_iter()
@@ -194,6 +208,15 @@ pub fn webkit(store: &Path) -> Result<Kept, Error> {
     }
     let name = store.file_name().unwrap_or_default();
     let store = Connection::open_with_flags(copy.0.join(name), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    // Bound in this order, it is closed before the copy goes: Windows deletes no
+    // open file.
+    Ok((copy, store))
+}
+
+/// WebKit's is a SQLite table of UTF-16 values.
+pub fn webkit(store: &Path) -> Result<Kept, Error> {
+    use rusqlite::types::ValueRef;
+    let (_copy, store) = opened(store)?;
     let mut read = store.prepare("SELECT key, value FROM ItemTable")?;
     let mut rows = read.query([])?;
     let mut kept = Kept::new();
@@ -205,9 +228,54 @@ pub fn webkit(store: &Path) -> Result<Kept, Error> {
     Ok(kept)
 }
 
-/// Chromium's is a LevelDB of every origin's pairs, each key and value led by a
-/// byte that says how it is written: 1 for Latin-1, 0 for UTF-16.
+/// What the page at `origin` keeps in a store of Chromium's, of either kind.
 pub fn chromium(store: &Path, origin: &str) -> Result<Kept, Error> {
+    if store.is_dir() {
+        leveldb(store, origin)
+    } else {
+        sqlite(store, origin)
+    }
+}
+
+/// Its SQLite has a row for each page and one for each pair, which are led by
+/// the same byte as in a LevelDB.
+fn sqlite(store: &Path, origin: &str) -> Result<Kept, Error> {
+    let (_copy, store) = opened(store)?;
+    let mut read = store.prepare(
+        "SELECT key, value_compression_type, value FROM map_entries
+         JOIN maps ON row_id = map_id WHERE storage_key = ?1",
+    )?;
+    let mut rows = read.query([page_key(origin)])?;
+    let mut kept = Kept::new();
+    while let Some(row) = rows.next()? {
+        let Some(key) = written(row.get_ref(0)?.as_blob()?) else {
+            continue;
+        };
+        let packed = row.get_ref(2)?.as_blob()?;
+        let value = match row.get(1)? {
+            0 => written(packed),
+            // From 350 bytes on.
+            ZSTD => written(&zstd::decode_all(packed)?),
+            other => {
+                log::warn!("{key} not carried over: packed in way {other}");
+                None
+            }
+        };
+        kept.extend(value.map(|value| (key, value)));
+    }
+    Ok(kept)
+}
+
+const ZSTD: i64 = 1;
+
+/// How the page at `origin` is named in Chromium's SQLite.
+pub fn page_key(origin: &str) -> Vec<u8> {
+    format!("{origin}/").into_bytes()
+}
+
+/// Its LevelDB is of every origin's pairs, each key and value led by a byte that
+/// says how it is written: 1 for Latin-1, 0 for UTF-16.
+fn leveldb(store: &Path, origin: &str) -> Result<Kept, Error> {
     // Its lock is held for as long as that app runs, and its journal says nothing.
     let aside = |p: &PathBuf| p.is_file() && !["LOCK", "LOG", "LOG.old"].iter().any(|n| p.ends_with(n));
     let files: Vec<_> = std::fs::read_dir(store)?
