@@ -1,8 +1,7 @@
 //! The Dray account card over Settings' tabs, and the assistants connected to
-//! that account on its servers tab.
+//! that account on its MCP tab.
 //!
-//! Settings draws [`Place::SettingsAccount`] and [`Place::Assistants`] where they
-//! belong. Each reads what it needs as it comes on screen, and again while it stays.
+//! Each reads what it needs as it comes on screen, and again while it stays.
 
 pub mod account;
 mod marks;
@@ -31,7 +30,7 @@ impl Part for Assistants {
     fn draw(&self, place: Place, app: &App) -> Option<El> {
         match place {
             Place::SettingsAccount => Some(account::card(app)),
-            Place::Assistants => model::REMOTE_MCP.then(|| section::section(app)),
+            Place::SettingsTab("mcp") => Some(section::section(app)),
             _ => None,
         }
     }

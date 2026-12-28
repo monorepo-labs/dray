@@ -60,6 +60,11 @@ pub fn user(app: &App) -> Option<&User> {
     state(app).account.as_ref()?.user.as_ref()
 }
 
+/// Nobody is signed in, and the server has said so.
+pub fn signed_out(app: &App) -> bool {
+    matches!(state(app).account, Some(Account { user: None }))
+}
+
 /// One of the two places came on screen.
 pub fn show(app: &mut App) {
     let state = app.part_mut::<State>();

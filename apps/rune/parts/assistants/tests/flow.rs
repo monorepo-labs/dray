@@ -77,7 +77,7 @@ impl Window {
             col()
                 .w_full()
                 .children(app.draw(Place::SettingsAccount))
-                .children(app.draw(Place::Assistants))
+                .children(app.draw(Place::SettingsTab("mcp")))
         });
         let mut window = Window {
             rt: ui_base::offscreen(app),
@@ -175,7 +175,11 @@ fn a_page_left_with_a_menu_open_comes_back_without_it() {
     w.rt.update(|app, _| app.stage((800.0, 700.0), |_| col()));
     w.settle();
     w.rt.update(|app, _| assert_eq!(app.menu, None));
-    w.rt.update(|app, _| app.stage((800.0, 700.0), |app| col().children(app.draw(Place::Assistants))));
+    w.rt.update(|app, _| {
+        app.stage((800.0, 700.0), |app| {
+            col().children(app.draw(Place::SettingsTab("mcp")))
+        })
+    });
     w.settle();
     assert!(w.shows("assistant/a2/sign-out"));
     assert!(!w.shows("assistant/a1/servers/menu/0"));
@@ -207,6 +211,9 @@ fn a_change_of_account_reads_its_own_assistants() {
     });
     w.settle();
     assert!(!w.shows("assistants/connect") && !w.shows("account/trigger"));
+    // Signed out, the page is the way in rather than nothing.
+    w.click("assistants/sign-in");
+    w.rt.update(|app, _| assert_eq!(app.part_mut::<Asked>().0, [Action::SignIn]));
     w.rt.update(|app, tx| {
         app.answer_with(COMMANDS, |cmd, _| match cmd {
             "mcp_assistants" => Ok(json!({ "url": "", "assistants": [], "servers": [] })),
@@ -216,6 +223,7 @@ fn a_change_of_account_reads_its_own_assistants() {
     });
     w.settle();
     assert!(w.shows("assistants/connect") && w.shows("account/trigger"));
+    assert!(!w.shows("assistants/sign-in"));
 }
 
 #[test]
@@ -234,7 +242,7 @@ fn the_window_coming_back_reads_the_list_again() {
         Assistants.focus(true, app, tx);
     });
     w.settle();
-    assert!(!w.shows("assistants/connect"));
+    assert!(!w.shows("assistants/connect") && !w.shows("assistants/sign-in"));
 }
 
 #[test]

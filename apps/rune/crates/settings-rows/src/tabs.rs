@@ -5,9 +5,13 @@
 const HAS_DICTATION: bool = cfg!(any(target_os = "macos", target_os = "linux", target_os = "windows"));
 const HAS_ISLAND: bool = HAS_DICTATION;
 
+/// Remote MCP's UI. `dray_proto::REMOTE_MCP` is the server's half; flip both together.
+const REMOTE_MCP: bool = true;
+
 /// Every tab there is, by id.
-pub const ALL_SETTINGS_TABS: [&str; 19] = [
+pub const ALL_SETTINGS_TABS: [&str; 20] = [
     "servers",
+    "mcp",
     "sandboxes",
     "projects",
     "import",
@@ -34,6 +38,7 @@ pub static SETTINGS_TABS: std::sync::LazyLock<Vec<&'static str>> = std::sync::La
     let here = |id: &&str| match *id {
         "island" | "labs" => HAS_ISLAND,
         "transcription" => HAS_DICTATION,
+        "mcp" => REMOTE_MCP,
         _ => true,
     };
     ALL_SETTINGS_TABS.into_iter().filter(here).collect()

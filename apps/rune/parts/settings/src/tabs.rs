@@ -12,6 +12,7 @@ pub struct Tab {
 /// `SettingsPage`'s name and icon for each tab.
 const TABS: [Tab; ALL_SETTINGS_TABS.len()] = [
     tab("servers", "Servers", &dray::SERVERS),
+    tab("mcp", "MCP", &dray::PLUGIN),
     tab("sandboxes", "Sandboxes", &dray::BOAT),
     tab("projects", "Projects", &dray::FOLDER),
     tab("import", "Import", &dray::DOWNLOAD),
@@ -69,6 +70,7 @@ mod tests {
     #[test]
     fn a_route_names_its_tab() {
         assert_eq!(tab_of(&at(Some("about"))).label, "About");
+        assert_eq!(tab_of(&at(Some("mcp"))).label, "MCP");
         assert_eq!(tab_of(&at(Some("spaces/new"))).id, "spaces");
     }
 

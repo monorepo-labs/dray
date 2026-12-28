@@ -1,6 +1,6 @@
 //! The assistants connected to the reader's Dray account, each with servers of
-//! its own (`AssistantsSettings.tsx`). Draws nothing signed out, or where the
-//! site runs no MCP service.
+//! its own (`AssistantsSettings.tsx`). Draws nothing where the site runs no MCP
+//! service. Signed out, it offers the way in, being all its tab has.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -9,7 +9,7 @@ use rune::{El, Side, Tx, col, el, icon, row, text};
 use ui_base::icons::{AgentIcon, dray, lucide};
 use ui_base::kit::{At, Button, Dialog, Entry, Item, Menu, Size, Variant, menu_trigger};
 use ui_base::{App, error_text, json, radius, type_};
-use ui_settings_rows::{CancelOrConfirm, CardRow, IconTile, Section, card, prompts};
+use ui_settings_rows::{CancelOrConfirm, CardRow, IconTile, Section, card, prompts, signed_out};
 
 use crate::model::{Assistant, AssistantServer, Assistants, Reach, mark_of, reach_said, server_label, used_said};
 use crate::roster::{Change, Roster, Ticket};
@@ -185,6 +185,8 @@ pub fn section(app: &App) -> El {
         let who = user.email.as_deref().unwrap_or(&user.name);
         list(app, who, found)
     });
+    let body =
+        body.or_else(|| account::signed_out(app).then(|| signed_out(app.look(), "assistants/sign-in", &dray::PLUGIN)));
     let place = if body.is_some() {
         col().w_full()
     } else {

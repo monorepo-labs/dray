@@ -1012,7 +1012,7 @@ Files: `components/settings/AccountsSettings.tsx` `components/settings/AcpAgents
 
 `parts/assistants` · needs `settings-rows` · [cases](port/accounts.md) · 528 lines
 
-The Dray account card and the assistants connected to it. **Done.** `settings` draws the card over its tabs; `servers` draws the assistants, `Place::Assistants`, under its notes.
+The Dray account card and the assistants connected to it. **Done.** `settings` draws the card over its tabs, and the assistants as its MCP tab, which React has at the end of Servers.
 
 Left: read the link off `app.machines.links`, which `account.rs` still reads itself; use `kit::Copied` with `App::copy`, `App::after`, and `Button::cancel` and `action` in place of its own; its Google mark is also in `sign-in`, and `initials` in `settings`.
 
@@ -1030,7 +1030,7 @@ Files: `components/settings/SecretDialog.tsx` `components/settings/SecretsSettin
 
 `parts/servers` · needs `settings-rows` `machines` · [cases](port/servers.md) · 1,603 lines
 
-Settings' Servers tab: rows, menus, updates, remote access, the pairing code. **Done.** The tab puts its filter and Add server beside the title with `header_action`. It asks `add-server` for its dialogs with `Action::Server`, and draws that part's Tailscale controls and `assistants`' section as places.
+Settings' Servers tab: rows, menus, updates, remote access, the pairing code. **Done.** The tab puts its filter and Add server beside the title with `header_action`. It asks `add-server` for its dialogs with `Action::Server`, and draws that part's Tailscale controls as places.
 
 The rows are `app.machines.servers.list`, and `src/model.rs` holds only what the page asks of each server. This machine's dot has no yellow for a try under way: the link says up or down alone.
 

@@ -1,4 +1,4 @@
-//! `./snap assistants`: the account card, then the assistants under Settings' servers.
+//! `./snap assistants`: the account card, then the assistants on Settings' MCP tab.
 
 use part_assistants::model::Reach;
 use part_assistants::roster::Change;
@@ -99,12 +99,12 @@ fn window(app: &mut App) {
 
 fn sheet(app: &App) -> El {
     let look: &Theme = app.look();
-    col()
-        .w_full()
-        .h_full()
-        .padding(16.0)
-        .fill(look.sheet())
-        .child(col().w_full().max_w(688.0).children(app.draw(Place::Assistants)))
+    col().w_full().h_full().padding(16.0).fill(look.sheet()).child(
+        col()
+            .w_full()
+            .max_w(688.0)
+            .children(app.draw(Place::SettingsTab("mcp"))),
+    )
 }
 
 fn servers_menu(app: &mut App, id: &str) {
