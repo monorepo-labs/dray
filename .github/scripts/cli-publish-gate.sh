@@ -7,20 +7,20 @@
 # Only the CLI's newer commands ask for a newer app, as each request carries the
 # oldest version that can answer it.
 #
-# The app is the Rune one, offered on Beta alone for now. A reader on Stable who
-# takes such a CLI is told by its new commands to update the app, and has that
-# update only on Beta. Waiting for Stable would hold every CLI and `dray-serve`
-# until the Rune app leaves Beta.
+# The app is the Rune one. Until it is on Stable, every CLI waits for the one on
+# Beta alone: Stable's is the Tauri app, and waiting for that would hold the CLI
+# and `dray-serve`. From then on a stable CLI waits for the app on Stable, where
+# rune-stable.yml puts it.
 #
 #   cli-publish-gate.sh <cli-tag>
-#     Polls until the app beta.json offers speaks the tag's protocol or a newer
-#     one. GATE_TIMEOUT (default 7200s) caps it; 0 checks once. Wants the tags
-#     fetched.
+#     Polls until the app its channel's feed offers speaks the tag's protocol or a
+#     newer one. GATE_TIMEOUT (default 7200s) caps it; 0 checks once. Wants the
+#     tags fetched.
 set -euo pipefail
 
 proto_file=crates/dray-proto/src/lib.rs
 repo=${GITHUB_REPOSITORY:-monorepo-labs/dray}
-feed=${GATE_FEED:-https://monorepo-labs.github.io/dray/beta.json}
+feeds=${GATE_FEEDS:-https://monorepo-labs.github.io/dray}
 
 die() { echo "::error::$*" >&2; exit 1; }
 protocol_at() {
@@ -28,23 +28,25 @@ protocol_at() {
 }
 speaks() { [ "$(protocol_at "$1" || true)" -ge "$2" ] 2>/dev/null; }
 
+offers() { curl -fsS --retry 3 "$feeds/$1.json" | jq -r '.version // empty'; }
+
 # One look. Prints "done <why>", "wait <why>" or "fail <why>".
 check() {
   local want=$1 version tag coming run status conclusion id out
-  version=$(curl -fsS --retry 3 "$feed" | jq -r '.version // empty') || version=
-  [ -n "$version" ] || { echo "wait $feed could not be read"; return; }
+  version=$(offers "$channel") || version=
+  [ -n "$version" ] || { echo "wait $channel.json could not be read"; return; }
   git fetch -q origin 'refs/tags/rune-v*:refs/tags/rune-v*' 2>/dev/null || true
 
   # The Tauri app's tags are plain `v*`, and Beta offered it before this one.
   for tag in "rune-v$version" "v$version"; do
-    if speaks "$tag" "$want"; then echo "done $tag is on Beta"; return; fi
+    if speaks "$tag" "$want"; then echo "done $tag is on $channel"; return; fi
   done
 
   coming=
   while IFS= read -r tag; do
     if speaks "$tag" "$want"; then coming=$tag; break; fi
   done < <(git tag --list 'rune-v*' --sort=-creatordate)
-  [ -n "$coming" ] || { echo "wait Beta offers $version, and no rune-v* tag speaks protocol $want yet"; return; }
+  [ -n "$coming" ] || { echo "wait $channel offers $version, and no rune-v* tag speaks protocol $want yet"; return; }
 
   # The runs read answers the latest attempt, so a re-run release counts.
   run=$(gh api "repos/$repo/actions/workflows/release-rune.yml/runs?event=push&branch=$coming&per_page=1" \
@@ -60,13 +62,20 @@ check() {
   if [ "$out" = false ]; then
     echo "fail $coming's Release Rune run ended $conclusion"
   else
-    echo "wait $coming is not on Beta yet, its run is ${status:-not started}"
+    echo "wait $coming is not on $channel yet, its run is ${status:-not started}"
   fi
 }
 
 [ $# -eq 1 ] || { echo "usage: $0 <cli-tag>" >&2; exit 2; }
 want=$(protocol_at "$1" || true)
 [ -n "$want" ] || die "no PROTOCOL_VERSION in $proto_file at $1"
+
+channel=beta
+if [[ "$1" != *-*-* ]]; then
+  stable=$(offers stable) || stable=
+  [ -n "$stable" ] || die "stable.json could not be read"
+  case $stable in 0.*) ;; *) channel=stable ;; esac
+fi
 
 cap=${GATE_TIMEOUT:-7200} every=${GATE_EVERY:-30}
 deadline=$((SECONDS + cap))
@@ -77,6 +86,6 @@ while :; do
     fail*) die "${state#fail }. Re-run this job once that is fixed." ;;
   esac
   echo "${state#wait } ($((SECONDS))s)"
-  [ "$SECONDS" -lt "$deadline" ] || die "Waited ${cap}s for an app that speaks protocol $want to be on Beta; last seen: ${state#wait }. Re-run this job once it is."
+  [ "$SECONDS" -lt "$deadline" ] || die "Waited ${cap}s for an app that speaks protocol $want to be on $channel; last seen: ${state#wait }. Re-run this job once it is."
   sleep "$every"
 done
