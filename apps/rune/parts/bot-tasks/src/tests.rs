@@ -182,12 +182,12 @@ fn a_click_opens_a_tab_and_a_chord_switches_to_the_task() {
 }
 
 /// A task with `n` subtasks, newest first, the `busy` one working.
-fn many(n: usize, busy: usize) -> App {
+fn many(n: usize, busy: Option<usize>) -> App {
     let ids: Vec<String> = (0..n).map(|i| format!("s{i}")).collect();
     let mut tasks = vec![("t", json!({}), json!(null))];
     tasks.extend(ids.iter().enumerate().map(|(i, id)| {
         let mut own = json!({ "parentSessionId": "t", "created": format!("2026-01-01T10:{:02}:00Z", 59 - i) });
-        if i == busy {
+        if busy == Some(i) {
             own["status"] = json!("in_progress");
         }
         (id.as_str(), own, json!(null))
@@ -205,8 +205,8 @@ fn listed(rt: &Runtime<App>, n: usize) -> Vec<usize> {
 
 #[test]
 fn many_subtasks_fold_behind_a_row_that_opens_and_shuts() {
-    let mut rt = drive(many(40, 20), tab);
-    assert_eq!(listed(&rt, 40), [0, 1, 2, 3, 4, 20]);
+    let mut rt = drive(many(40, Some(20)), tab);
+    assert_eq!(listed(&rt, 40), [0, 1, 2]);
     rt.click_by_role("button", "Show all 40");
     // Rows ease to their places here, where the window lands them at once.
     rt.frame(0.0);
@@ -218,18 +218,34 @@ fn many_subtasks_fold_behind_a_row_that_opens_and_shuts() {
     rt.click_by_role("button", "Show less");
     rt.frame(0.0);
     rt.frame(1.0);
-    assert_eq!(listed(&rt, 40), [0, 1, 2, 3, 4, 20]);
+    assert_eq!(listed(&rt, 40), [0, 1, 2]);
     let (_, y) = rt.find("task/t/subtasks").expect("the row");
     assert!((0.0..800.0).contains(&y), "{y}");
     assert!(heard(&rt).is_empty());
 }
 
 #[test]
-fn no_row_folds_subtasks_where_it_would_hide_none() {
-    for (n, busy) in [(5, 0), (6, 5)] {
-        let rt = drive(many(n, busy), tab);
-        assert_eq!(listed(&rt, n).len(), n);
-        assert!(rt.find("task/t/subtasks").is_none());
+fn no_row_folds_three_subtasks() {
+    let rt = drive(many(3, Some(2)), tab);
+    assert_eq!(listed(&rt, 3), [0, 1, 2]);
+    assert!(rt.find("task/t/subtasks").is_none());
+}
+
+#[test]
+fn the_fold_wears_the_orb_only_for_work_it_hides() {
+    let orbs = |rt: &Runtime<App>| {
+        rt.elements()
+            .iter()
+            .filter(|e| e.label.as_deref() == Some("Working"))
+            .count()
+    };
+    for (busy, folded, open) in [(None, 0, 0), (Some(1), 1, 1), (Some(20), 1, 1)] {
+        let mut rt = drive(many(40, busy), tab);
+        assert_eq!((listed(&rt, 40), orbs(&rt)), (vec![0, 1, 2], folded), "{busy:?}");
+        rt.click("task/t/subtasks");
+        rt.frame(0.0);
+        rt.frame(1.0);
+        assert_eq!(orbs(&rt), open, "{busy:?}");
     }
 }
 

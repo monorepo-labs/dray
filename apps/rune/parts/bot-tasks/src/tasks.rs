@@ -47,8 +47,8 @@ pub fn panel(app: &App, id: &str) -> El {
 }
 
 /// A task, then its subtasks wherever it files, one step in. `guides` says, per
-/// level above, whether that line carries on below. Past a few, the subtasks
-/// nothing is happening in fold behind a last row.
+/// level above, whether that line carries on below. Subtasks past the first
+/// few fold behind a last row.
 fn draw<'a>(
     app: &App,
     row: &CrewRow<'a>,
@@ -58,10 +58,10 @@ fn draw<'a>(
 ) {
     let under = kids.get(row.item.session_id.as_str()).map_or(&[][..], Vec::as_slice);
     out.push(task::task(app, row, guides, !under.is_empty()));
-    let folded = groups::folded(under, kids, |r| pr_of(app, r));
-    let folds = folded.len() < under.len();
+    let (first, rest) = under.split_at(under.len().min(groups::SUBTASKS_SHOWN));
+    let folds = !rest.is_empty();
     let all = state(app).unfolded.contains(&row.item.session_id);
-    let shown = if all { under } else { &folded };
+    let shown = if all { under } else { first };
     for (i, kid) in shown.iter().enumerate() {
         guides.push(folds || i + 1 < shown.len());
         draw(app, kid, kids, guides, out);
@@ -69,14 +69,15 @@ fn draw<'a>(
     }
     if folds {
         guides.push(false);
-        out.push(more(app, &row.item.session_id, all, under.len(), guides));
+        let working = !all && groups::working(rest, kids);
+        out.push(more(app, &row.item.session_id, all, under.len(), working, guides));
         guides.pop();
     }
 }
 
 /// "Show all N", or "Show less" once they are: the "Waiting on you" card's
-/// button, laid out as the last subtask.
-fn more(app: &App, id: &str, all: bool, total: usize, guides: &[bool]) -> El {
+/// button, laid out as the last subtask, with the orb of one `working` out of sight.
+fn more(app: &App, id: &str, all: bool, total: usize, working: bool, guides: &[bool]) -> El {
     let label = if all {
         "Show less".into()
     } else {
@@ -84,8 +85,13 @@ fn more(app: &App, id: &str, all: bool, total: usize, guides: &[bool]) -> El {
     };
     let key = format!("{}/subtasks", task::key(id));
     let (id, at) = (id.to_string(), key.clone());
-    Button::new(key)
-        .label(label)
+    let button = Button::new(key).label(label);
+    let button = if working {
+        button.leading(task::working_orb(app))
+    } else {
+        button
+    };
+    button
         .variant(Variant::Ghost)
         .size(Size::Xs)
         .muted()
@@ -93,6 +99,7 @@ fn more(app: &App, id: &str, all: bool, total: usize, guides: &[bool]) -> El {
         .w_full()
         .h(task::SUB)
         .justify_start()
+        .gap(8.0)
         .pl(indent(guides.len()))
         .children(rails(app, guides, false, task::SUB / 2.0, 0.0))
         .on_press(move |app: &mut App, tx: &mut Tx| {

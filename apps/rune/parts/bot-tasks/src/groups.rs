@@ -75,33 +75,14 @@ pub fn nest<'r, 'a>(rows: &'r [CrewRow<'a>]) -> (Vec<&'r CrewRow<'a>>, HashMap<&
 }
 
 /// Subtasks drawn before "Show all N".
-pub const SUBTASKS_SHOWN: usize = 5;
+pub const SUBTASKS_SHOWN: usize = 3;
 
-/// The subtasks listed while the rest are folded away, in the order they came:
-/// the first few, and every one that is working or needs the reader. One left
-/// only serving is neither: a subtask waits on its parent.
-pub fn folded<'r, 'a, 'p>(
-    under: &[&'r CrewRow<'a>],
-    kids: &HashMap<&'a str, Vec<&'r CrewRow<'a>>>,
-    pr_of: impl Fn(&CrewRow<'a>) -> Option<&'p PrMark>,
-) -> Vec<&'r CrewRow<'a>> {
-    let rows = under.iter().enumerate();
-    let kept = rows.filter(|(i, row)| *i < SUBTASKS_SHOWN || live(row, kids, &pr_of));
-    kept.map(|(_, row)| *row).collect()
-}
-
-/// A row also counts for what is under it, which would be hidden with it.
-fn live<'a, 'p>(
-    row: &CrewRow<'a>,
-    kids: &HashMap<&'a str, Vec<&CrewRow<'a>>>,
-    pr_of: &impl Fn(&CrewRow<'a>) -> Option<&'p PrMark>,
-) -> bool {
-    let under = kids.get(row.item.session_id.as_str());
-    row.asking
-        || row.busy
-        || row.background
-        || pr_of(row).and_then(ready_to_merge) == Some(true)
-        || under.is_some_and(|under| under.iter().any(|kid| live(kid, kids, pr_of)))
+/// Whether any of `rows` is working, or has something working under it.
+pub fn working<'a>(rows: &[&CrewRow<'a>], kids: &HashMap<&'a str, Vec<&CrewRow<'a>>>) -> bool {
+    rows.iter().any(|row| {
+        let under = kids.get(row.item.session_id.as_str());
+        row.busy || under.is_some_and(|under| working(under, kids))
+    })
 }
 
 /// The pinned rows, then one group per state that has rows, set aside last.
@@ -228,47 +209,20 @@ mod tests {
         assert_eq!(ids(&kids["sub"]), ["deep"]);
     }
 
-    /// The rows left of `n` subtasks once folded, each of `is` being `(which, what it does)`
-    /// and `under` a further row under one of them.
-    fn left(n: usize, is: &[(usize, &str)], under: Option<(usize, &str)>) -> Vec<usize> {
-        let items: Vec<_> = (0..=n).map(|i| item(&i.to_string(), json!({}))).collect();
-        let what = |i| is.iter().find(|(at, _)| *at == i).map_or("", |(_, is)| is);
-        let rows: Vec<_> = items[..n].iter().enumerate().map(|(i, it)| row(it, what(i))).collect();
-        let deep = under.map(|(at, is)| (rows[at].item.session_id.as_str(), row(&items[n], is)));
-        let kids = deep.iter().map(|(up, row)| (*up, vec![row])).collect();
-        let kept = folded(&rows.iter().collect::<Vec<_>>(), &kids, |_| None);
-        kept.iter().map(|r| r.item.session_id.parse().unwrap()).collect()
-    }
-
     #[test]
-    fn folds_subtasks_past_the_first_five() {
-        assert_eq!(left(5, &[], None), [0, 1, 2, 3, 4]);
-        assert_eq!(left(40, &[], None), [0, 1, 2, 3, 4]);
-    }
-
-    #[test]
-    fn keeps_a_working_or_asking_subtask_where_it_is_on_top_of_the_five() {
-        let is = [(1, "busy"), (9, "asking"), (20, "busy"), (39, "background")];
-        assert_eq!(left(40, &is, None), [0, 1, 2, 3, 4, 9, 20, 39]);
-    }
-
-    #[test]
-    fn keeps_a_subtask_ready_to_merge_and_folds_one_whose_checks_run() {
-        let mut cases: Vec<_> = ["a", "b", "c", "d", "e", "f"].map(|id| case(id, "")).into();
-        cases.push(prd("ready", "", json!({})));
-        let running = json!({ "checksState": "RUNNING", "mergeStateStatus": "BLOCKED" });
-        cases.push(prd("running", "", running));
-        with(&cases, |rows, pr_of| {
-            let kept = folded(&rows.iter().collect::<Vec<_>>(), &HashMap::new(), pr_of);
-            let kept: Vec<_> = kept.iter().map(|r| r.item.session_id.as_str()).collect();
-            assert_eq!(kept, ["a", "b", "c", "d", "e", "ready"]);
-        });
-    }
-
-    #[test]
-    fn keeps_a_subtask_with_something_live_under_it() {
-        assert_eq!(left(40, &[], Some((30, "asking"))), [0, 1, 2, 3, 4, 30]);
-        assert_eq!(left(40, &[], Some((30, ""))), [0, 1, 2, 3, 4]);
+    fn says_whether_a_subtask_or_anything_under_one_is_working() {
+        let items = ["a", "b", "deep"].map(|id| item(id, json!({})));
+        for (is, deep, want) in [
+            ("", "", false),
+            ("asking", "background", false),
+            ("busy", "", true),
+            ("", "busy", true),
+        ] {
+            let rows = [row(&items[0], ""), row(&items[1], is)];
+            let deep = row(&items[2], deep);
+            let kids = HashMap::from([("b", vec![&deep])]);
+            assert_eq!(working(&[&rows[0], &rows[1]], &kids), want, "{is} {deep:?}");
+        }
     }
 
     #[test]

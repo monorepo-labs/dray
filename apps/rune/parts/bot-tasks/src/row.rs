@@ -33,6 +33,15 @@ pub fn key(id: &str) -> String {
     format!("task/{id}")
 }
 
+/// What stands in a face's place while a task works.
+pub fn working_orb(app: &App) -> El {
+    in_place(Orb::new(OrbState::Working).label("Working").el(app.look()))
+}
+
+fn in_place(face: El) -> El {
+    row().size(20.0, 20.0).center().child(face)
+}
+
 pub fn task(app: &App, r: &CrewRow, guides: &[bool], opens: bool) -> El {
     let look = app.look();
     let c = &look.c;
@@ -48,9 +57,10 @@ pub fn task(app: &App, r: &CrewRow, guides: &[bool], opens: bool) -> El {
     let lit = hovered || menued || state(app).focused.as_ref() == Some(&id);
 
     let face = faced.then(|| {
-        let face = if working {
-            Orb::new(OrbState::Working).label("Working").el(look)
-        } else if r.background {
+        if working {
+            return working_orb(app);
+        }
+        let face = if r.background {
             Orb::new(OrbState::Background)
                 .label("Background tasks running")
                 .el(look)
@@ -62,7 +72,7 @@ pub fn task(app: &App, r: &CrewRow, guides: &[bool], opens: bool) -> El {
             };
             Face::new(&id, None).size(20.0).mood(mood).el(look)
         };
-        row().size(20.0, 20.0).center().child(face)
+        in_place(face)
     });
     let ink = match (r.asking && !sub, hovered) {
         (true, _) => asking_ink(app),
