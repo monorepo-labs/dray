@@ -664,9 +664,11 @@ final class Releases {
         return newest
     }
 
-    /// Whether `running` is older than the stable `newest`. A beta sorts below its own release.
+    /// Whether `running` is older than the stable `newest`. A beta sorts below its own release,
+    /// and the first ones, `1.0.0-beta.N`, below 0.53.0 (`place` in `releases.rs`).
     nonisolated static func behind(_ running: String, _ newest: String) -> Bool {
-        let base = running.split(separator: "-").first.map(String.init) ?? running
+        let release = running.split(separator: "-").first.map(String.init) ?? running
+        let base = running.hasPrefix("1.0.0-beta.") ? "0.53.0" : release
         switch newest.compare(base, options: .numeric) {
         case .orderedDescending: return true
         case .orderedSame: return base != running
