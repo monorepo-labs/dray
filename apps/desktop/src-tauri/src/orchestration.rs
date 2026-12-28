@@ -1665,6 +1665,16 @@ pub(crate) mod elsewhere {
         (tabs, unasked)
     }
 
+    /// `why` machine `name` failed, naming it once: some errors carry the name
+    /// already, before a colon, as their own subject, or both.
+    pub(crate) fn named_once(name: &str, why: &str) -> String {
+        let why = why.strip_prefix(&format!("{name}: ")).unwrap_or(why);
+        match why.strip_prefix(name).is_some_and(|rest| rest.starts_with([' ', '\''])) {
+            true => why.to_string(),
+            false => format!("{name}: {why}"),
+        }
+    }
+
     /// `session ls --machine all`: this machine's sessions, then each
     /// connected one's, every row naming where it runs.
     pub async fn list_everywhere(list: ListSessions) -> Result<Response> {
@@ -1680,10 +1690,7 @@ pub(crate) mod elsewhere {
                 Ok(Ok(Response::Listed { sessions: theirs, .. })) => sessions.extend(theirs),
                 Ok(Ok(Response::Error { message })) => unanswered.push(format!("{}: {message}", machine.name)),
                 Ok(Ok(_)) => unanswered.push(format!("{}: answered something else", machine.name)),
-                Ok(Err(e)) => {
-                    let (why, name) = (format!("{e:#}"), format!("{}: ", machine.name));
-                    unanswered.push(format!("{name}{}", why.strip_prefix(&name).unwrap_or(&why)));
-                }
+                Ok(Err(e)) => unanswered.push(named_once(&machine.name, &format!("{e:#}"))),
                 Err(_) => unanswered.push(format!("{}: did not answer in time", machine.name)),
             }
         }
@@ -4887,6 +4894,21 @@ mod tests {
         let note = unasked_note(&unasked);
         assert!(note.contains("b-name (could not reach ws://127.0.0.1:9: refused), c-name (c-name did not answer in time)"), "{note}");
         assert!(!note.contains("a-name"), "{note}");
+    }
+
+    /// Every error a listing gets from a sweep names its machine once.
+    #[test]
+    fn a_machine_not_listed_is_named_once() {
+        use elsewhere::named_once;
+        for (why, said) in [
+            ("box: its sandbox is stopped", "box: its sandbox is stopped"),
+            ("box: box did not answer in time", "box did not answer in time"),
+            ("box closed the connection before it answered", "box closed the connection before it answered"),
+            ("box's Dray server is too old", "box's Dray server is too old"),
+            ("boxed in", "box: boxed in"),
+        ] {
+            assert_eq!(named_once("box", why), said);
+        }
     }
 
     /// A create walks `route`, `dispatch` and `create_session` on the socket,
