@@ -181,6 +181,58 @@ fn a_click_opens_a_tab_and_a_chord_switches_to_the_task() {
     assert!(matches!(heard(&rt).last(), Some(Action::OpenTask { alone: true, .. })));
 }
 
+/// A task with `n` subtasks, newest first, the `busy` one working.
+fn many(n: usize, busy: usize) -> App {
+    let ids: Vec<String> = (0..n).map(|i| format!("s{i}")).collect();
+    let mut tasks = vec![("t", json!({}), json!(null))];
+    tasks.extend(ids.iter().enumerate().map(|(i, id)| {
+        let mut own = json!({ "parentSessionId": "t", "created": format!("2026-01-01T10:{:02}:00Z", 59 - i) });
+        if i == busy {
+            own["status"] = json!("in_progress");
+        }
+        (id.as_str(), own, json!(null))
+    }));
+    app(&tasks).0
+}
+
+fn listed(rt: &Runtime<App>, n: usize) -> Vec<usize> {
+    let mut rows: Vec<_> = (0..n)
+        .filter_map(|i| Some((rt.find(&format!("task/s{i}"))?.1, i)))
+        .collect();
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+    rows.into_iter().map(|(_, i)| i).collect()
+}
+
+#[test]
+fn many_subtasks_fold_behind_a_row_that_opens_and_shuts() {
+    let mut rt = drive(many(40, 20), tab);
+    assert_eq!(listed(&rt, 40), [0, 1, 2, 3, 4, 20]);
+    rt.click_by_role("button", "Show all 40");
+    // Rows ease to their places here, where the window lands them at once.
+    rt.frame(0.0);
+    rt.frame(1.0);
+    assert_eq!(listed(&rt, 40), (0..40).collect::<Vec<_>>());
+    assert!(!named(&rt, "button", "Show all 40"));
+    rt.update(|_, tx| tx.scroll_into_view("task/t/subtasks"));
+    rt.frame(0.0);
+    rt.click_by_role("button", "Show less");
+    rt.frame(0.0);
+    rt.frame(1.0);
+    assert_eq!(listed(&rt, 40), [0, 1, 2, 3, 4, 20]);
+    let (_, y) = rt.find("task/t/subtasks").expect("the row");
+    assert!((0.0..800.0).contains(&y), "{y}");
+    assert!(heard(&rt).is_empty());
+}
+
+#[test]
+fn no_row_folds_subtasks_where_it_would_hide_none() {
+    for (n, busy) in [(5, 0), (6, 5)] {
+        let rt = drive(many(n, busy), tab);
+        assert_eq!(listed(&rt, n).len(), n);
+        assert!(rt.find("task/t/subtasks").is_none());
+    }
+}
+
 #[test]
 fn a_merge_is_asked_twice_then_settles_the_task() {
     let (app, asked) = app(&ready());

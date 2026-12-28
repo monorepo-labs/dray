@@ -26,6 +26,9 @@ const SMALL: TextStyle = TextStyle {
 /// How long the pointer rests before a browser shows a `title`.
 const TITLE_DELAY: f64 = 0.5;
 
+/// A subtask's row, shorter than a task's.
+pub const SUB: f32 = 28.0;
+
 pub fn key(id: &str) -> String {
     format!("task/{id}")
 }
@@ -72,7 +75,7 @@ pub fn task(app: &App, r: &CrewRow, guides: &[bool], opens: bool) -> El {
 
     let line = row()
         .w_full()
-        .h(if sub { 28.0 } else { 32.0 })
+        .h(if sub { SUB } else { 32.0 })
         .items_center()
         .gap(8.0)
         .children(face)
@@ -115,7 +118,7 @@ pub fn task(app: &App, r: &CrewRow, guides: &[bool], opens: bool) -> El {
         one_line(&r.item.title)
     };
     let half = fade(c.muted, 0.5);
-    let mid = if sub { 14.0 } else { 16.0 };
+    let mid = if sub { SUB / 2.0 } else { 16.0 };
     let mut e = col()
         .key(key(&id))
         .role("button")
