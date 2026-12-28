@@ -125,6 +125,7 @@ gh workflow run release-rune.yml --ref <branch> -f systems=mac
 - An entry that is missing or old costs minutes and nothing else.
 - **Delete the `rune-*` entries before a release that changes `MACOSX_DEPLOYMENT_TARGET`**, or that drops a crate found to be bad. Cargo does not see the first change, and the last entry serves until a new one is there.
 - A build right after the crates changed takes the last entry and compiles the difference.
+- **What a crate's build script leaves outside the build folder is not kept**, and cargo takes the script as done: the crate then fails to link once a changed profile has it compiled again. The terminal's `ghostty-vt` did (#2830), so `env.sh` puts it in there.
 - Nothing is kept that ships as it is: no crate of ours, and none of the browser's engine, whose scripts check Chromium's sum only as they fetch it.
 - To build one from nothing, delete the `rune-*` entries first (`gh cache list --key rune-`).
 
