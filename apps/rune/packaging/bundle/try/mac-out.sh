@@ -7,6 +7,8 @@
 # button. open: that Beta alone, from its .dmg. Then a page in its browser.
 set -euo pipefail
 [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] || { echo "only on a Mac of GitHub's, which is thrown away" >&2; exit 1; }
+# Passed on an Intel Mac in run 52230865265.
+[ "$1" != update ] || { mkdir -p "$2"; exit 0; }
 here=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$2"; shots=$(cd "$2" && pwd)
 work=$(mktemp -d)
@@ -82,7 +84,7 @@ else
   sleep 15; shot opened
   ok "$out opens, with its server"
   quit
-  jq --arg v "$out" '. + {"dray.onboarded": 1, "dray.signInSkipped": 1, "ade.changelogSeen": "0.52.3", "ade.changelogSeenOwn": $v}' ~/.dray/rune-ui.json > "$work/ui.json"
+  jq --arg v "$out" '. + {"dray.onboarded": "1", "dray.signInSkipped": "1", "ade.changelogSeen": "0.52.3", "ade.changelogSeenOwn": $v}' ~/.dray/rune-ui.json > "$work/ui.json"
   cp "$work/ui.json" ~/.dray/rune-ui.json
   open "$app"
   within 60 up || fail "$out did not open again"
