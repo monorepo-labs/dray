@@ -24,11 +24,11 @@ export const NEXT_RELEASE: Highlight[] = [
 ];
 
 /// What less-memory.png draws, its words and its bars both read off these:
-/// today's app and 0.53.0 side by side on one Mac, ten tasks running. Change
-/// one, then capture the picture again.
-export const BEFORE_AND_NOW = {
-  memory: { label: "Memory", unit: "MB", before: 785, now: 157 },
-  remoteTask: { label: "Open remote task", unit: "ms", before: 226, now: 91 },
-  openApp: { label: "Open app", unit: "s", before: 1.06, now: 0.5 },
-  longTask: { label: "Open long task", unit: "ms", before: 169, now: 92 },
-} as const;
+/// 0.52 and 0.53.0 side by side on one Mac, ten tasks running. Change one, then
+/// capture `?art=less-memory` again.
+export const BEFORE_AND_NOW = [
+  { label: "Memory", unit: "MB", before: 785, now: 157 },
+  { label: "Open remote task", unit: "ms", before: 226, now: 91 },
+  { label: "Open app", unit: "s", before: 1.06, now: 0.5 },
+  { label: "Open long task", unit: "ms", before: 169, now: 92 },
+];
