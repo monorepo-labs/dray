@@ -272,7 +272,8 @@ function Take-Over {
   $script:asked = Join-Path $Shots 'requests.log'
   New-Item -ItemType File -Force $script:asked | Out-Null
   $script:host443 = Start-Process python.exe -ArgumentList "`"$PSScriptRoot\serve.py`" `"$site`" `"$certs`" `"$script:asked`"" -WindowStyle Hidden -PassThru -RedirectStandardError "$Shots\serve.log"
-  $got = Within 20 { Invoke-RestMethod 'https://monorepo-labs.github.io/dray/stable.json' }
+  # Not Invoke-RestMethod: this process still has a connection open to the real one.
+  $got = Within 20 { & curl.exe -sf --ssl-no-revoke 'https://monorepo-labs.github.io/dray/stable.json' | Out-String | ConvertFrom-Json }
   if (-not $got -or $got.version -ne $made.version) { throw "our own feed does not answer: $script:lastError" }
   Write-Host "stable.json is this machine's own, and offers $($made.version): $(@($made.platforms.PSObject.Properties.Name) -join ', ')"
   return $made.version
