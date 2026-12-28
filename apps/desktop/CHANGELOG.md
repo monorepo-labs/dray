@@ -37,6 +37,25 @@ reads:
   to a line or two. A release with no highlights for an app gets the small
   card there instead, when it carries `notify`.
 
+## 1.0.0-beta.3 · 2026-12-27 · notify
+
+### Improved
+
+- **Tasks on other machines open at once.** Their chat shows as you click,
+  even with a long turn running.
+- **Dray uses far less memory.** Pictures and videos you've scrolled past no
+  longer pile up.
+- **Working bots use less CPU.** Several at work cost little more than one.
+
+### Fixed
+
+- **Question cards stay clear.** The composer no longer covers a tall one, and
+  a long question opens at its start.
+- A chat says when the connection to its sandbox is lost, and Try again works
+  for a machine reached through another.
+- In a stopped sandbox's chat, you can scroll back to the first message.
+- The microphone closes when Dray Island goes away.
+
 ## 1.0.0-beta.2 · 2026-12-26 · notify
 
 ### Fixed

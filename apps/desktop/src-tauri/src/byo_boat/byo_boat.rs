@@ -33,6 +33,8 @@ mod e2b;
 mod fakes;
 #[path = "instabox.rs"]
 mod instabox;
+#[path = "key_check.rs"]
+mod key_check;
 #[path = "notes.rs"]
 mod notes;
 #[cfg(all(test, unix))]
@@ -1636,7 +1638,7 @@ pub async fn boat_sign_in_key(
     let c = conn(p).await?;
     let first = SignInProgress {
         agent: agent.clone(),
-        step: "Saving key".into(),
+        step: "Checking key".into(),
         state: SignInState::Working,
         url: None,
         code: None,
@@ -1653,6 +1655,18 @@ pub async fn boat_sign_in_key(
     };
     *ASKED.of(p).lock().unwrap() = None;
     tokio::spawn(async move {
+        // Before anything wakes: a refused key leaves the sandbox, and a login
+        // already on it, as they were.
+        if let Err(e) = key_check::check((found.id, found.label), key_provider.as_deref(), &key).await {
+            advance(p, generation, |p| {
+                p.state = SignInState::Failed;
+                p.error = Some(e);
+            });
+            return;
+        }
+        if live_generation(p) != generation {
+            return;
+        }
         let _one = OPENING.of(p).lock_owned().await;
         let step = |label: &str| {
             advance(p, generation, |p| p.step = label.to_string());

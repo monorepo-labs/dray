@@ -47,8 +47,29 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
+  # Nothing older than what is out. The Rune app is 1.0.0 and up, released by
+  # release-rune.yml: with it on Stable a `v0.x` tag would reach nobody, and
+  # GitHub would show it as the latest Dray. The manifests refuse one by
+  # themselves below; this is before a file of it is out. Taken back to 0.x, this
+  # app can release again.
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - if: github.event_name == 'push'
+        run: |
+          set -euo pipefail
+          V="${GITHUB_REF_NAME#v}"
+          FEEDS=(stable)
+          [[ "$V" != *-* ]] || FEEDS+=(beta)
+          for f in "${FEEDS[@]}"; do
+            OUT="$(curl -fsS --retry 3 "https://monorepo-labs.github.io/dray/$f.json" | jq -er .version)"
+            [ -n "$(npx --yes semver@7.7.3 -p -r ">=$OUT" "$V")" ] ||
+              { echo "::error::$f.json offers $OUT, so $V would reach nobody. The app's releases are release-rune.yml's now."; exit 1; }
+          done
+
   # The release Mac when it is online, GitHub's Macs otherwise.
   pick:
+    needs: gate
     uses: ./.github/workflows/pick-mac.yml
     secrets: inherit
 
@@ -542,6 +563,7 @@ jobs:
   # `linux-publish`. Both legs or neither: one failing fails the job, and
   # `manifest` then writes no Linux entry at all.
   linux:
+    needs: gate
     if: (github.event_name == 'workflow_dispatch' && (!inputs.dry_run || inputs.linux_tag != '')) || (github.event_name == 'push' && vars.RELEASE_LINUX == 'true')
     strategy:
       matrix:
@@ -735,6 +757,7 @@ jobs:
   # Secrets the command needs go in the `env` block of the build step as
   # WINDOWS_SIGN_* names.
   windows:
+    needs: gate
     if: (github.event_name == 'workflow_dispatch' && !inputs.dry_run && inputs.linux_tag == '') || (github.event_name == 'push' && vars.RELEASE_WINDOWS == 'true')
     runs-on: windows-2025
     # `manifest` waits for this job, which takes 38.
