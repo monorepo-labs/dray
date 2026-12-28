@@ -30,6 +30,10 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'only on a runner of GitHub''s, which is thrown away' }
 
+# With this file here, only the setup is tried: from today's app on Stable, and
+# from 1.0.0-beta.4 on Beta, each on two runners.
+$only = Test-Path "$PSScriptRoot\setup-alone"
+if ($only) { $Case = if ($OnBeta) { 'beta' } else { 'setup' } }
 # With this file here, that is asked instead, on every one of the runners.
 if (Test-Path "$PSScriptRoot\wait") { & "$PSScriptRoot\windows-wait.ps1" -Built $Built -Shots $Shots -Only $(if ($OnBeta) { 'waits' } else { 'released' }); exit $LASTEXITCODE }
 
@@ -38,6 +42,10 @@ $from = @{
   setup = @{ version = '0.52.3'; url = 'https://downloads.drayhq.com/v0.52.3/Dray_0.52.3_x64-setup.exe'; sha = 'b3addf54bea2d79d488569d8d854d64c58f00fe6e43de9795634a04744609596' }
   msi   = @{ version = '0.52.3'; url = 'https://downloads.drayhq.com/v0.52.3/Dray_0.52.3_x64_en-US.msi'; sha = '084a93ff4c9c0f3de9fc099bfa5cdc37f51f969c8d8d49289e296b2795084caa' }
 }[$Case -replace '^stable-', '']
+if ($only -and $OnBeta) {
+  $one = Get-ChildItem "$Built\beta" -Recurse -Filter '*-setup.exe' | Select-Object -First 1
+  $from = @{ version = [regex]::Match($one.Name, '^Dray_(.+)_x64').Groups[1].Value; file = $one.FullName }
+}
 $imitated = $Case -eq 'stable-msi'
 $stable = $imitated -or ($Built -and -not $OnBeta)
 # An MSI on Beta, which has none, so that reader is to stay where they are.
@@ -352,11 +360,14 @@ function Try-Update {
   Write-Host "the live Beta feed offers $($feed.version), for Windows: $(@($feed.platforms.PSObject.Properties.Name | Where-Object { $_ -like 'windows*' }) -join ', ')"
   (New-Object -ComObject Shell.Application).MinimizeAll()
 
-  Say "install $($from.version), from $($from.url)"
-  $file = Join-Path $work ($from.url -split '/')[-1]
-  Invoke-WebRequest $from.url -OutFile $file -UseBasicParsing
-  $sum = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
-  if ($sum -ne $from.sha) { throw "not the published file: $sum" }
+  Say "install $($from.version), from $(if ($from.file) { $from.file } else { $from.url })"
+  if ($from.file) { $file = $from.file }
+  else {
+    $file = Join-Path $work ($from.url -split '/')[-1]
+    Invoke-WebRequest $from.url -OutFile $file -UseBasicParsing
+    $sum = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
+    if ($sum -ne $from.sha) { throw "not the published file: $sum" }
+  }
   if ($Built) { $path = @(Take-Over); $to = $path[-1] }
   # Its own pages with nobody to press Next: /P and /passive show the progress alone.
   if ($Case -like '*msi') { $p = Start-Process msiexec.exe -ArgumentList '/i', "`"$file`"", '/passive', '/norestart' -PassThru -Wait }
@@ -430,7 +441,7 @@ function Try-Update {
       Check 'the check answers "Up to date"' ([bool]$said)
     }
   }
-  if ($OnBeta) { Hop $path[0] }
+  if ($OnBeta -and $path[0] -ne $from.version) { Hop $path[0] }
   if (-not $imitated) {
     $offer = Within $(if ($kept) { 60 } else { 300 }) { Find '*Restart to update*' }
     if ($Built) { Clear-News }
