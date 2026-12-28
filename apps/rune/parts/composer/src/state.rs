@@ -7,6 +7,7 @@ use rune::Tx;
 use ui_base::cloud::join_draft;
 use ui_base::dray_core::harness::Harness;
 use ui_base::kit::{Typing as Notes, in_dialog};
+use ui_base::landing::{Landing, landing};
 use ui_base::store::place::is_stand_in;
 use ui_base::{Action, App, Page, Start, Typing, View, ask_slash_commands, composer_field, json, slash_commands};
 use ui_editor::{Editor, Parse};
@@ -245,9 +246,28 @@ pub fn composed(app: &mut App, key: &Key, text: &str, caret: usize, tx: &mut Tx)
 
 /// Dictated text at the end of a draft, a space between.
 pub fn append(app: &mut App, key: &Key, more: &str, tx: &mut Tx) {
-    if let Some(next) = appended(text(app, key), more) {
-        write(app, key, next, tx);
-    }
+    let first = text(app, key).is_empty();
+    let Some(next) = appended(text(app, key), more) else {
+        return;
+    };
+    write(app, key, next, tx);
+    let Some((start, _)) = landed(app, key).filter(|_| !first) else {
+        return;
+    };
+    // Nothing is new until the frame that lays them out says where they are.
+    start.start.set([0.0, f32::MAX]);
+    let start = start.start.clone();
+    Editor::first_mark(&field(key), tx, move |_: &mut App, at, _| {
+        start.set(at);
+    });
+}
+
+/// The words landing in this composer and where they begin, until the reader changes
+/// the draft: then they are as any others.
+pub fn landed<'a>(app: &'a App, key: &Key) -> Option<(&'a Landing, usize)> {
+    let landing = landing(app).filter(|l| l.composer == *key)?;
+    let before = text(app, key).strip_suffix(&*landing.words)?;
+    Some((landing, before.len()))
 }
 
 fn appended(there: &str, more: &str) -> Option<String> {

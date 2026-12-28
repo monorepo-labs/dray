@@ -3,9 +3,11 @@
 use rune::{Anim, Color, Cursor, Curve, Easing, El, Icon, Spring, Tx, col, el, icon, row, text};
 use ui_base::dray_core::store::SessionStatus;
 use ui_base::icons::lucide;
-use ui_base::kit::{Button, Size, Tip, Variant, focus_ring, grow, kbd, shadows, veiled};
+use ui_base::kit::{self, Button, Landed, Size, Tip, Variant, focus_ring, grow, kbd, shadows, veiled};
 use ui_base::shell::COLUMN;
-use ui_base::{Action, App, Landmark, Place, Shortcut, Start, Tray, fade, json, keycaps, radius, taggable, type_};
+use ui_base::{
+    Action, App, Landmark, Place, Shortcut, Start, Tray, fade, holiday, json, keycaps, landing, radius, taggable, type_,
+};
 use ui_editor::{Editor, Field};
 
 use crate::state::{self, Key};
@@ -215,14 +217,37 @@ fn field(app: &App, key: &Key, new: bool) -> El {
         None => field.placeholder(target.unwrap_or_else(|| placeholder(app, key, new))),
     };
     let (files, asks) = (key.clone(), key.clone());
-    field
+    let landing = state::landed(app, key).filter(|_| new);
+    let field = field
+        .mark(landing.map(|(_, from)| from))
         .on_files(move |app: &mut App, content, tx| {
             ui_attachments::paste(app, files.as_deref(), content, tx, {
                 let asks = asks.clone();
                 move |app, words, tx| state::pasted(app, &asks, words, tx)
             })
         })
-        .build(look)
+        .build(look);
+    match landing {
+        Some((l, _)) => {
+            let layout = rune::memo::layout;
+            let page = layout(landing::PAGE).unwrap_or([0.0, 0.0, 1.0, 1.0]);
+            let [x, y, w, h] = layout(&format!("{}/scroll", state::field(key))).unwrap_or(page);
+            let at = Landed {
+                wave: &l.wave,
+                foot: holiday::horizon(app)[0] / page[3],
+                place: [
+                    (x - page[0]) / page[2],
+                    (y - page[1]) / page[3],
+                    w / page[2],
+                    h / page[3],
+                ],
+                start: &l.start,
+                line: type_::PROMPT.line_height,
+            };
+            kit::landed(look, field, at)
+        }
+        None => field,
+    }
 }
 
 /// What the box says while empty. The two that are always there lead, so the

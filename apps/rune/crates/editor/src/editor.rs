@@ -262,6 +262,17 @@ impl Editor {
         });
     }
 
+    /// Tells `then` where the first line of what [`Field::mark`](crate::Field::mark) marks
+    /// begins, in the box drawn under `field`, once that frame is laid out.
+    pub fn first_mark<S: 'static>(field: &str, tx: &mut Tx, then: impl FnOnce(&mut S, [f32; 2], &mut Tx) + 'static) {
+        let mark = format!("{field}/mark");
+        tx.read_highlights_after_layout(format!("{field}/scroll"), [mark], move |s: &mut S, read, tx| {
+            if let Some([x, y, ..]) = read.highlights[0].as_ref().and_then(|m| m.lines.first()) {
+                then(s, [*x, *y], tx);
+            }
+        });
+    }
+
     /// The window came to the front or left it. A browser blurs its box then,
     /// and Rune's field keeps its focus, so the app has to say.
     pub fn window_focused(&mut self, focused: bool) {

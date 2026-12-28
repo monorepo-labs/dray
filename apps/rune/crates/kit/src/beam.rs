@@ -148,6 +148,33 @@ pub fn page_beam_shaders() -> [ShaderSpec; 2] {
     [BLOOM.clone(), PAGE.clone()]
 }
 
+pub(crate) fn moving(spec: &ShaderSpec, uniforms: ShaderUniforms) -> ElementShader {
+    ElementShader::new(spec)
+        .uniforms(uniforms)
+        .with_clock()
+        .hide_while_compiling()
+}
+
+/// The blurred part of a page's light, for the shader of the element it is put in.
+pub(crate) fn page_bloom(uniforms: ShaderUniforms) -> El {
+    let [w, h] = PAGE_BOX;
+    el().key("bloom")
+        .absolute(0.0, 0.0)
+        .size(w, h + SPILL)
+        .shader(moving(&BLOOM, uniforms))
+        .blur(8.0 * 1.3)
+}
+
+/// A page's light at its fullest, as [`page_beam`] is while it hears a loud voice.
+pub(crate) fn page_light(look: &Look, foot: f32) -> ShaderUniforms {
+    let [w, h] = PAGE_BOX;
+    ShaderUniforms::new()
+        .vec4([1.0, 2.4, 1.7, 1.6])
+        .vec4([1.0, !look.dark as u32 as f32, 1.0, 0.0])
+        .vec4([foot, 0.0, 0.0, 0.0])
+        .vec4([0.0, SPILL, w, h])
+}
+
 /// [`voice_beam`] along the whole foot of a page, uneven at the top. It fills its
 /// parent and takes no click. Draw it only while it is lit, too. It rises from the
 /// first of `foot`, in points up the page, behind what hides it as far as the second.
@@ -161,23 +188,11 @@ pub fn page_beam(look: &Look, key: &str, voice: &PageVoice, foot: [f32; 2]) -> E
             .vec4([foot, clear - foot, 0.0, 0.0])
             .vec4([0.0, SPILL, w, h])
     };
-    let shader = |spec: &ShaderSpec, uniforms| {
-        ElementShader::new(spec)
-            .uniforms(uniforms)
-            .with_clock()
-            .hide_while_compiling()
-    };
-    let bloom = el()
-        .key("bloom")
-        .absolute(0.0, 0.0)
-        .size(w, h + SPILL)
-        .shader(shader(&BLOOM, uniforms()))
-        .blur(8.0 * 1.3);
     let lit = el()
         .key("light")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(-foot))
-        .child(bloom)
-        .shader(shader(&PAGE, uniforms().live_vec4(&voice.crest).live_vec4(&voice.sway)));
+        .child(page_bloom(uniforms()))
+        .shader(moving(&PAGE, uniforms().live_vec4(&voice.crest).live_vec4(&voice.sway)));
     let rise = el()
         .key("rise")
         .pin(Some(0.0), None, Some(0.0), Some(foot))

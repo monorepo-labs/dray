@@ -313,6 +313,16 @@ mod tests {
             crest.step(true, 0.6);
         }
         assert!(crest.up > 0.9, "{crest:?}");
+        // Three seconds with no voice, as while slow words are written: down to its rest,
+        // and still there.
+        (0..180).for_each(|_| crest.step(true, 0.0));
+        let rest = Crest {
+            sway: crest.sway,
+            ..Crest::held(0.0)
+        }
+        .heights();
+        let near = |(now, rest): (&f32, &f32)| (now - rest).abs() < 0.02;
+        assert!(crest.heights().iter().zip(&rest).all(near), "{crest:?} {rest:?}");
         let frames = (0..300).find(|_| {
             crest.step(false, 0.0);
             crest.is_out()

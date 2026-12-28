@@ -2,7 +2,7 @@
 
 use ui_base::rune::Tx;
 use ui_base::{Action, App, Page, Value, json, snapshot};
-use ui_dictation::recorder::{self, Recorder};
+use ui_dictation::recorder::{self, Phase, Recorder};
 
 #[path = "../src/emulator.rs"]
 mod emulator;
@@ -55,6 +55,23 @@ fn voice(app: &mut App, scene: bool, peak: f32) {
     app.part_mut::<Recorder>().hold_beam(peak);
 }
 
+/// `DRAY_LANDED` seconds after dictated words landed.
+fn landed(app: &mut App, scene: bool) {
+    const WORDS: &str = "Add a wave of light after dictation on the new task page. It starts at the bottom edge \
+        and sweeps up the whole page once, and the words come in behind it, line by line, in the \
+        colours of the glow before they settle.";
+    voice(app, scene, 0.0);
+    let recorder = app.part_mut::<Recorder>();
+    recorder.beam_out();
+    recorder.phase = Phase::Idle;
+    ui_base::landing::land(app, None, WORDS);
+    let tx = &mut Tx::default();
+    let (composer, text) = (None, WORDS.into());
+    app.act(Action::AppendDraft { composer, text }, tx);
+    let at = std::env::var("DRAY_LANDED").ok().and_then(|at| at.parse().ok());
+    ui_base::landing::pose(app, at.unwrap_or(0.4));
+}
+
 fn main() {
     // SAFETY: nothing else runs yet.
     unsafe { std::env::set_var("VITE_DRAY_SIGN_IN", "1") };
@@ -66,6 +83,8 @@ fn main() {
         ("voice-new-task-quiet", |app| voice(app, false, 0.0)),
         ("voice-new-task", |app| voice(app, false, 0.08)),
         ("voice-new-task-loud", |app| voice(app, false, 1.0)),
+        ("voice-landed", |app| landed(app, false)),
+        ("voice-holiday-landed", |app| landed(app, true)),
         ("voice-holiday-quiet", |app| voice(app, true, 0.0)),
         ("voice-holiday", |app| voice(app, true, 0.08)),
         ("voice-holiday-loud", |app| voice(app, true, 1.0)),

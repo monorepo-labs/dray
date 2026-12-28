@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use dray_core::transcription::TranscribeOutcome;
 use ui_base::kit::{PageVoice, Voice};
+use ui_base::landing::land;
 use ui_base::rune::{AppHandle, Tx};
 use ui_base::{error_text, json, Action, App, Page, Reply, Sound, Start};
 
@@ -77,6 +78,11 @@ impl Recorder {
         Crest::held(Ear::settled().hear(peak)).show(&self.beam.now.page);
     }
 
+    /// Whether the page's light rests until the words are written.
+    pub(crate) fn waits(&self) -> bool {
+        self.beam.now.waits.load(SeqCst)
+    }
+
     /// Puts the light out at once, as it is once a stop has faded it.
     pub fn beam_out(&mut self) {
         self.beam.lit = false;
@@ -97,6 +103,12 @@ pub fn dictating(app: &App) -> bool {
 pub fn composer(app: &App) -> Target {
     let draft = || app.part::<Start>().and_then(Start::composer_key);
     app.on_screen().map(str::to_string).or_else(draft)
+}
+
+/// Whether the new task page is up on `target`, wearing the light as its own. One
+/// that is a bot's first message has the composer's.
+pub fn on_page(app: &App, target: &Target) -> bool {
+    app.nav.page == Page::NewTask && app.welcome_bot().is_none() && composer(app) == *target
 }
 
 fn state(app: &mut App) -> &mut Recorder {
@@ -161,6 +173,9 @@ pub fn stop(app: &mut App) {
         return;
     }
     enter(app, Phase::Transcribing);
+    let target = state(app).target.clone();
+    let waits = on_page(app, &target);
+    state(app).beam.now.waits.store(waits, SeqCst);
 
     ask(app, "stop_transcription", json!({}), |app, reply, tx| {
         match outcome(reply) {
@@ -170,6 +185,15 @@ pub fn stop(app: &mut App) {
         enter(app, Phase::Idle);
         state(app).in_flight = false;
     });
+}
+
+/// Lets the light go out where the reader leaves the page it waits on: a chat's box
+/// would wear it unseen, painting every frame until the words are here.
+pub fn follow(app: &mut App) {
+    let target = state(app).target.clone();
+    if state(app).waits() && !on_page(app, &target) {
+        state(app).beam.now.waits.store(false, SeqCst);
+    }
 }
 
 /// Throws the recording away.
@@ -323,6 +347,7 @@ fn enter(app: &mut App, phase: Phase) {
     r.phase = phase;
     r.discard_armed = false;
     r.beam.now.on.store(phase == Phase::Recording, SeqCst);
+    r.beam.now.waits.store(false, SeqCst);
 }
 
 fn outcome(reply: Reply) -> Result<TranscribeOutcome, String> {
@@ -350,10 +375,13 @@ fn keep(app: &mut App, target: Target, path: String, words: String) {
 
 /// The one place a stop's or a retry's outcome is read, so the two cannot differ.
 fn apply(app: &mut App, outcome: TranscribeOutcome, tx: &mut Tx) {
-    let mut land = |app: &mut App, text: String| {
+    let mut put = |app: &mut App, text: String| {
         app.act(Action::Play(Sound::DictationStop), tx);
         state(app).saved_audio = None;
         let target = state(app).target.clone();
+        if on_page(app, &target) {
+            land(app, target.clone(), &text);
+        }
         app.act(
             Action::AppendDraft {
                 composer: target.clone(),
@@ -368,11 +396,11 @@ fn apply(app: &mut App, outcome: TranscribeOutcome, tx: &mut Tx) {
         target
     };
     match outcome {
-        TranscribeOutcome::Text(text) => drop(land(app, text)),
+        TranscribeOutcome::Text(text) => drop(put(app, text)),
         TranscribeOutcome::TextKept { text, audio_path } => {
             let words = text.trim().to_string();
             // Written before it is kept, so the write's own check sees no entry.
-            let target = land(app, text);
+            let target = put(app, text);
             keep(app, target, audio_path, words);
         }
         TranscribeOutcome::NeedsModel { audio_path } => {
@@ -414,6 +442,8 @@ struct Beam {
 /// What the frame loop and the window share.
 struct Light {
     on: AtomicBool,
+    /// Stopped, and the page's light rests as it does in silence until the words are here.
+    waits: AtomicBool,
     light: Voice,
     page: PageVoice,
     /// Whether a loop is running. Held across its last look at `on`, so a
@@ -427,6 +457,7 @@ impl Default for Light {
     fn default() -> Self {
         Light {
             on: AtomicBool::new(false),
+            waits: AtomicBool::new(false),
             light: Voice::new([0.0, 0.6, 0.6, 0.8]),
             page: PageVoice::default(),
             looping: Mutex::new(false),
@@ -480,7 +511,8 @@ fn glow(now: &Light, handle: &AppHandle<App>) {
         }
         let beam = swell.step(on, target);
         now.light.set(beam);
-        crest.step(on, voice);
+        let waits = now.waits.load(SeqCst);
+        crest.step(on || waits, voice);
         crest.show(&now.page);
 
         let elapsed = since.elapsed().as_secs();

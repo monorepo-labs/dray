@@ -10,6 +10,7 @@ use rune::{
 use ui_icons::file_pixels;
 use ui_theme::{Theme, fade, radius, type_};
 
+use crate::drawn::drawn_at;
 use crate::{Editor, Paste};
 
 /// A chip is a wider, denser mark than the words beside it, so its text is set
@@ -35,6 +36,7 @@ pub struct Field<'a, S: 'static> {
     font: TextStyle,
     rows: f32,
     padding: (f32, f32),
+    mark: Option<usize>,
     on_change: Option<Hook<S>>,
     on_caret: Option<Hook<S>>,
     on_key: Option<OnKey<S>>,
@@ -61,6 +63,7 @@ impl<'a, S: 'static> Field<'a, S> {
             font: type_::PROMPT,
             rows: 10.0,
             padding: (0.0, 0.0),
+            mark: None,
             on_change: None,
             on_caret: None,
             on_key: None,
@@ -132,6 +135,12 @@ impl<'a, S: 'static> Field<'a, S> {
     /// whoever holds attachments does and then says which text is to go in.
     pub fn on_files(mut self, f: impl Fn(&mut S, &ClipboardContent, &mut Tx) -> bool + 'static) -> Self {
         self.on_files = Some(Rc::new(f));
+        self
+    }
+
+    /// Marks the draft from here on, for [`Editor::first_mark`] to find.
+    pub fn mark(mut self, from: Option<usize>) -> Self {
+        self.mark = from;
         self
     }
 
@@ -223,9 +232,11 @@ impl<'a, S: 'static> Field<'a, S> {
             TextHighlight::caret(0, Color::TRANSPARENT).key(format!("{}/start", self.key)),
             TextHighlight::caret(end, Color::TRANSPARENT).key(format!("{}/end", self.key)),
         ];
+        let from = self.mark.map(|at| drawn_at(edit, at)..end);
+        let marked = from.map(|from| TextHighlight::new(from, Color::TRANSPARENT).key(format!("{}/mark", self.key)));
         text_input(edit, self.font)
             .key(self.key.clone())
-            .text_highlights(marks)
+            .text_highlights(marks.into_iter().chain(marked))
             .reveal_caret_on_focus(true)
             .w_full()
             .wrap_anywhere()

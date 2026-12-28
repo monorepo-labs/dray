@@ -34,6 +34,7 @@ mod tabs;
 mod tick;
 mod tooltip;
 mod typing;
+mod wave;
 mod work;
 
 pub use alert::{Alert, alert};
@@ -66,6 +67,7 @@ pub use tabs::{Segment, icon_toggle, pill_segmented, segmented, tab_button};
 pub use tick::swipe_tick;
 pub use tooltip::{Tip, Tips, truncated};
 pub use typing::{RENEW, Typing};
+pub use wave::{Landed, WAVE_END, bent, landed, page_wave, wave_shaders};
 pub use work::{fold_chevron, refresh_button, todo_list};
 
 use list::TABULAR;

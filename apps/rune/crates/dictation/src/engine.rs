@@ -464,11 +464,15 @@ async fn finish(client: Client) -> Result<TranscribeOutcome, String> {
     };
 
     let captured = recording.finish().map_err(|e| e.to_string());
-    // As the microphone closes, not once the model has finished.
-    restore().await;
-    let (audio, unpulled) = captured?;
-    let Some(audio) = audio else {
-        return Ok(TranscribeOutcome::NoAudio);
+    // As the microphone closes, not once the model has finished, nor before it starts: a
+    // Mac takes a quarter of a second to put the sound back.
+    let sound = spawn(restore());
+    let (audio, unpulled) = match captured {
+        Ok((Some(audio), unpulled)) => (audio, unpulled),
+        none => {
+            let _ = sound.await;
+            return none.map(|_| TranscribeOutcome::NoAudio);
+        }
     };
 
     // Sent before the save, so the worker finalizes while the file is written.
@@ -485,6 +489,7 @@ async fn finish(client: Client) -> Result<TranscribeOutcome, String> {
         Some(pending) => pending.heard().await,
         None => None,
     };
+    let _ = sound.await;
     Ok(words_of(remote, audio, saved, heard, client).await)
 }
 
