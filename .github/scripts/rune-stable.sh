@@ -40,13 +40,14 @@ case "${1:-}" in
   may)
     version=$2 feeds=$3
     [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "$version is no stable version" >&2; exit 1; }
-    out=$(jq -r .version "$feeds/stable.json") beta=$(jq -r .version "$feeds/beta.json")
+    out=$(jq -r .version "$feeds/stable.json")
     no_older "$version" "$out" || { echo "$version is older than Stable's $out" >&2; exit 1; }
     # What is on Stable by now may be put there again, whatever Beta has since. The
     # Tauri app's may lack a system, where its build was off or failed.
     from=stable
     if [ "$version" != "$out" ]; then
-      from=beta
+      from=rune-beta
+      beta=$(jq -r .version "$feeds/$from.json")
       [ "$version" = "$beta" ] || { echo "Beta offers $beta, and only what Beta has goes to Stable" >&2; exit 1; }
     fi
     tag=$(release_of "$feeds/$from.json")
