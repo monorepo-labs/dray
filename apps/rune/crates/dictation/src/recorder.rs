@@ -13,7 +13,7 @@ use ui_base::kit::{PageVoice, Voice};
 use ui_base::rune::{AppHandle, Tx};
 use ui_base::{error_text, json, Action, App, Page, Reply, Sound, Start};
 
-use crate::level::{voice_level, Crest, Swell, OUT};
+use crate::level::{voice_level, Crest, Ear, Swell, OUT};
 use crate::{ask, engine, pretend, tell};
 
 /// Which composer the words are for: a session's id or a draft's key, `None`
@@ -74,7 +74,7 @@ impl Recorder {
         self.beam.lit = true;
         let level = voice_level(peak);
         self.beam.now.light.set(Swell::held(level).beam());
-        Crest::held(level).show(&self.beam.now.page);
+        Crest::held(Ear::settled().hear(peak)).show(&self.beam.now.page);
     }
 
     /// Puts the light out at once, as it is once a stop has faded it.
@@ -461,7 +461,8 @@ fn glow(now: &Light, handle: &AppHandle<App>) {
 
     let mut swell = Swell::default();
     let mut crest = Crest::default();
-    let mut target = 0.0;
+    let mut ear = Ear::default();
+    let (mut target, mut voice) = (0.0, 0.0);
     let (mut recording, mut since, mut secs) = (0, Instant::now(), 0);
     let mut due = Instant::now();
     for frame in 0u32.. {
@@ -471,14 +472,15 @@ fn glow(now: &Light, handle: &AppHandle<App>) {
             (recording, since, secs) = (which, Instant::now(), 0);
         }
         if !on {
-            target = 0.0;
+            (target, voice) = (0.0, 0.0);
         } else if frame % LISTEN == 0 {
             let peak = if pretend::on() { pretend::peak() } else { engine::peak() };
             target = voice_level(peak);
+            voice = ear.hear(peak);
         }
         let beam = swell.step(on, target);
         now.light.set(beam);
-        crest.step(on, target);
+        crest.step(on, voice);
         crest.show(&now.page);
 
         let elapsed = since.elapsed().as_secs();

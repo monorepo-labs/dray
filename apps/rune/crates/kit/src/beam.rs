@@ -26,8 +26,9 @@ const SPILL: f32 = 40.0;
 /// opacity, width, height and the second spike.
 pub type Voice = Live<[f32; 4]>;
 
-/// How much of a page its beam may cover. It fades out short of that.
-const PAGE_SHARE: f32 = 0.42;
+/// How much of a page its beam may cover. The last of it is too faint to see:
+/// at its loudest it reads as half the page.
+const PAGE_SHARE: f32 = 0.73;
 
 /// The box the page's beam is drawn in before it is widened: a composer's, near enough.
 const PAGE_BOX: [f32; 2] = [160.0, 56.0];
@@ -154,7 +155,7 @@ pub fn page_beam(look: &Look, key: &str, voice: &PageVoice) -> El {
     let uniforms = || {
         ShaderUniforms::new()
             .live_vec4(&voice.light)
-            .vec4([1.0, !look.dark as u32 as f32, if look.dark { 1.5 } else { 1.0 }, 0.0])
+            .vec4([1.0, !look.dark as u32 as f32, 1.0, 0.0])
             .vec4([0.0; 4])
             .vec4([0.0, SPILL, w, h])
     };

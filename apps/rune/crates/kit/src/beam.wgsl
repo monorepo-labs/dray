@@ -212,7 +212,7 @@ fn fs_bloom(in: RuneShaderIn) -> @location(0) vec4<f32> {
     if (p.y > box.y) { return vec4<f32>(0.0); }
     // Raised to a page's height, the whole core would be a grey haze over the colours.
     let light = u_rune.params[1].y > 0.5;
-    let core = select(1.0, select(0.22, 0.0, light), u_rune.params[3].z > 0.0);
+    let core = select(1.0, 0.0, u_rune.params[3].z > 0.0);
     let c = bloom_layer(p, box, beam_now(), light, core);
     return rune_from_srgb(vec4(c.rgb / max(c.a, 0.0001), c.a));
 }
@@ -264,6 +264,11 @@ fn crest(x: f32) -> f32 {
     return min(0.88 * y * (1.0 + at.w * ripple), 0.99);
 }
 
+// Even noise with no pattern to see, -0.5 to 0.5.
+fn grain(at: vec2<f32>) -> f32 {
+    return fract(52.9829189 * fract(dot(at, vec2(0.06711056, 0.00583715)))) - 0.5;
+}
+
 // The same beam along the foot of a page: drawn in a box a composer's size, widened
 // to the page and raised to `crest`. Its light is even from side to side, where the
 // composer's dims away from the middle, and has no `frame`: raised this far, the dark
@@ -279,7 +284,7 @@ fn fs_page(in: RuneShaderIn) -> @location(0) vec4<f32> {
     if (up >= 1.0) { return vec4<f32>(0.0); }
     let p = vec2(in.uv.x * box.x, box.y * (1.0 - 0.85 * up));
     let d = p - vec2(box.x * 0.5, box.y);
-    let sat = select(1.35, 1.95, light);
+    let sat = select(1.6, 1.95, light);
 
     var c = filtered(inner_glows(vec4<f32>(0.0), d, vec2(b.w, b.h)), 13.0 * sway(12.0), how.z, sat)
         * select(1.0, 0.9, light);
@@ -290,6 +295,14 @@ fn fs_page(in: RuneShaderIn) -> @location(0) vec4<f32> {
     let line = filtered(stroke_layer(d, b, light), 13.0 * sway(12.0), how.z, sat);
     c = over(line * (ring * select(1.0, 0.5, light)), c);
 
-    c *= b.a * (1.0 - ease(up));
+    // Most of the way up is a fade, slower the higher it gets, so no eye finds its end.
+    c *= b.a * select(0.8, 1.0, light) * pow(1.0 - up, 2.2);
+    // A fade this long is under a level of colour a pixel, and bands without a grain. The
+    // page under it is rounded on its own, so the alpha has one too: a level of a dark
+    // page is a tenth of a level's worth of its colour.
+    let at = floor(in.uv * u_rune.size * u_rune.scale);
+    let paint = grain(at) / 255.0 * min(c.a * 60.0, 1.0);
+    let cover = grain(at.yx + 37.0) * min(select(0.04, 0.004, light), c.a);
+    c = vec4(max(c.rgb + paint, vec3(0.0)), c.a + cover);
     return rune_from_srgb(vec4(c.rgb / max(c.a, 0.0001), c.a));
 }

@@ -37,6 +37,7 @@ fn main() {
         }),
         ("new-task-quiet", |app| dictated(app, Page::NewTask, 0.0)),
         ("new-task-heard", |app| dictated(app, Page::NewTask, 0.03)),
+        ("new-task-spoken", |app| dictated(app, Page::NewTask, 0.08)),
         ("new-task-loud", |app| dictated(app, Page::NewTask, 1.0)),
         ("task-loud", |app| dictated(app, Page::Task, 1.0)),
     ]);
