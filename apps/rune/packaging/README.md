@@ -191,7 +191,7 @@ Run twice, it does no harm, and finishes what the first run did not. What each r
 | `darwin-aarch64[-app]`, `darwin-x86_64[-app]` | `Dray.app.tar.gz` | Unpacked on the app's own volume and traded with the `.app` in one step. Asks for a password where the reader may not write there. |
 | `linux-<arch>`, `linux-<arch>-appimage` | the `.AppImage` | Written beside `$APPIMAGE` and renamed over it. |
 | `linux-<arch>-deb` | the `.deb` | `pkexec dpkg -i`, then a password asked for by `zenity` or `kdialog`, then `sudo`. |
-| `windows-x86_64-nsis` | `Dray_<version>_x64-setup.exe` | The server is stopped, it runs with `/P /UPDATE /R` and the app ends. It opens the new one. |
+| `windows-x86_64-nsis` | `Dray_<version>_x64-setup.exe` | The server is stopped, it runs with `/P /UPDATE /R` and the app ends. It waits up to 20 seconds for the program's file to be free ([hooks.nsh](../../desktop/src-tauri/windows/hooks.nsh)): Tauri's own check looks once, and gives up on an app still closing. It opens the new one. |
 | `windows-x86_64-msi` | `Dray_<version>_x64_en-US.msi` | The same, by `msiexec /i <file> /passive /promptrestart AUTOLAUNCHAPP=True`. A beta has no MSI, bar 1.0.0-beta.4, so on Beta this one reads `stable.json` where Beta has none. |
 
 - **Which one am I.** `Kind::here`: the AppImage's own variable; else a binary under `/usr` is the `.deb`; on Windows an `uninstall.exe` beside it is NSIS, else the MSI. The Tauri app reads a mark the bundler writes in its binary; this one has none, which is why the bundler is run with `--no-binary-patching`.
