@@ -29,7 +29,7 @@ What the React app does here. Paths are under `apps/desktop/src` unless they say
 - Music starts silent with the logo and reaches level (half the file's) at 4900ms. It plays once, to its end, even after onboarding.
 - A shimmer sound is synthesized in code under the light.
 - Mute button: hidden until the song has played; 20% opacity until hover or focus; mute, unmute, then "Play music again" once over.
-- Setup: "Set up an agent, one is enough, and GitHub too." One 190px card per agent and a 96px GitHub CLI card. No skip.
+- Setup: "Set up an agent, one is enough, and GitHub too." One 190px card per agent and a 96px GitHub CLI card. No skip. Unlike React, no agent's name breaks mid-word: the cards run to 1120px in one row, or stand in two where that is too narrow, shorter in a low window (#2806).
 - Setup cards first all read "Checking…", then reveal one by one: 900ms, then 260ms apart. GitHub answers with the first.
 - Card states and words: Checking…, Ready (tick), Sign in, Install, Installing… (spinner), Finish signing in (spinner), Install by hand. Failed carries its error in a tooltip.
 - With one agent ready and `gh` ready, it moves on by itself after 1600ms.
