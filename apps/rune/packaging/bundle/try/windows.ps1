@@ -5,34 +5,38 @@
 #   windows.ps1 -Case beta|setup|msi -Shots <folder>
 #   windows.ps1 -Case stable-msi -Msi <folder> -Shots <folder>
 #   windows.ps1 -Case setup|msi -Built <folder> -Shots <folder>
+#   windows.ps1 -Case beta|setup|msi -OnBeta -Built <folder> -Shots <folder>
 #
 # beta: this app's last Beta. setup: today's app by its setup .exe, put on Beta
 # in its settings. msi: the same by its MSI, which Beta has none of, so it is to
 # stay as it is. stable-msi: today's app by its MSI and left on Stable, into the
 # MSI in <folder>, a stable Rune no feed offers yet: so this does what that
 # app's updater does from the press on, and not the finding and fetching.
-# With -Built, what a trial run of release-rune.yml made, today's app stays on
-# Stable, which offers that release from this machine: its own feed, files and
-# signatures over the real addresses, both hosts being taken over here. For
-# Windows PowerShell 5.1, which has UI Automation and Windows' own text reading.
+# With -Built, what two runs of release-rune.yml made, the last 1.0.0-beta.N in
+# <folder>\beta and the stable version in <folder>\new, today's app stays on
+# Stable, which offers the second from this machine: its own feed, files and
+# signatures over the real addresses, both hosts being taken over here. -OnBeta is
+# a reader on Beta, whose beta.json has the first: from there the app is to find
+# the second by itself, while Stable still has today's app. For Windows PowerShell 5.1, which has UI Automation and Windows' own text reading.
 # ASCII only: 5.1 reads a file with no mark as ANSI.
 param(
   [Parameter(Mandatory)][ValidateSet('beta', 'setup', 'msi', 'stable-msi')][string]$Case,
   [Parameter(Mandatory)][string]$Shots,
   [string]$Msi,
-  [string]$Built
+  [string]$Built,
+  [switch]$OnBeta
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'only on a runner of GitHub''s, which is thrown away' }
 
 $from = @{
-  beta  = @{ version = '1.0.0-beta.2'; url = 'https://downloads.drayhq.com/rune-v1.0.0-beta.2/Dray_1.0.0-beta.2_x64-setup.exe'; sha = '37f2609141e651130f3a14bea17aeb9e096af1fc7b49f3b0d57f984ddaac256e' }
+  beta  = @{ version = '1.0.0-beta.3'; url = 'https://downloads.drayhq.com/rune-v1.0.0-beta.3/Dray_1.0.0-beta.3_x64-setup.exe'; sha = 'dc065d5732208cb8ecf192dcfa8e51bcb251eed86388e0dde3d5f6e9f6c2c732' }
   setup = @{ version = '0.52.3'; url = 'https://downloads.drayhq.com/v0.52.3/Dray_0.52.3_x64-setup.exe'; sha = 'b3addf54bea2d79d488569d8d854d64c58f00fe6e43de9795634a04744609596' }
   msi   = @{ version = '0.52.3'; url = 'https://downloads.drayhq.com/v0.52.3/Dray_0.52.3_x64_en-US.msi'; sha = '084a93ff4c9c0f3de9fc099bfa5cdc37f51f969c8d8d49289e296b2795084caa' }
 }[$Case -replace '^stable-', '']
 $imitated = $Case -eq 'stable-msi'
-$stable = $imitated -or [bool]$Built
+$stable = $imitated -or ($Built -and -not $OnBeta)
 # An MSI on Beta, which has none, so that reader is to stay where they are.
 $kept = $Case -eq 'msi' -and -not $Built
 $old = $Case -ne 'beta'
@@ -251,15 +255,23 @@ function Take-Over {
   $site = Join-Path $work 'site'; $certs = Join-Path $work 'certs'
   $feeds = "$site\monorepo-labs.github.io\dray"
   New-Item -ItemType Directory -Force $feeds, $certs | Out-Null
-  foreach ($f in 'beta', 'cli-stable', 'cli-beta') { Invoke-WebRequest "https://monorepo-labs.github.io/dray/$f.json" -OutFile "$feeds\$f.json" -UseBasicParsing }
-  $new = Get-ChildItem $Built -Recurse -Filter 'beta.json' | Select-Object -First 1
-  $made = Get-Content $new.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
-  # As rune-stable.yml writes it, notes and all.
-  $made.notes = "### New`n`n- **A title.** And ``more``."
-  [System.IO.File]::WriteAllText("$feeds\stable.json", ($made | ConvertTo-Json -Depth 10))
-  $files = "$site\downloads.drayhq.com\rune-v$($made.version)"
-  New-Item -ItemType Directory -Force $files | Out-Null
-  Get-ChildItem $Built -Recurse -File | Where-Object { $_.Name -like '*-setup.exe' -or $_.Name -like '*.msi' } | Copy-Item -Destination $files
+  foreach ($f in 'stable', 'cli-stable', 'cli-beta') { Invoke-WebRequest "https://monorepo-labs.github.io/dray/$f.json" -OutFile "$feeds\$f.json" -UseBasicParsing }
+  $versions = foreach ($one in 'beta', 'new') {
+    $file = (Get-ChildItem "$Built\$one" -Recurse -Filter 'beta.json' | Select-Object -First 1).FullName
+    $made = Get-Content $file -Raw -Encoding UTF8 | ConvertFrom-Json
+    Copy-Item $file "$feeds\$(if ($one -eq 'beta') { 'beta' } else { 'rune-beta' }).json"
+    $files = "$site\downloads.drayhq.com\rune-v$($made.version)"
+    New-Item -ItemType Directory -Force $files | Out-Null
+    Get-ChildItem "$Built\$one" -Recurse -File | Where-Object { $_.Name -like '*-setup.exe' -or $_.Name -like '*.msi' } | Copy-Item -Destination $files
+    $made.version
+  }
+  if (-not $OnBeta) {
+    # As rune-stable.yml writes it, notes and all.
+    $made.notes = "### New`n`n- **A title.** And ``more``."
+    [System.IO.File]::WriteAllText("$feeds\stable.json", ($made | ConvertTo-Json -Depth 10))
+  }
+  $asks = if ($OnBeta) { 'beta' } else { 'stable' }
+  $offers = if ($OnBeta) { $versions[0] } else { $versions[1] }
   $ssl = "$env:ProgramFiles\Git\usr\bin\openssl.exe"
   "[req]`ndistinguished_name=d`n[d]`n[ca]`nbasicConstraints=critical,CA:TRUE`nkeyUsage=critical,keyCertSign,cRLSign`nsubjectKeyIdentifier=hash`n" | Set-Content -Encoding ASCII "$certs\ca.conf"
   "subjectAltName=DNS:monorepo-labs.github.io,DNS:downloads.drayhq.com`nextendedKeyUsage=serverAuth`nbasicConstraints=CA:FALSE`n" | Set-Content -Encoding ASCII "$certs\site.ext"
@@ -273,10 +285,29 @@ function Take-Over {
   New-Item -ItemType File -Force $script:asked | Out-Null
   $script:host443 = Start-Process python.exe -ArgumentList "`"$PSScriptRoot\serve.py`" `"$site`" `"$certs`" `"$script:asked`"" -WindowStyle Hidden -PassThru -RedirectStandardError "$Shots\serve.log"
   # Not Invoke-RestMethod: this process still has a connection open to the real one.
-  $got = Within 20 { & curl.exe -sf --ssl-no-revoke 'https://monorepo-labs.github.io/dray/stable.json' | Out-String | ConvertFrom-Json }
-  if (-not $got -or $got.version -ne $made.version) { throw "our own feed does not answer: $script:lastError" }
-  Write-Host "stable.json is this machine's own, and offers $($made.version): $(@($made.platforms.PSObject.Properties.Name) -join ', ')"
-  return $made.version
+  $got = Within 20 { & curl.exe -sf --ssl-no-revoke "https://monorepo-labs.github.io/dray/$asks.json" | Out-String | ConvertFrom-Json }
+  if (-not $got -or $got.version -ne $offers) { throw "our own feed does not answer: $script:lastError" }
+  Write-Host "$asks.json is this machine's own, and offers $offers"
+  if ($OnBeta) { return $versions } else { return $versions[1] }
+}
+
+# Into the version on the way, by the app's own button.
+function Hop([string]$to) {
+  Say "into $to on the way"
+  $offer = Within 300 { Find '*Restart to update*' }
+  Shot 'hop-offered'
+  if (-not $offer -or $offer.name -notlike "*$to*") { throw "$to is not offered: $($offer.name)" }
+  $ids = @(Programs | Where-Object { $_.Name -eq 'dray-app.exe' } | ForEach-Object { $_.ProcessId })
+  $pressed = Get-Date
+  Press '*Restart to update*'
+  $new = Within 180 { Windows | Where-Object { $_.Id -notin $ids } | Select-Object -First 1 }
+  if (-not $new) { throw "$to did not open by itself" }
+  Check "$to is offered, goes in and opens again by itself" $true ('{0:0}s after the press' -f ((Get-Date) - $pressed).TotalSeconds)
+  Start-Sleep 5
+  Shot 'hop-updated'
+  $is = @(Installed)
+  Check "one Dray in installed apps on the way" ($is.Count -eq 1) (($is | ForEach-Object { "$($_.DisplayName) $($_.DisplayVersion)" }) -join '; ')
+  Check 'on the way it is still on Beta' ([bool](Within 30 { (Pref 'ade.updateChannel') -eq 'beta' })) "$(Pref 'ade.updateChannel')"
 }
 
 # --- The run
@@ -312,7 +343,7 @@ function Try-Update {
   Invoke-WebRequest $from.url -OutFile $file -UseBasicParsing
   $sum = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
   if ($sum -ne $from.sha) { throw "not the published file: $sum" }
-  if ($Built) { $to = Take-Over }
+  if ($Built) { $path = @(Take-Over); $to = $path[-1] }
   # Its own pages with nobody to press Next: /P and /passive show the progress alone.
   if ($Case -like '*msi') { $p = Start-Process msiexec.exe -ArgumentList '/i', "`"$file`"", '/passive', '/norestart' -PassThru -Wait }
   else { $p = Start-Process $file -ArgumentList '/P' -PassThru -Wait }
@@ -385,13 +416,14 @@ function Try-Update {
       Check 'the check answers "Up to date"' ([bool]$said)
     }
   }
+  if ($OnBeta) { Hop $path[0] }
   if (-not $imitated) {
     $offer = Within $(if ($kept) { 60 } else { 300 }) { Find '*Restart to update*' }
     Shot 'offered'
     Names 'offered.txt'
     $said = if ($offer) { $offer.name } else { 'nothing offered' }
     if ($kept) { Check 'nothing is offered, as Beta has no MSI' (-not $offer) $said }
-    else { Check "the app offers $to by itself" ([bool]$offer) $said }
+    else { Check "the app offers $to by itself" ($said -like "*$to*") $said }
   }
   if ($old) {
     # A copy, since the app holds its own open. What the new app has to carry over.
@@ -471,7 +503,7 @@ function Try-Update {
       Press 'Check for updates'
       Check 'asked again, it says it is up to date' ([bool](Within 20 { Find '*up to date*' }))
       Shot 'asked-again'
-      Get-Content $script:asked | Where-Object { $_ -match 'stable\.json|rune-v' } | Write-Host
+      Get-Content $script:asked | Where-Object { $_ -match 'dray/(stable|beta|rune-beta)\.json|rune-v' } | Write-Host
     }
   } catch { Check 'About opens' $false "$_" }
 
