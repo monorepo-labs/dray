@@ -38,12 +38,23 @@ reads:
   to a line or two. A release with no highlights for an app gets the small
   card there instead, when it carries `notify`.
 
+## 0.53.1 · 2026-12-28 · notify
+
+### New
+
+- **A glow while you dictate a new task.** It rises with your voice, and your
+  words arrive on a wave of light.
+
+### Improved
+
+- **Dictated words arrive sooner on Mac.** About a quarter of a second faster.
+
 ## 0.53.0 · 2026-12-28 · notify
 
 ### New
 
 - **Less memory, more speed (Rewritten in Rune).**
-  ![Memory, Open remote task, Open app and Open long task, before and now, with how many times less each takes](changelog/less-memory.png)
+  ![Memory 785 to 157 MB, Open remote task 226 to 91 ms, Open app 1.06 to 0.5 s, Open long task 169 to 92 ms](changelog/less-memory.png)
   <!-- highlight: desktop -->
 - **MCP has its own page in Settings.** See which assistants are connected to
   your account, and connect another.

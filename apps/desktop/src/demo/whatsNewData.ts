@@ -15,7 +15,7 @@ export const NEXT_RELEASE: Highlight[] = [
         {
           kind: "image",
           url: new URL("../../../web/public/changelog/less-memory.png", import.meta.url).href,
-          alt: "Memory, Open remote task, Open app and Open long task, before and now, with how many times less each takes",
+          alt: "Memory 785 to 157 MB, Open remote task 226 to 91 ms, Open app 1.06 to 0.5 s, Open long task 169 to 92 ms",
         },
       ],
       highlight: { apps: ["desktop"], action: null },
