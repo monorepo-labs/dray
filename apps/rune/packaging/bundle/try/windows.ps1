@@ -4,18 +4,23 @@
 #
 #   windows.ps1 -Case beta|setup|msi -Shots <folder>
 #   windows.ps1 -Case stable-msi -Msi <folder> -Shots <folder>
+#   windows.ps1 -Case setup|msi -Built <folder> -Shots <folder>
 #
 # beta: this app's last Beta. setup: today's app by its setup .exe, put on Beta
 # in its settings. msi: the same by its MSI, which Beta has none of, so it is to
 # stay as it is. stable-msi: today's app by its MSI and left on Stable, into the
 # MSI in <folder>, a stable Rune no feed offers yet: so this does what that
-# app's updater does from the press on, and not the finding and fetching. For
+# app's updater does from the press on, and not the finding and fetching.
+# With -Built, what a trial run of release-rune.yml made, today's app stays on
+# Stable, which offers that release from this machine: its own feed, files and
+# signatures over the real addresses, both hosts being taken over here. For
 # Windows PowerShell 5.1, which has UI Automation and Windows' own text reading.
 # ASCII only: 5.1 reads a file with no mark as ANSI.
 param(
   [Parameter(Mandatory)][ValidateSet('beta', 'setup', 'msi', 'stable-msi')][string]$Case,
   [Parameter(Mandatory)][string]$Shots,
-  [string]$Msi
+  [string]$Msi,
+  [string]$Built
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -26,7 +31,10 @@ $from = @{
   setup = @{ version = '0.52.3'; url = 'https://downloads.drayhq.com/v0.52.3/Dray_0.52.3_x64-setup.exe'; sha = 'b3addf54bea2d79d488569d8d854d64c58f00fe6e43de9795634a04744609596' }
   msi   = @{ version = '0.52.3'; url = 'https://downloads.drayhq.com/v0.52.3/Dray_0.52.3_x64_en-US.msi'; sha = '084a93ff4c9c0f3de9fc099bfa5cdc37f51f969c8d8d49289e296b2795084caa' }
 }[$Case -replace '^stable-', '']
-$stable = $Case -eq 'stable-msi'
+$imitated = $Case -eq 'stable-msi'
+$stable = $imitated -or [bool]$Built
+# An MSI on Beta, which has none, so that reader is to stay where they are.
+$kept = $Case -eq 'msi' -and -not $Built
 $old = $Case -ne 'beta'
 $dray = Join-Path $env:USERPROFILE '.dray'
 $profileDir = Join-Path $env:LOCALAPPDATA 'com.yogesh.dray\EBWebView\Default'
@@ -238,6 +246,38 @@ function Install-AsUpdater([string]$msi, [string]$version) {
   Stop-Process -Id $app -Force
 }
 
+# The feeds' host and the downloads' host, here: what $Built holds is on Stable.
+function Take-Over {
+  $site = Join-Path $work 'site'; $certs = Join-Path $work 'certs'
+  $feeds = "$site\monorepo-labs.github.io\dray"
+  New-Item -ItemType Directory -Force $feeds, $certs | Out-Null
+  foreach ($f in 'beta', 'cli-stable', 'cli-beta') { Invoke-WebRequest "https://monorepo-labs.github.io/dray/$f.json" -OutFile "$feeds\$f.json" -UseBasicParsing }
+  $new = Get-ChildItem $Built -Recurse -Filter 'beta.json' | Select-Object -First 1
+  $made = Get-Content $new.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
+  # As rune-stable.yml writes it, notes and all.
+  $made.notes = "### New`n`n- **A title.** And ``more``."
+  [System.IO.File]::WriteAllText("$feeds\stable.json", ($made | ConvertTo-Json -Depth 10))
+  $files = "$site\downloads.drayhq.com\rune-v$($made.version)"
+  New-Item -ItemType Directory -Force $files | Out-Null
+  Get-ChildItem $Built -Recurse -File | Where-Object { $_.Name -like '*-setup.exe' -or $_.Name -like '*.msi' } | Copy-Item -Destination $files
+  $ssl = "$env:ProgramFiles\Git\usr\bin\openssl.exe"
+  "[req]`ndistinguished_name=d`n[d]`n[ca]`nbasicConstraints=critical,CA:TRUE`nkeyUsage=critical,keyCertSign,cRLSign`nsubjectKeyIdentifier=hash`n" | Set-Content -Encoding ASCII "$certs\ca.conf"
+  "subjectAltName=DNS:monorepo-labs.github.io,DNS:downloads.drayhq.com`nextendedKeyUsage=serverAuth`nbasicConstraints=CA:FALSE`n" | Set-Content -Encoding ASCII "$certs\site.ext"
+  [void](Run $ssl @('req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '30', '-keyout', "$certs\ca.key", '-out', "$certs\ca.crt", '-subj', '/CN=Dray try', '-config', "$certs\ca.conf", '-extensions', 'ca'))
+  [void](Run $ssl @('req', '-newkey', 'rsa:2048', '-nodes', '-keyout', "$certs\site.key", '-out', "$certs\site.csr", '-subj', '/CN=dray-try', '-config', "$certs\ca.conf"))
+  Write-Host (Run $ssl @('x509', '-req', '-in', "$certs\site.csr", '-CA', "$certs\ca.crt", '-CAkey', "$certs\ca.key", '-CAcreateserial', '-days', '30', '-extfile', "$certs\site.ext", '-out', "$certs\site.crt"))
+  if ($script:code) { throw 'no certificate' }
+  Import-Certificate "$certs\ca.crt" -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
+  Add-Content "$env:SYSTEMROOT\System32\drivers\etc\hosts" "`r`n127.0.0.1 monorepo-labs.github.io`r`n127.0.0.1 downloads.drayhq.com"
+  $script:asked = Join-Path $Shots 'requests.log'
+  New-Item -ItemType File -Force $script:asked | Out-Null
+  $script:host443 = Start-Process python.exe -ArgumentList "`"$PSScriptRoot\serve.py`" `"$site`" `"$certs`" `"$script:asked`"" -WindowStyle Hidden -PassThru -RedirectStandardError "$Shots\serve.log"
+  $got = Within 20 { Invoke-RestMethod 'https://monorepo-labs.github.io/dray/stable.json' }
+  if (-not $got -or $got.version -ne $made.version) { throw "our own feed does not answer: $script:lastError" }
+  Write-Host "stable.json is this machine's own, and offers $($made.version): $(@($made.platforms.PSObject.Properties.Name) -join ', ')"
+  return $made.version
+}
+
 # --- The run
 
 function Try-Update {
@@ -258,12 +298,12 @@ function Try-Update {
   [void](Run 'git.exe' @('-C', $project, '-c', 'user.name=try', '-c', 'user.email=try@example.com', 'commit', '-q', '--allow-empty', '-m', 'init'))
   $feed = Invoke-RestMethod 'https://monorepo-labs.github.io/dray/beta.json'
   $to = $feed.version
-  if ($stable) {
+  if ($imitated) {
     $next = Get-ChildItem $Msi -Recurse -Filter '*.msi' | Select-Object -First 1
     $to = [regex]::Match($next.Name, '^Dray_([^_]+)_').Groups[1].Value
     Write-Host "to update into: $($next.Name), $((Get-FileHash $next.FullName).Hash)"
   }
-  Write-Host "the live Beta feed offers $to, for Windows: $(@($feed.platforms.PSObject.Properties.Name | Where-Object { $_ -like 'windows*' }) -join ', ')"
+  Write-Host "the live Beta feed offers $($feed.version), for Windows: $(@($feed.platforms.PSObject.Properties.Name | Where-Object { $_ -like 'windows*' }) -join ', ')"
   (New-Object -ComObject Shell.Application).MinimizeAll()
 
   Say "install $($from.version), from $($from.url)"
@@ -271,6 +311,7 @@ function Try-Update {
   Invoke-WebRequest $from.url -OutFile $file -UseBasicParsing
   $sum = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
   if ($sum -ne $from.sha) { throw "not the published file: $sum" }
+  if ($Built) { $to = Take-Over }
   # Its own pages with nobody to press Next: /P and /passive show the progress alone.
   if ($Case -like '*msi') { $p = Start-Process msiexec.exe -ArgumentList '/i', "`"$file`"", '/passive', '/norestart' -PassThru -Wait }
   else { $p = Start-Process $file -ArgumentList '/P' -PassThru -Wait }
@@ -330,26 +371,25 @@ function Try-Update {
     Shot 'beta-confirmed'
     # That app's button here is named Updates whatever it says, so what it says
     # is read off the sidebar, under this page.
-    if ($Case -eq 'msi') {
+    if ($kept) {
       Start-Sleep 10
       Press 'Updates'
       Start-Sleep 1
       Shot 'msi-checked'
     }
     Press 'Back'
-    if ($Case -eq 'msi') {
+    if ($kept) {
       $said = Within 4 { Find 'Up to date' }
       Shot 'msi-verdict'
       Check 'the check answers "Up to date"' ([bool]$said)
     }
   }
-  if (-not $stable) {
-    $offer = Within $(if ($Case -eq 'msi') { 60 } else { 300 }) { Find '*Restart to update*' }
+  if (-not $imitated) {
+    $offer = Within $(if ($kept) { 60 } else { 300 }) { Find '*Restart to update*' }
     Shot 'offered'
     Names 'offered.txt'
     $said = if ($offer) { $offer.name } else { 'nothing offered' }
-    # Beta has no MSI, so that reader is to stay where they are.
-    if ($Case -eq 'msi') { Check 'nothing is offered, as Beta has no MSI' (-not $offer) $said }
+    if ($kept) { Check 'nothing is offered, as Beta has no MSI' (-not $offer) $said }
     else { Check "the app offers $to by itself" ([bool]$offer) $said }
   }
   if ($old) {
@@ -361,9 +401,9 @@ function Try-Update {
     Copy-Item "$profileDir\LocalStorage*" $copy -ErrorAction SilentlyContinue
     try { Write-Host "today's app holds, before the update: $(Helper @('store', $copy))" } catch { Write-Host "its settings could not be read: $_" }
   } else { Write-Host "this app holds, before the update: $(Prefs | ConvertTo-Json -Compress)" }
-  if (-not $stable -and -not $offer) {
+  if (-not $imitated -and -not $offer) {
     $still = @(Installed)[0].DisplayVersion
-    if ($Case -ne 'msi') { return }
+    if (-not $kept) { return }
     Check "it is still $($from.version), and still open" ($still -eq $from.version -and @(Windows).Count -eq 1) $still
     return
   }
@@ -372,12 +412,12 @@ function Try-Update {
   $before = @(Programs)
   $before | Format-Table ProcessId, Name, CreationDate, CommandLine -AutoSize -Wrap | Out-String -Width 220 | Write-Host
   $pressed = Get-Date
-  if ($stable) { Install-AsUpdater $next.FullName $to } else { Press '*Restart to update*' }
+  if ($imitated) { Install-AsUpdater $next.FullName $to } else { Press '*Restart to update*' }
   foreach ($i in 1..4) { Start-Sleep -Milliseconds 1500; Shot "updating-$i" }
   $ids = @($before | Where-Object { $_.Name -eq 'dray-app.exe' } | ForEach-Object { $_.ProcessId })
   $new = Within 180 { Windows | Where-Object { $_.Id -notin $ids } | Select-Object -First 1 }
   Check 'it closes, installs and opens again by itself' ([bool]$new) ('{0:0}s after the press' -f ((Get-Date) - $pressed).TotalSeconds)
-  if ($stable) { [void]$script:installer.WaitForExit(60000); Check 'the MSI says it went in' ($script:installer.HasExited -and $script:installer.ExitCode -eq 0) "msiexec: $(if ($script:installer.HasExited) { $script:installer.ExitCode } else { 'still running' })" }
+  if ($imitated) { [void]$script:installer.WaitForExit(60000); Check 'the MSI says it went in' ($script:installer.HasExited -and $script:installer.ExitCode -eq 0) "msiexec: $(if ($script:installer.HasExited) { $script:installer.ExitCode } else { 'still running' })" }
   if (-not $new) { Shot 'not-reopened'; Names 'not-reopened.txt'; return }
   Start-Sleep 20
   Shot 'updated'
@@ -425,6 +465,13 @@ function Try-Update {
     Check "About says $to" ([bool](Find "*$to*"))
     $again = Find '*Restart to update*'
     Check 'nothing more is offered' (-not $again)
+    if ($Built) {
+      # Looked, and not merely silent.
+      Press 'Check for updates'
+      Check 'asked again, it says it is up to date' ([bool](Within 20 { Find '*up to date*' }))
+      Shot 'asked-again'
+      Get-Content $script:asked | Where-Object { $_ -match 'stable\.json|rune-v' } | Write-Host
+    }
   } catch { Check 'About opens' $false "$_" }
 
   Say 'a second start'
@@ -455,6 +502,7 @@ try { Try-Update } catch {
   Programs | Format-Table ProcessId, Name, CreationDate, CommandLine -AutoSize -Wrap | Out-String -Width 220 | Write-Host
 }
 # By name: the folder also holds the server's token.
+if ($script:host443) { Stop-Process -Id $script:host443.Id -Force -ErrorAction SilentlyContinue }
 foreach ($f in 'server.log', 'rune-ui.json', 'settings.json', 'projects.json') { Copy-Item "$dray\$f" $Shots -ErrorAction SilentlyContinue }
 $checks | ConvertTo-Json | Set-Content -Encoding UTF8 (Join-Path $Shots 'checks.json')
 $table = @("### $Case, from $($from.version)", '', '| | Check | Seen |', '|---|---|---|')

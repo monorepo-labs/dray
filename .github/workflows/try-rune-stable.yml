@@ -1,0 +1,106 @@
+# Before 1.0.0 goes to Stable, two things tried with today's shipped Dray, 0.52.3.
+# mac: the Beta that is out, on an Intel Mac and on the oldest macOS GitHub has,
+# from the real feed. windows: left on Stable, into what a trial run of
+# release-rune.yml made, offered by a feed on the runner's own address. The trial
+# is the one `stable-run` names. Signs and publishes nothing, no secret in reach.
+name: Try a stable Rune
+
+on:
+  push:
+    branches: [worktree-merry-ochre-delta]
+    paths:
+      - .github/workflows/try-rune-stable.yml
+      - apps/rune/packaging/bundle/try/mac-out.sh
+      - apps/rune/packaging/bundle/try/stable-run
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      mac: ${{ steps.plan.outputs.mac }}
+      run: ${{ steps.plan.outputs.run }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      # `stable-run` alone changed is the Windows half alone.
+      - id: plan
+        run: |
+          set -euo pipefail
+          try=apps/rune/packaging/bundle/try
+          run=$(cat $try/stable-run)
+          [[ "$run" =~ ^[0-9]*$ ]]
+          mac=false
+          [ "$(git diff --name-only HEAD^ HEAD)" = "$try/stable-run" ] || mac=true
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "mac=$mac" >> "$GITHUB_OUTPUT"
+
+  mac:
+    needs: plan
+    if: needs.plan.outputs.mac == 'true'
+    name: mac (${{ matrix.what }}, ${{ matrix.on }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { on: macos-15-intel, what: update }
+          - { on: macos-15, what: open }
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 30
+    steps:
+      - run: test "$RUNNER_ENVIRONMENT" = github-hosted
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: apps/rune/packaging/bundle/try
+      - run: apps/rune/packaging/bundle/try/mac-out.sh "${{ matrix.what }}" "$RUNNER_TEMP/shots"
+      - if: always()
+        run: cp -R ~/.dray/*.log ~/Library/Logs/DiagnosticReports "$RUNNER_TEMP/shots/" 2>/dev/null || true
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: mac-${{ matrix.what }}
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: warn
+          retention-days: 14
+
+  windows:
+    needs: plan
+    if: needs.plan.outputs.run != ''
+    name: windows (${{ matrix.case }})
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [setup, msi]
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: apps/rune/packaging/bundle/try
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: "{app-files,feed}"
+          path: ${{ runner.temp }}/made
+          run-id: ${{ needs.plan.outputs.run }}
+          github-token: ${{ github.token }}
+      - name: Install, update and look
+        shell: powershell
+        run: .\apps\rune\packaging\bundle\try\windows.ps1 -Case ${{ matrix.case }} -Built "$env:RUNNER_TEMP\made" -Shots "$env:RUNNER_TEMP\shots"
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: stable-windows-${{ matrix.case }}
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: warn
+          retention-days: 14
