@@ -1,14 +1,14 @@
 //! The microphone button, and the beam that shows it hears you.
 //!
-//! Draws the composer's [`Place::ComposerSend`] and [`Place::ComposerGlow`]. A new
-//! task's beam is its page's, on [`Place::Backdrop`], and not its composer's.
+//! Draws the composer's [`Place::ComposerSend`], and the beam behind the page or
+//! the chat being dictated in, on [`Place::Backdrop`] and [`Place::ChatBackdrop`].
 //! What a press does, and where the words go, is `ui_dictation::recorder`.
 
 mod control;
 
 use rune::{Chord, El, KeyEvent, Tx};
 use serde_json::Value;
-use ui_base::kit::{page_beam, page_beam_shaders, voice_beam};
+use ui_base::kit::{page_beam, page_beam_shaders};
 use ui_base::{Action, App, HostCall, Page, Part, Place, Shortcut, View, Work, pressed};
 use ui_dictation::engine;
 use ui_dictation::recorder::{self, Recorder};
@@ -59,9 +59,11 @@ impl Part for Dictation {
                 let voice = app.part::<Recorder>()?.page_beam()?;
                 Some(page_beam(app.look(), "dictation/page-beam", voice))
             }
-            Place::ComposerGlow(Some(_)) => {
-                let light = app.part::<Recorder>()?.beam()?;
-                Some(voice_beam(app.look(), "dictation/beam", light))
+            // The words land where the recording began, and only there does it glow.
+            Place::ChatBackdrop(chat) => {
+                let here = chat.map(str::to_string).or_else(|| recorder::composer(app));
+                let voice = app.part::<Recorder>()?.page_beam_in(&here)?;
+                Some(page_beam(app.look(), "dictation/page-beam", voice))
             }
             _ => None,
         }
@@ -88,7 +90,8 @@ impl Part for Dictation {
 
     /// Dictating into a new task warms its agent, the way typing does.
     fn frame(&self, _: f64, app: &mut App, tx: &mut Tx) -> bool {
-        if app.nav.page == Page::NewTask && !std::mem::replace(&mut app.part_mut::<Warm>().0, true) {
+        if matches!(app.nav.page, Page::NewTask | Page::Task) && !std::mem::replace(&mut app.part_mut::<Warm>().0, true)
+        {
             tx.prewarm_shaders(page_beam_shaders());
         }
         let on = app.on_screen().is_none() && recorder::dictating(app);
@@ -223,6 +226,20 @@ mod tests {
         app.nav.page = Page::Task;
         mod_d(&mut app);
         assert!(frames(&mut app).is_empty());
+    }
+
+    #[test]
+    fn only_the_chat_dictated_in_glows() {
+        let mut app = app();
+        app.nav.page = Page::Task;
+        app.nav.session = Some("a".into());
+        let glows = |app: &App, chat| Dictation.draw(Place::ChatBackdrop(chat), app).is_some();
+        assert!(!glows(&app, Some("a")));
+        mod_d(&mut app);
+        assert!(glows(&app, Some("a")) && !glows(&app, Some("b")));
+        // Its words still land in the first, whichever is open by then.
+        app.nav.session = Some("b".into());
+        assert!(!glows(&app, Some("b")));
     }
 
     #[test]

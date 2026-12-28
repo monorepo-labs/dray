@@ -10,6 +10,7 @@ rune.workspace = true
 serde_json.workspace = true
 ui-base.workspace = true
 ui-prs.workspace = true
+ui-splits.workspace = true
 
 [lints]
 workspace = true

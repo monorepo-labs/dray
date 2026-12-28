@@ -69,6 +69,11 @@ impl Recorder {
         self.beam.lit.then_some(&self.beam.now.page)
     }
 
+    /// [`Recorder::page_beam`], where it is `target` that is dictated in.
+    pub fn page_beam_in(&self, target: &Target) -> Option<&PageVoice> {
+        self.page_beam().filter(|_| self.target == *target)
+    }
+
     /// Holds the beam where a voice this loud would, for a picture of it.
     pub fn hold_beam(&mut self, peak: f32) {
         self.beam.lit = true;
