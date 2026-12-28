@@ -7,8 +7,8 @@ use std::time::{Duration, SystemTime};
 use crate::stores::{Error, Places, WINDOWS_ORIGIN, page_key, stores};
 
 /// Keeps `value` under `key` in every store of the other app's, since which it
-/// opens next is its web view's to say. One it never made needs nothing said: it
-/// opens on Stable.
+/// opens next is its web view's to say. The one in use stays the last written.
+/// One it never made needs nothing said: it opens on Stable.
 pub fn say(places: &Places, key: &str, value: &str) -> Result<(), Error> {
     let mut said = Ok(());
     for store in stores(places) {

@@ -10,7 +10,7 @@ What today's app (Tauri) keeps on the reader's machine, and what `crates/carry` 
 | macOS | under `~/Library/WebKit/com.yogesh.dray/WebsiteData/`: the same name up to 13, `localstorage.sqlite3` in a hashed folder from 14 | `~/Library/Application Support/com.yogesh.dray/` |
 | Windows | in `%LOCALAPPDATA%\com.yogesh.dray\EBWebView\Default\`: `Local Storage\leveldb`, or the file `LocalStorage` | `%APPDATA%\com.yogesh.dray\` |
 
-WebKit's is SQLite with UTF-16 values, its newest rows in the `-wal` beside it. WebView2's is a LevelDB or, in newer ones, SQLite with values of 350 bytes and up packed with zstd. Microsoft picks which, machine by machine. Where both are there the one last written is read, as with a Mac's two, and the word on leaving Beta goes into both. Linux's and WebView2's LevelDB have been read off machines that ran the app. The others were read from real stores, and their folders are from what is known of them.
+WebKit's is SQLite with UTF-16 values, its newest rows in the `-wal` beside it. WebView2's is a LevelDB or, in newer ones, SQLite with values of 350 bytes and up packed with zstd. Microsoft picks which, machine by machine. Where both are there the one last written is read, as with a Mac's two, or the other where that holds nothing of the app's, and the word on leaving Beta goes into both. Linux's and WebView2's LevelDB have been read off machines that ran the app. The others were read from real stores, and their folders are from what is known of them.
 
 Everything in `~/.dray` (dictation, sign-ins, trackers, the vault, machines, bots, drafts, projects) is the server's and both apps read it there. Dray Island's own settings too.
 

@@ -66,25 +66,43 @@ pub fn read(places: &Places) -> Result<Option<Kept>, Error> {
             webkit(store)
         }
     };
-    in_use(stores(places)).map_or(Ok(None), |store| again(&store, reads))
+    newest(&stores(places), reads)
 }
 
-/// Every store that app's page has been kept in.
+/// What the last written of `stores` keeps for the page, or the one before it
+/// where that keeps nothing.
+pub fn newest(stores: &[PathBuf], read: impl Fn(&Path) -> Result<Kept, Error>) -> Result<Option<Kept>, Error> {
+    let mut newest = None;
+    for store in stores.iter().rev() {
+        let Some(kept) = again(store, &read)? else {
+            continue;
+        };
+        if !kept.is_empty() {
+            return Ok(Some(kept));
+        }
+        newest = Some(kept);
+    }
+    Ok(newest)
+}
+
+/// Every store that app's page has been kept in, the last written at the end. An
+/// upgraded Mac may hold two, and so may Windows, where Microsoft picks which
+/// kind WebView2 opens: the one in use is the one still written.
 pub fn stores(places: &Places) -> Vec<PathBuf> {
-    if cfg!(windows) {
+    let mut stores = if cfg!(windows) {
         chromium_stores(&places.data.join("EBWebView/Default"))
     } else if cfg!(target_os = "macos") {
         webkit_stores(&places.data.join("WebsiteData"), 5)
     } else {
         webkit_stores(&places.data.join("localstorage"), 5)
-    }
+    };
+    by_age(&mut stores);
+    stores
 }
 
-/// The one of `stores` that app reads. An upgraded Mac may hold two, and so may
-/// Windows, where Microsoft picks which kind WebView2 opens: it is the one still
-/// written.
-pub fn in_use(stores: Vec<PathBuf>) -> Option<PathBuf> {
-    stores.into_iter().max_by_key(|store| touched(store))
+/// The last written at the end.
+pub fn by_age(stores: &mut [PathBuf]) {
+    stores.sort_by_key(|store| touched(store));
 }
 
 /// Chromium's in the profile at `profile`: a LevelDB, a SQLite file, or both. Which
@@ -92,8 +110,8 @@ pub fn in_use(stores: Vec<PathBuf>) -> Option<PathBuf> {
 pub fn chromium_stores(profile: &Path) -> Vec<PathBuf> {
     let old = profile.join("Local Storage/leveldb");
     let new = profile.join("LocalStorage");
-    let holds = std::fs::read_dir(&old).is_ok_and(|mut files| files.next().is_some());
-    let old = holds.then_some(old);
+    // Without this file the folder is what is left of one.
+    let old = old.join("CURRENT").is_file().then_some(old);
     old.into_iter().chain(new.is_file().then_some(new)).collect()
 }
 
@@ -251,17 +269,17 @@ fn sqlite(store: &Path, origin: &str) -> Result<Kept, Error> {
         let Some(key) = written(row.get_ref(0)?.as_blob()?) else {
             continue;
         };
-        let packed = row.get_ref(2)?.as_blob()?;
+        let value = row.get_ref(2)?.as_blob()?;
         let value = match row.get(1)? {
-            0 => written(packed),
+            0 => Ok(value.to_vec()),
             // From 350 bytes on.
-            ZSTD => written(&zstd::decode_all(packed)?),
-            other => {
-                log::warn!("{key} not carried over: packed in way {other}");
-                None
-            }
+            ZSTD => zstd::decode_all(value),
+            other => Err(io::Error::other(format!("packed in way {other}"))),
         };
-        kept.extend(value.map(|value| (key, value)));
+        match value {
+            Ok(value) => kept.extend(written(&value).map(|value| (key, value))),
+            Err(e) => log::warn!("{key} not carried over: {e}"),
+        }
     }
     Ok(kept)
 }
