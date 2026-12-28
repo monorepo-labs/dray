@@ -74,6 +74,17 @@ pub fn nest<'r, 'a>(rows: &'r [CrewRow<'a>]) -> (Vec<&'r CrewRow<'a>>, HashMap<&
     (top, kids)
 }
 
+/// Subtasks drawn before "Show all N".
+pub const SUBTASKS_SHOWN: usize = 3;
+
+/// Whether any of `rows` is working, or has something working under it.
+pub fn working<'a>(rows: &[&CrewRow<'a>], kids: &HashMap<&'a str, Vec<&CrewRow<'a>>>) -> bool {
+    rows.iter().any(|row| {
+        let under = kids.get(row.item.session_id.as_str());
+        row.busy || under.is_some_and(|under| working(under, kids))
+    })
+}
+
 /// The pinned rows, then one group per state that has rows, set aside last.
 /// Setting aside unpins, so a row is never both.
 pub fn groups<'r, 'a, 'p>(
@@ -196,6 +207,22 @@ mod tests {
         assert_eq!(ids(&top), ["t", "orphan"]);
         assert_eq!(ids(&kids["t"]), ["sub"]);
         assert_eq!(ids(&kids["sub"]), ["deep"]);
+    }
+
+    #[test]
+    fn says_whether_a_subtask_or_anything_under_one_is_working() {
+        let items = ["a", "b", "deep"].map(|id| item(id, json!({})));
+        for (is, deep, want) in [
+            ("", "", false),
+            ("asking", "background", false),
+            ("busy", "", true),
+            ("", "busy", true),
+        ] {
+            let rows = [row(&items[0], ""), row(&items[1], is)];
+            let deep = row(&items[2], deep);
+            let kids = HashMap::from([("b", vec![&deep])]);
+            assert_eq!(working(&[&rows[0], &rows[1]], &kids), want, "{is} {deep:?}");
+        }
     }
 
     #[test]

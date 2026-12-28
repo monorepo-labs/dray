@@ -26,8 +26,20 @@ const SMALL: TextStyle = TextStyle {
 /// How long the pointer rests before a browser shows a `title`.
 const TITLE_DELAY: f64 = 0.5;
 
+/// A subtask's row, shorter than a task's.
+pub const SUB: f32 = 28.0;
+
 pub fn key(id: &str) -> String {
     format!("task/{id}")
+}
+
+/// What stands in a face's place while a task works.
+pub fn working_orb(app: &App) -> El {
+    in_place(Orb::new(OrbState::Working).label("Working").el(app.look()))
+}
+
+fn in_place(face: El) -> El {
+    row().size(20.0, 20.0).center().child(face)
 }
 
 pub fn task(app: &App, r: &CrewRow, guides: &[bool], opens: bool) -> El {
@@ -45,9 +57,10 @@ pub fn task(app: &App, r: &CrewRow, guides: &[bool], opens: bool) -> El {
     let lit = hovered || menued || state(app).focused.as_ref() == Some(&id);
 
     let face = faced.then(|| {
-        let face = if working {
-            Orb::new(OrbState::Working).label("Working").el(look)
-        } else if r.background {
+        if working {
+            return working_orb(app);
+        }
+        let face = if r.background {
             Orb::new(OrbState::Background)
                 .label("Background tasks running")
                 .el(look)
@@ -59,7 +72,7 @@ pub fn task(app: &App, r: &CrewRow, guides: &[bool], opens: bool) -> El {
             };
             Face::new(&id, None).size(20.0).mood(mood).el(look)
         };
-        row().size(20.0, 20.0).center().child(face)
+        in_place(face)
     });
     let ink = match (r.asking && !sub, hovered) {
         (true, _) => asking_ink(app),
@@ -72,7 +85,7 @@ pub fn task(app: &App, r: &CrewRow, guides: &[bool], opens: bool) -> El {
 
     let line = row()
         .w_full()
-        .h(if sub { 28.0 } else { 32.0 })
+        .h(if sub { SUB } else { 32.0 })
         .items_center()
         .gap(8.0)
         .children(face)
@@ -115,7 +128,7 @@ pub fn task(app: &App, r: &CrewRow, guides: &[bool], opens: bool) -> El {
         one_line(&r.item.title)
     };
     let half = fade(c.muted, 0.5);
-    let mid = if sub { 14.0 } else { 16.0 };
+    let mid = if sub { SUB / 2.0 } else { 16.0 };
     let mut e = col()
         .key(key(&id))
         .role("button")
