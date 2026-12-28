@@ -38,6 +38,31 @@ reads:
   to a line or two. A release with no highlights for an app gets the small
   card there instead, when it carries `notify`.
 
+## 0.53.0 · 2026-12-28 · notify
+
+### New
+
+- **The desktop app is rebuilt.** It looks and works the same, but it now runs
+  natively on Mac, Windows and Linux instead of as a web page. With many tasks
+  open it takes about a third of the memory. Your tasks, bots and settings
+  come with you.
+- **MCP has its own page in Settings.** See which assistants are connected to
+  your account, and connect another.
+
+### Improved
+
+- **Tasks on other machines open at once.** Their chat shows as you click,
+  even with a long turn running.
+- **Long lists of subtasks fold.** A bot's Tasks tab shows a task's first
+  three, and the rest at a click.
+
+### Fixed
+
+- **Updates finish on Windows.** Restart to update no longer closes Dray and
+  leaves it on the old version.
+- **A sandbox checks your key.** One its vendor refuses is no longer saved as
+  signed in.
+
 ## 1.0.0-beta.4 · 2026-12-28 · notify
 
 ### New
