@@ -14,9 +14,9 @@ use crate::marks::mark;
 use crate::rows::{button, failure, sized};
 use crate::state::{self, Body, CloudTab, Page, Signs};
 use crate::words::{hours_of, short_date, usd};
-use crate::{glyphs, intro, rows, setup, signin};
+use crate::{glyphs, intro, setup, signin};
 use icons::{dray, lucide};
-use ui_settings_rows::{CardRow, IconTile, Section, Words, card, signed_out};
+use ui_settings_rows::{CardRow, IconTile, Section, Words, card, signed_out, unread};
 
 /// What every machine sold is, said wherever one is named.
 pub const SPECS: &str = "2 vCPU · 4 GB · 20 GB";
@@ -46,7 +46,10 @@ fn sections(app: &App, page: &Page) -> Vec<El> {
         return vec![signed_out(look, "cloud/sign-in", &dray::CLOUD)];
     }
     let Some(account) = &bots else {
-        return error.iter().map(|e| failed(look, e)).collect();
+        return error
+            .iter()
+            .map(|e| unread(look, "cloud/retry", e, state::retry))
+            .collect();
     };
     let machine = state::machine(app);
     let machine = machine.as_ref();
@@ -69,19 +72,6 @@ fn sections(app: &App, page: &Page) -> Vec<El> {
     }
     signin::draw(app);
     out
-}
-
-fn failed(look: &Look, error: &str) -> El {
-    let retry = button("cloud/retry", "Retry", Variant::Outline)
-        .build(look)
-        .on_press(|app: &mut App| state::retry(app));
-    row()
-        .w_full()
-        .px(4.0)
-        .gap(8.0)
-        .items_center()
-        .child(rows::failed(look, error).grow(1.0).min_w(0.0))
-        .child(retry)
 }
 
 fn plan_section(look: &Look, account: &CloudBots, plan: &BotsPlan, error: Option<&String>) -> El {

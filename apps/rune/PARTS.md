@@ -333,7 +333,7 @@ Files: `components/IssueLabelChip.tsx` `components/IssueMenus.tsx` `components/I
 
 `crates/settings-rows` · needs `kit-controls` · [cases](port/settings.md) · 643 lines
 
-The rows, cards and confirms every Settings tab is made of, the tab list, the org badge, copy prompts. **Done.** A tab puts a control beside the page's title with `header_action` (`header_lead` ahead of it), and `settings` draws the tab inside `with_heading` to collect it. A list that drags is `RowReorder`; move its `Writing` into the write's reply. One stand-in to swap out: `slide.rs` for `kit-lists`' drag to reorder. See it with `./snap settings-rows`.
+The rows, cards and confirms every Settings tab is made of, the tab list, the org badge, copy prompts, and what a tab shows in place of a list (`empty_row`, `signed_out`, `unread`). **Done.** A tab puts a control beside the page's title with `header_action` (`header_lead` ahead of it), and `settings` draws the tab inside `with_heading` to collect it. A list that drags is `RowReorder`; move its `Writing` into the write's reply. One stand-in to swap out: `slide.rs` for `kit-lists`' drag to reorder. See it with `./snap settings-rows`.
 
 Files: `components/settings/SettingRow.tsx` `components/settings/SettingsCard.tsx` `components/settings/InRowConfirm.tsx` `components/settings/headerAction.tsx` `components/settings/rowReorder.tsx` `components/settings/CommandChip.tsx` `components/settings/OrgBadge.tsx` `lib/settingsTabs.ts` `lib/copyPrompts.ts`
 
@@ -1012,7 +1012,7 @@ Files: `components/settings/AccountsSettings.tsx` `components/settings/AcpAgents
 
 `parts/assistants` · needs `settings-rows` · [cases](port/accounts.md) · 528 lines
 
-The Dray account card and the assistants connected to it. **Done.** `settings` draws the card over its tabs, and the assistants as its MCP tab, which React has at the end of Servers.
+The Dray account card and the assistants connected to it. **Done.** `settings` draws the card over its tabs, and the assistants as its MCP tab, which React has at the end of Servers. With none connected the tab shows the Connect dialog's controls.
 
 Left: read the link off `app.machines.links`, which `account.rs` still reads itself; use `kit::Copied` with `App::copy`, `App::after`, and `Button::cancel` and `action` in place of its own; its Google mark is also in `sign-in`, and `initials` in `settings`.
 

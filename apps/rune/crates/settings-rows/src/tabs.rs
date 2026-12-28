@@ -11,9 +11,9 @@ const REMOTE_MCP: bool = true;
 /// Every tab there is, by id.
 pub const ALL_SETTINGS_TABS: [&str; 20] = [
     "servers",
-    "mcp",
     "sandboxes",
     "projects",
+    "mcp",
     "import",
     "accounts",
     "cloud",

@@ -57,9 +57,9 @@ enum Target {
 /// Every tab Settings has on a desktop, by id (`lib/settingsTabs.ts`).
 const TABS: [&str; 20] = [
     "servers",
-    "mcp",
     "sandboxes",
     "projects",
+    "mcp",
     "import",
     "accounts",
     "cloud",

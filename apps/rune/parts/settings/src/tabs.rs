@@ -12,9 +12,9 @@ pub struct Tab {
 /// `SettingsPage`'s name and icon for each tab.
 const TABS: [Tab; ALL_SETTINGS_TABS.len()] = [
     tab("servers", "Servers", &dray::SERVERS),
-    tab("mcp", "MCP", &dray::PLUGIN),
     tab("sandboxes", "Sandboxes", &dray::BOAT),
     tab("projects", "Projects", &dray::FOLDER),
+    tab("mcp", "MCP", &dray::PLUGIN),
     tab("import", "Import", &dray::DOWNLOAD),
     tab("accounts", "Agents", &dray::AGENTS),
     tab("cloud", "Cloud", &dray::CLOUD),

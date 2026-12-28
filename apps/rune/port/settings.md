@@ -17,9 +17,9 @@ What the React app does here. Paths are under `apps/desktop/src` unless they say
 | Tab (id, label) | Rows and sections | Draws |
 |---|---|---|
 | servers, Servers | Header: org filter, Add server. A card per org and "No organization" with a row per server; four notes | servers; vault unlock by secrets |
-| mcp, MCP | "Assistants on <email>" with Connect and a row per assistant. Signed out: Sign in. Rune only: in React it is the last section of Servers | assistants |
 | sandboxes, Sandboxes | Provider account card (Connect, Replace key, Remove, Default size), Sign-ins, Project bases, Add from GitHub, plugin marketplace | sandboxes |
 | projects, Projects | One row per project: name, repo slug, "Bot tasks" machine menu, update line | settings |
+| mcp, MCP | Header: Connect. A row per assistant. With none, no Connect: the dialog's own two rows, read again every 5s until one connects. Signed out, Sign in; unread, why and Retry. Rune only: in React it is a section, last on Servers | assistants |
 | import, Import | Header: Import / Import N. From (machines with counts), Projects (checkable, agent icons), Onto | settings |
 | accounts, Agents | Header: server picker, Add agent, Refresh. "Update agents automatically", Auto merge, a section per agent, ACP agents, GitHub, two notes | accounts; Auto merge by bots |
 | cloud, Cloud | Signed out, or Set up steps, Plan, Extra hours, Machine and sign-ins | sandboxes (CloudBots*) |
