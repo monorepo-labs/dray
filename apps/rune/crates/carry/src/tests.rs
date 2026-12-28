@@ -3,7 +3,7 @@ use ui_base::App;
 use ui_base::onboarding::{bot_due, launch, setup_due};
 
 use super::*;
-use crate::stores::{NAMED, WINDOWS_ORIGIN, again, chromium, webkit, webkit_stores};
+use crate::stores::{NAMED, WINDOWS_ORIGIN, again, by_age, chromium, chromium_stores, newest, webkit, webkit_stores};
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures").join(name)
@@ -102,6 +102,97 @@ fn chromiums_own_store_is_read_for_its_page_alone() {
             .unwrap()
             .is_none()
     );
+}
+
+#[test]
+fn chromiums_newer_store_is_read_with_what_it_packs() {
+    let store = fixture("chromium-sqlite");
+    let read = chromium(&store, WINDOWS_ORIGIN).unwrap();
+    let projects: Vec<_> = (0..40).map(|i| format!("/a/projects/number-{i}")).collect();
+    let all = [
+        ("ade.projectOrder", &*json!(projects).to_string()),
+        ("ade.space", "\"B\u{fc}ro\""),
+        ("ade.spaces", "[\"Home\",\"\u{4ed5}\u{4e8b}\"]"),
+        ("ade.updateChannel", "\"beta\""),
+        ("ade.zoom", "1.15"),
+        ("dray.onboarded", "1"),
+    ];
+    assert_eq!(read, kept(&all));
+    assert_eq!(chromium(&store, "http://localhost").unwrap(), BTreeMap::new());
+}
+
+/// That app is open: a change of its is in the log alone.
+#[test]
+fn chromiums_newer_store_is_read_with_its_log_and_left_as_it_is() {
+    let folder = Folder::new("chromium-in-use");
+    let store = folder.put("LocalStorage", std::fs::read(fixture("chromium-sqlite")).unwrap());
+    let app = rusqlite::Connection::open(&store).unwrap();
+    app.pragma_update(None, "journal_mode", "wal").unwrap();
+    let zoom = "UPDATE map_entries SET value = x'01312e33' WHERE key = CAST(x'01' || 'ade.zoom' AS BLOB)";
+    assert_eq!(app.execute(zoom, []).unwrap(), 1);
+    let before = std::fs::read(&store).unwrap();
+    assert_eq!(chromium(&store, WINDOWS_ORIGIN).unwrap()["ade.zoom"], "1.3");
+    assert_eq!(std::fs::read(&store).unwrap(), before);
+}
+
+fn written(file: &Path, day: u64) {
+    let at = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(day * 86_400);
+    let file = File::options().write(true).open(file).unwrap();
+    file.set_modified(at).unwrap();
+}
+
+#[test]
+fn of_chromiums_two_stores_the_one_still_written_is_read() {
+    let folder = Folder::new("two-kinds");
+    let found = || {
+        let mut found = chromium_stores(&folder.0);
+        by_age(&mut found);
+        found
+    };
+    assert!(found().is_empty());
+    folder.put("Local Storage/leveldb/LOCK", "");
+    assert!(found().is_empty(), "what is left of a store is none");
+
+    let old = folder.0.join("Local Storage/leveldb");
+    for file in std::fs::read_dir(fixture("chromium-leveldb")).unwrap().flatten() {
+        std::fs::copy(file.path(), old.join(file.file_name())).unwrap();
+    }
+    assert_eq!(found(), std::slice::from_ref(&old));
+    let new = folder.put("LocalStorage", std::fs::read(fixture("chromium-sqlite")).unwrap());
+    for file in std::fs::read_dir(&old).unwrap().flatten() {
+        written(&file.path(), 3);
+    }
+    written(&new, 2);
+    assert_eq!(found(), [new.clone(), old.clone()]);
+    // Its log counts.
+    written(&folder.put("LocalStorage-wal", ""), 4);
+    assert_eq!(found(), [old.clone(), new.clone()]);
+
+    let which = |stores: &[PathBuf]| {
+        let read = |store: &Path| Ok(kept(&[("read", store.to_str().unwrap())]));
+        newest(stores, read).unwrap().unwrap()["read"].clone()
+    };
+    assert_eq!(which(&found()), new.to_str().unwrap());
+    // The LevelDB holds nothing for this page.
+    let read = |store: &Path| chromium(store, WINDOWS_ORIGIN);
+    assert!(onboarded(&newest(&[new, old.clone()], read).unwrap().unwrap()));
+    assert_eq!(newest(&[old], read).unwrap(), Some(BTreeMap::new()));
+    assert_eq!(newest(&[], read).unwrap(), None);
+}
+
+#[test]
+fn a_value_that_will_not_unpack_is_left_out_alone() {
+    let folder = Folder::new("packed");
+    let store = folder.put("LocalStorage", std::fs::read(fixture("chromium-sqlite")).unwrap());
+    let mut whole = chromium(&store, WINDOWS_ORIGIN).unwrap();
+    whole.remove("ade.projectOrder").unwrap();
+    for change in ["value = x'00'", "value_compression_type = 9"] {
+        let app = rusqlite::Connection::open(&store).unwrap();
+        let change = format!("UPDATE map_entries SET {change} WHERE value_compression_type > 0");
+        assert_eq!(app.execute(&change, []).unwrap(), 1);
+        drop(app);
+        assert_eq!(chromium(&store, WINDOWS_ORIGIN).unwrap(), whole);
+    }
 }
 
 /// One of each, as that app writes it, and what this one is to hold.
@@ -255,6 +346,25 @@ mod a_home {
         let wide: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
         let row = rusqlite::params![key, wide];
         store.execute("INSERT INTO ItemTable VALUES (?1, ?2)", row).unwrap();
+    }
+
+    #[test]
+    fn of_two_both_take_the_word_and_the_one_in_use_stays_so() {
+        let folder = Folder::new("two");
+        let places = stores::Places::under(&folder.0);
+        let (one, two) = (
+            folder.store(STORE),
+            folder.store(&STORE.replace("tauri", "older/tauri")),
+        );
+        for (stale, used) in [(&one, &two), (&two, &one)] {
+            written(stale, 2);
+            written(used, 3);
+            back::say(&places, CHANNEL, "\"stable\"").unwrap();
+            assert_eq!(stores::stores(&places), [stale.clone(), used.clone()]);
+            for store in [stale, used] {
+                assert_eq!(webkit(store).unwrap()[CHANNEL], "\"stable\"");
+            }
+        }
     }
 
     #[test]

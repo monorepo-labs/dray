@@ -13,6 +13,8 @@ serde.workspace = true
 serde_json.workspace = true
 ui-base.workspace = true
 ui-theme.workspace = true
+# As the terminal takes it.
+zstd = { version = "0.13", default-features = false }
 
 [dev-dependencies]
 regex.workspace = true

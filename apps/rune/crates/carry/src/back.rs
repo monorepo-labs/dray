@@ -4,39 +4,73 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use crate::stores::{Error, Places, WINDOWS_ORIGIN, place};
+use crate::stores::{Error, Places, WINDOWS_ORIGIN, page_key, stores};
 
-/// Keeps `value` under `key` in the other app's own store. One it never made
-/// needs nothing said: it opens on Stable.
+/// Keeps `value` under `key` in every store of the other app's, since which it
+/// opens next is its web view's to say. The one in use stays the last written.
+/// One it never made needs nothing said: it opens on Stable.
 pub fn say(places: &Places, key: &str, value: &str) -> Result<(), Error> {
-    let Some(store) = place(places).filter(|store| store.exists()) else {
-        return Ok(());
-    };
-    let said = if cfg!(windows) {
-        chromium(&store, WINDOWS_ORIGIN, key, value)
-    } else {
-        webkit(&store, key, value)
-    };
-    said.map_err(|e| format!("{}: {e}", store.display()).into())
+    let mut said = Ok(());
+    for store in stores(places) {
+        let one = if cfg!(windows) {
+            chromium(&store, WINDOWS_ORIGIN, key, value)
+        } else {
+            webkit(&store, key, value)
+        };
+        said = said.and(one.map_err(|e| format!("{}: {e}", store.display()).into()));
+    }
+    said
 }
 
 /// A row of WebKit's table, as it writes one: a value in UTF-16.
 pub fn webkit(store: &Path, key: &str, value: &str) -> Result<(), Error> {
-    use rusqlite::{Connection, OpenFlags, params};
-    let store = Connection::open_with_flags(store, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    store.busy_timeout(Duration::from_secs(2))?;
     let value: Vec<u8> = value.encode_utf16().flat_map(u16::to_le_bytes).collect();
-    store.execute(
+    opened(store)?.execute(
         "INSERT OR REPLACE INTO ItemTable (key, value) VALUES (?1, ?2)",
-        params![key, value],
+        rusqlite::params![key, value],
     )?;
     Ok(())
+}
+
+fn opened(store: &Path) -> Result<rusqlite::Connection, Error> {
+    use rusqlite::{Connection, OpenFlags};
+    let store = Connection::open_with_flags(store, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    store.busy_timeout(Duration::from_secs(2))?;
+    Ok(store)
+}
+
+/// Into a store of Chromium's, of either kind.
+pub fn chromium(store: &Path, origin: &str, key: &str, value: &str) -> Result<(), Error> {
+    if !key.is_ascii() || !value.is_ascii() {
+        return Err("only plain words are written there".into());
+    }
+    if store.is_dir() {
+        leveldb(store, origin, key, value)
+    } else {
+        sqlite(store, origin, key, value)
+    }
+}
+
+/// A row of its SQLite's, unpacked. A page it has never kept anything for has no
+/// Beta to take back, and gets none.
+fn sqlite(store: &Path, origin: &str, key: &str, value: &str) -> Result<(), Error> {
+    opened(store)?.execute(
+        "INSERT OR REPLACE INTO map_entries (map_id, value_compression_type, key, value)
+         SELECT row_id, 0, ?2, ?3 FROM maps WHERE storage_key = ?1",
+        rusqlite::params![page_key(origin), latin(key), latin(value)],
+    )?;
+    Ok(())
+}
+
+/// Plain words as Chromium writes them.
+fn latin(text: &str) -> Vec<u8> {
+    [&[1], text.as_bytes()].concat()
 }
 
 /// One more entry at the end of a LevelDB's log, which is where it writes too:
 /// opening it reads the log over the tables, and the latest entry for a key
 /// stands. Nothing already there is touched.
-pub fn chromium(store: &Path, origin: &str, key: &str, value: &str) -> Result<(), Error> {
+fn leveldb(store: &Path, origin: &str, key: &str, value: &str) -> Result<(), Error> {
     let log = newest_log(store)?;
     let written = std::fs::read(&log)?;
     // The latest is the one numbered highest, over all that was ever written. A
@@ -44,14 +78,6 @@ pub fn chromium(store: &Path, origin: &str, key: &str, value: &str) -> Result<()
     // any it has reached. A second such entry is numbered by a later day.
     let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?.as_millis() as u64;
     let number = now.max(last_number(&written)? + 1);
-    let latin = |text: &str| {
-        let mut bytes = vec![1];
-        bytes.extend(text.bytes());
-        bytes
-    };
-    if !key.is_ascii() || !value.is_ascii() {
-        return Err("only plain words are written there".into());
-    }
     let key = [b"_", origin.as_bytes(), b"\0", &latin(key)].concat();
     let mut batch = number.to_le_bytes().to_vec();
     batch.extend(1u32.to_le_bytes());
@@ -217,6 +243,23 @@ mod tests {
             assert_eq!(read_chromium(&store, WINDOWS_ORIGIN).unwrap(), before);
         }
         std::fs::remove_dir_all(store).unwrap();
+    }
+
+    #[test]
+    fn chromiums_newer_store_takes_the_word_and_keeps_the_rest() {
+        let store = copy("chromium-sqlite");
+        let mut before = read_chromium(&store, WINDOWS_ORIGIN).unwrap();
+        assert_eq!(before[KEY], "\"beta\"");
+        for word in ["\"stable\"", "\"beta\""] {
+            chromium(&store, WINDOWS_ORIGIN, KEY, word).unwrap();
+            before.insert(KEY.into(), word.into());
+            assert_eq!(read_chromium(&store, WINDOWS_ORIGIN).unwrap(), before);
+        }
+        let other = "http://localhost";
+        chromium(&store, other, KEY, "\"stable\"").unwrap();
+        assert!(read_chromium(&store, other).unwrap().is_empty());
+        assert_eq!(read_chromium(&store, WINDOWS_ORIGIN).unwrap(), before);
+        std::fs::remove_file(store).unwrap();
     }
 
     #[test]
