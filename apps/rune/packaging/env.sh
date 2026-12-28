@@ -30,8 +30,8 @@ target_flags() {
   # The rest of the release profile is in Cargo.toml.
   export CARGO_PROFILE_RELEASE_STRIP=true
   # OpenCode's own words, which its browser and terminal bring: English in the
-  # program and 10 MB of other languages beside it, where nothing packs them.
-  # Dray never picks one.
+  # program, and 10 MB of other languages left in the build folder. Dray never
+  # picks one.
   export OPENCODE_RUNE_BUNDLE_I18N=1
   # Off, or the app's server would count itself a `dray-serve` release and be
   # offered that channel's updates.
