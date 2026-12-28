@@ -291,12 +291,23 @@ function Take-Over {
   if ($OnBeta) { return $versions } else { return $versions[1] }
 }
 
+# What's New sits over the row with the button until it is dismissed.
+function Clear-News {
+  if (Within 5 { Find 'Dismiss' }) { Shot 'news'; Press 'Dismiss'; Start-Sleep 1 }
+}
+# This app's button is named without the version, so there it is the file fetched.
+function Names-It($offer, [string]$to) {
+  if (-not $offer) { return $false }
+  return $offer.name -like "*$to*" -or ($Built -and [bool](Get-Content $script:asked | Where-Object { $_ -like "*/rune-v$to/*" }))
+}
+
 # Into the version on the way, by the app's own button.
 function Hop([string]$to) {
   Say "into $to on the way"
   $offer = Within 300 { Find '*Restart to update*' }
+  Clear-News
   Shot 'hop-offered'
-  if (-not $offer -or $offer.name -notlike "*$to*") { throw "$to is not offered: $($offer.name)" }
+  if (-not (Names-It $offer $to)) { throw "$to is not offered: $($offer.name)" }
   $ids = @(Programs | Where-Object { $_.Name -eq 'dray-app.exe' } | ForEach-Object { $_.ProcessId })
   $pressed = Get-Date
   Press '*Restart to update*'
@@ -419,11 +430,12 @@ function Try-Update {
   if ($OnBeta) { Hop $path[0] }
   if (-not $imitated) {
     $offer = Within $(if ($kept) { 60 } else { 300 }) { Find '*Restart to update*' }
+    if ($Built) { Clear-News }
     Shot 'offered'
     Names 'offered.txt'
     $said = if ($offer) { $offer.name } else { 'nothing offered' }
     if ($kept) { Check 'nothing is offered, as Beta has no MSI' (-not $offer) $said }
-    else { Check "the app offers $to by itself" ($said -like "*$to*") $said }
+    else { Check "the app offers $to by itself" (Names-It $offer $to) $said }
   }
   if ($old) {
     # A copy, since the app holds its own open. What the new app has to carry over.
