@@ -89,7 +89,18 @@ jobs:
           done
           echo "could not push stable.json" >&2
           exit 1
-      # After the feed, so the site never has what Stable does not.
+      - name: Make it GitHub's latest release
+        if: ${{ !inputs.check }}
+        env:
+          TAG: ${{ steps.check.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # One that was full before has its notes, and may have more in them.
+          notes=()
+          [ "$(gh release view "$TAG" --json isPrerelease --jq .isPrerelease)" = false ] || notes=(--notes-file "$RUNNER_TEMP/notes.md")
+          gh release edit "$TAG" --prerelease=false --latest "${notes[@]}"
+      # After the feed, so the site never has what Stable does not. Last, as it
+      # fails where a release taken back to lacks a system.
       - name: Point the site's downloads at it
         if: ${{ !inputs.check }}
         env:
@@ -102,13 +113,3 @@ jobs:
           R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
           R2_BUCKET: ${{ vars.R2_BUCKET }}
         run: .github/scripts/rune-stable.sh links "$RUNNER_TEMP/feed.json"
-      - name: Make it GitHub's latest release
-        if: ${{ !inputs.check }}
-        env:
-          TAG: ${{ steps.check.outputs.tag }}
-        run: |
-          set -euo pipefail
-          # One that was full before has its notes, and may have more in them.
-          notes=()
-          [ "$(gh release view "$TAG" --json isPrerelease --jq .isPrerelease)" = false ] || notes=(--notes-file "$RUNNER_TEMP/notes.md")
-          gh release edit "$TAG" --prerelease=false --latest "${notes[@]}"

@@ -149,8 +149,8 @@ It builds nothing, and runs from `main`, which has it too. `-f check=true` stops
 1. **It refuses** a beta, a version `beta.json` does not offer, one lower than Stable's, one with a system missing, and one with no section in the changelog, which a check only mentions. It stops, too, while a `v*` release of the Tauri app runs.
 2. **It fetches every file as a reader does**, and checks each against the sum GitHub took of it on its release and the updater's signature in the feed.
 3. `stable.json` becomes `beta.json`'s, with the changelog's section as its notes.
-4. The names without a version, which the site links to (`Dray_universal.dmg` and six more), become copies of its files.
-5. The GitHub release becomes a full one, and the latest.
+4. The GitHub release becomes a full one, and the latest.
+5. The names without a version, which the site links to (`Dray_universal.dmg` and six more), become copies of its files.
 
 Run twice, it does no harm, and finishes what the first run did not. What each reader has in between:
 
