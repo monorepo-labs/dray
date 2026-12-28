@@ -276,7 +276,8 @@ pub enum Place<'a> {
     /// The mute button in the titlebar row of a full-window page. Exactly one part answers it.
     MuteButton,
     /// Behind a page's contents, on its card, clipped with it and taking no
-    /// click. The card is wrapped in [`crate::over_backdrop`] while there is one.
+    /// click. Every part's is drawn, the first of them lowest. The card is wrapped in
+    /// [`crate::over_backdrop`] while there is one.
     Backdrop(Page),
     /// The foot of a page, in the room its contents leave above it.
     Foot(Page),

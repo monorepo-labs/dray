@@ -1,5 +1,6 @@
 //! `AgentBeam.tsx`: the light along one edge of a box. A tab wears it while an
-//! agent drives it, the composer while it hears a voice.
+//! agent drives it, the composer while it hears a voice, and the new task page
+//! in its composer's place.
 
 use std::sync::LazyLock;
 
@@ -11,6 +12,7 @@ const SOURCE: &str = include_str!("beam.wgsl");
 
 static BEAM: LazyLock<ShaderSpec> = LazyLock::new(|| ShaderSpec::new(SOURCE));
 static BLOOM: LazyLock<ShaderSpec> = LazyLock::new(|| ShaderSpec::with_entry_point(SOURCE, "fs_bloom"));
+static PAGE: LazyLock<ShaderSpec> = LazyLock::new(|| ShaderSpec::with_entry_point(SOURCE, "fs_page"));
 
 /// The voice beam is laid out this much narrower and widened back: the preset
 /// sizes its light in fixed px, and its place, a share, still means the centre.
@@ -23,6 +25,34 @@ const SPILL: f32 = 40.0;
 /// The voice beam's numbers, written from a frame loop with no redraw between:
 /// opacity, width, height and the second spike.
 pub type Voice = Live<[f32; 4]>;
+
+/// How much of a page its beam may cover. The last of it is too faint to see:
+/// at its loudest it reads as half the page.
+const PAGE_SHARE: f32 = 0.73;
+
+/// The box the page's beam is drawn in before it is widened: a composer's, near enough.
+const PAGE_BOX: [f32; 2] = [160.0, 56.0];
+
+/// The page beam's numbers, written as [`Voice`] is.
+#[derive(Clone)]
+pub struct PageVoice {
+    /// [`Voice`]'s four.
+    pub light: Voice,
+    /// How high its top stands at the far left, at its tallest, in the dip and at the right edge.
+    pub crest: Voice,
+    /// Where the tallest and the dip are, then the ripple's phase and depth.
+    pub sway: Voice,
+}
+
+impl Default for PageVoice {
+    fn default() -> Self {
+        PageVoice {
+            light: Voice::new([0.0, 1.7, 1.7, 0.8]),
+            crest: Voice::new([0.1; 4]),
+            sway: Voice::new([0.35, 0.76, 0.0, 0.0]),
+        }
+    }
+}
 
 struct Shape {
     stretch: f32,
@@ -110,4 +140,52 @@ pub fn voice_beam(look: &Look, key: &str, voice: &Voice) -> El {
         top: false,
     };
     beam(look, shape, |u| u.live_vec4(voice)).key(key)
+}
+
+/// What [`page_beam`] draws with, to compile before the first word: compiled on it,
+/// the beam comes a second late and at its full height.
+pub fn page_beam_shaders() -> [ShaderSpec; 2] {
+    [BLOOM.clone(), PAGE.clone()]
+}
+
+/// [`voice_beam`] along the whole foot of a page, uneven at the top. It fills its
+/// parent and takes no click. Draw it only while it is lit, too. It rises from the
+/// first of `foot`, in points up the page, behind what hides it as far as the second.
+pub fn page_beam(look: &Look, key: &str, voice: &PageVoice, foot: [f32; 2]) -> El {
+    let [w, h] = PAGE_BOX;
+    let [foot, clear] = foot;
+    let uniforms = || {
+        ShaderUniforms::new()
+            .live_vec4(&voice.light)
+            .vec4([1.0, !look.dark as u32 as f32, 1.0, 0.0])
+            .vec4([foot, clear - foot, 0.0, 0.0])
+            .vec4([0.0, SPILL, w, h])
+    };
+    let shader = |spec: &ShaderSpec, uniforms| {
+        ElementShader::new(spec)
+            .uniforms(uniforms)
+            .with_clock()
+            .hide_while_compiling()
+    };
+    let bloom = el()
+        .key("bloom")
+        .absolute(0.0, 0.0)
+        .size(w, h + SPILL)
+        .shader(shader(&BLOOM, uniforms()))
+        .blur(8.0 * 1.3);
+    let lit = el()
+        .key("light")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(-foot))
+        .child(bloom)
+        .shader(shader(&PAGE, uniforms().live_vec4(&voice.crest).live_vec4(&voice.sway)));
+    let rise = el()
+        .key("rise")
+        .pin(Some(0.0), None, Some(0.0), Some(foot))
+        .h_frac(PAGE_SHARE)
+        .child(lit);
+    el().key(key)
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .inert()
+        .a11y_hidden()
+        .child(rise)
 }

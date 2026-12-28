@@ -9,12 +9,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use dray_core::transcription::TranscribeOutcome;
-use ui_base::kit::Voice;
+use ui_base::kit::{PageVoice, Voice};
 use ui_base::rune::{AppHandle, Tx};
 use ui_base::{error_text, json, Action, App, Page, Reply, Sound, Start};
 
-use crate::level::{voice_level, Swell, OUT};
-use crate::{ask, engine, tell};
+use crate::level::{voice_level, Crest, Ear, Swell, OUT};
+use crate::{ask, engine, pretend, tell};
 
 /// Which composer the words are for: a session's id or a draft's key, `None`
 /// for the new task's.
@@ -64,10 +64,17 @@ impl Recorder {
         self.beam.lit.then_some(&self.beam.now.light)
     }
 
+    /// The same light as the new task page wears it, where it is `target` that is dictated in.
+    pub fn page_beam(&self, target: &Target) -> Option<&PageVoice> {
+        (self.beam.lit && self.target == *target).then_some(&self.beam.now.page)
+    }
+
     /// Holds the beam where a voice this loud would, for a picture of it.
     pub fn hold_beam(&mut self, peak: f32) {
         self.beam.lit = true;
-        self.beam.now.light.set(Swell::held(voice_level(peak)).beam());
+        let level = voice_level(peak);
+        self.beam.now.light.set(Swell::held(level).beam());
+        Crest::held(Ear::settled().hear(peak)).show(&self.beam.now.page);
     }
 
     /// Puts the light out at once, as it is once a stop has faded it.
@@ -408,6 +415,7 @@ struct Beam {
 struct Light {
     on: AtomicBool,
     light: Voice,
+    page: PageVoice,
     /// Whether a loop is running. Held across its last look at `on`, so a
     /// recording starting then either keeps it or starts another.
     looping: Mutex<bool>,
@@ -420,6 +428,7 @@ impl Default for Light {
         Light {
             on: AtomicBool::new(false),
             light: Voice::new([0.0, 0.6, 0.6, 0.8]),
+            page: PageVoice::default(),
             looping: Mutex::new(false),
             recording: AtomicU64::new(0),
         }
@@ -451,7 +460,9 @@ fn glow(now: &Light, handle: &AppHandle<App>) {
     const LISTEN: u32 = 3;
 
     let mut swell = Swell::default();
-    let mut target = 0.0;
+    let mut crest = Crest::default();
+    let mut ear = Ear::default();
+    let (mut target, mut voice) = (0.0, 0.0);
     let (mut recording, mut since, mut secs) = (0, Instant::now(), 0);
     let mut due = Instant::now();
     for frame in 0u32.. {
@@ -461,19 +472,23 @@ fn glow(now: &Light, handle: &AppHandle<App>) {
             (recording, since, secs) = (which, Instant::now(), 0);
         }
         if !on {
-            target = 0.0;
+            (target, voice) = (0.0, 0.0);
         } else if frame % LISTEN == 0 {
-            target = voice_level(engine::peak());
+            let peak = if pretend::on() { pretend::peak() } else { engine::peak() };
+            target = voice_level(peak);
+            voice = ear.hear(peak);
         }
         let beam = swell.step(on, target);
         now.light.set(beam);
+        crest.step(on, voice);
+        crest.show(&now.page);
 
         let elapsed = since.elapsed().as_secs();
         if on && elapsed != secs {
             secs = elapsed;
             handle.update(move |app, _| state(app).secs = elapsed);
         }
-        if !on && beam[0] < OUT {
+        if !on && beam[0] < OUT && crest.is_out() {
             let mut looping = now.looping.lock().unwrap_or_else(|e| e.into_inner());
             if !now.on.load(SeqCst) {
                 *looping = false;

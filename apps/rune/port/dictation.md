@@ -20,7 +20,7 @@ What the React app does here. Paths are under `apps/desktop/src` unless they say
 - Sleep interrupts and stops the recording.
 - Emptying or sending the draft discards the kept recording.
 - Level polled every 50ms; -50dB maps to 0, -15dB to 1.
-- Beam on the card's bottom edge: centred, brightness/width/height follow level with fast attack and slow release, fades out, costs nothing when idle.
+- Beam on the card's bottom edge: centred, brightness/width/height follow level with fast attack and slow release, fades out, costs nothing when idle. **Not matched** on the new task page, where it is behind the whole page. See PARTS.md.
 - Settings states: "Reading transcription settings…", "Could not read transcription settings: …".
 - "Transcribe on" only with a server: rows with laptop/server icon and state line; more than 3 servers becomes a menu. Unable machines are disabled.
 - State lines: "Reading…", "No model picked", "No model downloaded", model name, "Update Dray on X to manage its models here".

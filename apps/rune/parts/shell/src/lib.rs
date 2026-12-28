@@ -170,7 +170,9 @@ fn frame(app: &App) -> El {
     shell.trail = CONTROLS_TRAIL;
     shell.corner = app.sheet_corner();
     if centered {
-        shell.backdrop = app.draw(Place::Backdrop(page));
+        let layers = app.draw_all(Place::Backdrop(page));
+        shell.backdrop =
+            (!layers.is_empty()).then(|| el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).children(layers));
     }
     if shell.backdrop.is_some() {
         shell.main = over_backdrop(shell.main);

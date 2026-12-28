@@ -1,6 +1,8 @@
 //! `./snap app`: the whole window, every part in it, on a made-up world.
 
-use ui_base::{Action, App, Value, json, snapshot};
+use ui_base::rune::Tx;
+use ui_base::{Action, App, Page, Value, json, snapshot};
+use ui_dictation::recorder::{self, Recorder};
 
 #[path = "../src/emulator.rs"]
 mod emulator;
@@ -27,11 +29,30 @@ fn mcp(app: &mut App, user: Value, count: usize) {
         ("org_link_state", json!({ "linked": null })),
         ("mcp_assistants", held),
     ]);
-    app.act(Action::OpenSettings("mcp"), &mut ui_base::rune::Tx::default());
+    app.act(Action::OpenSettings("mcp"), &mut Tx::default());
 }
 
 fn ada() -> Value {
     json!({ "id": "u1", "name": "Ada Lovelace", "email": "ada@example.com", "providers": ["github"] })
+}
+
+/// Dictating a new task with a voice this loud coming in, the holiday scene at rest
+/// or turned off.
+fn voice(app: &mut App, scene: bool, peak: f32) {
+    chat(app);
+    if let Ok(mode) = std::env::var("DRAY_UI_MODE") {
+        app.prefs.set("ade.mode", mode);
+    }
+    app.prefs.set("dray.pretendHoliday", true);
+    app.prefs.set("dray.holidayMoves", true);
+    ui_base::holiday::set_mode(app, scene);
+    let (seconds, cursor) = (22.0, |_| None);
+    part_holiday::pose(app, part_holiday::Moment { seconds, cursor });
+    app.answers(&[("start_transcription", Value::Null)]);
+    let tx = &mut Tx::default();
+    app.act(Action::Go(Page::NewTask), tx);
+    recorder::toggle(app, tx);
+    app.part_mut::<Recorder>().hold_beam(peak);
 }
 
 fn main() {
@@ -42,5 +63,11 @@ fn main() {
         ("mcp", |app| mcp(app, ada(), 2)),
         ("mcp-none", |app| mcp(app, ada(), 0)),
         ("mcp-signed-out", |app| mcp(app, Value::Null, 0)),
+        ("voice-new-task-quiet", |app| voice(app, false, 0.0)),
+        ("voice-new-task", |app| voice(app, false, 0.08)),
+        ("voice-new-task-loud", |app| voice(app, false, 1.0)),
+        ("voice-holiday-quiet", |app| voice(app, true, 0.0)),
+        ("voice-holiday", |app| voice(app, true, 0.08)),
+        ("voice-holiday-loud", |app| voice(app, true, 1.0)),
     ]);
 }

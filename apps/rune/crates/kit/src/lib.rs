@@ -37,7 +37,7 @@ mod typing;
 mod work;
 
 pub use alert::{Alert, alert};
-pub use beam::{Voice, agent_beam, voice_beam};
+pub use beam::{PageVoice, Voice, agent_beam, page_beam, page_beam_shaders, voice_beam};
 pub use brand::{brand_cards, brand_heading, brand_indent, brand_tiles};
 pub use bullets::continue_list;
 pub use button::{Button, Size, Variant};

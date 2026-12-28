@@ -1,5 +1,7 @@
 //! How big the scene is drawn and where its halves meet (`fit.ts`).
 
+use crate::atlas::Atlas;
+
 /// A box in points: from the page's top left, or its bottom left where said.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rect {
@@ -86,10 +88,18 @@ pub fn fit(w: f64) -> Fit {
     best
 }
 
+/// How far up a page `w` wide its snow hides all behind it, a little under where it
+/// stands lowest against the sky, and where it stands on the whole.
+pub fn horizon(w: f64) -> [f64; 2] {
+    let crest = &Atlas::get().crest;
+    let lowest = crest.iter().copied().fold(HIGH, f64::min);
+    let mean = crest.iter().sum::<f64>() / crest.len() as f64;
+    [0.875 * lowest, mean].map(|up| up * fit(w).k)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::atlas::Atlas;
 
     /// The furthest the ground slides with the cursor, as `World` has it.
     const SLIDE: f64 = 29.0;

@@ -227,6 +227,14 @@ impl Part for Holiday {
     }
 }
 
+/// Says how high the snow stands on the page, and answers whether that changed.
+fn lay_horizon(app: &mut App) -> bool {
+    let state = app.part_mut::<State>();
+    let there = state.around.on && state.scene.here.is_some();
+    let size = state.around.size().filter(|_| there);
+    holiday::set_horizon(app, size.map_or([0.0; 2], |(w, _)| fit::horizon(w).map(|up| up as f32)))
+}
+
 /// Something on the page lies elsewhere now.
 fn moved(app: &mut App, change: impl FnOnce(&mut Surroundings)) {
     let state = app.part_mut::<State>();
@@ -334,6 +342,7 @@ fn sync(app: &mut App) {
             });
         }
     }
+    lay_horizon(app);
 }
 
 /// It has faded and thawed since it was turned off.
@@ -432,6 +441,7 @@ fn backdrop(app: &App) -> El {
             let state = app.part_mut::<State>();
             state.scene = Slot::default();
             state.around.page = None;
+            lay_horizon(app);
         })
         .on_visible(|app: &mut App, seen, _| {
             let slot = &mut app.part_mut::<State>().scene;
@@ -441,8 +451,10 @@ fn backdrop(app: &App) -> El {
             }
         })
         .on_layout_tx(|app: &mut App, at: Bounds, tx| {
-            tx.live_only();
             moved(app, |around| around.page = Some(at));
+            if !lay_horizon(app) {
+                tx.live_only();
+            }
         })
         .child(watch(app));
     match state.and_then(|s| s.scene.here.as_ref()) {
@@ -632,6 +644,24 @@ mod tests {
         let last = app.part_mut::<State>().turn;
         left(&mut app, last);
         assert_eq!(here(&mut app), (false, false, true));
+    }
+
+    #[test]
+    fn the_horizon_is_there_with_the_scene_alone_and_goes_by_its_scale() {
+        let mut app = app(true);
+        let lay = |app: &mut App, w: f32| {
+            moved(app, |around| around.page = Some([0.0, 0.0, w, 700.0]));
+            lay_horizon(app);
+            holiday::horizon(app)
+        };
+        assert_eq!(lay(&mut app, 960.0), [0.0; 2]);
+        mount(&mut app);
+        let [foot, clear] = holiday::horizon(&app);
+        assert!((70.0..90.0).contains(&foot) && foot < clear, "{foot} {clear}");
+        assert!(lay(&mut app, 600.0)[0] < foot);
+        holiday::set_mode(&mut app, false);
+        sync(&mut app);
+        assert_eq!(holiday::horizon(&app), [0.0; 2]);
     }
 
     #[test]
