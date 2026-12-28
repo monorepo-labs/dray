@@ -1,11 +1,12 @@
-//! Dictated words landing on the new task page: one wave of the beam's light up the
-//! page, what it passes bent by it, and the words coming in behind.
+//! Dictated words landing on the new task page: the beam's light goes up through the page
+//! in one wave, bends what it passes, and shows the words.
 
 use std::sync::LazyLock;
 
-use rune::{El, ElementShader, Live, ShaderSpec, ShaderUniforms, el};
+use rune::{El, ElementShader, Live, ShaderSpec, el};
 
 use crate::Look;
+use crate::beam::{moving, page_bloom, page_light};
 
 const SOURCE: &str = concat!(include_str!("beam.wgsl"), include_str!("wave.wgsl"));
 
@@ -13,40 +14,53 @@ static WAVE: LazyLock<ShaderSpec> = LazyLock::new(|| ShaderSpec::with_entry_poin
 static BEND: LazyLock<ShaderSpec> = LazyLock::new(|| ShaderSpec::with_entry_point(SOURCE, "fs_bend"));
 static WORDS: LazyLock<ShaderSpec> = LazyLock::new(|| ShaderSpec::with_entry_point(SOURCE, "fs_words"));
 
-/// How long all of it takes, in seconds.
-pub const LANDING: f32 = 1.5;
+/// How far up the wave has gone, in pages, once none of it is left on this one.
+pub const WAVE_END: f32 = 1.6;
+
+/// How far up the page the wave is, and how strong.
+pub type Wave = Live<[f32; 2]>;
 
 /// What the three draw with, to compile before the first words land.
-pub fn landing_shaders() -> [ShaderSpec; 3] {
+pub fn wave_shaders() -> [ShaderSpec; 3] {
     [WAVE.clone(), BEND.clone(), WORDS.clone()]
 }
 
-fn uniforms(look: &Look, now: &Live<f32>, foot: f32, line: f32) -> ShaderUniforms {
-    ShaderUniforms::new()
-        .live_f32(now)
-        .f32(!look.dark as u32 as f32)
-        .vec2([foot, line])
-}
-
-/// The wave, `now` seconds after the words landed. It fills its parent, rises from
-/// `foot` points up it, and takes no click.
-pub fn page_wave(look: &Look, key: &str, now: &Live<f32>, foot: f32) -> El {
-    let shader = ElementShader::new(&*WAVE)
-        .uniforms(uniforms(look, now, foot, 0.0))
-        .hide_while_compiling();
+/// The wave itself, going up from `foot` points up its parent, which it fills. It takes
+/// no click.
+pub fn page_wave(look: &Look, key: &str, wave: &Wave, foot: f32) -> El {
+    let light = || page_light(look, foot);
     el().key(key)
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .inert()
         .a11y_hidden()
-        .shader(shader)
+        .child(page_bloom(light()))
+        .shader(moving(&WAVE, light().live_vec2(wave)))
 }
 
 /// `page` as [`page_wave`] passes behind it, over the same box.
-pub fn bent(look: &Look, page: El, now: &Live<f32>, foot: f32) -> El {
-    page.shader(ElementShader::new(&*BEND).uniforms(uniforms(look, now, foot, 0.0)))
+pub fn bent(look: &Look, page: El, wave: &Wave, foot: f32) -> El {
+    page.shader(ElementShader::new(&*BEND).uniforms(page_light(look, foot).live_vec2(wave)))
 }
 
-/// A box of text whose words from `start` on, in its own points, have just landed.
-pub fn landed(look: &Look, words: El, now: &Live<f32>, start: &Live<[f32; 2]>, line: f32) -> El {
-    words.shader(ElementShader::new(&*WORDS).uniforms(uniforms(look, now, 0.0, line).live_vec2(start)))
+/// Text that has just landed on a page.
+pub struct Landed<'a> {
+    pub wave: &'a Wave,
+    /// How far up the page the wave comes from, as a share of it.
+    pub foot: f32,
+    /// The text's box on that page, as shares of it.
+    pub place: [f32; 4],
+    /// Where what is new starts in the box, in points.
+    pub start: &'a Live<[f32; 2]>,
+    pub line: f32,
+}
+
+/// A box of text whose new words show as the wave passes them.
+pub fn landed(look: &Look, words: El, at: Landed) -> El {
+    let uniforms = page_light(look, at.foot)
+        .live_vec2(at.wave)
+        .vec2([0.0; 2])
+        .vec4(at.place)
+        .live_vec2(at.start)
+        .f32(at.line);
+    words.shader(ElementShader::new(&*WORDS).uniforms(uniforms).with_clock())
 }

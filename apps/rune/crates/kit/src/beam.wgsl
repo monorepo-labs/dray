@@ -270,6 +270,19 @@ fn grain(at: vec2<f32>) -> f32 {
     return fract(52.9829189 * fract(dot(at, vec2(0.06711056, 0.00583715)))) - 0.5;
 }
 
+// The page beam's colours at `p` in the box it is drawn in, over that box's `raw` bloom.
+fn page_colours(p: vec2<f32>, b: Beam, raw: vec4<f32>) -> vec4<f32> {
+    let light = u_rune.params[1].y > 0.5;
+    let box = u_rune.params[3].zw;
+    let d = p - vec2(box.x * 0.5, box.y);
+    let sat = select(1.6, 1.95, light);
+    let bright = u_rune.params[1].z;
+    let c = filtered(inner_glows(vec4<f32>(0.0), d, vec2(b.w, b.h)), 13.0 * sway(12.0), bright, sat)
+        * select(1.0, 0.9, light);
+    let bloom = filtered(vec4(raw.rgb * raw.a, raw.a), 23.0 * sway(8.0), bright, sat);
+    return over(bloom * select(0.8, 0.6, light), c);
+}
+
 // The same beam along the foot of a page: drawn in a box a composer's size, widened
 // to the page and raised to `crest`. Its light is even from side to side, where the
 // composer's dims away from the middle, and has no `frame`: raised this far, the dark
@@ -291,11 +304,7 @@ fn fs_page(in: RuneShaderIn) -> @location(0) vec4<f32> {
     let d = p - vec2(box.x * 0.5, box.y);
     let sat = select(1.6, 1.95, light);
 
-    var c = filtered(inner_glows(vec4<f32>(0.0), d, vec2(b.w, b.h)), 13.0 * sway(12.0), how.z, sat)
-        * select(1.0, 0.9, light);
-    let raw = rune_sample_srgb(p / u_rune.size);
-    let bloom = filtered(vec4(raw.rgb * raw.a, raw.a), 23.0 * sway(8.0), how.z, sat);
-    c = over(bloom * select(0.8, 0.6, light), c);
+    var c = page_colours(p, b, rune_sample_srgb(p / u_rune.size));
     let ring = select(clamp((1.0 - px) * u_rune.scale + 0.5, 0.0, 1.0), 0.0, foot > 0.0);
     let line = filtered(stroke_layer(d, b, light), 13.0 * sway(12.0), how.z, sat);
     c = over(line * (ring * select(1.0, 0.5, light)), c);

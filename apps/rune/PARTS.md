@@ -833,7 +833,7 @@ The button and the shortcut are `parts/dictation`. What they do is `crates/dicta
 - It lies behind the page (`Place::Backdrop`), and only while the words are for that page's own draft.
 - It hears through `level::Ear`, which learns the room's own noise: in silence it rests as a faint band at the foot. `level::Crest` moves its top.
 - With the holiday scene up it rises from just under the snow's edge (`ui_base::holiday::horizon`).
-- When words land there, one wave of light goes up the page (`kit/src/wave.rs`), bends what it passes, and the words come in behind it. `ui_base::landing` holds the moment; `new-task` and `composer` each draw their share. The words are in the draft before any of it, a key pressed ends their part, and reduced motion has none. `DRAY_LANDED=0.6 ./snap app voice-landed` draws it that many seconds in.
+- **A stop there sends the light up the page in one wave** (`kit/src/wave.rs`), in the glow's own colours. It leaves on the press where a voice was heard, waits low for words that are late, bends what it passes and shows the words as it does; without words it goes out. `ui_base::landing` holds it, and `new-task` and `composer` each draw their share. The words are in the draft before the wave shows them, a key pressed ends their part, and reduced motion has none. `DRAY_LANDED=0.5 ./snap app voice-landed` draws it that many seconds after the stop.
 - `DRAY_VOICE=1` in a dev build dictates a made-up voice, with no microphone. `./snap app voice-new-task-loud` and its neighbours draw it.
 
 The composer hides Send while `Part::dictating` says so and offers Esc through `Part::typing_key`; the draft is followed by its `Typed` and `Compose`.

@@ -527,7 +527,7 @@ fn the_app_answers_every_dictation_command() {
 #[test]
 fn a_wave_greets_words_on_the_new_task_page_and_nothing_else() {
     let words = || json!({ "kind": "text", "value": "a new idea" });
-    let greeted = |app: &App| landing(app).map(|l| l.words.clone());
+    let greeted = |app: &App| landing(app).and_then(|l| l.words.clone());
     let new_task = || {
         let mut app = app(None);
         app.nav.page = Page::NewTask;

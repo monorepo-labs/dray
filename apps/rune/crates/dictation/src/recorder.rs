@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use dray_core::transcription::TranscribeOutcome;
 use ui_base::kit::{PageVoice, Voice};
-use ui_base::landing::land;
+use ui_base::landing::{give_up, land, rise};
 use ui_base::rune::{AppHandle, Tx};
 use ui_base::{error_text, json, Action, App, Page, Reply, Sound, Start};
 
@@ -170,7 +170,12 @@ pub fn stop(app: &mut App) {
     enter(app, Phase::Transcribing);
     let target = state(app).target.clone();
     let waits = on_page(app, &target);
-    state(app).beam.now.waits.store(waits, SeqCst);
+    let now = &state(app).beam.now;
+    now.waits.store(waits, SeqCst);
+    // On the press, not on the words. In silence there may be none, so it waits for them.
+    if waits && now.heard.load(SeqCst) {
+        rise(app, target);
+    }
 
     ask(app, "stop_transcription", json!({}), |app, reply, tx| {
         match outcome(reply) {
@@ -334,6 +339,9 @@ fn enter(app: &mut App, phase: Phase) {
     r.discard_armed = false;
     r.beam.now.on.store(phase == Phase::Recording, SeqCst);
     r.beam.now.waits.store(false, SeqCst);
+    if phase == Phase::Idle {
+        give_up(app);
+    }
 }
 
 fn outcome(reply: Reply) -> Result<TranscribeOutcome, String> {
@@ -430,6 +438,8 @@ struct Light {
     on: AtomicBool,
     /// Stopped, and the page's light stays for the words.
     waits: AtomicBool,
+    /// A voice was heard since this recording began.
+    heard: AtomicBool,
     light: Voice,
     page: PageVoice,
     /// Whether a loop is running. Held across its last look at `on`, so a
@@ -444,6 +454,7 @@ impl Default for Light {
         Light {
             on: AtomicBool::new(false),
             waits: AtomicBool::new(false),
+            heard: AtomicBool::new(false),
             light: Voice::new([0.0, 0.6, 0.6, 0.8]),
             page: PageVoice::default(),
             looping: Mutex::new(false),
@@ -458,6 +469,7 @@ impl Beam {
         // Counted before it is on, or a loop still fading the last one out
         // could show that one's seconds.
         self.now.recording.fetch_add(1, SeqCst);
+        self.now.heard.store(false, SeqCst);
         self.now.on.store(true, SeqCst);
         let Some(handle) = handle else { return };
         let mut looping = self.now.looping.lock().unwrap_or_else(|e| e.into_inner());
@@ -494,6 +506,9 @@ fn glow(now: &Light, handle: &AppHandle<App>) {
             let peak = if pretend::on() { pretend::peak() } else { engine::peak() };
             target = voice_level(peak);
             voice = ear.hear(peak);
+            if voice > 0.2 {
+                now.heard.store(true, SeqCst);
+            }
         }
         let beam = swell.step(on, target);
         now.light.set(beam);

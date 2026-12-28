@@ -8,7 +8,7 @@ mod control;
 
 use rune::{Chord, El, KeyEvent, Tx, el};
 use serde_json::Value;
-use ui_base::kit::{landing_shaders, page_beam, page_beam_shaders, page_wave, voice_beam};
+use ui_base::kit::{page_beam, page_beam_shaders, page_wave, voice_beam, wave_shaders};
 use ui_base::landing::landing;
 use ui_base::{Action, App, HostCall, Page, Part, Place, Shortcut, View, Work, holiday, pressed};
 use ui_dictation::engine;
@@ -62,7 +62,7 @@ impl Part for Dictation {
                 let voice = app.part::<Recorder>().and_then(|r| r.page_beam(&target));
                 let glow = voice.map(|voice| page_beam(look, "dictation/page-beam", voice, foot));
                 let wave = landing(app).filter(|l| l.composer == target);
-                let wave = wave.map(|l| page_wave(look, "dictation/wave", &l.now, foot[0]));
+                let wave = wave.map(|l| page_wave(look, "dictation/wave", &l.wave, foot[0]));
                 (glow.is_some() || wave.is_some()).then(|| {
                     el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                         .inert()
@@ -102,7 +102,7 @@ impl Part for Dictation {
     fn frame(&self, _: f64, app: &mut App, tx: &mut Tx) -> bool {
         if app.nav.page == Page::NewTask && !std::mem::replace(&mut app.part_mut::<Warm>().0, true) {
             tx.prewarm_shaders(page_beam_shaders());
-            tx.prewarm_shaders(landing_shaders());
+            tx.prewarm_shaders(wave_shaders());
         }
         let on = app.on_screen().is_none() && recorder::dictating(app);
         let told = std::mem::replace(&mut app.part_mut::<Told>().0, on);

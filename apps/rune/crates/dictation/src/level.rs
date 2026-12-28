@@ -137,7 +137,7 @@ const FOLLOWS: [f32; 4] = [0.07, 0.15, 0.08, 0.11];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Glow {
     On,
-    /// Sinks over a second and a half to a dim rest, and stays.
+    /// Sinks to a dim rest, and stays.
     Waiting,
     Off,
 }
@@ -165,7 +165,7 @@ impl Crest {
         // Two in a row, so it gathers speed rather than jumping off.
         let (to, rate) = match light {
             Glow::On => (1.0, 0.16),
-            Glow::Waiting => (0.5, 0.055),
+            Glow::Waiting => (0.5, 0.1),
             Glow::Off => (0.0, 0.1),
         };
         self.rise += (to - self.rise) * rate;
@@ -326,10 +326,10 @@ mod tests {
             crest.step(Glow::On, 0.6);
         }
         assert!(crest.up > 0.9, "{crest:?}");
-        // The words are being written: down to its rest over a second and a half.
+        // The words are being written: down to its rest, and no further.
         for frame in 1..=600 {
             crest.step(Glow::Waiting, 0.0);
-            assert!(crest.up > 0.49 && (frame < 90 || crest.up < 0.55), "{frame} {crest:?}");
+            assert!(crest.up > 0.49 && (frame < 60 || crest.up < 0.55), "{frame} {crest:?}");
         }
         let frames = (0..300).find(|_| {
             crest.step(Glow::Off, 0.0);

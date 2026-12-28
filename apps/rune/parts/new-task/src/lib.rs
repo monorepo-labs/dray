@@ -13,7 +13,7 @@ mod tools;
 
 use rune::{El, KeyEvent, ScrollSpec, Tx, col};
 use ui_base::kit::bent;
-use ui_base::landing::landing;
+use ui_base::landing::{PAGE, landing};
 use ui_base::{Action, App, Page, Part, Place, Shortcut, Value, holiday, pressed};
 
 pub struct NewTask;
@@ -153,9 +153,9 @@ fn page(app: &App) -> El {
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .child(column.children(app.draw(Place::Foot(Page::NewTask))));
-    let page = app.look().scroll_box("new-task", page);
+    let page = app.look().scroll_box(PAGE, page);
     match landing(app) {
-        Some(l) => bent(app.look(), page, &l.now, holiday::horizon(app)[0]),
+        Some(l) => bent(app.look(), page, &l.wave, holiday::horizon(app)[0]),
         None => page,
     }
 }

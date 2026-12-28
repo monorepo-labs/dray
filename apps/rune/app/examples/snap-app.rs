@@ -55,7 +55,7 @@ fn voice(app: &mut App, scene: bool, peak: f32) {
     app.part_mut::<Recorder>().hold_beam(peak);
 }
 
-/// The words landed `DRAY_LANDED` seconds ago.
+/// `DRAY_LANDED` seconds after a stop, its words written in a quarter of one.
 fn landed(app: &mut App, scene: bool) {
     const WORDS: &str = "Add a wave of light after dictation on the new task page. It starts at the bottom edge \
         and sweeps up the whole page once, and the words come in behind it, line by line, in the \
@@ -69,9 +69,7 @@ fn landed(app: &mut App, scene: bool) {
     let (composer, text) = (None, WORDS.into());
     app.act(Action::AppendDraft { composer, text }, tx);
     let at = std::env::var("DRAY_LANDED").ok().and_then(|at| at.parse().ok());
-    if let Some(landing) = ui_base::landing::landing(app) {
-        landing.now.set(at.unwrap_or(0.4));
-    }
+    ui_base::landing::pose(app, at.unwrap_or(0.5), 0.25);
 }
 
 fn main() {
