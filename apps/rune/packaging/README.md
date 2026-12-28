@@ -39,7 +39,7 @@ There are no file associations: today's app has none. What today's bundle has an
 **The browser's sandbox on Ubuntu 23.10 and later** takes an AppArmor profile, `dray-browser`, which the `.deb` alone brings ([linux/deb](linux/deb)). It goes by the path the app puts the engine at, under `~/.dray/pages/`. An engine anywhere else, as under another `DRAY_HOME`, runs without the sandbox, as it does from the AppImage.
 
 - The package holds it in `/usr/share/dray`, and `postinst` copies it to `/etc/apparmor.d` only where AppArmor is on and can read it. Ubuntu 22.04's can't, and needs none. A trigger runs it again when 22.04 is upgraded to 24.04.
-- `postrm` takes it away with the package, and when the stable app (0.x) goes over this one. Any other version replaces it in place, so a running engine keeps it.
+- `postrm` takes it away with the package, and when the Tauri app (below 0.53.0) goes over this one. Any other version replaces it in place, so a running engine keeps it.
 - That path is in the reader's own home, where the profiles Chrome and VS Code bring name one only root can write. So a program already running as the reader could put itself there and get the namespaces Ubuntu keeps back. It gains no root and no files by it. The other ways are an engine installed by root, or Chromium with no sandbox.
 - `engine-stderr.log` in the engine's own folder says `sandbox: on (userns)`.
 - [smoke.sh](linux/smoke.sh) runs on a container, which has no AppArmor of its own. Check a change to these on a 24.04 machine.
@@ -94,9 +94,9 @@ The core knows an app's own server from a `dray-serve` by its `desktop` feature,
 
 ## Versions
 
-`apps/rune/VERSION` is this app's, and nothing else reads as it. The Tauri app stays `0.x` in `tauri.conf.json`, and this one is `1.0.0-beta.N` and up: above all of that one's, so none of them pulls a reader back. **A stable version is built once.** Its tag offers it on Beta, and those very files go [to Stable](#to-stable) later. So a fix for Stable takes a number above what Beta has by then: it goes by Beta too. **Raise `VERSION` right after a release goes out**: it is compiled in, so what is built from then on must already carry the next one. Putting it in while packing would mean patching the binaries on every system.
+`apps/rune/VERSION` is this app's, and nothing else reads as it. The Tauri app ends below 0.53.0, and this one's first stable version is 0.53.0. Its first betas were `1.0.0-beta.1` to `.4`, which a plain comparison puts above that. **From beta.4 on, every `1.0.0-beta.N` sorts right below 0.53.0**: `place` in the core's [releases.rs](../../desktop/src-tauri/src/releases.rs), by which the updater, What's New and the server list go, and `is_tauri` beside it says which app a number is. Later betas are `0.54.0-beta.1` and so on, and a real 1.0.0 can have none called `1.0.0-beta.N`. **A stable version is built once.** Its tag offers it on Beta, and those very files go [to Stable](#to-stable) later. So a fix for Stable takes a number above what Beta has by then: it goes by Beta too. **Raise `VERSION` right after a release goes out**: it is compiled in, so what is built from then on must already carry the next one. Putting it in while packing would mean patching the binaries on every system.
 
-What's New reads one changelog, `apps/desktop/CHANGELOG.md` on `main`, for both apps. Give a beta its own section there, `## 1.0.0-beta.N · <date> · notify`, merged before the tag: only a reader on Beta sees it, and drayhq.com/changelog leaves it out. **A stable version's goes in only just before it goes to Stable**: once on `main`, the site shows it. A reader who had the version from Beta gets its card on the launch after. A card shows the section's first three titles. What `main` brought in goes on being announced from the Tauri app's sections, on the launch after when both have a card.
+What's New reads one changelog, `apps/desktop/CHANGELOG.md` on `main`, for both apps. Give a beta its own section there, `## <version> · <date> · notify`, merged before the tag: only a reader on Beta sees it, and drayhq.com/changelog leaves it out. **A stable version's goes in only just before it goes to Stable**: once on `main`, the site shows it. A reader who had the version from Beta gets its card on the launch after. A card shows the section's first three titles. What `main` brought in goes on being announced from the Tauri app's sections, on the launch after when both have a card.
 
 ## A release
 
@@ -108,13 +108,13 @@ What's New reads one changelog, `apps/desktop/CHANGELOG.md` on `main`, for both 
 gh workflow run release-rune.yml --ref <branch> -f systems=mac
 ```
 
-`version=1.0.0` builds a stable version, MSI and all. `systems` is `mac`, `linux`, `windows` or `all`. `engine_run=<run id>` takes the browser's engines from an earlier run, which saves half an hour of a Mac. `version=1.0.0-beta.2` builds the app as another version, to try one update into the next.
+`version=0.53.0` builds a stable version, MSI and all. `systems` is `mac`, `linux`, `windows` or `all`. `engine_run=<run id>` takes the browser's engines from an earlier run, which saves half an hour of a Mac. `version=0.54.0-beta.2` builds the app as another version, to try one update into the next. **Two versions of one commit at once** want a branch each: `rune-0.53.0` is [on the list](../../../.github/workflows/build-rune.yml) for that, one commit of `VERSION` ahead. Merge that commit before its tag.
 
 `mac_try=<run id>` takes that run's Mac app and, on one of GitHub's Macs, has the Beta that is out update into it with a page open; then the last Tauri app into it, it into the version after, and that back to Stable ([mac.sh](bundle/try/mac.sh)). A stable version is taken by a Tauri app on Stable, and Beta turned off on it is to offer nothing. It checks which browser engine runs before and after, so that run must have built its own where the engine's number is new.
 
 **Compiled before the tag.** [build-rune.yml](../../../.github/workflows/build-rune.yml) makes the app for every system on each push that changes it, on this app's branch and `main`, with no key in reach: the Mac's binaries, and Linux' and Windows' packages, installed and opened. They are kept 7 days, and a newer push stops an older build. A release then signs, notarizes, checks and publishes.
 
-- It takes only what a push run of that workflow made of the tag's own commit, on one of those two branches, and only by the SHA-256 GitHub recorded (`built` and `take` in [rune-release.sh](../../../.github/scripts/rune-release.sh)).
+- It takes only what a push run of that workflow made of the tag's own commit, on one of those branches, and only by the SHA-256 GitHub recorded (`built` and `take` in [rune-release.sh](../../../.github/scripts/rune-release.sh)).
 - A build still going is waited for, but a newer push to the branch still stops it. With none, a failed one, or a browser engine not out yet, the release compiles it all itself, by the same [rune-compile.yml](../../../.github/workflows/rune-compile.yml), and takes about 45 minutes.
 - **Macs are the part we don't control.** GitHub tries for one every 5 minutes and drops the job after 15, so each is asked for several times ([rune-mac-claim](../../../.github/actions/rune-mac-claim/action.yml)). A run can end red over one that never came: *whole* says whether a build is good, and *publish* whether a release is out.
 
@@ -130,9 +130,13 @@ gh workflow run release-rune.yml --ref <branch> -f systems=mac
 
 1. The engine goes to `browser-engine/<its version>/` on R2, unless that number is out already. Nothing there is ever replaced, and a different engine under that number stops the release: an app knows its engine by its sum.
 2. The app goes to `rune-v<version>/`, and to a GitHub prerelease, a stable version too.
-3. `beta.json` offers it. `stable.json` is never written here.
+3. Beta offers it. `stable.json` is never written here.
 
-A stable release of the Tauri app tries to put itself in `beta.json` too, but only moves it forward, and this app is ahead. So **Beta readers get no more Tauri releases**.
+**Beta is two feeds.** This app reads `rune-beta.json` from 1.0.0-beta.4 on, and every release goes there. `beta.json` is what the Tauri app and beta.1 to beta.3 read. They compare plainly, so they would never take 0.53.0 after a `1.0.0-beta.N`. It stays at 1.0.0-beta.4 for good: that one takes them on from there, whenever they come.
+
+- **Never take beta.4's files away, and never write `beta.json` by hand.** The Tauri app's releases can't move it: they only go forward.
+- beta.4 is the only beta with an MSI, or an MSI reader on Beta would be left behind. Windows takes no `-beta` in an MSI's version, so its own is `0.52.9004`.
+- A tag from 0.53.0 up is refused until `rune-beta.json` is there, which beta.4's release puts there.
 
 If `publish` fails, run that job again by itself. Running everything again is refused: the files are cached for a year, and new ones would not match their signatures.
 
@@ -141,45 +145,46 @@ If `publish` fails, run that job again by itself. Running everything again is re
 Once a stable version has been on Beta long enough, and its `## <version> · <date> · notify` section is on `main`:
 
 ```bash
-gh workflow run rune-stable.yml -f version=1.0.0
+gh workflow run rune-stable.yml -f version=0.53.0
 ```
 
 It builds nothing, and runs from `main`, which has it too. `-f check=true` stops before it changes anything.
 
-1. **It refuses** a beta, a version `beta.json` does not offer, one lower than Stable's, one with a system missing, and one with no section in the changelog, which a check only mentions. It stops, too, while a `v*` release of the Tauri app runs.
+1. **It refuses** a beta, a version `rune-beta.json` does not offer, one lower than Stable's, one with a system missing, and one with no section in the changelog, which a check only mentions. It stops, too, while a `v*` release of the Tauri app runs.
 2. **It fetches every file as a reader does**, and checks each against the sum GitHub took of it on its release and the updater's signature in the feed.
-3. `stable.json` becomes `beta.json`'s, with the changelog's section as its notes.
+3. `stable.json` becomes `rune-beta.json`'s, with the changelog's section as its notes.
 4. The GitHub release becomes a full one, and the latest.
 5. The names without a version, which the site links to (`Dray_universal.dmg` and six more), become copies of its files.
 
 Run twice, it does no harm, and finishes what the first run did not. What each reader has in between:
 
-| | `beta.json` has 1.0.0 | `stable.json` has it too |
+| | Beta has 0.53.0 | Stable has it too |
 |---|---|---|
-| Any Dray on Beta | is offered it, the MSI's reader too | nothing more |
+| 1.0.0-beta.4 | is offered it | nothing more |
+| A Tauri app on Beta, beta.1 to beta.3 | is offered beta.4, and by that one 0.53.0 | the same |
 | A Tauri app on Stable | nothing | is offered it |
-| 1.0.0, Beta turned off | nothing: only a beta goes back to a lower number | nothing |
-| `1.0.0-beta.N`, Beta turned off | the Tauri app, as [ever](#leaving-beta) | 1.0.0 |
-| The site's downloads, GitHub's latest | the Tauri app | 1.0.0 |
+| 0.53.0, Beta turned off | nothing: only a beta goes back to a lower number | nothing |
+| `1.0.0-beta.N`, Beta turned off | the Tauri app, as [ever](#leaving-beta) | 0.53.0 |
+| The site's downloads, GitHub's latest | the Tauri app | 0.53.0 |
 | A stable CLI release ([cli-publish-gate.sh](../../../.github/scripts/cli-publish-gate.sh)) | waits for the app on Beta | for the one on Stable |
 
-**From then on no `v0.x` tag gets out.** `release.yml` stops at its first job, `gate`, where the version is lower than Stable's or, a beta, than Beta's. Its manifests refuse one too. Until then a fix of the Tauri app still can, and reaches Stable alone.
+**No `v*` tag from 0.53.0 up ever gets out**: `release.yml` stops at its first job, `gate`. It stops one lower than Stable's too, so from then on there are none at all. Until then a fix of the Tauri app, `v0.52.x`, still can, and reaches Stable alone.
 
 ### To withdraw a bad one
 
-**One step a feed: revert its commit on the `updates` branch.** `release rune-v<version>` takes it off Beta, and `rune-v<version> on Stable` off Stable. Within minutes the feed offers what it did before, and nobody else is offered the bad one.
+**One step a feed: revert its commit on the `updates` branch.** `release rune-v<version>` takes it off Beta, and `rune-v<version> on Stable` off Stable. 1.0.0-beta.4 has both feeds in its one commit. Within minutes the feed offers what it did before, and nobody else is offered the bad one.
 
 - Off Stable, the site still hands it out. Run rune-stable.yml again **with the version Stable is back on**: it takes a Tauri app's too, and points the site's downloads and GitHub's *latest* at it. Then mark the bad one a prerelease (`gh release edit rune-v<version> --prerelease`).
-- The Tauri app can have a release again once Stable is back on `0.x`.
+- The Tauri app can have a release again once Stable is back on `0.52.x`.
 - Whoever already runs it stays on it: no app goes back to a lower version by itself. Publish a fixed one under the next number. From a beta, turning Beta updates off brings the stable app back.
 - Whoever fetched it and has not restarted can still install it.
 - Leave its files, its tag and its number alone. The files are cached for a year, so a number is never used twice.
 
-**A reader who wants the Tauri app back from 1.0.0** quits this one with *Quit completely*, as its server would stay otherwise, and installs that one by hand from [its last release](https://github.com/monorepo-labs/dray/releases/tag/v0.52.3). `~/.dray` is the same folder, and that app's own settings are as they left them. It offers 1.0.0 again, and installs it only when asked. On Windows, uninstall this one first where the kinds differ (setup and MSI).
+**A reader who wants the Tauri app back from 0.53.0** quits this one with *Quit completely*, as its server would stay otherwise, and installs that one by hand from [its last release](https://github.com/monorepo-labs/dray/releases/tag/v0.52.3). `~/.dray` is the same folder, and that app's own settings are as they left them. It offers this one again, and installs it only when asked. On Windows, uninstall this one first where the kinds differ (setup and MSI).
 
 ## Updates
 
-`updater/` answers `check_update` and `install_update`, which Tauri's updater plugin does for today's app. It reads the same feed, `https://monorepo-labs.github.io/dray/stable.json` or `beta.json`, and takes only a file signed with the minisign key above for the very version offered.
+`updater/` answers `check_update` and `install_update`, which Tauri's updater plugin does for today's app. It reads `https://monorepo-labs.github.io/dray/stable.json` or, on Beta, [`rune-beta.json`](#a-release), and takes only a file signed with the minisign key above for the very version offered.
 
 | Key in the feed | File | How it is swapped in |
 |---|---|---|
@@ -187,7 +192,7 @@ Run twice, it does no harm, and finishes what the first run did not. What each r
 | `linux-<arch>`, `linux-<arch>-appimage` | the `.AppImage` | Written beside `$APPIMAGE` and renamed over it. |
 | `linux-<arch>-deb` | the `.deb` | `pkexec dpkg -i`, then a password asked for by `zenity` or `kdialog`, then `sudo`. |
 | `windows-x86_64-nsis` | `Dray_<version>_x64-setup.exe` | The server is stopped, it runs with `/P /UPDATE /R` and the app ends. It opens the new one. |
-| `windows-x86_64-msi` | `Dray_<version>_x64_en-US.msi` | The same, by `msiexec /i <file> /passive /promptrestart AUTOLAUNCHAPP=True`. A beta has no MSI, so on Beta this one reads `stable.json` where `beta.json` has none. |
+| `windows-x86_64-msi` | `Dray_<version>_x64_en-US.msi` | The same, by `msiexec /i <file> /passive /promptrestart AUTOLAUNCHAPP=True`. A beta has no MSI, bar 1.0.0-beta.4, so on Beta this one reads `stable.json` where Beta has none. |
 
 - **Which one am I.** `Kind::here`: the AppImage's own variable; else a binary under `/usr` is the `.deb`; on Windows an `uninstall.exe` beside it is NSIS, else the MSI. The Tauri app reads a mark the bundler writes in its binary; this one has none, which is why the bundler is run with `--no-binary-patching`.
 - **A fetched release waits in `<home>/updates`**, and is checked again as it is installed. Quitting without restarting loses nothing: the next launch offers it and fetches nothing.
@@ -197,7 +202,7 @@ Run twice, it does no harm, and finishes what the first run did not. What each r
 
 ### Leaving Beta
 
-A reader who turns Beta updates off is offered the newest stable release, though its number is lower, and gets the Tauri app back in this one's place. Their `~/.dray` is untouched, and that app's settings are as they left them. Three things are seen to first, or it would not last:
+A reader who turns Beta updates off is offered the newest stable release, though its number is lower. Until Stable has 0.53.0, that is the Tauri app, in this one's place. Their `~/.dray` is untouched, and that app's settings are as they left them. Where it is the Tauri app, by its number (`is_tauri`), three things are seen to first, or it would not last:
 
 1. **That app is told it is on Stable** (`ui_carry::back_on_stable`). It last heard Beta, in its own web view's store, and would offer this app again at once. This is the only thing ever written there.
 2. **This app's server is asked to end**, which it does once no turn runs. Today's app takes it for a `dray-serve`, and would leave it running.
@@ -206,7 +211,7 @@ A reader who turns Beta updates off is offered the newest stable release, though
 ## What was chosen
 
 1. **It replaces today's app**, and does not sit beside it.
-2. **Today's feed and minisign key**, which every installed Dray already trusts, and not `rune-update`'s own.
-3. **By Beta to Stable, the same files.** A beta has no MSI, as Windows takes no `-beta` in one's version, so those readers wait for a stable version.
+2. **Today's feeds and minisign key**, which every installed Dray already trusts, and not `rune-update`'s own.
+3. **By Beta to Stable, the same files.** A beta has no MSI, as Windows takes no `-beta` in one's version, so those readers wait for a stable version. 1.0.0-beta.4 alone has one.
 4. **Oldest macOS** stays 11.0. OpenCode ships the same Rune at 12.0; nobody has opened it on 11. The browser's engine wants 13.
 5. **Windows** stays unsigned, so SmartScreen warns, as today.

@@ -6,9 +6,14 @@
 #     either channel's, read from the folder <feeds> or from where the apps read
 #     them.
 #   rune-release.sh feed <version> <dir> <url-base> <out.json>
-#     Writes beta.json for the files under <dir>, URLs under <url-base>, once
+#     Writes a feed for the files under <dir>, URLs under <url-base>, once
 #     each one's signature is found to be ours, over that file, for <version>.
 #     On a tag, every system's must be there.
+#   rune-release.sh offer <feed.json> <feeds>
+#     Puts that feed on Beta in the folder <feeds>: rune-beta.json, which the app
+#     reads from 1.0.0-beta.4 on. beta.json is for whoever runs an older one or
+#     the Tauri app. They take nothing numbered below 1.0.0-beta.N, so it stays
+#     at the last of those, which takes them on from there.
 #   rune-release.sh engine <trust> <url>
 #     The browser's engine under <url> as one line of JSON, for rune-compile.yml.
 #
@@ -34,8 +39,9 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 conf=$here/../../apps/rune/packaging/bundle/tauri.conf.json
-# Where the app is until `main` has it, and `main`.
-branches='["main", "worktree-ivory-topaz-lagoon"]'
+# Where the app is until `main` has it, `main`, and the branch 0.53.0 is built on
+# while 1.0.0-beta.4 is on the first.
+branches='["main", "worktree-ivory-topaz-lagoon", "rune-0.53.0"]'
 actions=repos/${GITHUB_REPOSITORY:-}/actions
 
 # What a build leaves of each system.
@@ -55,17 +61,39 @@ artifacts() { # <run>
     | map(max_by(.created_at) | {key: .name, value: {id, digest, created_at}}) | from_entries' <<< "$all"
 }
 
+# A version as the app sorts it (`place` in releases.rs).
+place() { sed -E 's/^1\.0\.0-beta\./0.53.0-0.beta./' <<< "$1"; }
+
+# What a feed offers, from the folder <feeds> or from where the apps read it.
+# Nothing where there is no such feed.
+offered() { # <channel> <feeds>
+  local said
+  if [ -n "$2" ]; then
+    [ ! -e "$2/$1.json" ] || jq -er .version "$2/$1.json"
+    return
+  fi
+  said=$(curl -sS --retry 3 -w '\n%{http_code}' "${FEEDS_URL:-https://monorepo-labs.github.io/dray}/$1.json")
+  case "${said##*$'\n'}" in
+    200) jq -er .version <<< "${said%$'\n'*}" ;;
+    404) ;;
+    *) echo "cannot tell what $1.json offers: ${said##*$'\n'}" >&2; return 1 ;;
+  esac
+}
+
 case "${1:-}" in
   newer)
     version=$2 feeds=${3:-}
-    for channel in stable beta; do
-      if [ -n "$feeds" ]; then
-        out=$(jq -r .version "$feeds/$channel.json")
-      else
-        out=$(curl -fsS "https://monorepo-labs.github.io/dray/$channel.json" | jq -r .version)
+    for channel in stable beta rune-beta; do
+      out=$(offered "$channel" "$feeds")
+      if [ -z "$out" ]; then
+        # 1.0.0-beta.4 brings it, and the way there for whoever is on an older one.
+        [ "$channel" = rune-beta ] || { echo "no $channel.json" >&2; exit 1; }
+        [ "${GITHUB_REF_TYPE:-}" != tag ] || [[ "$version" == 1.0.0-beta.* ]] ||
+          { echo "1.0.0-beta.4 goes out before $version" >&2; exit 1; }
+        continue
       fi
       # Prints the range's match, and nothing for none. `-p` as betas are asked too.
-      [ -n "$(npx --yes semver@7.7.3 -p -r ">=$out" "$version")" ] ||
+      [ -n "$(npx --yes semver@7.7.3 -p -r ">=$(place "$out")" "$(place "$version")")" ] ||
         { echo "$version is older than $channel's $out: raise apps/rune/VERSION" >&2; exit 1; }
       echo "$version is no older than $channel's $out"
     done
@@ -95,12 +123,18 @@ case "${1:-}" in
     fi
     [ -z "$("$here/linux-release.sh" files "$dir")" ] || "$here/linux-release.sh" entries "$out" "$dir" "$base"
     [ -z "$("$here/windows-release.sh" files "$dir")" ] || "$here/windows-release.sh" entries "$out" "$dir" "$base"
-    # Four for the Mac, three an arch for Linux, two for Windows: no MSI on a beta.
-    [[ "$version" == *-* ]] && every=11 || every=12
+    # Four for the Mac, three an arch for Linux, two for Windows: no MSI on a beta,
+    # but for the ones all of Beta goes by (build.sh).
+    [[ "$version" == *-* && "$version" != 1.0.0-beta.* ]] && every=11 || every=12
     if [ "${GITHUB_REF_TYPE:-}" = tag ] && [ "$(jq '.platforms | length' "$out")" != "$every" ]; then
       echo "a release wants every system, and has $(jq -c '.platforms | keys' "$out")" >&2
       exit 1
     fi
+    ;;
+
+  offer)
+    cp "$2" "$3/rune-beta.json"
+    [[ "$(jq -er .version "$2")" != 1.0.0-beta.* ]] || cp "$2" "$3/beta.json"
     ;;
 
   engine)
@@ -212,5 +246,5 @@ case "${1:-}" in
     exit 1
     ;;
 
-  *) echo "usage: rune-release.sh newer|feed|engine|built|take|whole|unclaimed|wait-mac …" >&2; exit 1 ;;
+  *) echo "usage: rune-release.sh newer|feed|offer|engine|built|take|whole|unclaimed|wait-mac …" >&2; exit 1 ;;
 esac

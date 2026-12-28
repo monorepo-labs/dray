@@ -153,19 +153,23 @@ clean() {
   rm -rf "$app" ~/.dray ~/Library/WebKit/com.yogesh.dray ~/Library/LaunchAgents/com.yogesh.dray.server.plist
 }
 
+# Under both names: the Tauri app and the betas before 1.0.0-beta.4 read the first.
+on_beta() { cp "$1" "$feeds/beta.json"; cp "$1" "$feeds/rune-beta.json"; }
+
 say "a feed of our own"
 curl -fsS -o "$feeds/stable.json" https://monorepo-labs.github.io/dray/stable.json
 stable=$(jq -r .version "$feeds/stable.json")
-case $stable in 0.*) shipped=$stable ;; *) shipped=0.52.3 ;; esac
-curl -fsS -o "$work/out.json" https://monorepo-labs.github.io/dray/beta.json
+case $stable in 0.[0-4]?.* | 0.5[0-2].*) shipped=$stable ;; *) shipped=0.52.3 ;; esac
+# Until 1.0.0-beta.4 is out there is only the older feed.
+curl -fsS -o "$work/out.json" https://monorepo-labs.github.io/dray/rune-beta.json ||
+  curl -fsS -o "$work/out.json" https://monorepo-labs.github.io/dray/beta.json
 out=$(jq -r .version "$work/out.json")
-[[ "$out" == 1.* ]] || fail "the Beta that is out is $out, which is not this app"
 stable_url=$(jq -r '.platforms["darwin-aarch64"].url' "$feeds/stable.json")
 mkdir -p "$(dirname "$site/${stable_url#https://}")" "$downloads/rune-v$out" "$downloads/rune-v$version" "$downloads/rune-v$next"
 curl -fsS -o "$downloads/rune-v$out/Dray_universal.app.tar.gz" "$(jq -r '.platforms["darwin-aarch64"].url' "$work/out.json")"
 curl -fsS -o "$site/${stable_url#https://}" "$stable_url"
 curl -fsSL -o "$work/shipped.dmg" "https://github.com/monorepo-labs/dray/releases/download/v$shipped/Dray_${shipped}_universal.dmg"
-cp "$work/out.json" "$feeds/beta.json"
+on_beta "$work/out.json"
 # Not over the one that is out, which the feed out there signs.
 [ "$out" = "$version" ] || cp "$made/Dray_universal.app.tar.gz" "$downloads/rune-v$version/"
 # The engine's folder on our own address, with what is out there under its number.
@@ -220,7 +224,7 @@ take "$out"
 sleep 12
 page 150
 fetched "$engine_was" || fail "engine $engine_was did not come from our own address"
-if [ "$out" = "$version" ]; then cp "$work/next.json" "$feeds/beta.json"; else cp "$feed" "$feeds/beta.json"; fi
+if [ "$out" = "$version" ]; then on_beta "$work/next.json"; else on_beta "$feed"; fi
 under_a_page "$engine_was" "$engine" from-the-beta-out
 is "$version" || fail "still $(installed)"
 [ -f ~/.dray/marker ] || fail "~/.dray did not survive"
@@ -238,7 +242,7 @@ cat "$shots/requests.log" > "$shots/requests-from-beta.log"
 [[ "$version" == *-* ]] && on=beta || on=
 say "the last Tauri Dray, $shipped, on ${on:-Stable}, into $version"
 cp "$made/Dray_universal.app.tar.gz" "$downloads/rune-v$version/"
-cp "$feed" "$feeds/beta.json"
+on_beta "$feed"
 # With notes, as rune-stable.yml writes it.
 [ -n "$on" ] || jq '.notes = "### New\n\n- **A title.** And `more`."' "$feed" > "$feeds/stable.json"
 shipped_offers "$version" $on
@@ -263,13 +267,13 @@ fetched "$engine" || fail "the engine did not come from our own address"
 engine_runs "$engine" || fail "the page is not in engine $engine"
 
 say "into the version after"
-cp "$work/next.json" "$feeds/beta.json"
+on_beta "$work/next.json"
 [ -n "$on" ] || { quit; settings '.["ade.updateChannel"] = "beta"'; open "$app"; within 60 up || fail "it did not open"; }
 under_a_page "$engine" "$engine" the-next
 # The next is this very app under a higher number, so a stable one has no beta to
 # leave: that was tried above.
 if [ -z "$on" ]; then say "all of it passed"; exit; fi
-cp "$feed" "$feeds/beta.json"
+on_beta "$feed"
 
 say "back to Stable"
 quit

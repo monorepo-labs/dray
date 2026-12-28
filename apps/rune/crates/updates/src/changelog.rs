@@ -1,13 +1,14 @@
 //! What drayhq.com's `changelog.json` says, and what of it to announce
 //! (`lib/changelog.ts`).
 
+use std::cmp::Ordering;
 use std::sync::{Arc, LazyLock};
 
+use dray_core::releases;
 use rune::Tx;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use ui_base::App;
-use ui_base::cloud::compare_versions;
 
 use crate::host::host;
 use crate::updater::{self, Channel};
@@ -184,15 +185,24 @@ struct News {
     seen: Seen,
 }
 
-/// Whether a release is this app's own. Today's app never leaves `0.x`.
+/// A version as the updater sorts it: 0.53.0 comes after 1.0.0-beta.N.
+fn placed(version: &str) -> Option<semver::Version> {
+    semver::Version::parse(version).ok().map(|v| releases::place(&v))
+}
+
+fn compare_versions(a: &str, b: &str) -> Ordering {
+    placed(a).cmp(&placed(b))
+}
+
+/// Whether a release is this app's own. Today's app ends below 0.53.0.
 fn is_own(release: &Release) -> bool {
-    compare_versions(&release.version, "1.0.0-0").is_ge()
+    placed(&release.version).is_some_and(|v| !releases::is_tauri(&v))
 }
 
 /// What to announce from both lines, each by its own version and its own mark.
 ///
-/// As one line, this app's `1.0.0` would sit above every `0.x`: what is out of
-/// today's app and not yet in this build would be announced, and once this
+/// As one line, this app's would sit above every one of the other's: what is out
+/// of today's app and not yet in this build would be announced, and once this
 /// app's own release was seen, nothing of the other's would be again.
 fn announcement(releases: &[Release], running: [&str; 2], seen: &Seen, facts: ReaderFacts) -> News {
     let (own, today): (Vec<_>, Vec<_>) = releases.iter().cloned().partition(is_own);
@@ -738,6 +748,22 @@ mod tests {
         let news = both(&feed, &seen("0.29.0", "1.0.0-beta.1"));
         assert_eq!(pages(&news), ["Pair again", "Ours", "Theirs"]);
         assert_eq!(news.seen, seen("0.30.0", "1.0.0-beta.2"));
+    }
+
+    /// Of a build of 0.53.0 made from today's 0.52.3.
+    #[test]
+    fn whoever_comes_to_0_53_0_hears_of_it_once() {
+        let feed = [rel("0.53.0", true), rel("1.0.0-beta.4", true), rel("0.52.3", true)];
+        let told = |was: &Seen| announcement(&feed, ["0.53.0", "0.52.3"], was, ReaderFacts::default());
+        for own in ["", "1.0.0-beta.3", "1.0.0-beta.4"] {
+            let news = told(&seen("0.52.3", own));
+            assert_eq!(card(&news), Some("0.53.0"), "{own}");
+            assert_eq!(news.seen, seen("0.52.3", "0.53.0"));
+            assert_eq!(told(&news.seen).release, None);
+        }
+        let was = seen("0.52.3", "1.0.0-beta.4");
+        let before = announcement(&feed, ["1.0.0-beta.4", "0.52.3"], &was, ReaderFacts::default());
+        assert_eq!(before.release, None, "not yet in this build");
     }
 
     fn checked(app: &mut App) -> Option<Announcement> {

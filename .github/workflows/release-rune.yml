@@ -2,10 +2,10 @@ name: Release Rune
 
 # The Rune app (apps/rune), for readers on Beta. The Tauri app's releases are
 # release.yml's, on `v*` tags, and nothing here touches them: this never writes
-# stable.json, and that one moves beta.json forward only, where this app's
-# version sorts above all of its own (apps/rune/packaging/README.md). A stable
-# version goes to Beta too, and from there rune-stable.yml puts the same files on
-# Stable.
+# stable.json, and that one moves beta.json forward only, which stays at
+# 1.0.0-beta.N. What is newer is on rune-beta.json (rune-release.sh's `offer`,
+# apps/rune/packaging/README.md). A stable version goes to Beta too, and from
+# there rune-stable.yml puts the same files on Stable.
 #
 # A run by hand publishes nothing. It builds, signs and notarizes as a release
 # does, and leaves what one would publish as artifacts. `systems` picks which,
@@ -660,7 +660,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # beta.json as this release would leave it, every signature in it checked
+  # rune-beta.json as this release would leave it, every signature in it checked
   # against its file as an installed Dray checks it.
   feed:
     needs: [plan, whole, files]
@@ -799,12 +799,12 @@ jobs:
             git fetch --depth 1 origin updates
             git reset --hard origin/updates
             ../.github/scripts/rune-release.sh newer "$VERSION" .
-            cp "$RUNNER_TEMP/made/feed/beta.json" beta.json
-            git add beta.json
+            ../.github/scripts/rune-release.sh offer "$RUNNER_TEMP/made/feed/beta.json" .
+            git add rune-beta.json beta.json
             git diff --cached --quiet && exit 0
             git commit -m "release rune-v$VERSION"
             git push origin HEAD:updates && exit 0
             sleep $((try * 5))
           done
-          echo "could not push beta.json" >&2
+          echo "could not push rune-beta.json" >&2
           exit 1

@@ -6778,6 +6778,7 @@ dependencies = [
  "dray",
  "log",
  "rune",
+ "semver",
  "serde",
  "serde_json",
  "tokio",
