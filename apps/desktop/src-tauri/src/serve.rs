@@ -212,9 +212,15 @@ pub async fn run(port: u16) -> Result<()> {
 /// [`run`] for an app built without Tauri, whose own binary is its server: what
 /// [`run_mac`] is to the Tauri app. The app and the island are let in as what
 /// they are, so Remote access never fronts this listener and binds its own.
-pub async fn run_beside_app() -> Result<()> {
-    BESIDE_APP.store(true, std::sync::atomic::Ordering::Relaxed);
-    run_as(0, true).await
+///
+/// Boxed in here: an `async fn` is compiled where it is awaited, and with it
+/// every one it awaits, so the app would hold the whole server twice.
+#[inline(never)]
+pub fn run_beside_app() -> futures_util::future::LocalBoxFuture<'static, Result<()>> {
+    Box::pin(async {
+        BESIDE_APP.store(true, std::sync::atomic::Ordering::Relaxed);
+        run_as(0, true).await
+    })
 }
 
 async fn run_as(port: u16, beside_app: bool) -> Result<()> {

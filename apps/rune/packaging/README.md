@@ -48,6 +48,8 @@ There are no file associations: today's app has none. What today's bundle has an
 
 The usage strings (microphone, Bluetooth, camera, location) and entitlements are the Tauri app's own files, by path. `disable-library-validation` is there for a Chromium loaded into the app, which this one never does; try without it on a Mac.
 
+**Size.** `[profile.release]` in [Cargo.toml](../Cargo.toml) has every crate compiled in one unit, and the core for size in four. Measured on Linux x64: 250 MB to 173, with a quicker build and no slower an app. Fat LTO takes over 14 GB of memory, twice what GitHub's Macs have, and thin LTO saves nothing. **An `async fn` of the core's is compiled again in each crate that awaits it**, with all it awaits: one that starts something large, as `run_beside_app` does the server, hands back a boxed future.
+
 **Build-time variables**, the ones a release passes: `POSTHOG_KEY`, `POSTHOG_HOST`, and for the browser `OPENCODE_BROWSER_ENGINE_SOURCE`, `OPENCODE_BROWSER_ENGINE_TRUST`. Each script says which are unset. `DRAY_CLI_VERSION` must stay unset.
 
 ## Signing
