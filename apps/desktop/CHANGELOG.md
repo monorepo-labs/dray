@@ -42,10 +42,9 @@ reads:
 
 ### New
 
-- **The desktop app is rebuilt.** It looks and works the same, but it now runs
-  natively on Mac, Windows and Linux instead of as a web page. With many tasks
-  open it takes about a third of the memory. Your tasks, bots and settings
-  come with you.
+- **Less memory, more speed (Rewritten in Rune).**
+  ![Memory, Switch task and Open app, each a long grey bar before and a short blue one now](changelog/less-memory.png)
+  <!-- highlight: desktop -->
 - **MCP has its own page in Settings.** See which assistants are connected to
   your account, and connect another.
 

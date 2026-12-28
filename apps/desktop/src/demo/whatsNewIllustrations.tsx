@@ -19,6 +19,7 @@ import ServerFilledIcon from "@/components/icons/ServerFilledIcon";
 import { AGENT_LABELS, HARNESS_ORDER } from "@/lib/model";
 import { cn } from "@/lib/utils";
 import DemoThemeBar from "@/demo/ThemeBar";
+import { BEFORE_AND_NOW } from "@/demo/whatsNewData";
 import { APP_STORE_QR } from "./appStoreQr";
 import "../App.css";
 
@@ -1803,10 +1804,56 @@ function Trackers() {
   );
 }
 
+/// Less memory, more speed: what each took before in grey and takes now in
+/// blue, every bar true to its number. Memory has the top to itself.
+function LessMemory() {
+  const { card, ink, dim } = INK;
+  const said = (n: number, unit: "MB" | "ms") =>
+    n < 1000 ? `${n} ${unit}` : `${(n / 1000).toFixed(1)} ${unit === "MB" ? "GB" : "s"}`;
+  const pair = (of: (typeof BEFORE_AND_NOW)[keyof typeof BEFORE_AND_NOW], big?: boolean) => {
+    const long = big ? 246 : 92;
+    const bar = (n: number, now?: boolean) => (
+      <span className={cn("flex items-center", big ? "h-6 gap-2.5" : "h-[14px] gap-1.5")}>
+        <span
+          className="h-full shrink-0"
+          style={{ width: (long * n) / of.before, background: now ? DRAY_BLUE : "#D4D4D8" }}
+        />
+        <span
+          className={cn("whitespace-nowrap", big ? "text-[25px] leading-6" : "text-[16px] leading-[14px]", now ? ink : dim)}
+          style={HEAD}
+        >
+          {said(n, of.unit)}
+        </span>
+      </span>
+    );
+    return (
+      <div className={cn("flex flex-col justify-between px-3", big ? "pt-2 pb-3" : "pt-1.5 pb-2.5", card)}>
+        <span className={cn(big ? "text-[25px] leading-7" : "text-[16px] leading-5", ink)} style={HEAD}>
+          {of.label}
+        </span>
+        <span className="flex flex-col gap-[2px]">
+          {bar(of.before)}
+          {bar(of.now, true)}
+        </span>
+      </div>
+    );
+  };
+  return (
+    <div aria-hidden className={cn("grid grid-rows-[107px_1fr] gap-[2px]", PAD_BOX)}>
+      {pair(BEFORE_AND_NOW.memory, true)}
+      <div className="grid grid-cols-2 gap-[2px]">
+        {pair(BEFORE_AND_NOW.switchTask)}
+        {pair(BEFORE_AND_NOW.openApp)}
+      </div>
+    </div>
+  );
+}
+
 const ROWS: {
   title: string;
   takes: Record<string, { name: string; Art: () => ReactNode; ground?: boolean; card?: boolean; bleed?: boolean; pad?: boolean }>;
 }[] = [
+  { title: "Less memory, more speed", takes: { "less-memory": { name: "Memory, Switch task and Open app, before and now", Art: LessMemory, pad: true } } },
   { title: "MCP", takes: { "mcp-address": { name: "Claude, ChatGPT and Grok Bot on the one address", Art: McpAddress, pad: true } } },
   { title: "Issue trackers", takes: { trackers: { name: "Jira, Trello and a slot for any other", Art: Trackers, pad: true } } },
   { title: "Import sessions", takes: { "import-sessions": { name: "Seven agents' sessions flowing into Dray", Art: ImportSessions, pad: true } } },
