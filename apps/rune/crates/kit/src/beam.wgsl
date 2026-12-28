@@ -297,8 +297,12 @@ fn fs_page(in: RuneShaderIn) -> @location(0) vec4<f32> {
 
     // Most of the way up is a fade, slower the higher it gets, so no eye finds its end.
     // White swallows more of it than a dark page does, so light has more paint, further up.
-    c *= b.a * select(0.8, 1.3, light) * pow(1.0 - up, select(2.2, 1.8, light));
+    // A voice thickens it again, by a curve that never flattens into a solid block; the
+    // steeper fade keeps its height where it was. At rest, both are as without one.
+    let voiced = select(0.0, clamp((b.a - 0.35) / 0.3, 0.0, 1.0), light);
+    c *= b.a * select(0.8, 1.3, light) * pow(1.0 - up, select(2.2, 1.8 + 0.8 * voiced, light));
     c /= max(c.a, 1.0);
+    c *= (1.0 - pow(1.0 - c.a, 1.0 + 2.0 * voiced)) / max(c.a, 0.0001);
     // A fade this long is under a level of colour a pixel, and bands without a grain. The
     // page under it is rounded on its own, so the alpha has one too: a level of a dark
     // page is a tenth of a level's worth of its colour.
