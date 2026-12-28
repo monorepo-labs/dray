@@ -561,3 +561,20 @@ fn a_wave_greets_words_on_the_new_task_page_and_nothing_else() {
         assert_eq!(greeted(&app), None);
     }
 }
+
+#[test]
+fn the_light_waits_for_words_only_on_the_new_task_page() {
+    let mut app = app(None);
+    app.nav.page = Page::NewTask;
+    record(&mut app);
+    recorder::toggle(&mut app, &mut Tx::default());
+    let waits = |app: &mut App| {
+        recorder::follow(app);
+        app.part_mut::<Recorder>().waits()
+    };
+    assert!(waits(&mut app));
+    app.nav.page = Page::Task;
+    app.nav.session = Some("a".into());
+    assert!(!waits(&mut app));
+    answer(&mut app, "stop_transcription", Ok(json!({ "kind": "empty" })));
+}

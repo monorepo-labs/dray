@@ -104,6 +104,7 @@ impl Part for Dictation {
             tx.prewarm_shaders(page_beam_shaders());
             tx.prewarm_shaders(wave_shaders());
         }
+        recorder::follow(app);
         let on = app.on_screen().is_none() && recorder::dictating(app);
         let told = std::mem::replace(&mut app.part_mut::<Told>().0, on);
         if told != on {

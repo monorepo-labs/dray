@@ -78,6 +78,11 @@ impl Recorder {
         Crest::held(Ear::settled().hear(peak)).show(&self.beam.now.page);
     }
 
+    /// Whether the page's light rests until the words are written.
+    pub(crate) fn waits(&self) -> bool {
+        self.beam.now.waits.load(SeqCst)
+    }
+
     /// Puts the light out at once, as it is once a stop has faded it.
     pub fn beam_out(&mut self) {
         self.beam.lit = false;
@@ -180,6 +185,15 @@ pub fn stop(app: &mut App) {
         enter(app, Phase::Idle);
         state(app).in_flight = false;
     });
+}
+
+/// Lets the light go out where the reader leaves the page it waits on: a chat's box
+/// would wear it unseen, painting every frame until the words are here.
+pub fn follow(app: &mut App) {
+    let target = state(app).target.clone();
+    if state(app).waits() && !on_page(app, &target) {
+        state(app).beam.now.waits.store(false, SeqCst);
+    }
 }
 
 /// Throws the recording away.
