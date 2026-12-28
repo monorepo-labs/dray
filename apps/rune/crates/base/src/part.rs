@@ -281,7 +281,8 @@ pub enum Place<'a> {
     /// `None` is a bot's chat before its first message.
     ChatBackdrop(Option<&'a str>),
     /// Behind a page's contents, on its card, clipped with it and taking no
-    /// click. The card is wrapped in [`crate::over_backdrop`] while there is one.
+    /// click. Every part's is drawn, the first of them lowest. The card is wrapped in
+    /// [`crate::over_backdrop`] while there is one.
     Backdrop(Page),
     /// The foot of a page, in the room its contents leave above it.
     Foot(Page),

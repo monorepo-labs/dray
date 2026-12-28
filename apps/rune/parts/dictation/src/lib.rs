@@ -2,16 +2,18 @@
 //!
 //! Draws the composer's [`Place::ComposerSend`], and the beam behind the page or
 //! the chat being dictated in, on [`Place::Backdrop`] and [`Place::ChatBackdrop`].
+//! Chats that share one composer have it in that box instead, on [`Place::ComposerGlow`].
 //! What a press does, and where the words go, is `ui_dictation::recorder`.
 
 mod control;
 
 use rune::{Chord, El, KeyEvent, Tx};
 use serde_json::Value;
-use ui_base::kit::{page_beam, page_beam_shaders};
+use ui_base::kit::{page_beam, page_beam_shaders, voice_beam};
 use ui_base::{Action, App, HostCall, Page, Part, Place, Shortcut, View, Work, pressed};
 use ui_dictation::engine;
 use ui_dictation::recorder::{self, Recorder};
+use ui_splits::groups;
 
 pub struct Dictation;
 
@@ -57,13 +59,17 @@ impl Part for Dictation {
             Place::ComposerSend(composer) => Some(control::draw(app, composer)),
             Place::Backdrop(Page::NewTask) => {
                 let voice = app.part::<Recorder>()?.page_beam()?;
-                Some(page_beam(app.look(), "dictation/page-beam", voice))
+                Some(page_beam(app.look(), "dictation/page-beam", voice, false))
             }
             // The words land where the recording began, and only there does it glow.
-            Place::ChatBackdrop(chat) => {
+            Place::ChatBackdrop(chat) if !shares_box(app, chat) => {
                 let here = chat.map(str::to_string).or_else(|| recorder::composer(app));
                 let voice = app.part::<Recorder>()?.page_beam_in(&here)?;
-                Some(page_beam(app.look(), "dictation/page-beam", voice))
+                Some(page_beam(app.look(), "dictation/page-beam", voice, true))
+            }
+            Place::ComposerGlow(chat) if shares_box(app, chat) => {
+                let light = app.part::<Recorder>()?.beam()?;
+                Some(voice_beam(app.look(), "dictation/beam", light))
             }
             _ => None,
         }
@@ -119,6 +125,11 @@ impl Part for Dictation {
         }
         escaped(app, key, tx)
     }
+}
+
+/// Whether `chat` is in a grid, whose panes have one composer between them.
+fn shares_box(app: &App, chat: Option<&str>) -> bool {
+    chat.is_some_and(|id| groups::active(app).is_some_and(|grid| grid.holds(id)))
 }
 
 fn escaped(app: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
@@ -240,6 +251,27 @@ mod tests {
         // Its words still land in the first, whichever is open by then.
         app.nav.session = Some("b".into());
         assert!(!glows(&app, Some("b")));
+    }
+
+    #[test]
+    fn chats_that_share_a_box_have_the_beam_in_it() {
+        let mut app = app();
+        ui_base::fixture::world(&mut app);
+        app.answers(&[("start_transcription", Value::Null)]);
+        app.nav.page = Page::Task;
+        app.nav.session = Some("idle".into());
+        mod_d(&mut app);
+        let drawn = |app: &App| {
+            let at = |place| Dictation.draw(place, app).is_some();
+            [
+                at(Place::ChatBackdrop(Some("idle"))),
+                at(Place::ComposerGlow(Some("idle"))),
+            ]
+        };
+        assert_eq!(drawn(&app), [true, false]);
+        let group = serde_json::json!([{ "id": 1, "columns": [["idle"], ["done"]], "space": null }]);
+        app.prefs.set(ui_base::store::split::GROUPS_KEY, group);
+        assert_eq!(drawn(&app), [false, true]);
     }
 
     #[test]

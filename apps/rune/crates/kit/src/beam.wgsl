@@ -4,7 +4,8 @@
 // params[0] opacity, width, height, second spike      (the voice beam's, live)
 // params[1] stretch, light, brightness, 1 where the clock drives the travel
 // params[2] the mask: solid to, gone by (shares of the height, from the edge),
-//           then gone at, solid from (px in from each side)
+//           then gone at, solid from (px in from each side); for `fs_page`, the
+//           most it covers of a light page with words on it, 0 with none
 // params[3] 1 flips it onto the top edge; empty px past the lit edge;
 //           then the box `fs_page` draws the beam in before widening it
 // params[4] `fs_page`: its top's height at the far left, tallest, dip and right (live)
@@ -306,6 +307,9 @@ fn fs_page(in: RuneShaderIn) -> @location(0) vec4<f32> {
         let thin = min(1.3 * paint * pow(1.0 - up, 1.8), 1.0);
         let thick = min(1.3 * paint * pow(1.0 - up, 1.8 + 0.8 * voiced), 1.0);
         a = mix(thin, 1.0 - pow(1.0 - thick, 1.0 + 2.0 * voiced), 2.0 / 3.0);
+        // Levels off at `most`, so the foot gives way and the faint top hardly does.
+        let most = u_rune.params[2].x;
+        if (most > 0.0) { a = mix(a, most * (1.0 - pow(1.0 - a, 0.7 / most)), voiced); }
     }
     c *= a / max(c.a, 0.0001);
     // A fade this long is under a level of colour a pixel, and bands without a grain. The

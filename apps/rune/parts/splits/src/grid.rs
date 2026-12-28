@@ -9,7 +9,7 @@ use ui_base::kit::{Button, Size, Tip, Variant, shortcut_keys};
 use ui_base::store::one_line;
 use ui_base::store::split::{Region, Split};
 use ui_base::theme::{Palette, fade};
-use ui_base::{App, Place, Shortcut, hint, type_};
+use ui_base::{App, Shortcut, hint, type_};
 use ui_splits::{groups, session};
 
 use crate::{chat, keys, state, still, trailing, zone};
@@ -99,7 +99,6 @@ impl Pane<'_> {
             .grow(1.0)
             .min_h(0.0)
             .min_w(0.0)
-            .children(app.draw(Place::ChatBackdrop(Some(id))))
             .child(self.header(app, &key))
             .child(body)
             .children(zone);

@@ -15,7 +15,6 @@ use ui_base::kit::frame::{AppShell, CONTROLS_TRAIL, Panel};
 use ui_base::resize::{Edge, handle};
 use ui_base::store::terminals::NEW_TASK_ROW;
 use ui_base::{App, Page, Part, Place, SIDEBAR_WIDTH, Shortcut, View, over_backdrop, pressed};
-use ui_splits::groups;
 
 pub struct Shell;
 
@@ -171,14 +170,14 @@ fn frame(app: &App) -> El {
     shell.trail = CONTROLS_TRAIL;
     shell.corner = app.sheet_corner();
     if centered {
-        shell.backdrop = app.draw(Place::Backdrop(page));
+        let layers = app.draw_all(Place::Backdrop(page));
+        shell.backdrop =
+            (!layers.is_empty()).then(|| el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).children(layers));
     }
     if shell.backdrop.is_some() {
         shell.main = over_backdrop(shell.main);
     }
-    // Each of a grid's panes has its own.
-    let grid = session.is_some_and(|id| groups::active(app).is_some_and(|grid| grid.holds(id)));
-    if !centered && !paged(page) && view(app) == View::Chat && !grid {
+    if !centered && !paged(page) && view(app) == View::Chat {
         shell.backdrop = app.draw(Place::ChatBackdrop(session));
     }
     if let Some(id) = session {
