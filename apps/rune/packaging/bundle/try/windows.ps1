@@ -194,6 +194,8 @@ function Quit {
   if (-not (Within 30 { -not (Get-Process -Id $w.Id -ErrorAction SilentlyContinue) })) { Shot 'did-not-quit'; throw 'the app did not quit' }
 }
 function About([string]$shot) {
+  # What's New lies over the last of Settings' tabs.
+  if (Find 'Dismiss') { Press 'Dismiss'; Start-Sleep 1 }
   Keys '^,'
   if (-not (Within 8 { Find 'About' })) { Press 'Settings' }
   Press 'About'
@@ -294,15 +296,22 @@ function Try-Update {
   if ($old) {
     Press 'Beta updates'
     Press 'Confirm'
-    Start-Sleep 2
+    Start-Sleep 4
     Shot 'beta-confirmed'
-  }
-  if ($Case -eq 'msi') {
-    Start-Sleep 20
-    if (Find 'Check for updates') { Press 'Check for updates' }
-    $said = Within 15 { Find 'Up to date' }
-    Shot 'msi-checked'
-    Check 'the check answers "Up to date"' ([bool]$said)
+    # That app's button here is named Updates whatever it says, so what it says
+    # is read off the sidebar, under this page.
+    if ($Case -eq 'msi') {
+      Start-Sleep 10
+      Press 'Updates'
+      Start-Sleep 1
+      Shot 'msi-checked'
+    }
+    Press 'Back'
+    if ($Case -eq 'msi') {
+      $said = Within 4 { Find 'Up to date' }
+      Shot 'msi-verdict'
+      Check 'the check answers "Up to date"' ([bool]$said)
+    }
   }
   $offer = Within $(if ($Case -eq 'msi') { 60 } else { 300 }) { Find '*Restart to update*' }
   Shot 'offered'
@@ -356,7 +365,7 @@ function Try-Update {
   Check 'no old process, installer or other copy runs' ($stale.Count -eq 0) (($stale | ForEach-Object { "$($_.ProcessId) $($_.ExecutablePath)" }) -join '; ')
   $app = @($running | Where-Object { $_.Name -eq 'dray-app.exe' })
   Check 'one app and one server' ($app.Count -eq 2 -and @(Servers).Count -eq 1 -and @(Windows).Count -eq 1) "$($app.Count) processes, $(@(Servers).Count) of them servers"
-  $copies = @(Get-ChildItem $env:LOCALAPPDATA, $env:ProgramFiles, $dray -Recurse -Include 'dray*.exe' -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notlike "$work*" } | ForEach-Object { $_.FullName })
+  $copies = @(Get-ChildItem "$env:LOCALAPPDATA\Dray", "$env:LOCALAPPDATA\Programs", "$env:ProgramFiles\Dray", $env:TEMP, $dray -Recurse -Include 'dray*.exe' -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notlike "$work*" } | ForEach-Object { $_.FullName })
   Write-Host "every Dray program on the disk:`n$($copies -join "`n")"
   Write-Host "Run key: $((Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run').Dray)"
 
