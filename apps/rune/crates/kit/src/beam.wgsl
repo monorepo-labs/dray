@@ -296,19 +296,24 @@ fn fs_page(in: RuneShaderIn) -> @location(0) vec4<f32> {
     c = over(line * (ring * select(1.0, 0.5, light)), c);
 
     // Most of the way up is a fade, slower the higher it gets, so no eye finds its end.
-    // White swallows more of it than a dark page does, so light has more paint, further up.
-    // A voice thickens it again, by a curve that never flattens into a solid block; the
-    // steeper fade keeps its height where it was. At rest, both are as without one.
-    let voiced = select(0.0, clamp((b.a - 0.35) / 0.3, 0.0, 1.0), light);
-    c *= b.a * select(0.8, 1.3, light) * pow(1.0 - up, select(2.2, 1.8 + 0.8 * voiced, light));
-    c /= max(c.a, 1.0);
-    c *= (1.0 - voiced / 3.0) * (1.0 - pow(1.0 - c.a, 1.0 + 2.0 * voiced)) / max(c.a, 0.0001);
+    let paint = b.a * c.a;
+    var a = 0.8 * paint * pow(1.0 - up, 2.2);
+    if (light) {
+        // White swallows more of it than a dark page does, so light has more paint. A voice
+        // thickens it again, by a curve that never flattens into a solid block; the steeper
+        // fade there keeps its height where it was. At rest the two are one.
+        let voiced = clamp((b.a - 0.35) / 0.3, 0.0, 1.0);
+        let thin = min(1.3 * paint * pow(1.0 - up, 1.8), 1.0);
+        let thick = min(1.3 * paint * pow(1.0 - up, 1.8 + 0.8 * voiced), 1.0);
+        a = mix(thin, 1.0 - pow(1.0 - thick, 1.0 + 2.0 * voiced), 2.0 / 3.0);
+    }
+    c *= a / max(c.a, 0.0001);
     // A fade this long is under a level of colour a pixel, and bands without a grain. The
     // page under it is rounded on its own, so the alpha has one too: a level of a dark
     // page is a tenth of a level's worth of its colour.
     let at = floor(in.uv * u_rune.size * u_rune.scale);
-    let paint = grain(at) / 255.0 * min(c.a * 60.0, 1.0);
+    let tint = grain(at) / 255.0 * min(c.a * 60.0, 1.0);
     let cover = grain(at.yx + 37.0) * min(select(0.04, 0.004, light), c.a);
-    c = vec4(max(c.rgb + paint, vec3(0.0)), c.a + cover);
+    c = vec4(max(c.rgb + tint, vec3(0.0)), c.a + cover);
     return rune_from_srgb(vec4(c.rgb / max(c.a, 0.0001), c.a));
 }
