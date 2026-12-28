@@ -19,6 +19,25 @@ const FADE: Curve = Curve::tween(0.15, Easing::cubic(0.4, 0.0, 0.2, 1.0));
 const CARD: u32 = 0x1c1c1c;
 const CARD_LIT: u32 = 0x242424;
 
+/// The page's side margins, and how wide the cards ever get.
+const MARGIN: f32 = 40.0;
+const WIDEST: f32 = 1120.0;
+const GAP: f32 = 2.0;
+/// A card that holds "Antigravity" on one line between its paddings.
+const NARROWEST_CARD: f32 = 138.0;
+/// The shortest window two rows of full cards, and GitHub's, fit in.
+const TWO_ROWS: f32 = 694.0;
+
+/// How a card is laid out.
+#[derive(Clone, Copy)]
+struct Layout {
+    /// A lone card in a row, icon first, for GitHub.
+    wide: bool,
+    /// Shorter, its text the same size, so a small window still shows them all.
+    short: bool,
+    live: bool,
+}
+
 /// The first card's beat of checking, then the gap between each answer.
 const FIRST_REVEAL: f64 = 0.9;
 const NEXT_REVEAL: f64 = 0.26;
@@ -71,6 +90,17 @@ pub fn github_shown(shown: &[State], github: State) -> State {
     }
 }
 
+/// How many of `cards` share a row `width` wide: all of them where each still
+/// holds its name, else half, so no name breaks mid-word.
+fn columns(width: f32, cards: usize) -> usize {
+    let n = cards as f32;
+    if n * NARROWEST_CARD + (n - 1.0) * GAP <= width {
+        cards
+    } else {
+        cards.div_ceil(2)
+    }
+}
+
 /// The page under its titlebar, `t` seconds in.
 pub fn page(app: &App, stagger: Stagger, t: f32) -> El {
     const HEADING: TextStyle = TextStyle::new(36.0, 300.0).lh(40.0).tracking(-0.03 * 36.0);
@@ -78,7 +108,6 @@ pub fn page(app: &App, stagger: Stagger, t: f32) -> El {
     let shown = stagger.shown(&rows.iter().map(|r| r.state).collect::<Vec<_>>());
     let (gh, gh_error) = github::state(app);
     let gh = github_shown(&shown, gh);
-    let live = app.handle().is_some();
 
     let (said, quiet) = ("Set up an agent, one is enough, and GitHub too.", "one is enough,");
     let from = said.find(quiet).unwrap_or_default();
@@ -88,19 +117,18 @@ pub fn page(app: &App, stagger: Stagger, t: f32) -> El {
         .color(Color::WHITE)
         .role("heading")
         .wrap();
-    let cards = rows.into_iter().zip(shown).map(|(row, state)| {
+    let width = (app.window.get().size.0 - 2.0 * MARGIN).min(WIDEST);
+    let columns = columns(width, rows.len()).max(1);
+    let layout = Layout {
+        wide: false,
+        short: columns < rows.len() && app.window.get().size.1 < TWO_ROWS,
+        live: app.handle().is_some(),
+    };
+    let mut cards = rows.into_iter().zip(shown).map(|(row, state)| {
         let harness = row.harness;
         let mark = AgentIcon::new(harness).el(32.0, white(0.9));
         let act = move |app: &mut App, tx: &mut Tx| agents::act(app, harness, tx);
-        card(
-            &harness.wire_name(),
-            mark,
-            row.label,
-            state,
-            row.error,
-            (false, live),
-            act,
-        )
+        card(&harness.wire_name(), mark, row.label, state, row.error, layout, act)
     });
     let github = card(
         "gh",
@@ -108,19 +136,24 @@ pub fn page(app: &App, stagger: Stagger, t: f32) -> El {
         "GitHub CLI".into(),
         gh,
         gh_error,
-        (true, live),
+        Layout { wide: true, ..layout },
         github::act,
     );
-    let cards = col().w_full().gap(2.0).child(brand_cards(cards)).child(github);
+    let mut grid = col().w_full().gap(GAP);
+    while cards.len() > 0 {
+        grid = grid.child(brand_cards(cards.by_ref().take(columns).collect::<Vec<_>>()));
+    }
+    let cards = grid.child(github);
+    let (under, foot) = if layout.short { (24.0, 24.0) } else { (40.0, 64.0) };
     let inner = col()
         .w_full()
-        .max_w(1040.0)
-        .child(Rise::at(t, 0.0).draw(row().w_full().mb(40.0).child(heading.shrink())))
+        .max_w(WIDEST)
+        .child(Rise::at(t, 0.0).draw(row().w_full().mb(under).child(heading.shrink())))
         .child(Rise::at(t, 0.08).draw(cards));
 
     github::float(app);
     method::float(app);
-    row().w_full().grow(1.0).center().px(40.0).pb(64.0).child(inner)
+    row().w_full().grow(1.0).center().px(MARGIN).pb(foot).child(inner)
 }
 
 fn detail(state: State) -> &'static str {
@@ -136,14 +169,13 @@ fn detail(state: State) -> &'static str {
 }
 
 /// The gate's card, with the state in the corner where the gate puts its arrow.
-/// `wide` lays a lone card out in a row, icon first, for GitHub.
 fn card(
     id: &str,
     mark: El,
     label: String,
     state: State,
     error: Option<String>,
-    (wide, live): (bool, bool),
+    Layout { wide, short, live }: Layout,
     act: impl Fn(&mut App, &mut Tx) + 'static,
 ) -> El {
     const NAME: TextStyle = TextStyle::new(17.0, 400.0).lh(24.0).tracking(-0.17);
@@ -171,9 +203,17 @@ fn card(
             .justify_between()
             .child(mark)
             .child(corner(state, live));
-        col().h(190.0).justify_between().child(top).child(words.w_full())
+        col()
+            .h(if short { 116.0 } else { 190.0 })
+            .justify_between()
+            .child(top)
+            .child(words.w_full())
     };
-    let face = face.w_full().padding(24.0).fill(Color::srgb(CARD));
+    let face = face
+        .w_full()
+        .px(24.0)
+        .py(if short { 16.0 } else { 24.0 })
+        .fill(Color::srgb(CARD));
     let card = el()
         .key(format!("setup/{id}"))
         .grow(1.0)
@@ -279,6 +319,16 @@ mod tests {
         assert_eq!(stagger.shown(&[IN, WAIT]), [IN, WAIT]);
         assert_eq!(stagger.step(7.0, &[IN, WAIT]), None);
         assert_eq!(stagger.step(8.0, &[IN, IN]), Some(0.26));
+    }
+
+    #[test]
+    fn cards_share_one_row_only_where_their_names_fit() {
+        // The window as it opens, then at its narrowest.
+        assert_eq!(columns(1120.0, 8), 8);
+        assert_eq!(columns(640.0, 8), 4);
+        // Windows has no fx.
+        assert_eq!(columns(640.0, 7), 4);
+        assert_eq!(columns(1000.0, 7), 7);
     }
 
     #[test]
