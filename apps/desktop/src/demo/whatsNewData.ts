@@ -15,7 +15,7 @@ export const NEXT_RELEASE: Highlight[] = [
         {
           kind: "image",
           url: new URL("../../../web/public/changelog/less-memory.png", import.meta.url).href,
-          alt: "Memory, Open long task and Open app, before and now",
+          alt: "Memory, Open remote task, Open app and Open long task, before and now, with how many times less each takes",
         },
       ],
       highlight: { apps: ["desktop"], action: null },
@@ -28,6 +28,7 @@ export const NEXT_RELEASE: Highlight[] = [
 /// one, then capture the picture again.
 export const BEFORE_AND_NOW = {
   memory: { label: "Memory", unit: "MB", before: 785, now: 157 },
-  longTask: { label: "Open long task", unit: "ms", before: 169, now: 92 },
+  remoteTask: { label: "Open remote task", unit: "ms", before: 226, now: 91 },
   openApp: { label: "Open app", unit: "s", before: 1.06, now: 0.5 },
+  longTask: { label: "Open long task", unit: "ms", before: 169, now: 92 },
 } as const;

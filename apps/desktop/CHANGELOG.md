@@ -43,7 +43,7 @@ reads:
 ### New
 
 - **Less memory, more speed (Rewritten in Rune).**
-  ![Memory, Open long task and Open app, before and now](changelog/less-memory.png)
+  ![Memory, Open remote task, Open app and Open long task, before and now, with how many times less each takes](changelog/less-memory.png)
   <!-- highlight: desktop -->
 - **MCP has its own page in Settings.** See which assistants are connected to
   your account, and connect another.

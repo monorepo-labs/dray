@@ -2,7 +2,8 @@ import type { ReactNode } from "react";
 
 import { BEFORE_AND_NOW } from "@/demo/whatsNewData";
 
-/// Five ideas for the 0.53.0 highlight's picture, `?art=less-memory-1` to `-5`.
+/// Takes on the 0.53.0 highlight's picture: `?art=less-memory-bars-1` to `-3`,
+/// and the five before them, `?art=less-memory-1` to `-5`.
 /// Each draws in card pixels: the 504×262.5 a What's New card leaves inside its
 /// 24px padding, so a size here is the size a reader sees.
 
@@ -107,7 +108,7 @@ function Ground() {
 }
 
 /// 2 · Type alone: the number edge to edge, and a quiet line under its parts.
-function Number() {
+function Giant() {
   const size = 262;
   return (
     <Sheet>
@@ -253,9 +254,142 @@ function Slabs() {
   );
 }
 
+/// The four of them, a pair of bars and a multiplier each.
+const ALL = Object.values(BEFORE_AND_NOW);
+type Metric = (typeof ALL)[number];
+
+const times = (m: Metric) => `${Number((m.before / m.now).toFixed(1))}x`;
+
+/// The multiplier, its first digit's own side bearing taken off so every row
+/// starts on the same edge. `y` is its top.
+function Times({ of, x, y, size, fill = BLUE }: { of: Metric; x: number; y: number; size: number; fill?: string }) {
+  const said = times(of);
+  const bearing: Record<string, number> = { "1": 0.054, "2": 0.081, "5": 0.066 };
+  return (
+    <Word x={x - size * (bearing[said[0]] ?? 0.07)} y={y + size * CAP} size={size} fill={fill} tight={-0.055}>
+      {said}
+    </Word>
+  );
+}
+
+/// Bars 1 · Hairline pairs beside a column of multipliers.
+function Hairlines() {
+  const size = 64;
+  const tall = size * CAP;
+  const step = (H - tall) / 3;
+  const left = 154;
+  const bar = 7;
+  return (
+    <Sheet>
+      {ALL.map((m, i) => {
+        const y = i * step;
+        return (
+          <g key={m.label}>
+            <Times of={m} x={0} y={y} size={size} />
+            <Word x={left} y={y + 15 * CAP} size={15} tight={-0.01}>
+              {m.label}
+            </Word>
+            <Word x={W - 72} y={y + 15 * CAP} size={15} fill={BLUE} end tight={-0.01}>
+              {said(m.now, m.unit)}
+            </Word>
+            <Word x={W} y={y + 15 * CAP} size={15} fill={DIM} end tight={-0.01}>
+              {said(m.before, m.unit)}
+            </Word>
+            <rect x={left} y={y + tall - bar * 2 - 3} width={W - left} height={bar} fill="#C4C4F8" />
+            <rect x={left} y={y + tall - bar} width={((W - left) * m.now) / m.before} height={bar} fill={BLUE} />
+          </g>
+        );
+      })}
+    </Sheet>
+  );
+}
+
+/// Bars 2 · Four bands edge to edge: what it takes now in blue, what is gone in
+/// pale, the whole band what it took.
+function Bands() {
+  const gap = 2;
+  const tall = (H - gap * 3) / 4;
+  const size = 60;
+  return (
+    <Sheet>
+      {ALL.map((m, i) => {
+        const y = i * (tall + gap);
+        const now = (W * m.now) / m.before;
+        return (
+          <g key={m.label}>
+            <rect y={y} width={W} height={tall} fill={PALE} />
+            <rect y={y} width={now} height={tall} fill={BLUE} />
+            <Times of={m} x={14} y={y + (tall - size * CAP) / 2} size={size} fill="#FFFFFF" />
+            <Word x={292} y={y + 14 + 15 * CAP} size={15} tight={-0.01}>
+              {m.label}
+            </Word>
+            <Word x={292} y={y + tall - 14} size={15} fill={BLUE} tight={-0.01}>
+              {said(m.now, m.unit)}
+            </Word>
+            <Word x={W - 14} y={y + tall - 14} size={15} fill="#6A6AB8" end tight={-0.01}>
+              {said(m.before, m.unit)}
+            </Word>
+          </g>
+        );
+      })}
+    </Sheet>
+  );
+}
+
+/// Bars 3 · Three columns: memory across the top, its multiplier in the first
+/// and its bars over the other two, then a time in each. Every bar is a trace
+/// of upright lines.
+function Traces() {
+  const gutter = 24;
+  const wide = (W - gutter * 2) / 3;
+  const step = wide + gutter;
+  const [first, ...rest] = ALL;
+  const big = 140;
+  const tall = big * CAP;
+  const size = 50;
+  const top = 156;
+  return (
+    <Sheet>
+      <Times of={first} x={0} y={0} size={big} />
+      <Word x={step} y={15 * CAP} size={15} tight={-0.01}>
+        {first.label}
+      </Word>
+      <Word x={W - 72} y={15 * CAP} size={15} fill={BLUE} end tight={-0.01}>
+        {said(first.now, first.unit)}
+      </Word>
+      <Word x={W} y={15 * CAP} size={15} fill={DIM} end tight={-0.01}>
+        {said(first.before, first.unit)}
+      </Word>
+      <g transform={`translate(${step} 0)`}>
+        <Trace y={tall - 63} h={30} to={W - step} fill="#C4C4F8" />
+        <Trace y={tall - 30} h={30} to={((W - step) * first.now) / first.before} fill={BLUE} />
+      </g>
+      {rest.map((m, i) => (
+        <g key={m.label} transform={`translate(${i * step} 0)`}>
+          <Times of={m} x={0} y={top} size={size} />
+          <Word x={wide} y={top + 15 * CAP} size={15} fill={DIM} end tight={-0.01}>
+            {said(m.before, m.unit)}
+          </Word>
+          <Word x={wide} y={top + size * CAP} size={15} fill={BLUE} end tight={-0.01}>
+            {said(m.now, m.unit)}
+          </Word>
+          <Word x={0} y={top + size * CAP + 13 + 15 * CAP} size={15} tight={-0.01}>
+            {m.label}
+          </Word>
+          <Trace y={H - 25} h={11} to={wide} fill="#C4C4F8" />
+          <Trace y={H - 11} h={11} to={(wide * m.now) / m.before} fill={BLUE} />
+        </g>
+      ))}
+    </Sheet>
+  );
+}
+
 export const LESS_MEMORY = {
+  "less-memory-bars-1": { name: "Bars 1 · Hairlines", Art: Hairlines, pad: true },
+  "less-memory-bars-2": { name: "Bars 2 · Bands", Art: Bands, pad: true },
+  "less-memory-bars-3": { name: "Bars 3 · Traces", Art: Traces, pad: true },
   "less-memory-1": { name: "1 · Memory as ground", Art: Ground, pad: true },
-  "less-memory-2": { name: "2 · Type alone", Art: Number, pad: true },
+  "less-memory-2": { name: "2 · Type alone", Art: Giant, pad: true },
   "less-memory-3": { name: "3 · 2 MB a cell", Art: Cells, pad: true },
   "less-memory-4": { name: "4 · The race", Art: Race, pad: true },
   "less-memory-5": { name: "5 · Dray's mark in slabs", Art: Slabs, pad: true },
