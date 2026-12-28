@@ -141,10 +141,10 @@ If `publish` fails, run that job again by itself. Running everything again is re
 Once a stable version has been on Beta long enough, and its `## <version> · <date> · notify` section is on `main`:
 
 ```bash
-gh workflow run rune-stable.yml --ref <branch> -f version=1.0.0
+gh workflow run rune-stable.yml -f version=1.0.0
 ```
 
-It builds nothing. `-f check=true` stops before it changes anything.
+It builds nothing, and runs from `main`, which has it too. `-f check=true` stops before it changes anything.
 
 1. **It refuses** a beta, a version `beta.json` does not offer, one lower than Stable's, one with a system missing, and one with no section in the changelog.
 2. **It fetches every file as a reader does**, and checks each against the sum GitHub took of it on its release and the updater's signature in the feed.

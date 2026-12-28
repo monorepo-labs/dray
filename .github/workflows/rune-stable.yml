@@ -1,14 +1,13 @@
 name: Rune to Stable
 
 # Puts a release that is on Beta on Stable: the very files release-rune.yml made,
-# checked again, and nothing built. Started by hand, on the branch this app is on:
+# checked again, and nothing built. Started by hand:
 #
-#   gh workflow run rune-stable.yml --ref <branch> -f version=1.0.0
+#   gh workflow run rune-stable.yml -f version=1.0.0
 #
 # `check` stops before anything changes. Run again for the version Stable has, it
 # finishes what an earlier run did not. The same run puts the site's downloads
-# back once a bad release was taken off stable.json
-# (apps/rune/packaging/README.md#to-withdraw-a-bad-one).
+# back once a bad release was taken off stable.json (apps/desktop/docs/releases.md).
 on:
   workflow_dispatch:
     inputs:
@@ -24,7 +23,7 @@ on:
 permissions:
   contents: read
 
-# Never while release-rune.yml publishes, or a tag's.
+# Never while release-rune.yml publishes: this is the name its tags have.
 concurrency:
   group: release-rune-tag
   cancel-in-progress: false
@@ -53,13 +52,13 @@ jobs:
         id: check
         run: |
           set -euo pipefail
-          tag="$(.github/scripts/rune-release.sh stable "$VERSION" updates "$RUNNER_TEMP/feed.json")"
+          tag="$(.github/scripts/rune-stable.sh may "$VERSION" updates "$RUNNER_TEMP/feed.json")"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           # From `main`, which the site and the apps' What's New read.
           gh api -H "Accept: application/vnd.github.raw" "repos/$GITHUB_REPOSITORY/contents/apps/desktop/CHANGELOG.md?ref=main" > "$RUNNER_TEMP/changelog.md"
-          .github/scripts/rune-release.sh notes "$VERSION" "$RUNNER_TEMP/changelog.md" | tee "$RUNNER_TEMP/notes.md"
+          .github/scripts/rune-stable.sh notes "$VERSION" "$RUNNER_TEMP/changelog.md" | tee "$RUNNER_TEMP/notes.md"
       - name: Check its files are the ones released
-        run: .github/scripts/rune-release.sh same "$RUNNER_TEMP/feed.json"
+        run: .github/scripts/rune-stable.sh same "$RUNNER_TEMP/feed.json"
       - name: Point the site's downloads at it
         if: ${{ !inputs.check }}
         env:
@@ -71,7 +70,7 @@ jobs:
           AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
           R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
           R2_BUCKET: ${{ vars.R2_BUCKET }}
-        run: .github/scripts/rune-release.sh links "$RUNNER_TEMP/feed.json"
+        run: .github/scripts/rune-stable.sh links "$RUNNER_TEMP/feed.json"
       # release.yml and release-cli.yml push here too, so a lost push starts
       # again from the branch as it now is.
       - name: Offer it on Stable
@@ -85,7 +84,7 @@ jobs:
             git fetch --depth 1 origin updates
             git reset --hard origin/updates
             [ "$(jq -r .version stable.json)" != "$VERSION" ] || exit 0
-            ../.github/scripts/rune-release.sh stable "$VERSION" . "$RUNNER_TEMP/now.json"
+            ../.github/scripts/rune-stable.sh may "$VERSION" . "$RUNNER_TEMP/now.json"
             # Beta may have been given other files since they were checked.
             cmp "$RUNNER_TEMP/now.json" "$RUNNER_TEMP/feed.json"
             jq --rawfile notes "$RUNNER_TEMP/notes.md" '.notes = ($notes | rtrimstr("\n"))' "$RUNNER_TEMP/feed.json" > stable.json

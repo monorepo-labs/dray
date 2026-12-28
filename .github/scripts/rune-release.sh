@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# What release-rune.yml and rune-stable.yml work out about a release.
+# What release-rune.yml works out about a release.
 #
 #   rune-release.sh newer <version> [<feeds>]
 #     Fails unless every reader on Beta would take <version>: no lower than
@@ -11,22 +11,6 @@
 #     On a tag, every system's must be there.
 #   rune-release.sh engine <trust> <url>
 #     The browser's engine under <url> as one line of JSON, for rune-compile.yml.
-#
-# For the release that goes to Stable:
-#
-#   rune-release.sh stable <version> <feeds> [<out.json>]
-#     Prints its tag and leaves its feed in <out.json>, if it may go there: the
-#     folder <feeds> has it on Beta, or on Stable by now, and nothing newer on
-#     Stable.
-#   rune-release.sh same <feed.json>
-#     Fetches every file the feed offers, and the .dmg, as a reader would, and
-#     fails unless each has the sum GitHub took of it on its release and the
-#     feed's own signature. Wants GH_TOKEN.
-#   rune-release.sh notes <version> <changelog>
-#     What CHANGELOG.md says of <version>. Fails where it says nothing.
-#   rune-release.sh links <feed.json>
-#     Points the files the site links to, which have no version in their names,
-#     at that feed's.
 #
 # And where the files it signs come from, for which it wants GH_TOKEN:
 #
@@ -71,20 +55,6 @@ artifacts() { # <run>
     | map(max_by(.created_at) | {key: .name, value: {id, digest, created_at}}) | from_entries' <<< "$all"
 }
 
-# As the updaters compare, betas too: `sort -V` puts 1.0.0-beta.2 above 1.0.0.
-# It prints what is in the range, and nothing for none.
-no_older() { # <version> <than>
-  [ -n "$(npx --yes semver@7.7.3 -p -r ">=$2" "$1")" ]
-}
-
-# The one release a feed's files are from.
-release_of() { # <feed.json>
-  local tag
-  tag=$(jq -r '.platforms[].url | split("/")[-2]' "$1" | sort -u)
-  [[ "$tag" =~ ^(rune-)?v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not one stable release: $tag" >&2; return 1; }
-  echo "$tag"
-}
-
 case "${1:-}" in
   newer)
     version=$2 feeds=${3:-}
@@ -94,23 +64,11 @@ case "${1:-}" in
       else
         out=$(curl -fsS "https://monorepo-labs.github.io/dray/$channel.json" | jq -r .version)
       fi
-      no_older "$version" "$out" ||
+      # Prints the range's match, and nothing for none. `-p` as betas are asked too.
+      [ -n "$(npx --yes semver@7.7.3 -p -r ">=$out" "$version")" ] ||
         { echo "$version is older than $channel's $out: raise apps/rune/VERSION" >&2; exit 1; }
       echo "$version is no older than $channel's $out"
     done
-    ;;
-
-  notes)
-    version=$2
-    # A heading has a date and a mark after its version, and a picture's path is
-    # the site's.
-    body=$(awk -v want="## $version" '
-      $0 == want || index($0, want " ·") == 1 { found = 1; next }
-      found && /^## / { exit }
-      found { print }' "$3" | sed 's#](changelog/#](https://www.drayhq.com/changelog/#g')
-    body=${body#"${body%%[![:space:]]*}"}
-    [ -n "$body" ] || { echo "CHANGELOG.md has no section for $version" >&2; exit 1; }
-    printf '%s\n' "$body"
     ;;
 
   feed)
@@ -143,69 +101,6 @@ case "${1:-}" in
       echo "a release wants every system, and has $(jq -c '.platforms | keys' "$out")" >&2
       exit 1
     fi
-    ;;
-
-  stable)
-    version=$2 feeds=$3
-    [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "$version is no stable version" >&2; exit 1; }
-    out=$(jq -r .version "$feeds/stable.json") beta=$(jq -r .version "$feeds/beta.json")
-    no_older "$version" "$out" || { echo "$version is older than Stable's $out" >&2; exit 1; }
-    # What is on Stable by now may be put there again, whatever Beta has since.
-    from=stable
-    if [ "$version" != "$out" ]; then
-      from=beta
-      [ "$version" = "$beta" ] || { echo "Beta offers $beta, and only what Beta has goes to Stable" >&2; exit 1; }
-    fi
-    tag=$(release_of "$feeds/$from.json")
-    [ "${tag##*v}" = "$version" ] || { echo "$from.json offers $version from $tag" >&2; exit 1; }
-    [ "$(jq '.platforms | length' "$feeds/$from.json")" = 12 ] ||
-      { echo "$tag has not every system's file: $(jq -c '.platforms | keys' "$feeds/$from.json")" >&2; exit 1; }
-    [ -z "${4:-}" ] || cp "$feeds/$from.json" "$4"
-    echo "$tag"
-    ;;
-
-  same)
-    feed=$2 dir=$(mktemp -d)
-    tag=$(release_of "$feed")
-    key=$(jq -r .plugins.updater.pubkey "$conf" | base64 -d | tail -1)
-    sums=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --jq '.assets | map({key: .name, value: .digest}) | from_entries')
-    base=$(jq -r '.platforms["darwin-aarch64"].url' "$feed")
-    { jq -r '.platforms[] | "\(.url) \(.signature)"' "$feed" | sort -u
-      # The one file the feed does not name, so GitHub's sum is all there is.
-      echo "$(dirname "$base")/Dray_${tag##*v}_universal.dmg"
-    } | while read -r url sig; do
-      name=$(basename "$url")
-      want=$(jq -r --arg n "$name" '.[$n] // empty' <<< "$sums")
-      [[ "$want" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "GitHub's $tag has no sum of $name" >&2; exit 1; }
-      curl -fsS --retry 3 -o "$dir/$name" "$url"
-      sum=$(sha256sum < "$dir/$name")
-      [ "sha256:${sum%% *}" = "$want" ] || { echo "$url is ${sum%% *}, and was released as $want" >&2; exit 1; }
-      said=
-      if [ -n "$sig" ]; then
-        base64 -d <<< "$sig" > "$dir/sig"
-        said=$(minisign -V -Q -P "$key" -x "$dir/sig" -m "$dir/$name")
-        # The Tauri app's name no version, and this one would refuse such.
-        [[ "$tag" != rune-* || $'\t'"$said"$'\t' == *$'\t'"version:${tag##*v}"$'\t'* ]] ||
-          { echo "$name is not signed as ${tag##*v}: $said" >&2; exit 1; }
-      fi
-      rm "$dir/$name"
-      echo "ok: $name, $want${sig:+, signed}"
-    done
-    ;;
-
-  links)
-    : "${R2_BUCKET:?}" "${R2_ACCOUNT_ID:?}"
-    tag=$(release_of "$2")
-    # The two scripts go by names, so files of those names will do.
-    names=$(mktemp -d)
-    jq -r '.platforms[].url' "$2" | sort -u | while IFS= read -r url; do touch "$names/$(basename "$url")"; done
-    [ "$("$here/linux-release.sh" files "$names" | wc -l)" -eq 4 ] && [ "$("$here/windows-release.sh" files "$names" | wc -l)" -eq 2 ] ||
-      { echo "$tag lacks a file the site links to" >&2; exit 1; }
-    aws s3 cp "s3://${R2_BUCKET}/$tag/Dray_${tag##*v}_universal.dmg" "s3://${R2_BUCKET}/Dray_universal.dmg" \
-      --endpoint-url "https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com" --metadata-directive REPLACE \
-      --content-type application/x-apple-diskimage --cache-control "public, max-age=300"
-    "$here/linux-release.sh" latest "$names" "$tag"
-    "$here/windows-release.sh" latest "$names" "$tag"
     ;;
 
   engine)
@@ -317,5 +212,5 @@ case "${1:-}" in
     exit 1
     ;;
 
-  *) echo "usage: rune-release.sh newer|feed|engine|stable|same|notes|links|built|take|whole|unclaimed|wait-mac …" >&2; exit 1 ;;
+  *) echo "usage: rune-release.sh newer|feed|engine|built|take|whole|unclaimed|wait-mac …" >&2; exit 1 ;;
 esac

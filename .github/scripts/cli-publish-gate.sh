@@ -7,15 +7,15 @@
 # Only the CLI's newer commands ask for a newer app, as each request carries the
 # oldest version that can answer it.
 #
-# The app is the Rune one. Until its 1.0.0 is on Stable, every CLI waits for the
-# one on Beta alone: Stable's is the Tauri app, which gets no more releases, and
-# waiting for that would hold the CLI and `dray-serve`. From then on a stable CLI
-# waits for the app on Stable.
+# The app is the Rune one. Until it is on Stable, every CLI waits for the one on
+# Beta alone: Stable's is the Tauri app, and waiting for that would hold the CLI
+# and `dray-serve`. From then on a stable CLI waits for the app on Stable, where
+# rune-stable.yml puts it.
 #
 #   cli-publish-gate.sh <cli-tag>
 #     Polls until the app its channel's feed offers speaks the tag's protocol or a
-#     newer one. GATE_TIMEOUT (default 7200s) caps it; 0 checks once. Wants the tags
-#     fetched.
+#     newer one. GATE_TIMEOUT (default 7200s) caps it; 0 checks once. Wants the
+#     tags fetched.
 set -euo pipefail
 
 proto_file=crates/dray-proto/src/lib.rs
@@ -32,7 +32,7 @@ offers() { curl -fsS --retry 3 "$feeds/$1.json" | jq -r '.version // empty'; }
 
 # One look. Prints "done <why>", "wait <why>" or "fail <why>".
 check() {
-  local want=$1 version tag coming run status conclusion
+  local want=$1 version tag coming run status conclusion id out
   version=$(offers "$channel") || version=
   [ -n "$version" ] || { echo "wait $channel.json could not be read"; return; }
   git fetch -q origin 'refs/tags/rune-v*:refs/tags/rune-v*' 2>/dev/null || true
@@ -50,9 +50,16 @@ check() {
 
   # The runs read answers the latest attempt, so a re-run release counts.
   run=$(gh api "repos/$repo/actions/workflows/release-rune.yml/runs?event=push&branch=$coming&per_page=1" \
-    --jq '.workflow_runs[0] // empty | [.status, .conclusion // ""] | @tsv') || run=
-  IFS=$'\t' read -r status conclusion <<< "$run"
+    --jq '.workflow_runs[0] // empty | [.status, .conclusion // "-", .id] | @tsv') || run=
+  IFS=$'\t' read -r status conclusion id <<< "$run"
+  # A run also ends red over a spare Mac GitHub never had, with the app out.
+  # `publish` says whether it is, and Beta may offer it a minute later.
+  out=true
   if [ "$status" = completed ] && [ "$conclusion" != success ]; then
+    out=$(gh api "repos/$repo/actions/runs/$id/jobs?per_page=100" \
+      --jq 'any(.jobs[]; .name == "publish" and .conclusion == "success")') || out=true
+  fi
+  if [ "$out" = false ]; then
     echo "fail $coming's Release Rune run ended $conclusion"
   else
     echo "wait $coming is not on $channel yet, its run is ${status:-not started}"
@@ -65,7 +72,8 @@ want=$(protocol_at "$1" || true)
 
 channel=beta
 if [[ "$1" != *-*-* ]]; then
-  stable=$(offers stable) || die "stable.json could not be read"
+  stable=$(offers stable) || stable=
+  [ -n "$stable" ] || die "stable.json could not be read"
   case $stable in 0.*) ;; *) channel=stable ;; esac
 fi
 
