@@ -19,6 +19,7 @@ import ServerFilledIcon from "@/components/icons/ServerFilledIcon";
 import { AGENT_LABELS, HARNESS_ORDER } from "@/lib/model";
 import { cn } from "@/lib/utils";
 import DemoThemeBar from "@/demo/ThemeBar";
+import { LESS_MEMORY } from "@/demo/lessMemory";
 import { BEFORE_AND_NOW } from "@/demo/whatsNewData";
 import { APP_STORE_QR } from "./appStoreQr";
 import "../App.css";
@@ -1853,7 +1854,7 @@ const ROWS: {
   title: string;
   takes: Record<string, { name: string; Art: () => ReactNode; ground?: boolean; card?: boolean; bleed?: boolean; pad?: boolean }>;
 }[] = [
-  { title: "Less memory, more speed", takes: { "less-memory": { name: "Memory, Switch task and Open app, before and now", Art: LessMemory, pad: true } } },
+  { title: "Less memory, more speed", takes: { ...LESS_MEMORY, "less-memory": { name: "Rejected · Bars in grey boxes", Art: LessMemory, pad: true } } },
   { title: "MCP", takes: { "mcp-address": { name: "Claude, ChatGPT and Grok Bot on the one address", Art: McpAddress, pad: true } } },
   { title: "Issue trackers", takes: { trackers: { name: "Jira, Trello and a slot for any other", Art: Trackers, pad: true } } },
   { title: "Import sessions", takes: { "import-sessions": { name: "Seven agents' sessions flowing into Dray", Art: ImportSessions, pad: true } } },
