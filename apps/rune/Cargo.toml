@@ -183,6 +183,20 @@ debug = "line-tables-only"
 debug = false
 opt-level = 1
 
+# What ships: packaging adds only what no other release build wants (env.sh).
+# In one unit a crate compiles a generic once, not once for each of sixteen:
+# smaller, and sooner. Not fat LTO, which takes over 14 GB, and a Mac that
+# builds a release has 7. Unwinding stays: a panic in a view is caught and drawn
+# (ui-base's crash screen).
+[profile.release]
+codegen-units = 1
+
+# The core, whose one unit would take 8 GB by itself. For size, as `dray-serve`
+# ships it: its server reads a long chat as fast as in sixteen units at 3.
+[profile.release.package.dray]
+codegen-units = 4
+opt-level = "s"
+
 [workspace.lints.cargo]
 unused_workspace_dependencies = "allow"
 unused_dependencies = "allow"

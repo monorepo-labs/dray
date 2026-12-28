@@ -27,9 +27,12 @@ target_flags() {
       base="$base -DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16" ;;
   esac
   export TRANSCRIBE_CMAKE_ARGS="$base"
-  # The app's own workspace sets no release profile. Unwinding stays: a panic
-  # in a view is caught and drawn (ui-base's crash screen).
+  # The rest of the release profile is in Cargo.toml.
   export CARGO_PROFILE_RELEASE_STRIP=true
+  # OpenCode's own words, which its browser and terminal bring: English in the
+  # program and 10 MB of other languages beside it, where nothing packs them.
+  # Dray never picks one.
+  export OPENCODE_RUNE_BUNDLE_I18N=1
   # Off, or the app's server would count itself a `dray-serve` release and be
   # offered that channel's updates.
   unset DRAY_CLI_VERSION
