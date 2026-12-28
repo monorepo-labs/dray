@@ -146,10 +146,10 @@ gh workflow run rune-stable.yml -f version=1.0.0
 
 It builds nothing, and runs from `main`, which has it too. `-f check=true` stops before it changes anything.
 
-1. **It refuses** a beta, a version `beta.json` does not offer, one lower than Stable's, one with a system missing, and one with no section in the changelog.
+1. **It refuses** a beta, a version `beta.json` does not offer, one lower than Stable's, one with a system missing, and one with no section in the changelog, which a check only mentions. It stops, too, while a `v*` release of the Tauri app runs.
 2. **It fetches every file as a reader does**, and checks each against the sum GitHub took of it on its release and the updater's signature in the feed.
-3. The names without a version, which the site links to (`Dray_universal.dmg` and six more), become copies of its files.
-4. `stable.json` becomes `beta.json`'s, with the changelog's section as its notes.
+3. `stable.json` becomes `beta.json`'s, with the changelog's section as its notes.
+4. The names without a version, which the site links to (`Dray_universal.dmg` and six more), become copies of its files.
 5. The GitHub release becomes a full one, and the latest.
 
 Run twice, it does no harm, and finishes what the first run did not. What each reader has in between:
@@ -187,7 +187,7 @@ Run twice, it does no harm, and finishes what the first run did not. What each r
 | `linux-<arch>`, `linux-<arch>-appimage` | the `.AppImage` | Written beside `$APPIMAGE` and renamed over it. |
 | `linux-<arch>-deb` | the `.deb` | `pkexec dpkg -i`, then a password asked for by `zenity` or `kdialog`, then `sudo`. |
 | `windows-x86_64-nsis` | `Dray_<version>_x64-setup.exe` | The server is stopped, it runs with `/P /UPDATE /R` and the app ends. It opens the new one. |
-| `windows-x86_64-msi` | `Dray_<version>_x64_en-US.msi` | The same, by `msiexec /i <file> /passive /promptrestart AUTOLAUNCHAPP=True`. A beta has no MSI: no entry, so no update. |
+| `windows-x86_64-msi` | `Dray_<version>_x64_en-US.msi` | The same, by `msiexec /i <file> /passive /promptrestart AUTOLAUNCHAPP=True`. A beta has no MSI, so on Beta this one reads `stable.json` where `beta.json` has none. |
 
 - **Which one am I.** `Kind::here`: the AppImage's own variable; else a binary under `/usr` is the `.deb`; on Windows an `uninstall.exe` beside it is NSIS, else the MSI. The Tauri app reads a mark the bundler writes in its binary; this one has none, which is why the bundler is run with `--no-binary-patching`.
 - **A fetched release waits in `<home>/updates`**, and is checked again as it is installed. Quitting without restarting loses nothing: the next launch offers it and fetches nothing.

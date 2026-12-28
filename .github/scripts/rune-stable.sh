@@ -14,6 +14,9 @@
 #   rune-stable.sh links <feed.json>
 #     Points the files the site links to, which have no version in their names,
 #     at that feed's.
+#   rune-stable.sh alone
+#     Fails while a `v*` tag's release runs: its gate may have passed before this
+#     one is on Stable. Wants GH_TOKEN.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 # The key every installed Dray trusts, whichever app it is.
@@ -39,7 +42,8 @@ case "${1:-}" in
     [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "$version is no stable version" >&2; exit 1; }
     out=$(jq -r .version "$feeds/stable.json") beta=$(jq -r .version "$feeds/beta.json")
     no_older "$version" "$out" || { echo "$version is older than Stable's $out" >&2; exit 1; }
-    # What is on Stable by now may be put there again, whatever Beta has since.
+    # What is on Stable by now may be put there again, whatever Beta has since. The
+    # Tauri app's may lack a system, where its build was off or failed.
     from=stable
     if [ "$version" != "$out" ]; then
       from=beta
@@ -47,7 +51,7 @@ case "${1:-}" in
     fi
     tag=$(release_of "$feeds/$from.json")
     [ "${tag##*v}" = "$version" ] || { echo "$from.json offers $version from $tag" >&2; exit 1; }
-    [ "$(jq '.platforms | length' "$feeds/$from.json")" = 12 ] ||
+    [ "$from" = stable ] || [ "$(jq '.platforms | length' "$feeds/$from.json")" = 12 ] ||
       { echo "$tag has not every system's file: $(jq -c '.platforms | keys' "$feeds/$from.json")" >&2; exit 1; }
     [ -z "${4:-}" ] || cp "$feeds/$from.json" "$4"
     echo "$tag"
@@ -101,8 +105,6 @@ case "${1:-}" in
     # The two scripts go by names, so files of those names will do.
     names=$(mktemp -d)
     jq -r '.platforms[].url' "$2" | sort -u | while IFS= read -r url; do touch "$names/$(basename "$url")"; done
-    [ "$("$here/linux-release.sh" files "$names" | wc -l)" -eq 4 ] && [ "$("$here/windows-release.sh" files "$names" | wc -l)" -eq 2 ] ||
-      { echo "$tag lacks a file the site links to" >&2; exit 1; }
     aws s3 cp "s3://${R2_BUCKET}/$tag/Dray_${tag##*v}_universal.dmg" "s3://${R2_BUCKET}/Dray_universal.dmg" \
       --endpoint-url "https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com" --metadata-directive REPLACE \
       --content-type application/x-apple-diskimage --cache-control "public, max-age=300"
@@ -110,5 +112,12 @@ case "${1:-}" in
     "$here/windows-release.sh" latest "$names" "$tag"
     ;;
 
-  *) echo "usage: rune-stable.sh may|same|notes|links …" >&2; exit 1 ;;
+  alone)
+    for status in queued pending waiting in_progress; do
+      left=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs?event=push&status=$status&per_page=1" --jq '.workflow_runs[0].html_url // empty')
+      [ -z "$left" ] || { echo "the Tauri app is being released: $left. Run this again once it is out" >&2; exit 1; }
+    done
+    ;;
+
+  *) echo "usage: rune-stable.sh may|same|notes|links|alone …" >&2; exit 1 ;;
 esac

@@ -75,7 +75,12 @@ impl Updater {
         let kept = kept.filter(|p| p.channel == channel && self.verify(p).is_ok());
         let have = kept.map(|p| p.version);
         self.held().take_if(|p| have.as_ref() != Some(&p.version));
-        let feed = feed::read(&self.feeds, channel).await?;
+        let mut feed = feed::read(&self.feeds, channel).await?;
+        // A beta ships no MSI, so without this a reader of one would miss a
+        // stable fix that a later beta has taken the place of.
+        if self.kind == Kind::Msi && channel == Channel::Beta && self.file(&feed).is_none() {
+            feed = feed::read(&self.feeds, Channel::Stable).await?;
+        }
         if have.as_ref() == Some(&feed.version) {
             // Said again: a window reloaded since has forgotten it.
             let version = feed.version.to_string();
@@ -86,9 +91,9 @@ impl Updater {
         if !wanted(&feed.version, &self.running, have.as_ref(), channel) {
             return Ok(());
         }
-        let Some(file) = self.kind.keys().iter().find_map(|key| feed.platforms.get(key)) else {
-            // An MSI on Beta, which ships none, or a release whose Windows job
-            // failed. Elsewhere a missing file is a release gone wrong.
+        let Some(file) = self.file(&feed).cloned() else {
+            // A release whose Windows job failed. Elsewhere a missing file is a
+            // release gone wrong.
             if cfg!(windows) {
                 log::info!("{} has no {} file", feed.version, self.kind.keys()[0]);
                 return Ok(());
@@ -113,7 +118,7 @@ impl Updater {
                     told(UpdateStatus::Downloading { version, percent });
                 }
             };
-            self.fetch(file, &pending, bar).await?;
+            self.fetch(&file, &pending, bar).await?;
         }
         let kept = pending.file.clone();
         // Waits out an install under way, which reads the file this replaces.
@@ -124,6 +129,11 @@ impl Updater {
             notes: feed.notes,
         });
         Ok(())
+    }
+
+    /// What `feed` has for this install.
+    fn file<'a>(&self, feed: &'a feed::Feed) -> Option<&'a File> {
+        self.kind.keys().iter().find_map(|key| feed.platforms.get(key))
     }
 
     /// Whether the file on disk is still the release it was offered as.
@@ -272,7 +282,12 @@ mod tests {
 
         /// Puts `version` on a channel, signed as `signed_as`.
         fn offers(&self, channel: Channel, version: &str, signed_as: &str) {
-            let key = Kind::AppImage(PathBuf::new()).keys()[0].clone();
+            self.offers_to(&Kind::AppImage(PathBuf::new()), channel, version, signed_as);
+        }
+
+        /// The same, for the installs of one kind alone.
+        fn offers_to(&self, kind: &Kind, channel: Channel, version: &str, signed_as: &str) {
+            let key = kind.keys()[0].clone();
             let file = json!({
                 "url": format!("{}/file", self.at),
                 "signature": signed()["signatures"][signed_as],
@@ -345,6 +360,23 @@ mod tests {
         let told = check(&next, Channel::Beta).1;
         assert_eq!(told, [ready("1.0.0-beta.3")], "with no bar over the one ready");
         assert_eq!(std::fs::read_dir(&spool).unwrap().count(), 1, "the older one goes");
+        std::fs::remove_dir_all(spool).unwrap();
+    }
+
+    #[test]
+    fn an_msi_on_beta_reads_stable_where_beta_has_none() {
+        let (site, spool) = world();
+        site.offers(Channel::Beta, "1.0.0-beta.3", "1.0.0-beta.3");
+        site.offers_to(&Kind::Msi, Channel::Stable, "1.0.0-beta.2", "1.0.0-beta.2");
+        let mut msi = updater(&site, &spool);
+        msi.kind = Kind::Msi;
+        assert_eq!(check(&msi, Channel::Beta).0, Ok(()));
+        assert_eq!(pending(&msi).as_deref(), Some("1.0.0-beta.2"));
+        assert_eq!(check(&msi, Channel::Beta), (Ok(()), vec![ready("1.0.0-beta.2")]));
+
+        site.offers_to(&Kind::Msi, Channel::Beta, "1.0.0-beta.3", "1.0.0-beta.3");
+        assert_eq!(check(&msi, Channel::Beta).0, Ok(()));
+        assert_eq!(pending(&msi).as_deref(), Some("1.0.0-beta.3"), "Beta's own comes first");
         std::fs::remove_dir_all(spool).unwrap();
     }
 
