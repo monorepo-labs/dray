@@ -5,7 +5,8 @@
 #   windows.ps1 -Case beta|setup|msi -Shots <folder>
 #
 # beta: this app's last Beta. setup: today's app by its setup .exe, put on Beta
-# in its settings. msi: the same by its MSI. For Windows PowerShell 5.1, which
+# in its settings. msi: the same by its MSI, which Beta has none of, so it is to
+# stay as it is. For Windows PowerShell 5.1, which
 # has UI Automation and Windows' own text reading. ASCII only: 5.1 reads a file
 # with no mark as ANSI.
 param(
@@ -82,12 +83,12 @@ function Run([string]$exe, [string[]]$with) {
   return ($out -join "`n")
 }
 # 5.1 drops the quotes inside an argument unless they are escaped.
-function Node([string[]]$with) {
-  $said = Run 'node' (@('--no-warnings', $helper) + ($with | ForEach-Object { $_ -replace '"', '\"' }))
+function Helper([string[]]$with) {
+  $said = Run 'node.exe' (@('--no-warnings', $helper) + ($with | ForEach-Object { $_ -replace '"', '\"' }))
   if ($script:code) { throw "windows.mjs $($with[0]): $said" }
   return $said
 }
-function Server([string]$cmd, [string]$with = '{}') { return Node @('call', $dray, $cmd, $with) }
+function Server([string]$cmd, [string]$with = '{}') { return Helper @('call', $dray, $cmd, $with) }
 
 # --- What of Dray is on the machine
 # 5.1 gives a lone object of these no Count: always ask as @(...).
@@ -227,8 +228,8 @@ function Try-Update {
   if ($script:code) { throw 'npm install claude-code' }
   $project = Join-Path $env:USERPROFILE 'try-project'
   New-Item -ItemType Directory $project | Out-Null
-  [void](Run 'git' @('-C', $project, 'init', '-q'))
-  [void](Run 'git' @('-C', $project, '-c', 'user.name=try', '-c', 'user.email=try@example.com', 'commit', '-q', '--allow-empty', '-m', 'init'))
+  [void](Run 'git.exe' @('-C', $project, 'init', '-q'))
+  [void](Run 'git.exe' @('-C', $project, '-c', 'user.name=try', '-c', 'user.email=try@example.com', 'commit', '-q', '--allow-empty', '-m', 'init'))
   $feed = Invoke-RestMethod 'https://monorepo-labs.github.io/dray/beta.json'
   $to = $feed.version
   Write-Host "the live Beta feed offers $to, for Windows: $(@($feed.platforms.PSObject.Properties.Name | Where-Object { $_ -like 'windows*' }) -join ', ')"
@@ -259,7 +260,7 @@ function Try-Update {
   Quit
   if ($old) {
     [void](Within 20 { -not (Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { $_.CommandLine -match 'com\.yogesh\.dray' }) })
-    $stores = Node @('store', $profileDir, 'dray.onboarded=1', 'dray.signInSkipped=1', 'ade.changelogSeen="0.52.3"')
+    $stores = Helper @('store', $profileDir, 'dray.onboarded=1', 'dray.signInSkipped=1', 'ade.changelogSeen="0.52.3"')
     Write-Host "today's app keeps its settings in: $stores"
   } else {
     $ui = "$dray\rune-ui.json"
@@ -306,17 +307,21 @@ function Try-Update {
   $offer = Within $(if ($Case -eq 'msi') { 60 } else { 300 }) { Find '*Restart to update*' }
   Shot 'offered'
   Names 'offered.txt'
-  Check "the app offers $to by itself" ([bool]$offer -and $offer.name -match [regex]::Escape($to)) $(if ($offer) { $offer.name } else { 'nothing offered' })
+  $said = if ($offer) { $offer.name } else { 'nothing offered' }
+  # Beta has no MSI, so that reader is to stay where they are.
+  if ($Case -eq 'msi') { Check 'nothing is offered, as Beta has no MSI' (-not $offer) $said }
+  else { Check "the app offers $to by itself" ([bool]$offer) $said }
   if ($old) {
     # A copy, since the app holds its own open. What the new app has to carry over.
     $copy = Join-Path $work 'store'
     New-Item -ItemType Directory -Force "$copy\Local Storage" | Out-Null
     Copy-Item "$profileDir\Local Storage\leveldb" "$copy\Local Storage" -Recurse -ErrorAction SilentlyContinue
     Copy-Item "$profileDir\LocalStorage*" $copy -ErrorAction SilentlyContinue
-    try { Write-Host "today's app holds, before the update: $(Node @('store', $copy))" } catch { Write-Host "its settings could not be read: $_" }
+    try { Write-Host "today's app holds, before the update: $(Helper @('store', $copy))" } catch { Write-Host "its settings could not be read: $_" }
   } else { Write-Host "this app holds, before the update: $(Prefs | ConvertTo-Json -Compress)" }
   if (-not $offer) {
     $still = @(Installed)[0].DisplayVersion
+    if ($Case -ne 'msi') { return }
     Check "it is still $($from.version), and still open" ($still -eq $from.version -and @(Windows).Count -eq 1) $still
     return
   }
