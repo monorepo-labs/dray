@@ -1809,8 +1809,6 @@ function Trackers() {
 /// blue, every bar true to its number. Memory has the top to itself.
 function LessMemory() {
   const { card, ink, dim } = INK;
-  const said = (n: number, unit: "MB" | "ms") =>
-    n < 1000 ? `${n} ${unit}` : `${(n / 1000).toFixed(1)} ${unit === "MB" ? "GB" : "s"}`;
   const pair = (of: (typeof BEFORE_AND_NOW)[keyof typeof BEFORE_AND_NOW], big?: boolean) => {
     const long = big ? 246 : 92;
     const bar = (n: number, now?: boolean) => (
@@ -1823,7 +1821,7 @@ function LessMemory() {
           className={cn("whitespace-nowrap", big ? "text-[25px] leading-6" : "text-[16px] leading-[14px]", now ? ink : dim)}
           style={HEAD}
         >
-          {said(n, of.unit)}
+          {`${n} ${of.unit}`}
         </span>
       </span>
     );
@@ -1843,7 +1841,7 @@ function LessMemory() {
     <div aria-hidden className={cn("grid grid-rows-[107px_1fr] gap-[2px]", PAD_BOX)}>
       {pair(BEFORE_AND_NOW.memory, true)}
       <div className="grid grid-cols-2 gap-[2px]">
-        {pair(BEFORE_AND_NOW.switchTask)}
+        {pair(BEFORE_AND_NOW.longTask)}
         {pair(BEFORE_AND_NOW.openApp)}
       </div>
     </div>
