@@ -5,7 +5,10 @@
 // params[1] stretch, light, brightness, 1 where the clock drives the travel
 // params[2] the mask: solid to, gone by (shares of the height, from the edge),
 //           then gone at, solid from (px in from each side)
-// params[3] 1 flips it onto the top edge; empty px past the lit edge
+// params[3] 1 flips it onto the top edge; empty px past the lit edge;
+//           then the box `fs_page` draws the beam in before widening it
+// params[4] `fs_page`: its top's height at the far left, tallest, dip and right (live)
+// params[5] `fs_page`: where the tallest and the dip are, the ripple's phase and depth (live)
 
 struct Beam { x: f32, w: f32, h: f32, spike: f32, spike2: f32, a: f32 };
 
@@ -108,9 +111,12 @@ fn soft_edge(d: f32) -> f32 {
 }
 
 fn inner_layer(p: vec2<f32>, box: vec2<f32>, d: vec2<f32>, b: Beam, light: bool) -> vec4<f32> {
-    let s = vec2(b.w, b.h);
     let deep = soft_edge(p.x) * soft_edge(box.x - p.x) * soft_edge(p.y) * soft_edge(box.y - p.y);
-    var c = under(vec4<f32>(0.0), select(vec3(255.0), vec3(0.0), light), select(0.1, 0.14, light) * (1.0 - deep));
+    let inset = under(vec4<f32>(0.0), select(vec3(255.0), vec3(0.0), light), select(0.1, 0.14, light) * (1.0 - deep));
+    return inner_glows(inset, d, vec2(b.w, b.h));
+}
+fn inner_glows(top: vec4<f32>, d: vec2<f32>, s: vec2<f32>) -> vec4<f32> {
+    var c = top;
     c = glow(c, d, vec2(0.0, 0.0), vec2(33.0, 30.0) * s, vec3(255.0, 50.0, 100.0), 0.48);
     c = glow(c, d, vec2(39.0, -3.0), vec2(24.0, 26.0) * s, vec3(40.0, 180.0, 220.0), 0.42);
     c = glow(c, d, vec2(-36.0, 0.0), vec2(27.0, 24.0) * s, vec3(50.0, 200.0, 80.0), 0.48);
@@ -126,7 +132,8 @@ fn spike(top: vec4<f32>, d: vec2<f32>, r: vec2<f32>, rgb: vec3<f32>, a: f32, p: 
     return under(top, rgb, thin(r.x) * stops(out(d, r), a, p, b, q));
 }
 
-fn bloom_layer(p: vec2<f32>, box: vec2<f32>, b: Beam, light: bool) -> vec4<f32> {
+// `core` is how strong its middle is: white in the dark, black in the light.
+fn bloom_layer(p: vec2<f32>, box: vec2<f32>, b: Beam, light: bool, core: f32) -> vec4<f32> {
     let up = box.y - p.y;
     let l = p.x - box.x * vec4(0.08, 0.22, 0.36, 0.5);
     let r = p.x - box.x * vec4(0.64, 0.78, 0.92, b.x);
@@ -143,7 +150,7 @@ fn bloom_layer(p: vec2<f32>, box: vec2<f32>, b: Beam, light: bool) -> vec4<f32> 
         c = spike(c, vec2(r.y, 2.0 - up), vec2(7.0 * s, 45.0 * h), vec3(160.0, 30.0, 190.0), 1.0, 0.48, 0.7, 0.94);
         c = spike(c, vec2(r.z, 3.0 - up), vec2(2.0 - s, 60.0 * h), vec3(30.0, 100.0, 200.0), 1.0, 0.42, 0.78, 0.91);
         let t = out(vec2(r.w, -up), vec2(50.0 * b.w, 32.0 * h));
-        return under(c, vec3(0.0), halo(t, vec3(0.5, 0.18, 0.03), vec3(0.3, 0.6, 0.85)));
+        return under(c, vec3(0.0), core * halo(t, vec3(0.5, 0.18, 0.03), vec3(0.3, 0.6, 0.85)));
     }
     c = spike(c, vec2(l.x, 2.0 - up), vec2(0.8 * s, 92.0 * h), vec3(255.0, 60.0, 80.0), 1.0, 0.3, 1.0, 0.88);
     c = spike(c, vec2(l.y, 4.0 - up), vec2(10.0 * s2, 35.0 * h), vec3(40.0, 190.0, 180.0), 0.98, 0.5, 0.49, 0.95);
@@ -152,10 +159,10 @@ fn bloom_layer(p: vec2<f32>, box: vec2<f32>, b: Beam, light: bool) -> vec4<f32> 
     c = spike(c, vec2(r.x, 4.0 - up), vec2(1.2 * (2.0 - s2), 85.0 * h), vec3(50.0, 200.0, 100.0), 1.0, 0.35, 1.0, 0.89);
     c = spike(c, vec2(r.y, 2.0 - up), vec2(7.0 * s, 45.0 * h), vec3(200.0, 50.0, 240.0), 0.91, 0.48, 0.45, 0.94);
     c = spike(c, vec2(r.z, 3.0 - up), vec2(0.6 * (2.0 - s), 60.0 * h), vec3(40.0, 140.0, 255.0), 1.0, 0.42, 1.0, 0.91);
-    let core = out(vec2(r.w, -up - 1.0), vec2(21.0 * s, 15.0 * s2));
-    c = under(c, vec3(255.0), select(stops(core, 0.9, 0.5, 0.5, 1.0), mix(1.0, 0.9, core / 0.2), core < 0.2));
+    let near = out(vec2(r.w, -up - 1.0), vec2(21.0 * s, 15.0 * s2));
+    c = under(c, vec3(255.0), core * select(stops(near, 0.9, 0.5, 0.5, 1.0), mix(1.0, 0.9, near / 0.2), near < 0.2));
     let t = out(vec2(r.w, -up), vec2(42.0 * b.w, 40.0 * h));
-    return under(c, vec3(255.0), halo(t, vec3(0.3, 0.12, 0.03), vec3(0.25, 0.55, 0.8)));
+    return under(c, vec3(255.0), core * halo(t, vec3(0.3, 0.12, 0.03), vec3(0.25, 0.55, 0.8)));
 }
 // Alpha `a.x` at 0, `a.y` and `a.z` at `p.x` and `p.y`, nothing from `p.z`.
 fn halo(t: f32, a: vec3<f32>, p: vec3<f32>) -> f32 {
@@ -180,6 +187,8 @@ fn filtered(c: vec4<f32>, degrees: f32, bright: f32, sat: f32) -> vec4<f32> {
     v = clamp(mix(vec3(dot(v, lum)), v, sat), vec3(0.0), vec3(1.0));
     return vec4(v * c.a, c.a);
 }
+// The hue's own drift, -1 to 1 and back.
+fn sway(period: f32) -> f32 { return 2.0 * ease(1.0 - abs(2.0 * fract(turn(period)) - 1.0)) - 1.0; }
 fn over(top: vec4<f32>, below: vec4<f32>) -> vec4<f32> { return top + below * (1.0 - top.a); }
 
 // The lit edge is always at the bottom here, whichever it is on screen.
@@ -201,7 +210,10 @@ fn fs_bloom(in: RuneShaderIn) -> @location(0) vec4<f32> {
     let p = local(in.uv, 1.0);
     let box = u_rune.size - vec2(0.0, u_rune.params[3].y);
     if (p.y > box.y) { return vec4<f32>(0.0); }
-    let c = bloom_layer(p, box, beam_now(), u_rune.params[1].y > 0.5);
+    // Raised to a page's height, the whole core would be a grey haze over the colours.
+    let light = u_rune.params[1].y > 0.5;
+    let core = select(1.0, select(0.22, 0.0, light), u_rune.params[3].z > 0.0);
+    let c = bloom_layer(p, box, beam_now(), light, core);
     return rune_from_srgb(vec4(c.rgb / max(c.a, 0.0001), c.a));
 }
 
@@ -222,8 +234,8 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
     let far = out(d, vec2(84.0 * b.w, 110.0 * b.h));
     let wide = select(max(0.5 * (1.0 - far) / 0.65, 0.0), mix(1.0, 0.5, far / 0.35), far < 0.35);
 
-    let drift = 2.0 * ease(1.0 - abs(2.0 * fract(turn(12.0)) - 1.0)) - 1.0;
-    let drift2 = 2.0 * ease(1.0 - abs(2.0 * fract(turn(8.0)) - 1.0)) - 1.0;
+    let drift = sway(12.0);
+    let drift2 = sway(8.0);
     let sat = select(1.2, 1.95, light);
 
     var c = filtered(inner_layer(p, box, d, b, light), 13.0 * drift, how.z, sat)
@@ -238,5 +250,46 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
     let up = 1.0 - p.y / box.y;
     let side = min(in.uv.x, 1.0 - in.uv.x) * u_rune.size.x;
     c *= clamp((m.y - up) / (m.y - m.x), 0.0, 1.0) * clamp((side - m.z) / (m.w - m.z), 0.0, 1.0);
+    return rune_from_srgb(vec4(c.rgb / max(c.a, 0.0001), c.a));
+}
+
+// How high the page's beam stands at `x`, as a share of its element.
+fn crest(x: f32) -> f32 {
+    let h = u_rune.params[4];
+    let at = u_rune.params[5];
+    var y = mix(h.x, h.y, ease(clamp(x / at.x, 0.0, 1.0)));
+    if (x > at.x) { y = mix(h.y, h.z, ease(min((x - at.x) / (at.y - at.x), 1.0))); }
+    if (x > at.y) { y = mix(h.z, h.w, ease((x - at.y) / (1.0 - at.y))); }
+    let ripple = 0.6 * sin(x * 10.0 + at.z * 1.3) + 0.4 * sin(x * 17.0 - at.z * 1.9);
+    return min(0.88 * y * (1.0 + at.w * ripple), 0.99);
+}
+
+// The same beam along the foot of a page: drawn in a box a composer's size, widened
+// to the page and raised to `crest`. Its light is even from side to side, where the
+// composer's dims away from the middle, and has no `frame`: raised this far, the dark
+// between the two rows that lights would be a band of its own.
+@fragment
+fn fs_page(in: RuneShaderIn) -> @location(0) vec4<f32> {
+    let how = u_rune.params[1];
+    let light = how.y > 0.5;
+    let b = beam_now();
+    let box = u_rune.params[3].zw;
+    let px = (1.0 - in.uv.y) * u_rune.size.y;
+    let up = px / (crest(in.uv.x) * u_rune.size.y);
+    if (up >= 1.0) { return vec4<f32>(0.0); }
+    let p = vec2(in.uv.x * box.x, box.y * (1.0 - 0.85 * up));
+    let d = p - vec2(box.x * 0.5, box.y);
+    let sat = select(1.35, 1.95, light);
+
+    var c = filtered(inner_glows(vec4<f32>(0.0), d, vec2(b.w, b.h)), 13.0 * sway(12.0), how.z, sat)
+        * select(1.0, 0.9, light);
+    let raw = rune_sample_srgb(p / u_rune.size);
+    let bloom = filtered(vec4(raw.rgb * raw.a, raw.a), 23.0 * sway(8.0), how.z, sat);
+    c = over(bloom * select(0.8, 0.6, light), c);
+    let ring = clamp((1.0 - px) * u_rune.scale + 0.5, 0.0, 1.0);
+    let line = filtered(stroke_layer(d, b, light), 13.0 * sway(12.0), how.z, sat);
+    c = over(line * (ring * select(1.0, 0.5, light)), c);
+
+    c *= b.a * (1.0 - ease(up));
     return rune_from_srgb(vec4(c.rgb / max(c.a, 0.0001), c.a));
 }

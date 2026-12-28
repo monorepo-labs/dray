@@ -1,13 +1,14 @@
 //! The microphone button, and the beam that shows it hears you.
 //!
-//! Draws the composer's [`Place::ComposerSend`] and [`Place::ComposerGlow`].
+//! Draws the composer's [`Place::ComposerSend`] and [`Place::ComposerGlow`]. A new
+//! task's beam is its page's, on [`Place::Backdrop`], and not its composer's.
 //! What a press does, and where the words go, is `ui_dictation::recorder`.
 
 mod control;
 
 use rune::{Chord, El, KeyEvent, Tx};
 use serde_json::Value;
-use ui_base::kit::voice_beam;
+use ui_base::kit::{page_beam, page_beam_shaders, voice_beam};
 use ui_base::{Action, App, HostCall, Page, Part, Place, Shortcut, View, Work, pressed};
 use ui_dictation::engine;
 use ui_dictation::recorder::{self, Recorder};
@@ -17,6 +18,10 @@ pub struct Dictation;
 /// Whether the new task was last told that it is being dictated.
 #[derive(Default)]
 struct Told(bool);
+
+/// Whether the page's beam has been compiled.
+#[derive(Default)]
+struct Warm(bool);
 
 impl Part for Dictation {
     fn id(&self) -> &'static str {
@@ -50,7 +55,11 @@ impl Part for Dictation {
     fn draw(&self, place: Place, app: &App) -> Option<El> {
         match place {
             Place::ComposerSend(composer) => Some(control::draw(app, composer)),
-            Place::ComposerGlow(_) => {
+            Place::Backdrop(Page::NewTask) => {
+                let voice = app.part::<Recorder>()?.page_beam()?;
+                Some(page_beam(app.look(), "dictation/page-beam", voice))
+            }
+            Place::ComposerGlow(Some(_)) => {
                 let light = app.part::<Recorder>()?.beam()?;
                 Some(voice_beam(app.look(), "dictation/beam", light))
             }
@@ -79,6 +88,9 @@ impl Part for Dictation {
 
     /// Dictating into a new task warms its agent, the way typing does.
     fn frame(&self, _: f64, app: &mut App, tx: &mut Tx) -> bool {
+        if app.nav.page == Page::NewTask && !std::mem::replace(&mut app.part_mut::<Warm>().0, true) {
+            tx.prewarm_shaders(page_beam_shaders());
+        }
         let on = app.on_screen().is_none() && recorder::dictating(app);
         let told = std::mem::replace(&mut app.part_mut::<Told>().0, on);
         if told != on {

@@ -15,6 +15,7 @@ pub mod async_runtime {
 mod away;
 pub mod engine;
 mod level;
+mod pretend;
 pub mod recorder;
 mod sleep;
 
@@ -40,7 +41,10 @@ fn ask(
         return app.call(cmd, args, land);
     };
     engine::spawn(async move {
-        let reply = engine::answer(cmd, args).await;
+        let reply = match pretend::answer(cmd).filter(|_| pretend::on()) {
+            Some(reply) => reply,
+            None => engine::answer(cmd, args).await,
+        };
         handle.update(move |app, tx| land(app, reply, tx));
     });
 }
