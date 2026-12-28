@@ -679,9 +679,12 @@ object Releases {
         return newest
     }
 
-    /** Whether `running` is older than the stable `newest`. A beta sorts below its own release. */
+    /**
+     * Whether `running` is older than the stable `newest`. A beta sorts below its own release, and the
+     * first ones, `1.0.0-beta.N`, below 0.53.0 (`place` in `releases.rs`).
+     */
     fun behind(running: String, newest: String): Boolean {
-        val base = running.substringBefore('-')
+        val base = if (running.startsWith("1.0.0-beta.")) "0.53.0" else running.substringBefore('-')
         val c = compareVersions(newest, base)
         return c > 0 || (c == 0 && base != running)
     }

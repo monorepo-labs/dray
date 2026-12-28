@@ -29,12 +29,15 @@ protocol_at() {
 speaks() { [ "$(protocol_at "$1" || true)" -ge "$2" ] 2>/dev/null; }
 
 offers() { curl -fsS --retry 3 "$feeds/$1.json" | jq -r '.version // empty'; }
+# beta.json stays at 1.0.0-beta.4, and is Beta only until that one is out.
+on_beta() { offers rune-beta 2>/dev/null || offers beta; }
 
 # One look. Prints "done <why>", "wait <why>" or "fail <why>".
 check() {
   local want=$1 version tag coming run status conclusion id out
-  version=$(offers "$channel") || version=
-  [ -n "$version" ] || { echo "wait $channel.json could not be read"; return; }
+  if [ "$channel" = beta ]; then version=$(on_beta) || version=
+  else version=$(offers stable) || version=; fi
+  [ -n "$version" ] || { echo "wait $channel's feed could not be read"; return; }
   git fetch -q origin 'refs/tags/rune-v*:refs/tags/rune-v*' 2>/dev/null || true
 
   # The Tauri app's tags are plain `v*`, and Beta offered it before this one.
@@ -74,7 +77,8 @@ channel=beta
 if [[ "$1" != *-*-* ]]; then
   stable=$(offers stable) || stable=
   [ -n "$stable" ] || die "stable.json could not be read"
-  case $stable in 0.*) ;; *) channel=stable ;; esac
+  # The Tauri app ends below 0.53.0.
+  [ "$(printf '%s\n' "$stable" 0.53.0 | sort -V | head -1)" != 0.53.0 ] || channel=stable
 fi
 
 cap=${GATE_TIMEOUT:-7200} every=${GATE_EVERY:-30}

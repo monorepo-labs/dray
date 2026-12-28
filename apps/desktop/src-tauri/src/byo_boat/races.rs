@@ -258,7 +258,7 @@ fn a_script_slow_to_start_is_never_read_off_its_last_run() {
 async fn releases(stable: &'static str, beta: &'static str) {
     let body = |v: &str| -> &'static str { Box::leak(format!(r#"{{"version":"{v}"}}"#).into_boxed_str()) };
     let (stable, beta) = (body(stable), body(beta));
-    let routes = vec![("/stable.json", 200, stable), ("/beta.json", 200, beta), ("/cli-stable.json", 200, stable), ("/cli-beta.json", 200, beta)];
+    let routes = vec![("/stable.json", 200, stable), ("/rune-beta.json", 200, beta), ("/cli-stable.json", 200, stable), ("/cli-beta.json", 200, beta)];
     std::env::set_var("DRAY_RELEASE_MANIFESTS", crate::releases::tests::stub(routes).await.0);
 }
 
