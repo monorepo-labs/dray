@@ -10,7 +10,7 @@ mod control;
 use rune::{Chord, El, KeyEvent, Tx};
 use serde_json::Value;
 use ui_base::kit::{page_beam, page_beam_shaders, voice_beam};
-use ui_base::{Action, App, HostCall, Page, Part, Place, Shortcut, View, Work, pressed};
+use ui_base::{Action, App, HostCall, Page, Part, Place, Shortcut, View, Work, holiday, pressed};
 use ui_dictation::engine;
 use ui_dictation::recorder::{self, Recorder};
 use ui_splits::groups;
@@ -59,13 +59,19 @@ impl Part for Dictation {
             Place::ComposerSend(composer) => Some(control::draw(app, composer)),
             Place::Backdrop(Page::NewTask) => {
                 let voice = app.part::<Recorder>()?.page_beam()?;
-                Some(page_beam(app.look(), "dictation/page-beam", voice, false))
+                Some(page_beam(
+                    app.look(),
+                    "dictation/page-beam",
+                    voice,
+                    false,
+                    holiday::horizon(app),
+                ))
             }
             // The words land where the recording began, and only there does it glow.
             Place::ChatBackdrop(chat) if !shares_box(app, chat) => {
                 let here = chat.map(str::to_string).or_else(|| recorder::composer(app));
                 let voice = app.part::<Recorder>()?.page_beam_in(&here)?;
-                Some(page_beam(app.look(), "dictation/page-beam", voice, true))
+                Some(page_beam(app.look(), "dictation/page-beam", voice, true, [0.0; 2]))
             }
             Place::ComposerGlow(chat) if shares_box(app, chat) => {
                 let light = app.part::<Recorder>()?.beam()?;

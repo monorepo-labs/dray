@@ -5,7 +5,8 @@
 // params[1] stretch, light, brightness, 1 where the clock drives the travel
 // params[2] the mask: solid to, gone by (shares of the height, from the edge),
 //           then gone at, solid from (px in from each side); for `fs_page`, the
-//           most it covers of a light page with words on it, 0 with none
+//           most it covers of a light page with words on it, 0 with none,
+//           the px up from the element's foot it rises from, and those hidden above that
 // params[3] 1 flips it onto the top edge; empty px past the lit edge;
 //           then the box `fs_page` draws the beam in before widening it
 // params[4] `fs_page`: its top's height at the far left, tallest, dip and right (live)
@@ -280,8 +281,12 @@ fn fs_page(in: RuneShaderIn) -> @location(0) vec4<f32> {
     let light = how.y > 0.5;
     let b = beam_now();
     let box = u_rune.params[3].zw;
-    let px = (1.0 - in.uv.y) * u_rune.size.y;
-    let up = px / (crest(in.uv.x) * u_rune.size.y);
+    let foot = u_rune.params[2].y;
+    let px = (1.0 - in.uv.y) * u_rune.size.y - foot;
+    // All of it as far as it is hidden, or at rest the best of it is never seen.
+    let tall = crest(in.uv.x) * (u_rune.size.y - foot);
+    let under = min(u_rune.params[2].z, 0.6 * tall);
+    let up = max(px - under, 0.0) / (tall - under);
     if (up >= 1.0) { return vec4<f32>(0.0); }
     let p = vec2(in.uv.x * box.x, box.y * (1.0 - 0.85 * up));
     let d = p - vec2(box.x * 0.5, box.y);
@@ -292,7 +297,7 @@ fn fs_page(in: RuneShaderIn) -> @location(0) vec4<f32> {
     let raw = rune_sample_srgb(p / u_rune.size);
     let bloom = filtered(vec4(raw.rgb * raw.a, raw.a), 23.0 * sway(8.0), how.z, sat);
     c = over(bloom * select(0.8, 0.6, light), c);
-    let ring = clamp((1.0 - px) * u_rune.scale + 0.5, 0.0, 1.0);
+    let ring = select(clamp((1.0 - px) * u_rune.scale + 0.5, 0.0, 1.0), 0.0, foot > 0.0);
     let line = filtered(stroke_layer(d, b, light), 13.0 * sway(12.0), how.z, sat);
     c = over(line * (ring * select(1.0, 0.5, light)), c);
 
@@ -311,6 +316,8 @@ fn fs_page(in: RuneShaderIn) -> @location(0) vec4<f32> {
         let most = u_rune.params[2].x;
         if (most > 0.0) { a = mix(a, most * (1.0 - pow(1.0 - a, 0.7 / most)), voiced); }
     }
+    // Out again below its foot, or it would end in a line where what hides that thins.
+    if (px < 0.0) { a *= 1.0 + px / foot; }
     c *= a / max(c.a, 0.0001);
     // A fade this long is under a level of colour a pixel, and bands without a grain. The
     // page under it is rounded on its own, so the alpha has one too: a level of a dark

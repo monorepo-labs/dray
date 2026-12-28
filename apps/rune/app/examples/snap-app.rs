@@ -93,6 +93,7 @@ fn main() {
         ("new-task-spoken", |app| dictated(app, Page::NewTask, 0.08)),
         ("new-task-loud", |app| dictated(app, Page::NewTask, 1.0)),
         ("new-task-holiday-quiet", |app| festive(app, 0.0)),
+        ("new-task-holiday-spoken", |app| festive(app, 0.08)),
         ("new-task-holiday-loud", |app| festive(app, 1.0)),
         ("task-loud", |app| dictated(app, Page::Task, 1.0)),
         ("chat-task-quiet", |app| chat(app, "done", None, 0.0)),

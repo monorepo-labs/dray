@@ -31,6 +31,21 @@ pub fn in_days(now: NaiveDate, first: Day, last: Day) -> bool {
 #[derive(Default)]
 struct Days(bool);
 
+/// See [`horizon`].
+#[derive(Default)]
+struct Horizon([f32; 2]);
+
+/// How far up the new task page, in points, its snow hides all that lies behind it,
+/// and where on the whole it ends against the sky. Zero where the scene is not there.
+pub fn horizon(app: &App) -> [f32; 2] {
+    app.part::<Horizon>().map_or([0.0; 2], |up| up.0)
+}
+
+/// Says where [`horizon`] is, and answers whether it moved.
+pub fn set_horizon(app: &mut App, up: [f32; 2]) -> bool {
+    std::mem::replace(&mut app.part_mut::<Horizon>().0, up) != up
+}
+
 /// Whether today is a holiday day: the scene, its button and its switch exist.
 /// A dev build can pretend it is, with `DRAY_HOLIDAY=1` or `dray.pretendHoliday`.
 ///
