@@ -261,6 +261,8 @@ pub enum Place<'a> {
     /// The buttons that answer a permission's post, which the Feed draws its
     /// own Reply after. `None` for a card that has none.
     PostAnswers(&'a AgentEvent),
+    /// Two made-up posts as the Feed draws them, a picture for its card in Labs.
+    FeedSample,
 
     /// Every part that answers these is drawn, in registry order.
     AboveComposer(Option<&'a str>),
