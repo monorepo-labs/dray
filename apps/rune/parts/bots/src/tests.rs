@@ -934,6 +934,19 @@ fn its_other_models_are_signed_in_for() {
 }
 
 #[test]
+fn with_no_model_picked_it_takes_all_of_them_being_free() {
+    let row = |id: &str, free: bool| json!({ "id": id, "label": id, "arg": id, "efforts": [], "defaultEffort": null, "free": free });
+    for (paid, made) in [(false, 1), (true, 0)] {
+        let (mut app, calls) = on_opencode("", json!("!gone"));
+        let list = json!([row("oc/free", true), row("oc/other", !paid)]);
+        answer(&mut app, &calls, &[("list_models", list), ("create_bot", self::made())]);
+        press(&mut app);
+        assert_eq!(asked(&calls, "create_bot").len(), made);
+        assert_eq!(signing_in(&app), paid);
+    }
+}
+
+#[test]
 fn a_sign_in_for_a_model_picks_it() {
     let (mut app, _) = on_opencode("oc/free", json!(true));
     assert!(pick_model(&mut app, "oc/paid", false));

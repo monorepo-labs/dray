@@ -11,7 +11,7 @@ use ui_base::{App, ModelPick};
 use crate::server::{CLOUD, call};
 
 /// `controls`, narrowed to what `server` can run, as the composer sends it, and
-/// whether the model picked is one its agent says is free there.
+/// whether what it was on is free there by its agent's word.
 pub fn usable_pick(
     app: &mut App,
     controls: Controls,
@@ -24,8 +24,11 @@ pub fn usable_pick(
         // One that will not say leaves the pick standing.
         let list = models_of(reply.ok());
         let pick = app.store.pick_on(&controls, &at, &list);
-        let kept = controls.model.is_unset() || pick.model == controls.model;
-        let free = kept && list.iter().any(|m| m.id == pick.model && m.free == Some(true));
+        let free = match controls.model.is_unset() {
+            // Its agent picks one of these for itself.
+            true => !list.is_empty() && list.iter().all(|m| m.free == Some(true)),
+            false => list.iter().any(|m| m.id == controls.model && m.free == Some(true)),
+        };
         let on = ModelPick {
             harness: pick.harness,
             model: pick.model,
