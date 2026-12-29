@@ -303,20 +303,25 @@ fun lateCard(items: List<BotItem>, row: BotRow): Boolean {
  * What the reader has open in a bot's chat, held by the chat: a row scrolled away, or a lesson the
  * next one folds into a run, loses what it remembers itself.
  */
-class BotFolds(val scope: CoroutineScope, opened: List<String> = emptyList()) {
+class BotFolds(val scope: CoroutineScope, opened: List<String> = emptyList(), read: List<String> = emptyList()) {
     /** Runs opened, by row id, and a lesson opened while alone. */
     var runs by mutableStateOf(opened.toSet())
         private set
     /** Every id a row was drawn under, for `botRows`. */
     val held = opened.toHashSet()
-    private val lessons = HashMap<String, LessonFold>()
+    private val lessons = HashMap<String, LessonFold>().apply { read.forEach { put(it, LessonFold(reopen = true)) } }
+    /** Lessons whose change is on screen. */
+    val read get() = lessons.filterValues { it.open || it.reopen }.keys.toList()
 
     fun set(id: String, open: Boolean) { runs = if (open) runs + id else runs - id }
     fun lesson(id: String) = lessons.getOrPut(id) { LessonFold() }
 }
 
-/** One lesson's change: read once, open or not, and what came of an undo. */
-class LessonFold {
+/**
+ * One lesson's change: read once, open or not, and what came of an undo. `reopen`: it was open when
+ * the chat was left, and its change, which is not saved, is still to be read again.
+ */
+class LessonFold(var reopen: Boolean = false) {
     var rows by mutableStateOf<List<DiffRow>?>(null)
     var open by mutableStateOf(false)
     var reading by mutableStateOf(false)
@@ -324,10 +329,10 @@ class LessonFold {
     var error by mutableStateOf<String?>(null)
 }
 
-/** Saved, so a task opened from a run comes back to the run still open. */
+/** Saved, so a task opened from a run comes back to the run still open, and to the change being read. */
 @Composable
 fun rememberBotFolds(chat: SessionKey, scope: CoroutineScope): BotFolds =
-    rememberSaveable(chat, saver = listSaver({ it.runs.toList() }, { BotFolds(scope, it) })) { BotFolds(scope) }
+    rememberSaveable(chat, saver = listSaver({ listOf(ArrayList(it.runs), ArrayList(it.read)) }, { (runs, read) -> BotFolds(scope, runs, read) })) { BotFolds(scope) }
 
 /** One row of a bot's chat with what goes above it: the NEW divider and a time label. */
 @Composable
@@ -658,9 +663,8 @@ private fun LearnedRow(key: SessionKey, item: BotItem.Learned, folds: BotFolds, 
     val store = LocalStore.current
     val fold = folds.lesson(item.id)
 
-    fun toggle() {
-        if (fold.open) { fold.open = false; opened(false); return }
-        opened(true)
+    /** `asked`: by a tap, which is told why a read failed. */
+    fun show(asked: Boolean) {
         if (fold.rows != null) { fold.open = true; return }
         if (fold.reading) return
         fold.reading = true
@@ -673,11 +677,23 @@ private fun LearnedRow(key: SessionKey, item: BotItem.Learned, folds: BotFolds, 
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                fold.error = e.message ?: "The change couldn't be read."
+                if (asked) fold.error = e.message ?: "The change couldn't be read."
             } finally {
                 fold.reading = false
             }
         }
+    }
+
+    fun toggle() {
+        val open = !fold.open
+        opened(open)
+        if (open) show(asked = true) else fold.open = false
+    }
+
+    LaunchedEffect(fold) {
+        if (!fold.reopen) return@LaunchedEffect
+        fold.reopen = false
+        show(asked = false)
     }
 
     Column(Modifier.fillMaxWidth().animateContentSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
