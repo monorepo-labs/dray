@@ -462,7 +462,10 @@ fn actions(app: &App, item: &Item) -> Option<El> {
         // Answered, only the answer is left.
         return match written {
             Some(written) => Some(line.child(written)),
-            None => (!item.done).then(|| line.child(reply_button(app, item).ml(-10.0))),
+            None => (!item.done).then(|| {
+                line.child(reply_button(app, item).ml(-10.0))
+                    .child(read_button(app, item))
+            }),
         };
     }
     let writes = written.is_some();

@@ -49,7 +49,7 @@ One post per update, newest first. A finished post is the chat's unread last mes
 - At once after Mark as read.
 - When the reader reads the chat of a finished post.
 - When a question or prompt is answered in the chat instead.
-- A question or prompt stays until it is answered, in the Feed or in the chat. A reply never answers a card. A question a bot asks in a message has no Skip and nothing to dismiss it with: a reply is its answer.
+- A question card or prompt stays until it is answered, in the Feed or in the chat. A reply never answers a card. A question asked in a message has no Skip: a reply is its answer, and Mark as read puts it away.
 - Any other post stays.
 
 ## What each button does
@@ -58,7 +58,7 @@ One post per update, newest first. A finished post is the chat's unread last mes
 |---|---|---|
 | Like | Work done, work to review | Sends a 👍: a reaction on a bot's message, a message to one of the reader's own tasks. The heart turns red, the label stays "Like", nothing moves |
 | Reply | Beside Like | Opens the input in its own place. Like folds to its heart |
-| Mark as read | After Reply, on work done and work to review | Clears the post at once and marks that chat read. Sends nothing to the bot or task. Stays after a like or a reply |
+| Mark as read | After Reply, on every message | Clears the post at once, marks that chat read and closes the questions asked in that message, which leave the "Waiting on you" card too. Sends nothing to the bot or task. Stays after a like, or a reply to finished work. If a question can't be closed, the post comes back and says why |
 | Reply icon | Right after Deny | Opens and closes the input under the buttons |
 | Send, or Return | The input | Sends a message to that bot or task. Shows as "You: …" and closes the input |
 | Allow once, Always allow, Deny | Permission prompt | Answers it. The buttons go, the command stays, "You: Allow once" shows |
@@ -70,9 +70,9 @@ One post per update, newest first. A finished post is the chat's unread last mes
 | Skip | Every question | Skips it |
 
 - A like is the same 👍 as in the chat, with all it means there: to a bot with Auto merge on, it is the go-ahead to merge.
-- A question or prompt has no Like, before or after its answer. A question card has no Reply; a question in a bot's message has only that.
+- A question or prompt has no Like, before or after its answer. A question card has no Reply; a question in a message has Reply and Mark as read.
 - Once answered, only the answer shows: no Like, no Reply. A prompt keeps its command.
-- Questions and permission prompts have no Mark as read: they are answered or skipped.
+- Question cards and permission prompts have no Mark as read: they are answered or skipped.
 - Work ready to merge has no merge button and no line about merging.
 - `react_to_message` refuses a task, so a like on one goes as an ordinary message.
 - There is no dislike. The reader says it in a reply.

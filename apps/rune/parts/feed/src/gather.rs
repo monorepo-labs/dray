@@ -143,7 +143,9 @@ fn questions<'a>(app: &'a App, id: &str) -> Vec<(&'a OpenQuestion, bool)> {
     let on_card = card_questions(app.store.questions.of(id), asking);
     let in_view = card_questions(app.store.questions.in_view(id), asking);
     let on_card = on_card.into_iter().map(|q| (q, false));
-    on_card.chain(in_view.into_iter().map(|q| (q, true))).collect()
+    let all = on_card.chain(in_view.into_iter().map(|q| (q, true)));
+    let closed = &state(app).closed;
+    all.filter(|(q, _)| !closed.contains(&q.id)).collect()
 }
 
 /// Every post there is now, newest first.

@@ -589,18 +589,10 @@ fn a_question_whose_message_comes_later_keeps_the_words_under_it() {
 #[test]
 fn a_question_left_in_a_message_is_answered_in_words() {
     let mut desk = Desk::new(&["numbers"]);
-    let chat = chat_of("ceo");
-    let left = json!([{
-        "id": "q1", "sessionId": chat, "text": "Raise prices in January?", "context": null, "source": "filed",
-        "askedAt": posts::ago(60), "eventId": words_of("numbers"),
-    }]);
-    desk.event(
-        "questions_changed",
-        json!({ "sessionId": chat, "questions": left, "inView": [] }),
-    );
+    desk.event("questions_changed", left_open(&["q1"], json!(words_of("numbers"))));
     assert_eq!(desk.keys(), [numbers()]);
     assert!(desk.shows("Raise prices in January?"));
-    assert!(desk.has("reply") && !desk.has(LIKE) && !desk.has("read"));
+    assert!(desk.has("reply") && desk.has("read") && !desk.has(LIKE));
     // Reading its chat does not answer it.
     desk.window.update(|app, _| {
         app.open(&chat_of("ceo"));
@@ -608,10 +600,96 @@ fn a_question_left_in_a_message_is_answered_in_words() {
     });
     desk.wait();
     assert_eq!(desk.keys(), [numbers()]);
-    desk.click("reply").write("Yes").press(Key::Enter);
+    desk.click("reply");
+    assert!(!desk.has("read"), "the box is in its place");
+    desk.write("Yes").press(Key::Enter);
     let sent = desk.sent("send_msg");
     assert_eq!(sent[0]["replyTo"]["questionId"], json!("q1"));
-    assert!(desk.shows("You: Yes") && !desk.has("reply"));
+    assert!(desk.shows("You: Yes") && !desk.has("reply") && !desk.has("read"));
+}
+
+/// The CEO's questions of these ids, open in the message `event`.
+fn left_open(ids: &[&str], event: Value) -> Value {
+    let chat = chat_of("ceo");
+    let question = |id: &&str| {
+        json!({
+            "id": id, "sessionId": chat, "text": "Raise prices in January?", "context": null, "source": "filed",
+            "askedAt": posts::ago(60), "eventId": event,
+        })
+    };
+    let all: Vec<Value> = ids.iter().map(question).collect();
+    json!({ "sessionId": chat, "questions": all, "inView": [] })
+}
+
+fn closing(id: &str) -> Value {
+    json!({ "sessionId": chat_of("ceo"), "id": id })
+}
+
+#[test]
+fn mark_as_read_puts_a_messages_questions_away_and_tells_no_agent() {
+    let mut desk = Desk::new(&["numbers", "migrate"]);
+    let event = json!(words_of("numbers"));
+    desk.event("questions_changed", left_open(&["q1", "q2"], event.clone()));
+    desk.counted();
+    desk.click("read");
+    assert_eq!(desk.keys(), ["ask/migrate"]);
+    assert_eq!(desk.sent("dismiss_question"), [closing("q2"), closing("q1")]);
+    assert_eq!(desk.sent("mark_session_read").len(), 1);
+    assert!(desk.sent("send_msg").is_empty() && desk.sent("react_to_message").is_empty());
+    // The server's word on the first comes while the second still stands.
+    desk.event("questions_changed", left_open(&["q1"], event));
+    assert_eq!(desk.keys(), ["ask/migrate"]);
+    desk.event("questions_changed", left_open(&[], Value::Null));
+    assert_eq!(desk.keys(), ["ask/migrate"]);
+    assert_eq!(desk.counted(), [MarkedRead]);
+}
+
+#[test]
+fn a_question_in_no_message_is_put_away_too() {
+    let mut desk = Desk::new(&[]);
+    desk.event("questions_changed", left_open(&["q1"], Value::Null));
+    assert_eq!(desk.keys(), ["question/q1"]);
+    desk.click("read");
+    assert!(desk.keys().is_empty());
+    assert_eq!(desk.sent("dismiss_question"), [closing("q1")]);
+    assert!(desk.sent("send_msg").is_empty());
+}
+
+#[test]
+fn a_question_that_could_not_be_put_away_comes_back_with_why() {
+    for (names, event, key) in [
+        (&["numbers"][..], json!(words_of("numbers")), numbers()),
+        (&[][..], Value::Null, "question/q1".into()),
+    ] {
+        // Seen leaving, and gone at once.
+        for still in [false, true] {
+            let mut desk = Desk::new(names);
+            desk.window.update(move |app, _| {
+                let mut window = app.window.get();
+                window.reduced_motion = still;
+                app.window.set(window);
+            });
+            desk.event("questions_changed", left_open(&["q1"], event.clone()));
+            desk.counted();
+            desk.refuses.store(true, Ordering::Relaxed);
+            desk.click("read");
+            assert_eq!(desk.keys(), [key.as_str()]);
+            assert!(desk.shows("lost the connection to This Mac") && desk.items()[0].waits());
+            assert!(desk.sent("mark_session_read").is_empty());
+            assert_eq!(desk.counted(), []);
+            desk.refuses.store(false, Ordering::Relaxed);
+            desk.click("read");
+            assert!(desk.keys().is_empty());
+            assert_eq!(desk.counted(), [MarkedRead]);
+        }
+    }
+}
+
+#[test]
+fn cards_have_no_mark_as_read() {
+    for card in ["pricing", "reminders", "migrate"] {
+        assert!(!Desk::new(&[card]).has("read"), "{card}");
+    }
 }
 
 #[test]

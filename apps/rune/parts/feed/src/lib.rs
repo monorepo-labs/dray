@@ -22,6 +22,7 @@ mod view;
 mod words;
 
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -39,6 +40,9 @@ pub struct Feed;
 struct State {
     heard: Heard,
     items: Vec<Item>,
+    /// Questions put away here, by id. Kept, as the server's word that one has
+    /// gone may come after it said so.
+    closed: HashSet<String>,
     /// What the posts were last worked out from.
     basis: Option<u64>,
     /// The window's clock, at the last frame.

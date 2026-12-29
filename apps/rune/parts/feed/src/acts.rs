@@ -86,15 +86,56 @@ fn liked(app: &mut App, key: &str, session: &str, landed: Result<(), String>) {
     }
 }
 
-/// Clears a post and reads its chat. Nobody is told.
+/// Clears a post, puts away the questions in it and reads its chat. No agent is
+/// told.
 pub fn mark_read(app: &mut App, key: &str, tx: &mut Tx) {
-    let Some(session) = find(app, key).map(|i| i.session.clone()) else {
+    let Some(item) = find(app, key) else { return };
+    let Body::Said { event, questions, .. } = &item.body else {
         return;
     };
-    count(app, FeedCount::MarkedRead);
+    let post = Cleared {
+        key: key.into(),
+        session: item.session.clone(),
+        event: event.clone(),
+    };
+    let questions = questions.clone();
     deal(app, key, true);
     items::leave(app, key, tx);
-    read_chat(app, &session);
+    app.part_mut::<State>().closed.extend(questions.iter().cloned());
+    close(app, post, questions);
+}
+
+/// A post on its way out, as it may have to come back.
+struct Cleared {
+    key: String,
+    session: String,
+    event: Option<String>,
+}
+
+/// Puts the questions away one after another, then reads the chat. The first that
+/// stays open brings the post back with those that are left.
+fn close(app: &mut App, post: Cleared, mut left: Vec<String>) {
+    let Some(id) = left.pop() else {
+        count(app, FeedCount::MarkedRead);
+        return read_chat(app, &post.session);
+    };
+    let args = json!({ "sessionId": post.session, "id": id });
+    app.call("dismiss_question", args, move |app, reply, tx| {
+        let Err(e) = reply else {
+            return close(app, post, left);
+        };
+        if !app.feed_on() {
+            return;
+        }
+        deal(app, &post.key, false);
+        let state = app.part_mut::<State>();
+        state.closed.retain(|q| *q != id && !left.contains(q));
+        // The post may have gone already, and `deal` with it.
+        if let Some(event) = &post.event {
+            state.heard.deal(&post.session, event, false);
+        }
+        items::come_back(app, &id, error_text(&e), tx);
+    });
 }
 
 /// What a reply to `item` says it is about.
