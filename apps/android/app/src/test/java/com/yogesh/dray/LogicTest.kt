@@ -80,6 +80,10 @@ class LogicTest {
         assertTrue(t.part && t.running)
         // The first run may have begun above, so it says no "Read 2 files"; the next is all here.
         assertEquals(listOf("20", "22", "24", "group-25"), t.work.map { it.id })
+        // Its line names the work, with no number to be wrong.
+        assertEquals("Tool calls · messages", summaryLabel(t.work, counted = false))
+        assertEquals("Tool calls", summaryLabel(t.work.take(1), counted = false))
+        assertEquals("Messages", summaryLabel(t.work.subList(2, 3), counted = false))
         // Whole once the page above is laid down, on its prompt and with its full count.
         val whole = listOf(event("1", """{"type":"user_message","text":"go"}"""), tool("2", "c0"), result("3", "c0")) + part
         assertFalse(beginsInside(whole, 40))

@@ -89,13 +89,13 @@ fun TurnView(turn: Turn) {
         if (collapsible || turn.running) {
             segments.forEachIndexed { i, seg ->
                 val isOpen = open[i] == true
-                // A part's first stretch began before what is here: it draws no count.
+                // A part's first stretch began before what is here: its line names the work and counts none.
                 val counted = !turn.part || i > 0
                 if (turn.running && i == segments.lastIndex) {
                     LiveWork(seg.items, isOpen, counted) { open[i] = !isOpen }
                 } else {
                     if (seg.items.isNotEmpty()) {
-                        if (counted) SummaryToggle(summaryLabel(seg.items), isOpen) { open[i] = !isOpen }
+                        SummaryToggle(summaryLabel(seg.items, counted), isOpen) { open[i] = !isOpen }
                         if (!isOpen) Thumbnails(foldedImages(seg.items))
                         AnimatedVisibility(isOpen, enter = fadeIn(), exit = fadeOut()) {
                             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) { seg.items.forEach { ItemRow(it) } }
@@ -115,11 +115,11 @@ fun TurnView(turn: Turn) {
     }
 }
 
-/** A running turn's newest rows, the older ones behind a summary until opened, or left out where they can't be `counted` yet. */
+/** A running turn's newest rows, the older ones behind a summary until opened, with no number where they can't be `counted` yet. */
 @Composable
 private fun LiveWork(items: List<Item>, open: Boolean, counted: Boolean, toggle: () -> Unit) {
     val hidden = if (items.size > LIVE_ROWS) items.dropLast(LIVE_ROWS) else emptyList()
-    if (hidden.isNotEmpty() && counted) SummaryToggle(summaryLabel(hidden), open, toggle)
+    if (hidden.isNotEmpty()) SummaryToggle(summaryLabel(hidden, counted), open, toggle)
     val shown = if (open) items else items.takeLast(LIVE_ROWS)
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) { shown.forEach { ItemRow(it) } }
 }

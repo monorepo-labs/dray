@@ -38,11 +38,12 @@ reads and drives it over the same WebSocket the desktop and iOS use
   foot; later opens read quietly (`serverRead`).
 - **A turn too long to come at once opens on its newest part** (#2788): that
   first read says `part` beside `lite`. A part is told by its first event being
-  no prompt while `olderBefore` is set (`beginsInside`), and draws no count of
-  its work, its first run of calls included, until `get_session_page` has
-  brought the rest, read as its top is reached. A server from before `part`
-  sends the turn whole. Later reads ask for the turn whole, being laid over what
-  is held, and a part never joins a held event: it could sit past a gap.
+  no prompt while `olderBefore` is set (`beginsInside`), and names its work
+  without a count ("Tool calls · messages"), its first run of calls included,
+  until `get_session_page` has brought the rest, read as its top is reached. A
+  server from before `part` sends the turn whole. Later reads ask for the turn
+  whole, being laid over what is held, and a part never joins a held event: it
+  could sit past a gap.
 - **A socket reading connected is not trusted** (iOS's #1635). One the server
   dropped while the phone slept stays open here and silent, and the app is
   frozen in the background, so no ping runs to find it. Coming back to the

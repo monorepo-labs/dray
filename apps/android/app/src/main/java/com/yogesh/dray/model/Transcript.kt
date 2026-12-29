@@ -185,8 +185,8 @@ fun foldedImages(items: List<Item>): List<ImageRef> = items.flatMap {
 
 fun plural(n: Int, word: String) = "$n $word${if (n == 1) "" else "s"}"
 
-/** "3 tool calls · 1 message", the desktop's summary line. */
-fun summaryLabel(items: List<Item>): String {
+/** "3 tool calls · 1 message", the desktop's summary line; "Tool calls · messages" where only some may be here to be `counted`. */
+fun summaryLabel(items: List<Item>, counted: Boolean = true): String {
     var calls = 0
     var messages = 0
     for (item in items) when (item) {
@@ -195,6 +195,8 @@ fun summaryLabel(items: List<Item>): String {
         is Item.Text -> messages++
         else -> {}
     }
+    if (!counted) return listOfNotNull("tool calls".takeIf { calls > 0 }, "messages".takeIf { messages > 0 })
+        .joinToString(" · ").ifEmpty { "steps" }.replaceFirstChar(Char::uppercase)
     val parts = buildList {
         if (calls > 0) add(plural(calls, "tool call"))
         if (messages > 0) add(plural(messages, "message"))
