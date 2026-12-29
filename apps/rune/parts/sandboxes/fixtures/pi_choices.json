@@ -1,0 +1,68 @@
+{
+  "options": [
+    {
+      "id": "login",
+      "label": "Sign in",
+      "needsKey": false,
+      "command": null,
+      "hint": null
+    },
+    {
+      "id": "api_key",
+      "label": "API key",
+      "needsKey": true,
+      "command": null,
+      "hint": null
+    }
+  ],
+  "providers": [
+    {
+      "id": "anthropic",
+      "label": "Anthropic"
+    },
+    {
+      "id": "openai",
+      "label": "OpenAI"
+    },
+    {
+      "id": "google",
+      "label": "Google Gemini"
+    },
+    {
+      "id": "openrouter",
+      "label": "OpenRouter"
+    },
+    {
+      "id": "groq",
+      "label": "Groq"
+    },
+    {
+      "id": "cerebras",
+      "label": "Cerebras"
+    },
+    {
+      "id": "xai",
+      "label": "xAI"
+    },
+    {
+      "id": "mistral",
+      "label": "Mistral"
+    },
+    {
+      "id": "vercel-ai-gateway",
+      "label": "Vercel AI Gateway"
+    },
+    {
+      "id": "zai",
+      "label": "ZAI"
+    },
+    {
+      "id": "deepseek",
+      "label": "DeepSeek"
+    },
+    {
+      "id": "fireworks",
+      "label": "Fireworks"
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+[
+  ["2026-01-01T09:00", {"type": "user_message", "text": "Always check the narrow pane before you say it is done.", "images": [], "issues": [], "baseline": null, "queued": false, "from": null, "cwd": null}],
+  ["2026-01-01T09:00", {"type": "assistant_text", "block": null, "text": "Will do. I've written that down."}],
+  ["2026-01-01T09:01", {"type": "learned", "commit": "c0ffee", "files": [{"path": "AGENTS.md", "kind": "instructions", "change": "changed", "summary": "Check the narrow pane before saying a change is done, at 320 points and at 420 points across both modes"}, {"path": ".claude/skills/narrow/SKILL.md", "kind": "skill", "change": "added", "summary": "Look at the narrow pane"}, {"path": "memory/2026-01-01-panes.md", "kind": "memory", "change": "removed", "summary": "Panes start at 420 points"}]}],
+  ["2026-01-01T09:01", {"type": "learned_undone", "commit": "c0ffee", "path": "memory/2026-01-01-panes.md"}],
+  ["2026-01-01T09:02", {"type": "user_message", "text": "Thanks!", "images": [], "issues": [], "baseline": null, "queued": false, "from": null, "cwd": null, "replyTo": {"eventId": "e1", "text": "Will do. I've written that down.", "questionId": null, "taskId": null, "need": null}}],
+  ["2026-01-01T09:02", {"type": "assistant_text", "block": null, "text": "Any time."}],
+  ["2026-01-01T09:02", {"type": "reaction", "messageId": "e0", "emoji": "👀", "byUser": false}],
+  ["2026-01-01T09:02", {"type": "reaction", "messageId": "e4", "emoji": "❤️", "byUser": false}],
+  ["2026-01-01T09:03", {"type": "reaction", "messageId": "e1", "emoji": "👍", "byUser": true}],
+  ["2026-01-01T09:03", {"type": "reaction", "messageId": "e5", "emoji": "🎉", "byUser": true}]
+]

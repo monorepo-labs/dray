@@ -528,7 +528,7 @@ async fn open_session(
                 // its own tools. `elicitation.form` is what lets OpenCode 2's
                 // `question` tool reach the reader; 1 ignores it.
                 "clientCapabilities": {"elicitation": {"form": {}}},
-                "clientInfo": {"name": "dray", "title": "Dray", "version": env!("CARGO_PKG_VERSION")},
+                "clientInfo": {"name": "dray", "title": "Dray", "version": crate::about::version()},
             }),
         )
         .await?;

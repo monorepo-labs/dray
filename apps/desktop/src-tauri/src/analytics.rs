@@ -824,7 +824,7 @@ static HELD: Mutex<Vec<Value>> = Mutex::new(Vec::new());
 /// own opt-out was read already; the app reads the app's.
 fn hold(properties: Value) {
     let Value::Object(mut props) = properties else { return };
-    props.insert("server_version".into(), option_env!("DRAY_CLI_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")).into());
+    props.insert("server_version".into(), option_env!("DRAY_CLI_VERSION").unwrap_or(crate::about::version()).into());
     let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
     if held.len() < HOLD_MAX {
         held.push(Value::Object(props));
@@ -1016,7 +1016,8 @@ static DAILY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// what was counted meanwhile.
 async fn add_daily(file: &'static str, props: Value, n: u64, at: String) {
     // Kept on disk until the day is sent, so an added agent's id never lands.
-    let Value::Object(props) = without_acp_ids(props) else { return };
+    let Value::Object(mut props) = without_acp_ids(props) else { return };
+    props.extend(app_properties());
     let _held = DAILY.lock().await;
     let Ok(home) = crate::store::get_home_app_dir().await else { return };
     let path = home.join(file);
@@ -1163,7 +1164,7 @@ static COUNTED: Mutex<Vec<Counted>> = Mutex::new(Vec::new());
 fn count(event: &'static str, keys: &[&str], properties: Value) {
     let Value::Object(props) = properties else { return };
     let mut props: Map<String, Value> = props.into_iter().filter(|(k, v)| keys.contains(&k.as_str()) && short_scalar(v)).collect();
-    props.insert("server_version".into(), option_env!("DRAY_CLI_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")).into());
+    props.insert("server_version".into(), option_env!("DRAY_CLI_VERSION").unwrap_or(crate::about::version()).into());
     let at = chrono::Local::now().to_rfc3339();
     let mut counted = COUNTED.lock().unwrap_or_else(|e| e.into_inner());
     let same_day = |c: &Counted| c.at.get(..10) == at.get(..10);
@@ -1839,18 +1840,21 @@ fn event_properties(properties: Value) -> Map<String, Value> {
     // also `$set` on the person.
     props.insert(
         "$raw_user_agent".into(),
-        format!(
-            "Dray/{} ({}; {})",
-            env!("CARGO_PKG_VERSION"),
-            std::env::consts::OS,
-            std::env::consts::ARCH
-        )
-        .into(),
+        format!("{} ({}; {})", crate::about::user_agent(), std::env::consts::OS, std::env::consts::ARCH).into(),
     );
     if let Value::Object(extra) = properties {
         props.extend(extra);
     }
     props
+}
+
+/// Which app this is. One project hears from more than one over this core, and
+/// their versions alone would have to be told apart by hand. A day's turns are
+/// saved with it: the other app may be the one that sends them.
+fn app_properties() -> Map<String, Value> {
+    let version = crate::about::version();
+    let said = [("app", crate::about::app()), ("app_version", version), ("channel", crate::about::channel(version))];
+    said.into_iter().map(|(key, word)| (key.into(), word.into())).collect()
 }
 
 /// What every event carries, built once.
@@ -1865,7 +1869,7 @@ fn base_properties() -> &'static Map<String, Value> {
 
     BASE.get_or_init(|| {
         let mut props = Map::new();
-        props.insert("app_version".into(), env!("CARGO_PKG_VERSION").into());
+        props.extend(app_properties());
         props.insert("os".into(), std::env::consts::OS.into());
         props.insert("arch".into(), std::env::consts::ARCH.into());
         // Only reachable by a debug build compiled *with* a key, which is not
@@ -2216,7 +2220,9 @@ mod tests {
         let props = base_properties();
 
         assert_eq!(props["source"], json!("app"));
-        assert_eq!(props["app_version"], json!(env!("CARGO_PKG_VERSION")));
+        assert_eq!(props["app"], json!("tauri"));
+        assert_eq!(props["app_version"], json!(crate::about::version()));
+        assert_eq!(props["channel"], json!(crate::about::channel(crate::about::version())));
         assert!(props.contains_key("os"));
         assert!(props.contains_key("arch"));
     }

@@ -1,0 +1,14 @@
+{
+  "url": "https://mcp.drayhq.com",
+  "assistants": [
+    { "id": "a1", "name": "Claude", "access": "full", "servers": "any", "usedAt": "2026-01-01T09:00:00Z" },
+    { "id": "a2", "name": "ChatGPT", "access": "read", "servers": ["s1", "s3"], "usedAt": "2025-12-30T12:00:00Z" },
+    { "id": "a3", "name": "Grok", "access": "full", "servers": ["s2"], "usedAt": "2026-01-01T12:00:00Z" },
+    { "id": "a4", "name": "Cursor", "access": "full", "servers": [], "usedAt": "2025-05-04T12:00:00Z" }
+  ],
+  "servers": [
+    { "id": "s1", "name": "Mac", "org": "Home" },
+    { "id": "s2", "name": "Mac", "org": "Work" },
+    { "id": "s3", "name": "Build box", "org": "Work" }
+  ]
+}

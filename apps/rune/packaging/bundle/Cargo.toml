@@ -1,0 +1,14 @@
+# No crate, and nothing builds it. Tauri's bundler reads a binary's name and
+# its target folder off a manifest beside its config; build.sh puts the app's
+# own binary there.
+[package]
+name = "dray"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "dray"
+path = "../../app/src/main.rs"
+
+[workspace]

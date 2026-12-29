@@ -888,6 +888,21 @@ pub fn is_unparsed_result(line: &str) -> bool {
         .is_ok_and(|v| v.get("type").and_then(Value::as_str) == Some("result"))
 }
 
+/// The type or subtype the CLI gave a line only a catch-all caught, `None` for
+/// a modelled one. Read off the line, since the catch-alls keep nothing.
+pub fn unmodeled_name(event: &ClaudeCodeEvent, line: &str) -> Option<String> {
+    let field = match event {
+        ClaudeCodeEvent::System(SystemEvent::Unrecognized)
+        | ClaudeCodeEvent::Result(ResultEvent::Unrecognized) => "subtype",
+        ClaudeCodeEvent::Unrecognized => "type",
+        _ => return None,
+    };
+    let name = serde_json::from_str::<Value>(line)
+        .ok()
+        .and_then(|v| v.get(field)?.as_str().map(str::to_string));
+    Some(name.unwrap_or_default())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskUsage {
     pub total_tokens: u64,
@@ -1594,6 +1609,22 @@ mod tests {
             event,
             ClaudeCodeEvent::System(SystemEvent::Unrecognized)
         ));
+    }
+
+    /// An unmodelled line is filed under the CLI's own name for it, whichever
+    /// catch-all took it, and a modelled one under none.
+    #[test]
+    fn an_unmodeled_line_is_named_by_the_cli() {
+        let named = |line: &str| unmodeled_name(&parse_line(line).unwrap(), line);
+
+        let system = r#"{"type":"system","subtype":"from_the_future","text":"private"}"#;
+        assert_eq!(named(system).as_deref(), Some("from_the_future"));
+        let result = r#"{"type":"result","subtype":"error_max_moons","result":"private"}"#;
+        assert_eq!(named(result).as_deref(), Some("error_max_moons"));
+        let line_type = r#"{"type":"moon_phase","subtype":"private"}"#;
+        assert_eq!(named(line_type).as_deref(), Some("moon_phase"));
+
+        assert_eq!(named(r#"{"type":"tool_progress"}"#), None);
     }
 
     /// The one pair across the committed captures that used to fall to the

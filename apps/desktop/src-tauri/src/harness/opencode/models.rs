@@ -180,6 +180,7 @@ fn parse_api(out: &str) -> Vec<Model> {
                     .is_none_or(|kinds| kinds.iter().any(|k| k == "image")),
                 secondary: false,
                 supports_fast: false,
+                free: free(row),
             })
         })
         .collect()
@@ -233,7 +234,24 @@ fn row_to_model(header: &str, row: &Value) -> Option<Model> {
         // The reader stars their own shortlist, as on pi.
         secondary: false,
         supports_fast: false,
+        free: free(row),
     })
+}
+
+/// Whether a row's prices are all zero. OpenCode 2 lists a price per tier and
+/// OpenCode 1 a single one; `None` where neither names both of its rates.
+fn free(row: &Value) -> Option<bool> {
+    let cost = row.get("cost")?;
+    let tiers = cost.as_array().map_or(std::slice::from_ref(cost), Vec::as_slice);
+    if tiers.is_empty() {
+        return None;
+    }
+    let mut free = true;
+    for tier in tiers {
+        let rate = |name: &str| tier.get(name).and_then(Value::as_f64);
+        free &= rate("input")? == 0.0 && rate("output")? == 0.0;
+    }
+    Some(free)
 }
 
 /// The ladder out of `variants`, in Dray's order. OpenCode names levels it
@@ -265,6 +283,7 @@ fn unlisted(id: &ModelId) -> Model {
         accepts_images: true,
         secondary: false,
         supports_fast: false,
+        free: None,
     }
 }
 
@@ -299,6 +318,18 @@ mod tests {
         assert_eq!(models[2].id.as_str(), "orcarouter/obsidian/Qwen3.8-27B");
         assert_eq!(models[2].provider, "orcarouter");
         assert!(models[2].efforts.is_empty());
+        assert_eq!(models.iter().map(|m| m.free).collect::<Vec<_>>(), [Some(true), Some(false), Some(true)]);
+    }
+
+    #[test]
+    fn a_model_is_free_only_where_every_price_says_so() {
+        let said = |cost: Value| free(&serde_json::json!({ "cost": cost }));
+        assert_eq!(said(serde_json::json!([{ "input": 0, "output": 0 }, { "input": 1, "output": 0 }])), Some(false));
+        for unsaid in [serde_json::json!([]), serde_json::json!({}), serde_json::json!({ "input": 0 }), Value::Null] {
+            assert_eq!(said(unsaid), None);
+        }
+        assert_eq!(free(&serde_json::json!({})), None);
+        assert_eq!(unlisted(&ModelId::new("opencode/x-free")).free, None, "its name says nothing");
     }
 
     #[test]
@@ -324,6 +355,7 @@ mod tests {
         // A model id holding a slash of its own stays whole after the provider.
         assert_eq!(models[2].id.as_str(), "openrouter/upstage/solar-mini-4-5");
         assert_eq!(models[2].provider, "openrouter");
+        assert_eq!(models.iter().map(|m| m.free).collect::<Vec<_>>(), [Some(false), Some(true), Some(false)]);
     }
 
     /// The reader's bug: a server mid-load had served one provider's rows, and

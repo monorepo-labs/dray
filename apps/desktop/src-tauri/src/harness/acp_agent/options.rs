@@ -200,6 +200,7 @@ pub fn models(offered: &Offered) -> Vec<Model> {
             accepts_images: true,
             secondary: false,
             supports_fast: false,
+            free: None,
         })
         .collect()
 }
@@ -224,6 +225,7 @@ pub async fn find(agent: &str, id: &ModelId) -> Option<Model> {
         accepts_images: true,
         secondary: false,
         supports_fast: false,
+        free: None,
     }))
 }
 

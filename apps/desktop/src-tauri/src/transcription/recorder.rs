@@ -12,7 +12,7 @@ use ts_rs::TS;
 
 use super::audio::{self, Recording};
 use super::live::Live;
-use super::{engine, ready_model, recordings, transcribe_audio, unsupported, TranscribeOutcome, TranscriptionModel};
+use super::{engine, ready_model, recordings, transcribe_audio, unsupported, TranscribeOutcome, TranscriptionModel, HOSTED};
 use crate::settings;
 
 /// The recorder, held for the process. The model lives in [`engine`].
@@ -358,16 +358,6 @@ async fn open_recorder(
 }
 
 static APP: std::sync::OnceLock<AppHandle> = std::sync::OnceLock::new();
-
-/// The dictation commands the server hands to the app, for [`answer_host`].
-pub const HOSTED: [&str; 6] = [
-    "start_transcription",
-    "stop_transcription",
-    "cut_transcription",
-    "transcription_level",
-    "cancel_transcription",
-    "retry_transcription",
-];
 
 /// Lets [`answer_host`] reach the recorder, which lives in the app's managed state.
 pub fn serve_host(app: &AppHandle) {

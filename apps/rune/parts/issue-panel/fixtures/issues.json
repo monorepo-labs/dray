@@ -1,0 +1,155 @@
+{
+ "full": {
+  "tracker": "linear",
+  "id": "u53",
+  "identifier": "DRA-53",
+  "title": "The sidebar jumps when a pull request merges",
+  "url": "https://linear.app/dray/issue/DRA-53",
+  "state": {
+   "id": "s3",
+   "name": "In Progress",
+   "kind": "started",
+   "color": "#f2c94c"
+  },
+  "priority": "high",
+  "assignee": {
+   "name": "Ada Lovelace",
+   "avatar": null
+  },
+  "author": {
+   "name": "Grace Hopper",
+   "avatar": null
+  },
+  "labels": [
+   {
+    "name": "bug",
+    "color": "#eb5757"
+   },
+   {
+    "name": "sidebar",
+    "color": "#f2c94c"
+   },
+   {
+    "name": "needs a design",
+    "color": ""
+   }
+  ],
+  "team": "Dray",
+  "project": "Desktop",
+  "updatedAt": "2025-12-29T10:00:00Z",
+  "createdAt": "2025-12-20T10:00:00Z",
+  "issueType": null,
+  "description": "A merged pull request drops its row, and every row under it moves up while the reader is **still scrolling**.\n\n![The sidebar mid-jump](https://uploads.linear.app/a/shot.png)\n\n1. Open a project with more than one screen of tasks\n2. Merge a pull request from the `gh` CLI\n\nThe log from the run that did it:\n\n[sidebar-jump.log](https://uploads.linear.app/a/log)\n\nSee [the first report](https://github.com/monorepo-labs/dray/issues/1) too.",
+  "comments": [
+   {
+    "author": {
+     "name": "Ada Lovelace",
+     "avatar": null
+    },
+    "body": "Reproduced on Linux. It only happens while `useSessions` is still settling.",
+    "createdAt": "2025-12-30T09:00:00Z",
+    "url": null
+   },
+   {
+    "author": {
+     "name": "Grace Hopper",
+     "avatar": null
+    },
+    "body": "Holding the scroll offset fixes it. I'll put up a pull request.",
+    "createdAt": "2026-01-01T09:30:00Z",
+    "url": null
+   }
+  ],
+  "states": [
+   {
+    "id": "s1",
+    "name": "Backlog",
+    "kind": "backlog",
+    "color": "#bec2c8"
+   },
+   {
+    "id": "s2",
+    "name": "Todo",
+    "kind": "unstarted",
+    "color": "#e2e2e2"
+   },
+   {
+    "id": "s3",
+    "name": "In Progress",
+    "kind": "started",
+    "color": "#f2c94c"
+   },
+   {
+    "id": "s4",
+    "name": "In Review",
+    "kind": "started",
+    "color": "#4cb782"
+   },
+   {
+    "id": "s5",
+    "name": "Done",
+    "kind": "completed",
+    "color": "#5e6ad2"
+   },
+   {
+    "id": "s6",
+    "name": "Canceled",
+    "kind": "canceled",
+    "color": "#95a2b3"
+   }
+  ]
+ },
+ "github": {
+  "tracker": "github",
+  "id": "I_1",
+  "identifier": "acme/web#1204",
+  "title": "Pricing page: the yearly toggle resets on a narrow window and nothing says why it did",
+  "url": "https://github.com/acme/web/issues/1204",
+  "state": {
+   "id": "open",
+   "name": "Open",
+   "kind": "unstarted",
+   "color": "#1a7f37"
+  },
+  "priority": "none",
+  "assignee": null,
+  "author": {
+   "name": "mona",
+   "avatar": null
+  },
+  "labels": [
+   {
+    "name": "good first issue",
+    "color": "#7057ff"
+   },
+   {
+    "name": "wontfix",
+    "color": "#ffffff"
+   }
+  ],
+  "team": "Dray",
+  "project": null,
+  "updatedAt": "2025-12-29T10:00:00Z",
+  "createdAt": "2025-12-20T10:00:00Z",
+  "issueType": {
+   "name": "Bug",
+   "color": "#d73a4a"
+  },
+  "description": null,
+  "comments": [],
+  "states": [
+   {
+    "id": "open",
+    "name": "Open",
+    "kind": "unstarted",
+    "color": "#1a7f37"
+   },
+   {
+    "id": "closed",
+    "name": "Closed",
+    "kind": "completed",
+    "color": "#8250df"
+   }
+  ]
+ }
+}

@@ -1,0 +1,10 @@
+{"app":"dray-rune","start":{"first":217,"done":467,"frames":65},"chat":{"first":46,"done":63,"frames":51},"key":{"median":54.3,"p95":79.4,"worst":83.2,"n":78}}
+{"app":"dray-react","start":{"first":377,"done":944,"frames":107},"chat":{"first":67,"done":151,"frames":49},"key":{"median":55.6,"p95":65.1,"worst":121.5,"n":78}}
+{"app":"dray-react","start":{"first":365,"done":932,"frames":93},"chat":{"first":67,"done":150,"frames":42},"key":{"median":55.9,"p95":63.4,"worst":90.7,"n":78}}
+{"app":"dray-rune","start":{"first":219,"done":469,"frames":48},"chat":{"first":65,"done":82,"frames":36},"key":{"median":57.8,"p95":79.4,"worst":83.7,"n":78}}
+{"app":"dray-rune","start":{"first":218,"done":468,"frames":52},"chat":{"first":55,"done":72,"frames":45},"key":{"median":50.9,"p95":78.5,"worst":83.4,"n":78}}
+{"app":"dray-react","start":{"first":372,"done":939,"frames":114},"chat":{"first":65,"done":165,"frames":52},"key":{"median":53.6,"p95":63.3,"worst":63.4,"n":78}}
+{"app":"dray-react","start":{"first":365,"done":948,"frames":105},"chat":{"first":57,"done":157,"frames":43},"key":{"median":53.2,"p95":63.2,"worst":66.8,"n":78}}
+{"app":"dray-rune","start":{"first":218,"done":468,"frames":62},"chat":{"first":34,"done":51,"frames":44},"key":{"median":51.2,"p95":79.2,"worst":83.6,"n":78}}
+{"app":"dray-rune","start":{"first":222,"done":472,"frames":77},"chat":{"first":42,"done":59,"frames":45},"key":{"median":57.1,"p95":78.3,"worst":83.3,"n":78}}
+{"app":"dray-react","start":{"first":362,"done":929,"frames":102},"chat":{"first":57,"done":140,"frames":49},"key":{"median":54.2,"p95":66.1,"worst":69,"n":78}}

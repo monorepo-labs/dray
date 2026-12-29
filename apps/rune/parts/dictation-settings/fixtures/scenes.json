@@ -1,0 +1,301 @@
+{
+ "nothing-installed": {
+  "machines": {
+   "local": {}
+  }
+ },
+ "selected-and-downloading": {
+  "machines": {
+   "local": {
+    "installed": [
+     "parakeet-unified-en-0.6b",
+     "whisper-small"
+    ],
+    "selectedModel": "parakeet-unified-en-0.6b",
+    "ready": true,
+    "downloads": [
+     {
+      "modelId": "nemotron-3.5-asr-streaming-0.6b",
+      "received": 315459580,
+      "total": 751094240,
+      "error": null,
+      "cancelled": false
+     }
+    ]
+   }
+  }
+ },
+ "no-microphone": {
+  "machines": {
+   "local": {
+    "installed": [
+     "parakeet-unified-en-0.6b",
+     "whisper-small"
+    ],
+    "selectedModel": "parakeet-unified-en-0.6b",
+    "ready": true,
+    "devices": [],
+    "muteWhileRecording": false
+   }
+  }
+ },
+ "microphone-picked": {
+  "machines": {
+   "local": {
+    "installed": [
+     "parakeet-unified-en-0.6b",
+     "whisper-small"
+    ],
+    "selectedModel": "parakeet-unified-en-0.6b",
+    "ready": true,
+    "selectedDevice": "USB Condenser Microphone Mono"
+   }
+  }
+ },
+ "failed": {
+  "machines": {
+   "local": {
+    "error": "no Dray server is running on /home/ada/.dray"
+   }
+  }
+ },
+ "unsupported": {
+  "machines": {
+   "local": {
+    "unsupported": "This server's CPU has no AVX2, which transcription needs.",
+    "devices": []
+   }
+  }
+ },
+ "two-servers": {
+  "servers": [
+   {
+    "id": "s1",
+    "name": "studio",
+    "status": "connected",
+    "transcription": true,
+    "cloud": false,
+    "kind": "server"
+   },
+   {
+    "id": "s2",
+    "name": "build-box",
+    "status": "connected",
+    "transcription": true,
+    "cloud": false,
+    "kind": "server"
+   }
+  ],
+  "machines": {
+   "local": {
+    "installed": [
+     "parakeet-unified-en-0.6b",
+     "whisper-small"
+    ],
+    "selectedModel": "parakeet-unified-en-0.6b",
+    "ready": true
+   },
+   "s1": {
+    "installed": [
+     "canary-180m-flash"
+    ],
+    "selectedModel": "canary-180m-flash",
+    "ready": true
+   },
+   "s2": {
+    "unsupported": "This server's CPU has no AVX2, which transcription needs.",
+    "devices": []
+   }
+  }
+ },
+ "on-a-server": {
+  "servers": [
+   {
+    "id": "s1",
+    "name": "studio",
+    "status": "connected",
+    "transcription": true,
+    "cloud": false,
+    "kind": "server"
+   },
+   {
+    "id": "s2",
+    "name": "build-box",
+    "status": "connected",
+    "transcription": true,
+    "cloud": false,
+    "kind": "server"
+   }
+  ],
+  "machines": {
+   "local": {
+    "installed": [
+     "parakeet-unified-en-0.6b",
+     "whisper-small"
+    ],
+    "selectedModel": "parakeet-unified-en-0.6b",
+    "ready": true,
+    "transcribeOn": "s1"
+   },
+   "s1": {
+    "installed": [
+     "canary-180m-flash",
+     "whisper-small"
+    ],
+    "selectedModel": "canary-180m-flash",
+    "ready": true,
+    "recommended": "canary-180m-flash",
+    "devices": []
+   },
+   "s2": {
+    "devices": []
+   }
+  }
+ },
+ "server-too-old": {
+  "servers": [
+   {
+    "id": "s4",
+    "name": "old-mac",
+    "status": "connected",
+    "transcription": true,
+    "cloud": false,
+    "kind": "server"
+   }
+  ],
+  "machines": {
+   "local": {
+    "installed": [
+     "parakeet-unified-en-0.6b",
+     "whisper-small"
+    ],
+    "selectedModel": "parakeet-unified-en-0.6b",
+    "ready": true,
+    "transcribeOn": "s4"
+   },
+   "s4": {
+    "error": "unknown command `transcription_status`"
+   }
+  }
+ },
+ "server-failed": {
+  "servers": [
+   {
+    "id": "s1",
+    "name": "studio",
+    "status": "connected",
+    "transcription": true,
+    "cloud": false,
+    "kind": "server"
+   }
+  ],
+  "machines": {
+   "local": {
+    "installed": [
+     "parakeet-unified-en-0.6b",
+     "whisper-small"
+    ],
+    "selectedModel": "parakeet-unified-en-0.6b",
+    "ready": true,
+    "transcribeOn": "s1"
+   },
+   "s1": {
+    "error": "the connection closed"
+   }
+  }
+ },
+ "server-reading": {
+  "servers": [
+   {
+    "id": "s1",
+    "name": "studio",
+    "status": "connected",
+    "transcription": true,
+    "cloud": false,
+    "kind": "server"
+   }
+  ],
+  "machines": {
+   "local": {
+    "installed": [
+     "parakeet-unified-en-0.6b",
+     "whisper-small"
+    ],
+    "selectedModel": "parakeet-unified-en-0.6b",
+    "ready": true,
+    "transcribeOn": "s1"
+   }
+  },
+  "waiting": true
+ },
+ "four-servers": {
+  "servers": [
+   {
+    "id": "s1",
+    "name": "studio",
+    "status": "connected",
+    "transcription": true,
+    "cloud": false,
+    "kind": "server"
+   },
+   {
+    "id": "s2",
+    "name": "build-box",
+    "status": "connected",
+    "transcription": true,
+    "cloud": false,
+    "kind": "server"
+   },
+   {
+    "id": "s3",
+    "name": "a-very-long-server-name-that-somebody-really-did-give-their-machine-in-the-basement-of-the-office.example.com",
+    "status": "connected",
+    "transcription": true,
+    "cloud": false,
+    "kind": "server"
+   },
+   {
+    "id": "s4",
+    "name": "old-mac",
+    "status": "connected",
+    "transcription": true,
+    "cloud": false,
+    "kind": "server"
+   }
+  ],
+  "machines": {
+   "local": {
+    "installed": [
+     "parakeet-unified-en-0.6b",
+     "whisper-small"
+    ],
+    "selectedModel": "parakeet-unified-en-0.6b",
+    "ready": true,
+    "transcribeOn": "s3"
+   },
+   "s1": {
+    "installed": [
+     "canary-180m-flash"
+    ],
+    "selectedModel": "canary-180m-flash",
+    "ready": true
+   },
+   "s2": {
+    "unsupported": "This server's CPU has no AVX2, which transcription needs."
+   },
+   "s3": {
+    "installed": [
+     "whisper-small"
+    ],
+    "ready": false
+   },
+   "s4": {
+    "error": "unknown command `transcription_status`"
+   }
+  }
+ },
+ "reading": {
+  "waiting": true,
+  "machines": {}
+ }
+}

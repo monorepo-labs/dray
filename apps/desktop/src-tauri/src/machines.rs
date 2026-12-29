@@ -414,8 +414,8 @@ pub struct Welcome {
     /// an ordinary client's and says nothing of it.
     #[serde(default)]
     pub forwarding: bool,
-    /// The server takes a phone's dictation now. Always true from Dray.app's
-    /// own server; from a `dray-serve`, only once a model is ready (#1731).
+    /// The server takes a phone's dictation now. Always true from the
+    /// Tauri app's own; from any other, only once a model is ready (#1731).
     #[serde(default)]
     pub dictation: bool,
     /// The server runs a model and answers the transcription commands, model

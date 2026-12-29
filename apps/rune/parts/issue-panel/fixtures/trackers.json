@@ -1,0 +1,93 @@
+{
+ "integrations": {
+  "linear": {
+   "tracker": "linear",
+   "userId": "1",
+   "userName": "Ada",
+   "orgName": "Dray"
+  },
+  "github": {
+   "tracker": "github",
+   "userId": "ada",
+   "userName": "ada",
+   "orgName": ""
+  },
+  "gitlab": null,
+  "gitlabReading": false,
+  "off": [],
+  "on": [
+   "github"
+  ],
+  "plugins": [
+   {
+    "id": "jira",
+    "name": "Jira",
+    "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiI+PGNpcmNsZSBjeD0iOCIgY3k9IjgiIHI9IjciIGZpbGw9ImhzbCgwIDcwJSA2MCUpIi8+PC9zdmc+",
+    "listed": null,
+    "maker": null,
+    "account": {
+     "tracker": "jira",
+     "userId": "1",
+     "userName": "Ada",
+     "orgName": "Acme"
+    },
+    "fields": [],
+    "scopes": [
+     "assigned"
+    ],
+    "commands": [
+     "create",
+     "comment",
+     "update",
+     "priority"
+    ]
+   }
+  ]
+ },
+ "filters": {
+  "teams": [
+   {
+    "id": "acme/web",
+    "name": "acme/web"
+   },
+   {
+    "id": "acme/api",
+    "name": "acme/api"
+   },
+   {
+    "id": "acme/a-repository-with-a-name-that-goes-on-for-longer-than-its-button",
+    "name": "acme/a-repository-with-a-name-that-goes-on-for-longer-than-its-button"
+   }
+  ],
+  "projects": [],
+  "labels": [
+   {
+    "name": "bug",
+    "color": "#d73a4a"
+   },
+   {
+    "name": "documentation",
+    "color": "#0075ca"
+   },
+   {
+    "name": "good first issue",
+    "color": "#7057ff"
+   },
+   {
+    "name": "wontfix",
+    "color": "#ffffff"
+   }
+  ],
+  "issueTypes": [
+   {
+    "name": "Bug",
+    "color": "#d73a4a"
+   },
+   {
+    "name": "Feature",
+    "color": "#0969da"
+   }
+  ],
+  "teamStates": {}
+ }
+}

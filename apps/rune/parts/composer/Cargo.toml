@@ -1,0 +1,20 @@
+[package]
+name = "part-composer"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+rune.workspace = true
+serde_json.workspace = true
+ui-attachments.workspace = true
+ui-base.workspace = true
+ui-splits.workspace = true
+ui-editor.workspace = true
+ui-issues.workspace = true
+ui-prs.workspace = true
+ui-signin.workspace = true
+ui-text.workspace = true
+
+[lints]
+workspace = true

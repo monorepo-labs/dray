@@ -1,0 +1,81 @@
+{
+  "single": [
+    {
+      "question": "Which package manager should the scaffold use?",
+      "header": "Manager",
+      "multiSelect": false,
+      "freeText": true,
+      "options": [
+        { "label": "pnpm", "description": "What this repo already uses.", "preview": "pnpm install --frozen-lockfile\npnpm build" },
+        { "label": "npm", "description": "Ships with Node, slower on a workspace this size, and hoists what it installs so a missing dependency can still resolve.", "preview": null },
+        { "label": "bun", "description": null, "preview": null }
+      ]
+    }
+  ],
+  "demo": [
+    {
+      "question": "Which package manager should the scaffold use?",
+      "header": "Manager",
+      "multiSelect": false,
+      "freeText": true,
+      "options": [
+        { "label": "pnpm", "description": "What this repo already uses.", "preview": null },
+        { "label": "npm", "description": null, "preview": null },
+        { "label": "bun", "description": null, "preview": null }
+      ]
+    },
+    {
+      "question": "Which checks should run on every PR?",
+      "header": "Checks",
+      "multiSelect": true,
+      "freeText": true,
+      "options": [
+        { "label": "Typecheck", "description": null, "preview": null },
+        { "label": "Unit tests", "description": null, "preview": null },
+        { "label": "Lint", "description": null, "preview": null }
+      ]
+    }
+  ],
+  "plan": [
+    {
+      "question": "Approve plan \"add-hello-txt\" and start implementation?\n\n# Add hello.txt\n\n**Context:** Add a file `hello.txt` containing 'hi' to the current folder `/home/user/acp-test/proj`.\n\n**Approach:** Write `hello.txt` with content `hi`.",
+      "header": null,
+      "multiSelect": false,
+      "freeText": false,
+      "options": [
+        { "label": "Approve and execute", "description": null, "preview": null },
+        { "label": "Refine plan", "description": null, "preview": null }
+      ]
+    }
+  ],
+  "three": [
+    {
+      "question": "Which database should the new service use?",
+      "header": "Database",
+      "multiSelect": false,
+      "freeText": true,
+      "options": [
+        { "label": "Postgres", "description": "What the web app already runs on.", "preview": null },
+        { "label": "SQLite", "description": "No server to look after.", "preview": null }
+      ]
+    },
+    {
+      "question": "Which checks should run on every PR?",
+      "header": "Checks",
+      "multiSelect": true,
+      "freeText": true,
+      "options": [
+        { "label": "Typecheck", "description": null, "preview": null },
+        { "label": "Unit tests", "description": null, "preview": null },
+        { "label": "Lint", "description": null, "preview": null }
+      ]
+    },
+    {
+      "question": "Anything else I should know before I start?",
+      "header": null,
+      "multiSelect": false,
+      "freeText": true,
+      "options": []
+    }
+  ]
+}

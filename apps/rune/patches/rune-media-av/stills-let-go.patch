@@ -1,0 +1,72 @@
+diff --git a/video/macos/asset.rs b/video/macos/asset.rs
+--- a/video/macos/asset.rs
++++ b/video/macos/asset.rs
+@@ -439,6 +439,58 @@
+     }
+ }
+ 
++#[repr(C)]
++struct VImageBuffer {
++    data: *mut std::ffi::c_void,
++    height: usize,
++    width: usize,
++    row_bytes: usize,
++}
++
++#[repr(C)]
++struct VImageCgImageFormat {
++    bits_per_component: u32,
++    bits_per_pixel: u32,
++    color_space: *const CGColorSpace,
++    bitmap_info: u32,
++    version: u32,
++    decode: *const f64,
++    rendering_intent: i32,
++}
++
++#[link(name = "Accelerate", kind = "framework")]
++unsafe extern "C" {
++    fn vImageBuffer_InitWithCGImage(
++        buffer: *mut VImageBuffer,
++        format: *mut VImageCgImageFormat,
++        background: *const f64,
++        image: *const CGImage,
++        flags: u32,
++    ) -> isize;
++}
++
++/// Converts `image` into `bytes` with vImage, to the pixels `draw_image` would draw. Drawing
++/// leaves a converted copy of the whole image in CoreGraphics' own cache, which keeps the last 32
++/// of them past the image's end. False where vImage does not take it.
++fn convert_cgimage(image: &CGImage, info: u32, space: &CGColorSpace, bytes: &mut [u8]) -> bool {
++    const NO_ALLOCATE: u32 = 512;
++    let (width, height) = (image.width(), image.height());
++    assert_eq!(bytes.len(), width * height * 4);
++    let mut buffer = VImageBuffer { data: bytes.as_mut_ptr().cast(), height, width, row_bytes: width * 4 };
++    let mut format = VImageCgImageFormat {
++        bits_per_component: 8,
++        bits_per_pixel: 32,
++        color_space: space,
++        bitmap_info: info,
++        version: 0,
++        decode: std::ptr::null(),
++        rendering_intent: 0,
++    };
++    // SAFETY: `buffer` describes `bytes`, which `NO_ALLOCATE` has vImage write to, and `format`
++    // names a color space that outlives the call.
++    unsafe { vImageBuffer_InitWithCGImage(&mut buffer, &mut format, std::ptr::null(), image, NO_ALLOCATE) == 0 }
++}
++
+ /// Draws `image` into an 8-bpc 32-bpp bitmap context configured with `info`, preserving wide-gamut
+ /// RGB sources in Display P3 and non-wide-gamut sources in sRGB.
+ fn draw_cgimage(image: &CGImage, info: u32) -> Result<(u32, u32, Vec<u8>, ColorGamut), String> {
+@@ -453,6 +505,9 @@
+     } else {
+         CGColorSpace::srgb()
+     };
++    if space.as_deref().is_some_and(|space| convert_cgimage(image, info, space, &mut bytes)) {
++        return Ok((w as u32, h as u32, bytes, gamut));
++    }
+     // SAFETY: `bytes` has length `w * h * 4` matching 8-bpc 32-bpp `info` with stride `w * 4`, and outlives `context`.
+     let context = unsafe { CGContext::new_bitmap(bytes.as_mut_ptr().cast(), w, h, 8, w * 4, space.as_deref(), info) }
+         .ok_or("CGBitmapContextCreate failed")?;

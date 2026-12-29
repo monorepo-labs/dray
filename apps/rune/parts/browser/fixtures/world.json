@@ -1,0 +1,22 @@
+{
+  "tabs": [
+    { "id": 1, "url": "http://localhost:3000/", "title": "Acme — Ship faster", "favicon": "", "active": true, "canGoBack": true },
+    { "id": 2, "url": "https://github.com/monorepo-labs/dray/pulls", "title": "Pull requests · monorepo-labs/dray", "favicon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiI+PHJlY3Qgd2lkdGg9IjE2IiBoZWlnaHQ9IjE2IiByeD0iNCIgZmlsbD0iIzI1NjNlYiIvPjxjaXJjbGUgY3g9IjgiIGN5PSI4IiByPSIzLjUiIGZpbGw9IiNmZmYiLz48L3N2Zz4=" }
+  ],
+  "history": [
+    { "url": "http://localhost:3000/pricing", "title": "Pricing — Acme", "favicon": "", "lastVisit": 1767268700000, "visits": 6 },
+    { "url": "https://github.com/monorepo-labs/dray/pulls", "title": "Pull requests · monorepo-labs/dray", "favicon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiI+PHJlY3Qgd2lkdGg9IjE2IiBoZWlnaHQ9IjE2IiByeD0iNCIgZmlsbD0iIzI1NjNlYiIvPjxjaXJjbGUgY3g9IjgiIGN5PSI4IiByPSIzLjUiIGZpbGw9IiNmZmYiLz48L3N2Zz4=", "lastVisit": 1767268600000, "visits": 3 },
+    { "url": "https://docs.rs/tokio/latest/tokio/sync/struct.OnceCell.html", "title": "OnceCell in tokio::sync, a thread-safe cell that can be written to only once - Rust documentation", "favicon": "", "lastVisit": 1767268500000, "visits": 1 },
+    { "url": "https://example.com/", "title": "", "favicon": "data:,", "lastVisit": 1767268400000, "visits": 1 }
+  ],
+  "servers": [
+    { "port": 3000, "process": "node", "mine": true, "share": "https://calm-river-41.share.drayhq.com" },
+    { "port": 5173, "process": "vite", "mine": false, "share": null }
+  ],
+  "profiles": {
+    "perTask": false,
+    "profiles": [{ "id": "default", "name": "Shared" }, { "id": "work", "name": "Work" }, { "id": "p-7f3a", "name": "Client demo" }],
+    "sessions": {},
+    "spaces": {}
+  }
+}

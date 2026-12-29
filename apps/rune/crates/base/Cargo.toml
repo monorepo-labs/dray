@@ -1,0 +1,31 @@
+[package]
+name = "ui-base"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+chrono.workspace = true
+dray-proto = { path = "../../../../crates/dray-proto" }
+dray_core.workspace = true
+env_logger.workspace = true
+futures.workspace = true
+log.workspace = true
+rune.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ui-cloud.workspace = true
+ui-code.workspace = true
+ui-faces.workspace = true
+ui-icons.workspace = true
+ui-kit.workspace = true
+ui-machines.workspace = true
+ui-store.workspace = true
+ui-theme.workspace = true
+ui-turns.workspace = true
+ui-wire.workspace = true
+unicode-segmentation = "1"
+uuid.workspace = true
+
+[lints]
+workspace = true

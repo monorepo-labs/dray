@@ -1,0 +1,66 @@
+{
+  "models": [
+    {
+      "id": "parakeet-unified-en-0.6b",
+      "name": "Parakeet Unified EN 0.6B",
+      "repo": "handy-computer/parakeet-unified-en-0.6b-gguf",
+      "languages": "English",
+      "sizeBytes": 731357568,
+      "speed": 79,
+      "accuracy": 90
+    },
+    {
+      "id": "nemotron-3.5-asr-streaming-0.6b",
+      "name": "Nemotron Streaming 3.5",
+      "repo": "handy-computer/nemotron-3.5-asr-streaming-0.6b-gguf",
+      "languages": "28 languages",
+      "sizeBytes": 751094240,
+      "speed": 84,
+      "accuracy": 82
+    },
+    {
+      "id": "canary-180m-flash",
+      "name": "Canary 180M Flash",
+      "repo": "handy-computer/canary-180m-flash-gguf",
+      "languages": "English, German, Spanish, French",
+      "sizeBytes": 218447552,
+      "speed": 98,
+      "accuracy": 88
+    },
+    {
+      "id": "whisper-small",
+      "name": "Whisper Small",
+      "repo": "handy-computer/whisper-small-gguf",
+      "languages": "99 languages",
+      "sizeBytes": 269751136,
+      "speed": 78,
+      "accuracy": 80
+    },
+    {
+      "id": "whisper-large-v3-turbo",
+      "name": "Whisper Large v3 Turbo",
+      "repo": "handy-computer/whisper-large-v3-turbo-gguf",
+      "languages": "100 languages",
+      "sizeBytes": 886381760,
+      "speed": 35,
+      "accuracy": 88
+    }
+  ],
+  "installed": [],
+  "selectedModel": null,
+  "recommended": "parakeet-unified-en-0.6b",
+  "devices": [
+    {
+      "name": "Built-in Audio Analog Stereo"
+    },
+    {
+      "name": "USB Condenser Microphone Mono"
+    }
+  ],
+  "selectedDevice": null,
+  "muteWhileRecording": true,
+  "ready": false,
+  "downloads": [],
+  "unsupported": null,
+  "transcribeOn": null
+}

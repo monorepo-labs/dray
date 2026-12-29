@@ -54,6 +54,7 @@ pub async fn find(id: &ModelId) -> Option<Model> {
         accepts_images: true,
         secondary: true,
         supports_fast: false,
+        free: None,
     })
 }
 
@@ -188,6 +189,7 @@ fn row(base: &str, label: &str, efforts: Vec<Effort>) -> Model {
         accepts_images: true,
         secondary: false,
         supports_fast: false,
+        free: None,
     }
 }
 

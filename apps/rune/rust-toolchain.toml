@@ -1,0 +1,5 @@
+# Rune itself pins 1.99.1; anything from there on builds it.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

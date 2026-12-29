@@ -1,0 +1,12 @@
+[
+  {
+    "name": "nimbus", "kind": "sandbox", "title": "Nimbus", "description": "Sandboxes on Nimbus.",
+    "author": "monorepo-labs", "repo": "monorepo-labs/dray-plugins", "commit": "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d",
+    "path": "nimbus", "version": "1.0.0", "installs": 42,
+    "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PHBhdGggZD0iTTcgMTlhNSA1IDAgMCAxLS42LTkuOTZBNiA2IDAgMCAxIDE4IDguNSA1LjI1IDUuMjUgMCAwIDEgMTcuNSAxOXoiIGZpbGw9IiMzYjgyZjYiLz48L3N2Zz4="
+  },
+  { "name": "cubicle", "kind": "sandbox", "title": "Cubicle", "description": "Sandboxes on Cubicle.", "author": "monorepo-labs", "repo": "monorepo-labs/dray-plugins", "commit": "2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e", "path": "cubicle", "version": "1.0.0", "installs": 1240 },
+  { "name": "harbor", "kind": "sandbox", "title": "Harbor", "description": "Sandboxes on Harbor.", "author": "ada", "repo": "ada/harbor", "commit": "3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f", "version": "0.3.0", "installs": 0 },
+  { "name": "quarry", "kind": "sandbox", "title": "Quarry", "description": "Sandboxes on Quarry.", "author": "ada", "repo": "ada/quarry", "commit": "4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f70", "version": "0.1.0", "installs": 1 },
+  { "name": "tasks", "kind": "issues", "title": "Tasks", "description": "A tracker, which is not drawn here.", "author": "ada", "repo": "ada/tasks", "commit": "5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f7081" }
+]

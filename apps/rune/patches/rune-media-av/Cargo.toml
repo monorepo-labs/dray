@@ -1,0 +1,61 @@
+# Stands in for Rune's `rune-media-av`, through `[patch]` in the workspace's Cargo.toml.
+# README.md says why, and how it moves with the pin.
+[package]
+name = "rune-media-av"
+version = "0.0.1"
+edition.workspace = true
+publish.workspace = true
+license = "MIT"
+
+# Rune's own tests run in Rune.
+[lib]
+path = "lib.rs"
+test = false
+doctest = false
+
+# The same as Rune's, bar the web, which this app is not built for.
+[features]
+default = ["ios-media", "macos-media", "metal-backend", "metal-wgsl-compiler", "web-video", "wgsl-compiler", "windows-media", "rune-media-surface/default"]
+audio-decode = ["dep:rune-audio"]
+ios-media = ["rune-objc/av-foundation", "rune-objc/core-media"]
+macos-media = ["rune-objc/av-foundation", "rune-objc/core-media"]
+metal-backend = ["rune-media-surface/metal-backend", "rune-gpu/metal-backend"]
+ogg-audio = ["ios-media", "macos-media", "dep:rune-audio"]
+web-audio = []
+web-video = ["web-audio", "rune-media-surface/web-video"]
+wgsl-compiler = ["rune-media-surface/wgsl-compiler", "rune-gpu/wgsl-compiler"]
+metal-wgsl-compiler = ["wgsl-compiler", "rune-media-surface/metal-wgsl-compiler", "rune-gpu/metal-wgsl-compiler"]
+wgpu-metal-fallback = []
+windows-media = []
+
+[dependencies]
+bytemuck = { version = "1.25", features = ["min_const_generics"] }
+rune-audio = { workspace = true, optional = true }
+rune-core.workspace = true
+rune-gpu.workspace = true
+rune-image.workspace = true
+rune-media-surface.workspace = true
+rune-staging.workspace = true
+
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+rune-objc = { workspace = true, features = ["core-graphics", "core-video", "foundation", "io-surface", "metal"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+rune-win32.workspace = true
+
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rune-dbus.workspace = true
+
+# Unused: it changes with the pin, and that is what runs build.rs again.
+[build-dependencies]
+rune-core.workspace = true
+
+# Through `rune`, so the test still says something with the `[patch]` line out.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+rune.workspace = true
+
+[lints]
+workspace = true

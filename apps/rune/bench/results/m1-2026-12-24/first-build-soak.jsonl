@@ -1,0 +1,2 @@
+{"label":"soak","mb":537,"app":"dray-react","cpu":20.3,"minstr":163,"mw":14,"processes":4,"browser":false,"windowServer":10.1,"load":25.1,"others":35.4,"builds":0,"front":"dray-react","touched":false,"at":"2026-12-24T15:39:06.622Z"}
+{"label":"soak","mb":103,"app":"dray-rune","cpu":50.3,"minstr":1546,"mw":266,"processes":1,"browser":false,"windowServer":30.9,"load":13,"others":27.5,"builds":0,"front":"dray-rune","touched":false,"at":"2026-12-24T15:54:51.336Z"}

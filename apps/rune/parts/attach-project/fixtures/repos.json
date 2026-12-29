@@ -1,0 +1,11 @@
+[
+  { "slug": "ada/dray", "description": "Coding agents, one window", "path": "/home/ada/dray" },
+  { "slug": "ada/site", "description": "The marketing site", "path": "/home/ada/code/site" },
+  { "slug": "ada/engine", "description": "Notes on the analytical engine, with programs worked out by hand and a table for every one of them" },
+  { "slug": "ada/dotfiles" },
+  { "slug": "babbage/difference", "description": "Tables without mistakes" },
+  { "slug": "babbage/a-repository-with-quite-a-long-name-that-has-to-be-cut-off-before-its-mark", "path": "/home/ada/dray/long" },
+  { "slug": "lovelace-labs/looms", "description": "Punched cards for woven patterns" },
+  { "slug": "lovelace-labs/website", "description": "" },
+  { "slug": "lovelace-labs/bernoulli", "description": "Numbers, computed" }
+]

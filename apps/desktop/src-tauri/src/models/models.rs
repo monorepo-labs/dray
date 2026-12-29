@@ -222,6 +222,11 @@ pub struct Model {
     /// no error at all — so it follows the wire wherever the wire answers.
     #[serde(default)]
     pub supports_fast: bool,
+    /// Whether it costs nothing to run, by its agent's own word: OpenCode runs
+    /// such a model with no sign-in. `None` where the agent didn't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub free: Option<bool>,
 }
 
 impl Model {
@@ -243,6 +248,7 @@ impl Model {
             accepts_images: true,
             secondary: false,
             supports_fast: false,
+            free: None,
         }
     }
 
@@ -258,6 +264,7 @@ impl Model {
     fn with_fast(self) -> Self {
         Self {
             supports_fast: true,
+            free: None,
             ..self
         }
     }

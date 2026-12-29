@@ -1,0 +1,21 @@
+[package]
+name = "ui-pages"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+browser-pane = { workspace = true, features = ["engine"] }
+log.workspace = true
+rune.workspace = true
+serde_json.workspace = true
+ui-base.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+uds_windows = "1.2"
+
+[dev-dependencies]
+env_logger.workspace = true
+
+[lints]
+workspace = true

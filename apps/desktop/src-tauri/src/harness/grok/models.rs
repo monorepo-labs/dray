@@ -162,6 +162,7 @@ fn resolve(id: &ModelId, discovered: &[Model]) -> Option<Model> {
         accepts_images: false,
         secondary: true,
         supports_fast: false,
+        free: None,
     })
 }
 
@@ -301,6 +302,7 @@ fn fold(rows: Vec<Row>, images: bool) -> Vec<Model> {
                 // tier, which is its own answer rather than the lookup happening
                 // to miss for want of a `…-build-fast-build-fast`.
                 supports_fast: !twin && ids.iter().any(|id| id == &format!("{}{FAST_SUFFIX}", row.model_id)),
+                free: None,
             }
         })
         .collect()
@@ -357,6 +359,7 @@ pub fn fallback() -> Vec<Model> {
         accepts_images: false,
         secondary,
         supports_fast,
+        free: None,
     };
 
     vec![

@@ -706,6 +706,8 @@ pub(super) async fn spawn_probe(cwd: Option<&str>, what: &str) -> Result<(Child,
                 // anything else pi says is not about us.
                 client.accept(&line).await;
             }
+            // A pi that quit, on a broken extension say, answers nothing more.
+            client.fail_pending();
         }
     });
 

@@ -1,0 +1,3 @@
+# The AppArmor that can read the profile comes in, as when 22.04 becomes 24.04:
+# postinst runs again.
+interest-noawait /etc/apparmor.d/abi/4.0
