@@ -811,7 +811,15 @@ impl PiCheck {
 /// and, for a provider that is configured but expired, why it will not serve —
 /// which the list cannot say at all.
 async fn pi(cwd: &str) -> anyhow::Result<Vec<Account>> {
-    let models = crate::harness::pi::models::list().await;
+    let models = match crate::harness::pi::models::try_list().await {
+        Ok(models) => models,
+        // With no credential on file either, nothing says who is signed in.
+        Err(err) if pi_store_providers().is_empty() => return Err(err),
+        Err(err) => {
+            eprintln!("[pi models] {err:#}");
+            Vec::new()
+        }
+    };
     let served: Vec<String> = crate::harness::pi::models::by_provider(&models)
         .into_iter()
         .map(|(provider, _)| provider)
@@ -1498,20 +1506,33 @@ struct ConnectionStatus {
     message: Option<String>,
 }
 
+/// How many times OpenCode is asked while it lists nothing.
+const OPENCODE_ASKS: usize = 5;
+
 /// `opencode api GET /api/integration`: every provider, its ways in and the
 /// credentials it holds, named and never carrying a secret.
+///
+/// **An empty list is no answer** (v2.6.7): its background server says that for
+/// the first moment after it starts, so a good login would read as signed out.
 async fn opencode_integrations(cwd: &str) -> anyhow::Result<Vec<Integration>> {
     #[derive(Deserialize)]
     struct Body {
         data: Vec<Integration>,
     }
-    let said = run(Harness::OpenCode, &["api", "GET", "/api/integration"], cwd).await?;
-    if !said.ok {
-        anyhow::bail!("OpenCode couldn't list its providers: {}", if said.err.is_empty() { said.out } else { said.err });
+    for _ in 0..OPENCODE_ASKS {
+        let said = run(Harness::OpenCode, &["api", "GET", "/api/integration"], cwd).await?;
+        if !said.ok {
+            anyhow::bail!("OpenCode couldn't list its providers: {}", if said.err.is_empty() { said.out } else { said.err });
+        }
+        let all = serde_json::from_str::<Body>(&said.out)
+            .map_err(|err| anyhow::anyhow!("couldn't read OpenCode's providers: {err}"))?
+            .data;
+        if !all.is_empty() {
+            return Ok(all);
+        }
+        tokio::time::sleep(Duration::from_millis(400)).await;
     }
-    Ok(serde_json::from_str::<Body>(&said.out)
-        .map_err(|err| anyhow::anyhow!("couldn't read OpenCode's providers: {err}"))?
-        .data)
+    anyhow::bail!("OpenCode is still starting")
 }
 
 /// A row per provider holding a credential. One OpenCode says needs signing in
