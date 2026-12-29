@@ -37,10 +37,10 @@ What the React app does here. Paths are under `apps/desktop/src` unless they say
 - Seen (`ade.changelogSeen`) is written on dismiss, not on show. A fresh install (empty storage) records its own version at startup so nothing shows. This app's own releases (`1.x`) keep a mark of their own, `ade.changelogSeenOwn`: today's app's count up to the version this build is made from, its own up to `VERSION`.
 - Never announce a release newer than the running build. Betas only on the beta channel.
 - Card: 256px bottom left, first image or video (16:9, looping, muted), 3 titles, "+N more changes", Dismiss and View all. No timer. In the rail it is a popover behind a sparkle button. Unlike React, which cuts a title at one line, a long one takes a second.
-- Full page: blue `#1612F8`, black stripes, "New in Dray." or "N new things in Dray.", two columns of white cards, title clamped to 2 lines, media pinned to the card foot.
-- Required highlights come first, span the row, "Action needed", 3-line title, filled button.
+- Full page: blue `#1612F8`, black stripes, "New in Dray." or "N new things in Dray.", two columns of white cards, title clamped to 2 lines, media pinned to the card foot. Unlike React, which draws a card's action as a small link, it is the filled button a required card has, 32px high, its label as written.
+- Required highlights come first, span the row, "Action needed", 3-line title, the same button at the foot.
 - Continue fills the last grid slot (bordered card) or its own 96px row. Page, not Continue, takes first focus. Escape closes.
-- Action targets: `new-task`, `new-bot`, `settings/<tab>`, `https://…`; unknown ones draw no link.
+- Action targets: `new-task`, `new-bot`, `settings/<tab>`, `https://…`; unknown ones draw no button.
 - Quit dialog on every quit: "Quit Dray?", Quit focused (Cmd+Q then Enter), Cancel, and a quiet "Quit completely" on the far left. Any close calls `dismiss_quit`, or the next Cmd+Q exits unasked.
 - Star card: after the 1st and 10th in-app merge (app decides). "Liking Dray so far? A star would help us." Not now, Star ("Starring…"), thanks for 1800ms; on failure open the repo page. Hidden while What's New is up.
 
