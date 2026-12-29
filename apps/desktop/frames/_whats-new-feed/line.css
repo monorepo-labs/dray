@@ -5,9 +5,3 @@
   display: block;
   color: #71717a;
 }
-
-/* dialog.tsx caps every dialog at 100vh - 2rem, which cuts this full-window
-   page 32px short in the app too. Drawn here as it is meant to be. */
-[role="dialog"]:has(article) {
-  max-height: none;
-}
