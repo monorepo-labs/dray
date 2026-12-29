@@ -48,18 +48,21 @@ struct ImageRoom: Hashable {
 /// so a relaunch reads them from the server again.
 @MainActor
 enum ImageLoader {
-    /// Pictures decoded for the room they are drawn in, by decoded size. Whole ones never land
-    /// here: three would push out every small one, and a viewer holds its own.
-    private static let cache = capped(64 << 20) as NSCache<NSString, PlatformImage>
+    /// The largest decode of each picture drawn, which serves every smaller room too, by decoded
+    /// size. Whole ones never land here: three would push out every small one, and a viewer
+    /// holds its own.
+    private static let cache = capped(64 << 20) as NSCache<NSString, ImageDecoder.Decoded>
     /// The files they came from, still compressed, so a viewer opens a picture whole, and one
     /// pushed out of `cache` comes back, with no server asked.
     private static let files = capped(32 << 20) as NSCache<NSString, NSData>
-    /// The largest decode of each picture: its long side in pixels, and the file's own size.
-    private static var largest: [NSString: (key: NSString, side: Int, whole: CGSize)] = [:]
     /// One decode per picture and room, and one fetch per picture, however many rows ask at once.
-    private static var loading: [NSString: Task<PlatformImage?, Never>] = [:]
+    private static var loading: [Load: Task<PlatformImage?, Never>] = [:]
     private static var fetching: [NSString: Task<Data?, Never>] = [:]
     private static let decoder = ImageDecoder()
+    private struct Load: Hashable {
+        let file: NSString
+        let room: ImageRoom?
+    }
     /// Ephemeral, so no response lands in URLCache's store on disk. Builds before this one
     /// read through `URLSession.shared`, whose cache may still hold pictures: cleared here.
     private static let session: URLSession = {
@@ -75,30 +78,34 @@ enum ImageLoader {
 
     /// A picture decoded for `room`, or for a larger one.
     static func cached(_ ref: ImageRef, _ server: Connection?, _ room: ImageRoom) -> PlatformImage? {
-        guard let file = key(ref, server) else { return nil }
-        if let hit = cache.object(forKey: sized(file, room)) { return hit }
-        guard let held = largest[file], held.side >= room.side(of: held.whole) else { return nil }
-        return cache.object(forKey: held.key)
+        key(ref, server).flatMap { held($0, room) }
+    }
+
+    private static func held(_ file: NSString, _ room: ImageRoom) -> PlatformImage? {
+        guard let held = cache.object(forKey: file), held.side >= room.side(of: held.whole) else { return nil }
+        return held.image
+    }
+
+    private static func hold(_ decoded: ImageDecoder.Decoded, _ file: NSString) {
+        if let held = cache.object(forKey: file), held.side > decoded.side { return }
+        // A `data:` URL is its own key, and as long as its picture.
+        cache.setObject(decoded, forKey: file, cost: decoded.cost + file.length)
     }
 
     /// Whatever size of a picture is at hand, drawn until the one asked for is decoded.
     static func standIn(_ ref: ImageRef, _ server: Connection?) -> PlatformImage? {
-        key(ref, server).flatMap { largest[$0] }.flatMap { cache.object(forKey: $0.key) }
+        key(ref, server).flatMap { cache.object(forKey: $0)?.image }
     }
 
     /// A picture decoded for `room`, or whole where that is nil.
     static func load(_ ref: ImageRef, from server: Connection?, _ room: ImageRoom? = nil) async -> PlatformImage? {
         guard let file = key(ref, server) else { return nil }
-        let key = room.map { sized(file, $0) } ?? file
-        if let room, let hit = cached(ref, server, room) { return hit }
+        if let room, let hit = held(file, room) { return hit }
+        let key = Load(file: file, room: room)
         if let running = loading[key] { return await running.value }
         let task = Task { () -> PlatformImage? in
             guard let data = await bytes(ref, server, file), let decoded = await decoder.decode(data, room) else { return nil }
-            if room != nil {
-                cache.setObject(decoded.image, forKey: key, cost: decoded.cost)
-                let held = largest[file].map { $0.side > decoded.side && cache.object(forKey: $0.key) != nil } ?? false
-                if !held { largest[file] = (key, decoded.side, decoded.whole) }
-            }
+            if room != nil { hold(decoded, file) }
             return decoded.image
         }
         loading[key] = task
@@ -110,11 +117,11 @@ enum ImageLoader {
     /// A picture on this Mac, for a draft's tile: read at once, and again only where the file changed.
     static func local(_ path: String, _ room: ImageRoom) -> PlatformImage? {
         let changed = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
-        let key = sized("\(path)|\(changed?.timeIntervalSince1970 ?? 0)" as NSString, room)
-        if let hit = cache.object(forKey: key) { return hit }
+        let file = "\(path)|\(changed?.timeIntervalSince1970 ?? 0)" as NSString
+        if let hit = held(file, room) { return hit }
         guard let data = try? Data(contentsOf: URL(filePath: path), options: .mappedIfSafe),
               let decoded = ImageDecoder.picture(data, room) else { return nil }
-        cache.setObject(decoded.image, forKey: key, cost: decoded.cost)
+        hold(decoded, file)
         return decoded.image
     }
     #endif
@@ -131,16 +138,13 @@ enum ImageLoader {
             }
             if data == nil { data = await readFile(ref, server) }
             guard let data, PlatformImage(data: data) != nil else { return nil }
-            files.setObject(data as NSData, forKey: key, cost: data.count)
+            // A `data:` URL already is the file.
+            if !key.hasPrefix("data:") { files.setObject(data as NSData, forKey: key, cost: data.count) }
             return data
         }
         fetching[key] = task
         defer { fetching[key] = nil }
         return await task.value
-    }
-
-    private static func sized(_ file: NSString, _ room: ImageRoom) -> NSString {
-        "\(file)|\(room.width)x\(room.height)|\(room.fill)" as NSString
     }
 
     /// `/file` serves attachments and recordings alone, so any other path an agent
@@ -188,19 +192,26 @@ enum ImageLoader {
 /// shrunk, and a chat opening on twenty would hold twenty. Whole ones go side by side, since a
 /// viewer is up and waiting.
 actor ImageDecoder {
-    struct Decoded: @unchecked Sendable {
+    final class Decoded: @unchecked Sendable {
         let image: PlatformImage
         /// Bytes, decoded.
         let cost: Int
-        /// The decode's long side in pixels, and the whole picture's size.
+        /// The long side it was decoded for, in pixels, and the whole picture's size.
         let side: Int
         let whole: CGSize
 
-        init(_ image: PlatformImage, _ pixels: CGImage? = nil, whole: CGSize? = nil) {
+        init(_ image: PlatformImage) {
             self.image = image
-            self.whole = whole ?? image.size
-            side = pixels.map { max($0.width, $0.height) } ?? Int(max(image.size.width, image.size.height))
-            cost = pixels.map { $0.bytesPerRow * $0.height } ?? Int(image.size.width * image.size.height * 4)
+            whole = image.size
+            side = Int(max(whole.width, whole.height).rounded(.up))
+            cost = Int(whole.width * whole.height * 4)
+        }
+
+        init(_ image: PlatformImage, _ pixels: CGImage, side: Int, whole: CGSize) {
+            self.image = image
+            self.side = side
+            self.whole = whole
+            cost = pixels.bytesPerRow * pixels.height
         }
     }
 
@@ -228,10 +239,11 @@ actor ImageDecoder {
         // Past 4, the file lies on its side.
         let turned = (about[kCGImagePropertyOrientation] as? Int ?? 1) > 4
         let size = turned ? CGSize(width: height, height: width) : CGSize(width: width, height: height)
+        let side = room?.side(of: size) ?? Int(max(width, height))
         let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
                                         kCGImageSourceCreateThumbnailWithTransform: true,
                                         kCGImageSourceShouldCacheImmediately: true,
-                                        kCGImageSourceThumbnailMaxPixelSize: room?.side(of: size) ?? Int(max(width, height))]
+                                        kCGImageSourceThumbnailMaxPixelSize: side]
         // An SVG has no pixels to read, and draws sharp at any size as it is.
         guard let small = CGImageSourceCreateThumbnailAtIndex(source, index, options as CFDictionary) else {
             return Decoded(whole)
@@ -241,7 +253,7 @@ actor ImageDecoder {
         #else
         let image = UIImage(cgImage: small, scale: CGFloat(small.width) / whole.size.width, orientation: .up)
         #endif
-        return Decoded(image, small, whole: size)
+        return Decoded(image, small, side: side, whole: size)
     }
 }
 

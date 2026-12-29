@@ -113,7 +113,8 @@ struct ImageViewer: View {
                 for i in shots.indices {
                     group.addTask { [ref = shots[i].ref] in
                         if i != start { try? await Task.sleep(for: .milliseconds(300)) }
-                        await load(ref)
+                        // Closed meanwhile.
+                        if !Task.isCancelled { await load(ref) }
                     }
                 }
             }
