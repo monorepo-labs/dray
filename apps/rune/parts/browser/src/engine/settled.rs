@@ -60,6 +60,11 @@ fn listed(store: &Store, id: &str) -> Option<Listed> {
 }
 
 impl Active {
+    /// Its last tab closed: settled from here on, a page opened in it stays.
+    fn tabless(&mut self, id: &str) {
+        self.0.remove(id);
+    }
+
     fn look(&mut self, id: &str, listed: Listed) -> Next {
         if let Listed::Active { cloud } = listed {
             self.0.insert(id.into(), cloud);
@@ -82,8 +87,9 @@ impl Active {
 
 /// Closes the pages here of `session`, if it was settled on another machine since last looked at.
 pub fn look(app: &mut App, session: &str) {
-    if !find(app).is_some_and(|e| e.tabs.all.iter().any(|t| t.session == session)) {
-        return;
+    let Some(engine) = find_mut(app) else { return };
+    if !engine.tabs.all.iter().any(|t| t.session == session) {
+        return engine.active.tabless(session);
     }
     let Some(listed) = listed(&app.store, session) else {
         return;
@@ -167,6 +173,14 @@ mod tests {
         for listed in [Listed::Settled, Listed::Nowhere, Listed::Machineless] {
             assert_eq!(active.look("far", listed), Next::Stay);
         }
+    }
+
+    #[test]
+    fn a_page_opened_after_a_settle_without_tabs_stays() {
+        let mut active = Active::default();
+        active.look("far", ACTIVE);
+        active.tabless("far");
+        assert_eq!(active.look("far", Listed::Settled), Next::Stay);
     }
 
     #[test]

@@ -10,6 +10,7 @@
 //! Chromium is ready are told so, as in the Tauri app.
 
 mod answer;
+mod files;
 #[allow(dead_code, clippy::all)]
 #[rustfmt::skip]
 #[path = "../../../../desktop/src-tauri/src/cef/history.rs"]
@@ -253,6 +254,7 @@ pub fn quit(app: &mut App) {
     if let Some(engine) = find_mut(app) {
         engine.pages.quit();
         history::flush();
+        files::finish();
     }
 }
 

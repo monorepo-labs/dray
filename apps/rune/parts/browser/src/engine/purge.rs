@@ -11,7 +11,7 @@ use ui_base::{App, NewTaskBrowser};
 use uuid::Uuid;
 
 use super::profiles::{self, Profiles};
-use super::{Engine, browser_dir, find_mut};
+use super::{Engine, browser_dir, files, find_mut};
 
 /// How long after a profile's last page closed its folder can go: Chromium
 /// writes into it as they close.
@@ -31,7 +31,11 @@ fn file() -> PathBuf {
 }
 
 fn save(due: &BTreeMap<String, u64>) {
-    let names: Vec<&String> = due.keys().collect();
+    let names: Vec<String> = due.keys().cloned().collect();
+    files::aside(move || write(&names));
+}
+
+fn write(names: &[String]) {
     let saved = match names.is_empty() {
         true => std::fs::remove_file(file()).or_else(|e| match e.kind() {
             std::io::ErrorKind::NotFound => Ok(()),

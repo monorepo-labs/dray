@@ -9,7 +9,7 @@ use rune::AppHandle;
 use serde_json::{Value, json};
 use ui_base::{App, Reply, Work};
 
-use super::{Engine, Focus, browser_dir, find, find_mut, history, profiles};
+use super::{Engine, Focus, browser_dir, files, find, find_mut, history, profiles};
 use crate::calls::web;
 
 /// How long a copy waits for the cookies of the profile it is made of.
@@ -261,9 +261,25 @@ impl Engine {
             self.close(id);
         }
         history::forget(session);
-        // Told, or an unsettled task's picker still shows the pick it lost.
-        self.profiles_moved |= profiles::forget(session).is_some();
+        self.forget_pick(session);
         self.soon();
+    }
+
+    fn forget_pick(&self, session: &str) {
+        let (handle, session) = (self.handle.clone(), session.to_string());
+        files::aside(move || {
+            if profiles::forget(&session).is_none() {
+                return;
+            }
+            // Told, or an unsettled task's picker still shows the pick it lost.
+            handle.update_if(|app, _| {
+                if let Some(engine) = find_mut(app) {
+                    engine.profiles_moved = true;
+                    engine.soon();
+                }
+                false
+            });
+        });
     }
 }
 
