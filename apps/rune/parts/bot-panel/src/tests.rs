@@ -136,6 +136,43 @@ fn a_draft_follows_the_server_until_it_is_typed_in() {
     assert_eq!(texts(&app).0, "two");
 }
 
+/// Both fields stay open to typing while a save is on its way.
+#[test]
+fn what_is_typed_while_a_save_is_on_its_way_stays() {
+    let listed = |r: Value| [("list_routines", json!([r])), ("list_library", library(&[]))];
+    let mut app = app(&listed(routine("a", false)));
+    open(&mut app, CHAT);
+    state::open_routine(&mut app, Some("a"));
+    let write = |app: &mut App, name: &str, prompt: &str| {
+        let d = app.part_mut::<State>().details.as_mut().expect("open");
+        d.name.edit = TextEdit::new(name);
+        d.prompt.edit = TextEdit::new(prompt);
+        state::look(app);
+    };
+    let texts = |app: &App| {
+        let d = state::state(app).details.as_ref().expect("open");
+        (d.name.edit.text.to_string(), d.prompt.edit.text.to_string(), d.saving)
+    };
+    let mut kept = routine("a", false);
+    kept["name"] = "one".into();
+    kept["prompt"] = "Do more".into();
+
+    write(&mut app, " one", "Do more");
+    app.replies(&[("update_routine", ui_base::snapshot::WAITING)]);
+    state::save(&mut app);
+    write(&mut app, " one", "Do more, then rest");
+    app.answers(&listed(kept.clone()));
+    state::read_all(&mut app);
+    state::saved(app.part_mut::<State>(), "a", " one", "Do more", true);
+    assert_eq!(texts(&app), ("one".into(), "Do more, then rest".into(), false));
+
+    // Refused, it leaves both as they are.
+    state::saved(app.part_mut::<State>(), "a", "one", "Do more, then rest", false);
+    assert_eq!(texts(&app).1, "Do more, then rest");
+    state::discard(app.part_mut::<State>());
+    assert_eq!(texts(&app).1, "Do more");
+}
+
 #[test]
 fn a_failed_change_says_why_and_the_list_is_read_again() {
     let mut app = app(&[
