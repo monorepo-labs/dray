@@ -13,7 +13,7 @@ use ui_base::dray_core::harness::Harness;
 use ui_base::icons::lucide;
 use ui_base::kit::{Button, Size, Tip, Variant, spinner};
 use ui_base::store::LOCAL;
-use ui_base::{App, Reply, Shortcut, Value, error_text, fade, json, keycaps, radius, type_};
+use ui_base::{App, Page, Reply, Shortcut, Value, error_text, fade, json, keycaps, radius, type_};
 
 use crate::State;
 
@@ -250,7 +250,7 @@ impl<'a> Now<'a> {
 
 /// The chord, which answers only while the Update button is up and can be pressed.
 pub fn pressed(app: &mut App) -> bool {
-    let up = app.nav.page.is_new();
+    let up = app.nav.page.is_new() && app.nav.page != Page::Feed;
     let ready = Now::of(app).filter(|n| {
         let shown = !n.auto && !n.done() && n.update.is_some() && n.failure.is_none();
         up && shown && !n.blocked()

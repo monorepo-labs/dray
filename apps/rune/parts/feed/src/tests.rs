@@ -1,0 +1,548 @@
+//! The Feed on a screen, pressed and typed in as a reader does.
+
+use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use rune::{Key, KeyEvent, Mods, Runtime, Tx};
+use ui_base::store::fixture::event_json;
+use ui_base::{Action, App, Page, Part, Place, Value, json, offscreen};
+
+use crate::items::{self, Item};
+use crate::view::post_key;
+use crate::{Feed, State};
+
+#[path = "../fixtures/posts.rs"]
+#[allow(dead_code)]
+mod posts;
+
+use posts::{Talks, chat_of, feed, question, questions, turn, words_of};
+
+const PARTS: &[&dyn Part] = &[&part_cards::Cards, &ui_prs::PrData, &Feed, &Composer];
+
+/// Stands in for the composer, and keeps what each chat's box is handed.
+struct Composer;
+
+#[derive(Default)]
+struct Heard(Vec<(String, String)>);
+
+impl Part for Composer {
+    fn id(&self) -> &'static str {
+        "composer"
+    }
+
+    fn act(&self, action: &Action, app: &mut App, _: &mut Tx) -> bool {
+        let Action::AppendDraft {
+            composer: Some(chat),
+            text,
+        } = action
+        else {
+            return false;
+        };
+        let words = (chat.clone(), text.clone());
+        app.part_mut::<Heard>().0.push(words);
+        true
+    }
+}
+
+type Sent = Arc<Mutex<Vec<(String, Value)>>>;
+
+/// The Feed with some of the design's posts, and what was sent from it.
+struct Desk {
+    window: Runtime<App>,
+    sent: Sent,
+    /// Every call but a read is turned down.
+    refuses: Arc<AtomicBool>,
+    talks: Talks,
+}
+
+const LIKE: &str = "like";
+
+thread_local! {
+    /// How often the window has drawn its view.
+    static DRAWN: Cell<usize> = const { Cell::new(0) };
+}
+
+impl Desk {
+    fn new(names: &[&str]) -> Desk {
+        let (sent, refuses) = (Sent::default(), Arc::new(AtomicBool::new(false)));
+        let (all, no) = (sent.clone(), refuses.clone());
+        let mut app = App::bare();
+        let talks = feed(&mut app, PARTS, names, move |cmd, args| {
+            if matches!(cmd, "get_session_by_id" | "pr_marks" | "read_file" | "existing_files") {
+                return Ok(());
+            }
+            all.lock().expect("one thread").push((cmd.into(), args.clone()));
+            match no.load(Ordering::Relaxed) {
+                true => Err("lost the connection to This Mac".into()),
+                false => Ok(()),
+            }
+        });
+        app.stage((900.0, 760.0), |app| {
+            DRAWN.set(DRAWN.get() + 1);
+            rune::col()
+                .size(900.0, 760.0)
+                .children(app.draw(Place::Page(Page::Feed)))
+        });
+        let window = offscreen(app);
+        let mut desk = Desk {
+            window,
+            sent,
+            refuses,
+            talks,
+        };
+        desk.wait();
+        desk
+    }
+
+    fn wait(&mut self) {
+        for _ in 0..40 {
+            self.window.frame(1.0 / 60.0);
+        }
+    }
+
+    fn click(&mut self, key: &str) -> &mut Self {
+        self.window.click(key);
+        self.wait();
+        self
+    }
+
+    fn press(&mut self, key: Key) -> &mut Self {
+        self.window.key(KeyEvent {
+            key,
+            mods: Mods::default(),
+        });
+        self.wait();
+        self
+    }
+
+    fn write(&mut self, words: &str) -> &mut Self {
+        for c in words.chars() {
+            self.press(Key::Text(c.to_string()));
+        }
+        self
+    }
+
+    fn items(&self) -> &[Item] {
+        &self.window.state.part::<State>().expect("made in init").items
+    }
+
+    fn keys(&self) -> Vec<&str> {
+        self.items().iter().map(|i| i.post.key.as_str()).collect()
+    }
+
+    /// Whether a line of these words is on screen.
+    fn shows(&self, words: &str) -> bool {
+        let all = self.window.elements();
+        all.iter().any(|e| !e.exiting && e.text.as_deref() == Some(words))
+    }
+
+    fn has(&self, key: &str) -> bool {
+        self.window.find(key).is_some()
+    }
+
+    /// The calls of `cmd` made since last asked.
+    fn sent(&self, cmd: &str) -> Vec<Value> {
+        let mut all = self.sent.lock().expect("one thread");
+        let (these, rest) = std::mem::take(&mut *all).into_iter().partition(|(c, _)| c == cmd);
+        *all = rest;
+        let these: Vec<(String, Value)> = these;
+        these.into_iter().map(|(_, args)| args).collect()
+    }
+
+    /// Lets the minute of every post run out.
+    fn minute(&mut self) -> &mut Self {
+        self.window.update(|app, _| {
+            let all = &app.part::<State>().expect("made in init").items;
+            let all: Vec<_> = all.iter().filter_map(Item::minute).collect();
+            all.iter().for_each(|(key, turn)| items::minute_over(app, key, *turn));
+        });
+        self.wait();
+        self
+    }
+
+    fn event(&mut self, name: &'static str, payload: Value) -> &mut Self {
+        self.window.update(move |app, tx| app.server_event(name, payload, tx));
+        self.wait();
+        self
+    }
+
+    /// A turn of the bot's chat ends now, on these words.
+    fn finishes(&mut self, bot: &str, id: &str, words: &str) -> &mut Self {
+        let chat = chat_of(bot);
+        let said = turn(&chat, id, 0, words, Value::Null);
+        self.talks.lock().expect("one thread").insert(chat.clone(), said);
+        for status in ["in_progress", "completed"] {
+            self.event("session_status", json!({ "sessionId": chat, "status": status }));
+        }
+        self
+    }
+
+    fn top(&self, key: &str) -> f32 {
+        let at = self.window.find(&post_key(key));
+        at.expect("on screen").1
+    }
+}
+
+fn numbers() -> String {
+    format!("message/{}", words_of("numbers"))
+}
+
+#[test]
+fn the_newest_is_on_top() {
+    let desk = Desk::new(&["numbers", "pricing", "migrate", "signin"]);
+    assert_eq!(
+        desk.keys(),
+        ["ask/migrate", "ask/pricing", "ask/signin", numbers().as_str()]
+    );
+    assert!(desk.top("ask/migrate") < desk.top("ask/pricing"));
+}
+
+#[test]
+fn nothing_to_show_says_so() {
+    let mut desk = Desk::new(&[]);
+    assert!(desk.shows("Nothing needs you"));
+    desk.finishes("ceo", "later", "All done.");
+    assert!(!desk.shows("Nothing needs you"));
+    assert_eq!(desk.keys(), ["message/later-1"]);
+}
+
+#[test]
+fn a_like_is_one_thumbs_up_on_the_bots_message_and_reads_its_chat() {
+    let mut desk = Desk::new(&["numbers"]);
+    desk.click(LIKE).click(LIKE);
+    let to = json!({ "sessionId": chat_of("ceo"), "messageId": words_of("numbers"), "emoji": "👍" });
+    assert_eq!(desk.sent("react_to_message"), [to]);
+    assert_eq!(desk.sent("mark_session_read").len(), 1);
+    // It stays its minute, and can still be replied to.
+    assert_eq!(desk.keys(), [numbers()]);
+    assert!(desk.has("reply") && desk.has("read"));
+    desk.minute();
+    assert!(desk.keys().is_empty());
+}
+
+#[test]
+fn a_like_on_a_task_with_no_bot_is_a_message_to_it() {
+    let mut desk = Desk::new(&["footer"]);
+    desk.click(LIKE);
+    assert!(desk.sent("react_to_message").is_empty());
+    let sent = desk.sent("send_msg");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        (&sent[0]["sessionId"], &sent[0]["prompt"]),
+        (&json!("footer"), &json!("👍"))
+    );
+}
+
+#[test]
+fn a_like_that_never_lands_is_taken_back_and_says_why() {
+    let mut desk = Desk::new(&["numbers"]);
+    desk.refuses.store(true, Ordering::Relaxed);
+    desk.click(LIKE);
+    assert!(desk.shows("lost the connection to This Mac"));
+    assert!(!desk.items()[0].mine.liked && desk.items()[0].waits());
+    desk.minute();
+    assert_eq!(desk.keys(), [numbers()]);
+    desk.refuses.store(false, Ordering::Relaxed);
+    desk.click(LIKE);
+    assert!(desk.items()[0].mine.liked);
+    assert!(!desk.shows("lost the connection to This Mac"));
+}
+
+#[test]
+fn a_reply_goes_to_the_chat_and_shows_under_the_post() {
+    let mut desk = Desk::new(&["numbers"]);
+    desk.click("reply");
+    assert!(!desk.has("reply") && !desk.has("read"), "the box is in their place");
+    desk.write("Which grew most?").press(Key::Enter);
+    let sent = desk.sent("send_msg");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        (&sent[0]["sessionId"], &sent[0]["prompt"]),
+        (&json!(chat_of("ceo")), &json!("Which grew most?"))
+    );
+    assert_eq!(sent[0]["replyTo"]["eventId"], json!(words_of("numbers")));
+    assert!(desk.shows("You: Which grew most?"));
+    assert!(desk.has("reply") && desk.has(LIKE));
+    desk.minute();
+    assert!(desk.keys().is_empty());
+}
+
+#[test]
+fn words_that_never_arrive_go_back_in_the_box() {
+    let mut desk = Desk::new(&["numbers"]);
+    desk.refuses.store(true, Ordering::Relaxed);
+    desk.click("reply").write("Which?").press(Key::Enter);
+    assert!(!desk.shows("You: Which?"));
+    assert!(desk.shows("lost the connection to This Mac"));
+    let mine = &desk.items()[0].mine;
+    assert!(mine.replying);
+    assert_eq!(mine.editor.as_ref().map(|e| e.value()), Some("Which?"));
+}
+
+#[test]
+fn an_empty_box_shuts_and_a_written_one_keeps_its_post() {
+    let mut desk = Desk::new(&["numbers"]);
+    desk.click("reply").press(Key::Escape);
+    assert!(desk.has("reply"));
+    desk.click(LIKE).click("reply").write("Wait").minute();
+    assert_eq!(desk.keys(), [numbers()]);
+    desk.press(Key::Enter).minute();
+    assert!(desk.keys().is_empty());
+}
+
+#[test]
+fn a_post_above_the_caret_waits_and_one_above_a_left_draft_does_not() {
+    let mut desk = Desk::new(&["pricing", "numbers"]);
+    let field = crate::reply::field_key(&numbers());
+    desk.click("reply").write("Wait");
+    desk.window.update(|app, tx| {
+        let (request, said) = ("pricing".to_string(), Ok("Annual".to_string()));
+        app.act(Action::Answered { request, said }, tx);
+    });
+    desk.click(&field).minute();
+    assert_eq!(desk.keys(), ["ask/pricing", numbers().as_str()]);
+    desk.window.pointer_move(20.0, 740.0);
+    desk.window.pointer_down(20.0, 740.0);
+    desk.window.pointer_up(20.0, 740.0);
+    desk.wait();
+    assert_eq!(desk.keys(), [numbers()]);
+    assert!(desk.has(&field) && desk.items()[0].drafted());
+}
+
+#[test]
+fn a_reply_to_a_prompt_leaves_it_to_be_answered() {
+    let mut desk = Desk::new(&["migrate"]);
+    desk.click("feed/reply-to/ask/migrate")
+        .write("Staging?")
+        .press(Key::Enter);
+    let sent = desk.sent("send_msg");
+    assert_eq!(sent[0]["sessionId"], json!(chat_of("developer")));
+    assert!(desk.shows("You: Staging?"));
+    desk.minute();
+    desk.click("option:once");
+    let sent = desk.sent("respond_permission");
+    assert_eq!(
+        (&sent[0]["requestId"], &sent[0]["optionId"]),
+        (&json!("migrate"), &json!("once"))
+    );
+    assert!(desk.shows("You: Staging?") && desk.shows("You: Allow once"));
+    // Only what was said is left.
+    assert!(!desk.has("option:once") && !desk.has(LIKE) && !desk.has("feed/reply-to/ask/migrate"));
+    desk.minute();
+    assert!(desk.keys().is_empty());
+}
+
+#[test]
+fn what_was_half_written_under_a_prompt_goes_to_its_chat_with_the_answer() {
+    let mut desk = Desk::new(&["migrate"]);
+    desk.click("feed/reply-to/ask/migrate")
+        .write("Is this")
+        .click("option:once");
+    assert!(desk.items()[0].mine.editor.is_none() && !desk.items()[0].mine.replying);
+    let heard = &desk.window.state.part::<Heard>().expect("in the test").0;
+    assert_eq!(heard, &[(chat_of("developer"), "Is this".to_string())]);
+    desk.minute();
+    assert!(desk.keys().is_empty());
+}
+
+#[test]
+fn one_answer_is_one_press() {
+    let mut desk = Desk::new(&["pricing"]);
+    desk.click("pricing:0:choice-0");
+    let sent = desk.sent("answer_questions");
+    let words = "Open the pricing page on annual or monthly?";
+    assert_eq!(sent[0]["answers"], json!({ words: "Annual" }));
+    assert!(desk.shows("You: Annual"));
+    // Only the question and the answer are left.
+    assert!(desk.shows(words) && !desk.has("pricing:0:choice-0") && !desk.has("skip"));
+    assert!(!desk.has(LIKE) && !desk.has("reply"));
+    assert_eq!(desk.keys(), ["ask/pricing"]);
+    desk.minute();
+    assert!(desk.keys().is_empty());
+}
+
+#[test]
+fn several_answers_are_ticked_then_sent() {
+    let mut desk = Desk::new(&["reminders"]);
+    desk.click("reminders:0:choice-0").click("reminders:0:choice-1");
+    assert!(desk.sent("answer_questions").is_empty());
+    desk.click("next");
+    assert!(desk.shows("You: Under $50, Paid by bank transfer"));
+}
+
+#[test]
+fn a_skip_says_so() {
+    let mut desk = Desk::new(&["pricing"]);
+    desk.click("skip");
+    assert_eq!(desk.sent("answer_questions")[0]["answers"], json!({}));
+    assert!(desk.shows("You: Skipped"));
+}
+
+#[test]
+fn an_answer_the_server_turns_down_can_be_given_again() {
+    let mut desk = Desk::new(&["pricing"]);
+    desk.refuses.store(true, Ordering::Relaxed);
+    desk.click("pricing:0:choice-0");
+    desk.refuses.store(false, Ordering::Relaxed);
+    if desk.shows("You: Annual") {
+        // Nobody heard it, so it goes once the server is back, as from a chat.
+        return;
+    }
+    assert!(desk.shows("lost the connection to This Mac"));
+    desk.click("pricing:0:choice-1");
+    assert!(desk.shows("You: Monthly"));
+}
+
+#[test]
+fn several_questions_are_stepped_through_in_the_post() {
+    let mut desk = Desk::new(&[]);
+    let two = [
+        question("Which?", false, &[("pnpm", None), ("npm", None)]),
+        question("Where?", false, &[("Here", None), ("There", None)]),
+    ];
+    desk.event("agent_event", questions("pricing", 1, two.to_vec()));
+    assert!(desk.shows("Which?") && desk.shows("Question 1 of 2"));
+    desk.click("pricing:0:choice-1");
+    assert!(desk.shows("Where?"));
+    desk.click("pricing:1:choice-0");
+    assert_eq!(
+        desk.sent("answer_questions")[0]["answers"],
+        json!({ "Which?": "npm", "Where?": "Here" })
+    );
+    assert!(desk.shows("You: npm, Here"));
+}
+
+#[test]
+fn one_answered_anywhere_else_leaves() {
+    let mut desk = Desk::new(&["migrate", "signin"]);
+    let decided = json!({ "type": "permission_decided", "requestId": "migrate", "toolUseId": "t", "behavior": "allow", "label": "Allow once" });
+    desk.event("agent_event", event_json("migrate", "d", 90, decided));
+    assert_eq!(desk.keys(), ["ask/signin"]);
+}
+
+#[test]
+fn mark_as_read_clears_the_post_at_once_and_tells_nobody() {
+    let mut desk = Desk::new(&["numbers", "migrate"]);
+    desk.click("read");
+    assert_eq!(desk.keys(), ["ask/migrate"]);
+    assert_eq!(desk.sent("mark_session_read").len(), 1);
+    assert!(desk.sent("send_msg").is_empty() && desk.sent("react_to_message").is_empty());
+}
+
+#[test]
+fn a_finished_post_read_in_its_chat_leaves() {
+    let mut desk = Desk::new(&["numbers", "migrate"]);
+    desk.window.update(|app, _| app.open(&chat_of("ceo")));
+    desk.wait();
+    assert_eq!(desk.keys(), ["ask/migrate"]);
+}
+
+#[test]
+fn a_post_coming_in_leaves_the_one_written_in_where_it_was() {
+    let mut desk = Desk::new(&["pricing", "reminders", "numbers"]);
+    desk.window.update(|_, tx| tx.scroll_to_y(crate::view::LIST, 60.0));
+    desk.wait();
+    for scrolled in [60.0, 0.0] {
+        desk.window
+            .update(move |_, tx| tx.scroll_to_y(crate::view::LIST, scrolled));
+        desk.wait();
+        let was = desk.keys().len();
+        let key = "ask/reminders";
+        desk.window
+            .update(|app, tx| crate::reply::toggle(app, "ask/reminders", tx));
+        desk.wait();
+        let at = desk.top(key);
+        desk.finishes("marketer", &format!("new{scrolled}"), "The launch post is up.");
+        assert_eq!(desk.keys().len(), was + 1);
+        assert_eq!(desk.top(key), at, "scrolled {scrolled}");
+        desk.window
+            .update(|app, tx| crate::reply::toggle(app, "ask/reminders", tx));
+        desk.wait();
+    }
+}
+
+#[test]
+fn a_question_left_in_a_message_is_answered_in_words() {
+    let mut desk = Desk::new(&["numbers"]);
+    let chat = chat_of("ceo");
+    let left = json!([{
+        "id": "q1", "sessionId": chat, "text": "Raise prices in January?", "context": null, "source": "filed",
+        "askedAt": posts::ago(60), "eventId": words_of("numbers"),
+    }]);
+    desk.event(
+        "questions_changed",
+        json!({ "sessionId": chat, "questions": left, "inView": [] }),
+    );
+    assert_eq!(desk.keys(), [numbers()]);
+    assert!(desk.shows("Raise prices in January?"));
+    assert!(desk.has("reply") && !desk.has(LIKE) && !desk.has("read"));
+    // Reading its chat does not answer it.
+    desk.window.update(|app, _| {
+        app.open(&chat_of("ceo"));
+        app.nav.page = Page::Feed;
+    });
+    desk.wait();
+    assert_eq!(desk.keys(), [numbers()]);
+    desk.click("reply").write("Yes").press(Key::Enter);
+    let sent = desk.sent("send_msg");
+    assert_eq!(sent[0]["replyTo"]["questionId"], json!("q1"));
+    assert!(desk.shows("You: Yes") && !desk.has("reply"));
+}
+
+#[test]
+fn a_long_feed_is_drawn_as_it_is_scrolled_to() {
+    let mut desk = Desk::new(&[]);
+    for i in 0..50 {
+        let mut ask = posts::permission("signin", 10, "Run it", "ls", "Always");
+        ask["payload"]["requestId"] = json!(format!("r{i:02}"));
+        desk.window
+            .update(move |app, tx| app.server_event("agent_event", ask, tx));
+    }
+    desk.wait();
+    let drawn = |desk: &Desk| {
+        let all = desk.window.elements().into_iter().filter_map(|e| e.key);
+        all.filter(|k| k.starts_with("feed/post/") && k.ends_with("/in"))
+            .count()
+    };
+    assert_eq!((desk.items().len(), drawn(&desk)), (50, items::STEP));
+    for _ in 0..4 {
+        desk.window.update(|_, tx| tx.scroll_to_y(crate::view::LIST, f32::MAX));
+        desk.wait();
+    }
+    assert_eq!(drawn(&desk), 50);
+}
+
+#[test]
+fn a_feed_at_rest_asks_for_no_frame() {
+    let mut desk = Desk::new(&["migrate", "pricing", "reminders", "signin", "numbers", "footer"]);
+    desk.wait();
+    assert!(!desk.window.frame(1.0 / 60.0));
+}
+
+/// Down the list and up again, the pointer crossing every post by its face.
+fn cross(desk: &mut Desk) {
+    for step in 0..120 {
+        let down = if step < 60 { -30.0 } else { 30.0 };
+        desk.window.wheel(160.0, 400.0, down);
+        desk.window.pointer_move(160.0, 100.0 + (step % 60) as f32 * 10.0);
+        desk.window.frame(1.0 / 60.0);
+    }
+}
+
+#[test]
+fn scrolling_the_feed_draws_no_view() {
+    let mut desk = Desk::new(&["migrate", "pricing", "reminders", "signin", "numbers", "footer"]);
+    desk.window.check_live_only(false);
+    let before = DRAWN.get();
+    cross(&mut desk);
+    assert_eq!(DRAWN.get() - before, 0);
+}
+
+/// Rune draws again by itself to look for what a quiet handler left stale.
+#[test]
+fn scrolling_the_feed_leaves_nothing_stale() {
+    let mut desk = Desk::new(&["migrate", "pricing", "reminders", "signin", "numbers", "footer"]);
+    cross(&mut desk);
+    assert_eq!(desk.window.live_only_warnings(), [""; 0]);
+}

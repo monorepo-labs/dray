@@ -16,9 +16,10 @@ use rune::{El, KeyEvent, Tx};
 use ui_base::dray_core::events::{AgentEvent, AgentEventPayload as P};
 use ui_base::servers::held::{Card, Closes, answer_card};
 use ui_base::store::request_of;
-use ui_base::{App, Part, Place, Value, error_text};
+use ui_base::{Action, App, Page, Part, Place, Value, error_text};
 
 use form::Form;
+use question::At;
 
 pub struct Cards;
 
@@ -64,7 +65,15 @@ impl State {
 
 /// Answers a card on the server that asked. While that one is down the card
 /// closes here, and the answer goes once it is back.
-fn respond(app: &mut App, session: &str, request: &str, cmd: &'static str, what: (&str, Value)) {
+fn respond(
+    app: &mut App,
+    session: &str,
+    request: &str,
+    cmd: &'static str,
+    what: (&str, Value),
+    said: String,
+    tx: &mut Tx,
+) {
     if !app.part_mut::<State>().sent.insert(request.into()) {
         return;
     }
@@ -77,11 +86,27 @@ fn respond(app: &mut App, session: &str, request: &str, cmd: &'static str, what:
         seq: 0,
         closes: Closes::Permission(request.into()),
     };
-    let here = app.store.here();
+    let (here, request) = (app.store.here(), request.to_string());
+    let posted = app.nav.page == Page::Feed;
+    if posted {
+        let request = request.clone();
+        app.act(
+            Action::Answered {
+                request,
+                said: Ok(said),
+            },
+            tx,
+        );
+    }
     answer_card(app, cmd, args, card, move |app, reply| {
-        if let Err(e) = reply {
-            app.store.fail(here, error_text(&e));
+        let Err(e) = reply else { return };
+        if !posted {
+            return app.store.fail(here, error_text(&e));
         }
+        // A post has no chat to come back to, so it can be answered again at once.
+        app.part_mut::<State>().sent.remove(&request);
+        let said = Err(error_text(&e));
+        app.act(Action::Answered { request, said }, &mut Tx::default());
     });
 }
 
@@ -124,18 +149,24 @@ impl Part for Cards {
     }
 
     fn draw(&self, place: Place, app: &App) -> Option<El> {
-        let (ask, beside) = match place {
-            Place::Ask(ask) => (ask, false),
-            Place::AskBeside(ask) => (ask, true),
+        let (ask, at) = match place {
+            Place::Ask(ask) => (ask, At::Chat),
+            Place::AskBeside(ask) => (ask, At::Beside),
+            Place::PostAsk(ask) => (ask, At::Feed),
+            Place::PostAnswers(ask) => return permission::answers(app, ask, request_of(ask)?),
             _ => return None,
         };
         let request = request_of(ask)?;
-        let card = match &ask.payload {
-            P::PermissionRequested { .. } => permission::draw(app, ask, request, beside)?,
-            P::QuestionsAsked { questions, .. } => question::draw(app, ask, request, questions, beside)?,
+        let card = match (&ask.payload, at) {
+            (P::PermissionRequested { .. }, At::Feed) => return permission::post(app, ask, request),
+            (P::PermissionRequested { .. }, _) => permission::draw(app, ask, request, at == At::Beside)?,
+            (P::QuestionsAsked { questions, .. }, _) => question::draw(app, ask, request, questions, at)?,
             _ => return None,
         };
-        Some(keys::claims(request, card, beside))
+        Some(match at {
+            At::Feed => card,
+            _ => keys::claims(request, card, at == At::Beside),
+        })
     }
 }
 

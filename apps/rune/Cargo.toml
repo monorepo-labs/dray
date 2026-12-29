@@ -114,6 +114,7 @@ part-transcript = { path = "parts/transcript" }
 part-tools = { path = "parts/tools" }
 part-media = { path = "parts/media" }
 part-cards = { path = "parts/cards" }
+part-feed = { path = "parts/feed" }
 part-secrets = { path = "parts/secrets" }
 part-server = { path = "packaging/server" }
 part-updater = { path = "packaging/updater" }

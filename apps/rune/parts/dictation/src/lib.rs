@@ -124,7 +124,8 @@ impl Part for Dictation {
 
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
         // A break covers the app too, and nobody would see the microphone open.
-        if !ui_breaks::is_due(app) && pressed(app, Shortcut::Dictate, key, tx) {
+        let nowhere = app.nav.page == Page::Feed && recorder::composer(app).is_none();
+        if !ui_breaks::is_due(app) && !nowhere && pressed(app, Shortcut::Dictate, key, tx) {
             recorder::toggle(app, tx);
             return true;
         }
@@ -143,6 +144,7 @@ fn escaped(app: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
 fn composer_up(app: &App) -> bool {
     match app.nav.page {
         Page::NewTask => true,
+        Page::Feed => recorder::composer(app).is_some(),
         Page::Task => app.nav.view == View::Chat,
         // The gear's own way in, until it opens Settings over the page.
         Page::Settings => app.on_screen().is_none() || app.nav.view == View::Chat,

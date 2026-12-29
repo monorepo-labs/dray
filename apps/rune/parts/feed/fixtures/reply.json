@@ -1,0 +1,4 @@
+[
+  {"t": 0.1, "type": "click", "key": "feed/reply-to/ask/migrate"},
+  {"t": 0.3, "type": "type", "text": "Is this the staging database?"}
+]

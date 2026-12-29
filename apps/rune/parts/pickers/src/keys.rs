@@ -13,7 +13,7 @@ use crate::updates;
 /// terminal's program keeps its own.
 pub fn model(key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
     let shell = tx.focused().is_some_and(|f| f.starts_with("terminal/"));
-    if shell || !pressed(app, Shortcut::ModelNext, key, tx) {
+    if shell || app.nav.page == Page::Feed || !pressed(app, Shortcut::ModelNext, key, tx) {
         return false;
     }
     let session = match app.nav.page.is_new() {
@@ -26,7 +26,7 @@ pub fn model(key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
 pub fn key(key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
     let is = |app: &App, shortcut, tx: &Tx| pressed(app, shortcut, key, tx);
     let of = For::Composer;
-    let page = matches!(app.nav.page, Page::Issues | Page::Pulls | Page::Settings);
+    let page = matches!(app.nav.page, Page::Issues | Page::Pulls | Page::Feed | Page::Settings);
     if is(app, Shortcut::HarnessNext, tx) {
         let bound = Binding::of(app, &of);
         if page || (!bound.is_new && bound.busy) {

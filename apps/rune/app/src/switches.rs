@@ -137,6 +137,9 @@ const STEPS: &[Step] = &[
     ("pull requests", |rt| key(rt, "p")),
     ("whose pull requests", |rt| rt.click("pulls/people/mine")),
     ("a bot's chat from there", |rt| open(rt, "bot-chat")),
+    ("the feed", |rt| key(rt, "j")),
+    ("a task from the feed", |rt| open(rt, "done")),
+    ("the feed again", |rt| key(rt, "j")),
     ("settings", |rt| key(rt, ",")),
 ];
 

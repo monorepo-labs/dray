@@ -4,11 +4,10 @@
 use rune::{Beat, Easing, El, Icon, LoopSpec, Sequence, TextStyle, Tx, el, icon, row, text};
 use ui_base::icons::lucide;
 use ui_base::kit::{Button, Size, Tip, Variant, shadows, spinner};
-use ui_base::{App, Shortcut, fade, hint, type_};
+use ui_base::{App, Page, Shortcut, fade, hint, radius, type_};
 use ui_dictation::recorder::{self, Phase, Recorder};
 
 const H: f32 = 28.0;
-const ROUND: f32 = H / 2.0;
 
 /// `animate-rec-pulse`: 1.4s, down to 0.3 and back.
 const PULSE: &[Beat] = &[
@@ -16,6 +15,14 @@ const PULSE: &[Beat] = &[
     Beat::new(0.7).opacity(0.3).easing(Easing::EASE_IN_OUT),
     Beat::new(1.4).opacity(1.0).easing(Easing::EASE_IN_OUT),
 ];
+
+/// Round in a composer, and squarer in the Feed's box, whose corners are its own.
+fn corner(app: &App) -> f32 {
+    match app.nav.page {
+        Page::Feed => radius::SM,
+        _ => H / 2.0,
+    }
+}
 
 pub fn draw(app: &App, composer: Option<&str>) -> El {
     let target = composer.map(str::to_string);
@@ -48,7 +55,7 @@ fn ghost(app: &App, key: &str, name: &str, glyph: &'static Icon, tip: Tip) -> El
         .size(Size::IconSm)
         .muted()
         .build(app.look())
-        .radius(ROUND);
+        .radius(corner(app));
     app.tip(key, button, tip)
 }
 
@@ -64,7 +71,7 @@ fn filled(app: &App, key: &str, name: &str, glyph: &'static Icon, tip: Tip) -> E
         .trailing(glyph)
         .size(Size::IconSm)
         .build(look)
-        .radius(ROUND);
+        .radius(corner(app));
     app.tip(key, button, tip)
 }
 
@@ -137,7 +144,7 @@ fn armed(app: &App) -> El {
         // Its padding and the button's own clear border.
         .pl(11.0)
         .pr(4.0)
-        .radius(ROUND)
+        .radius(corner(app))
 }
 
 /// The stop button again, its tick a spinner: the app is working on what was
@@ -150,7 +157,7 @@ fn transcribing(app: &App) -> El {
         .label("Transcribing")
         .size(H, H)
         .center()
-        .radius(ROUND)
+        .radius(corner(app))
         .fill(look.c.button_primary)
         .child(spinner(16.0, look.c.button_primary_foreground).a11y_hidden())
 }

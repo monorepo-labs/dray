@@ -32,6 +32,7 @@ part-breaks.workspace = true
 part-browser.workspace = true
 part-browser-control.workspace = true
 part-cards.workspace = true
+part-feed.workspace = true
 part-changes.workspace = true
 part-cloud-bots.workspace = true
 part-composer.workspace = true

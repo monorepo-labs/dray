@@ -1,4 +1,4 @@
-//! The left column: the four ways in, the bots' inbox, and the task list
+//! The left column: the ways in, the bots' inbox, and the task list
 //! (`Sidebar.tsx`). The order of the rows is `ui_store::order`'s.
 
 mod bots;
@@ -18,17 +18,26 @@ mod watch;
 
 use std::time::Instant;
 
-use rune::{Anim, Color, El, Key, KeyEvent, Mods, Side, TextEdit, Tx, col, icon, row as hrow, text};
+use rune::{
+    Anim, Color, El, Icon, Key, KeyEvent, Mods, Side, TextEdit, TextStyle, Tx, col, el, icon, row as hrow, text,
+};
 use ui_base::icons::dray;
 use ui_base::kit::{Look, TRANSITION, Tip, grow, kbd, list_row};
 use ui_base::shell::{SIDEBAR_DEFAULT, SIDEBAR_RAIL};
 use ui_base::store::Read;
 use ui_base::{
-    Action, App, DraftRow, Page, Part, Place, Reply, Shortcut, Start, Value, fade, hint, json, keycaps, pressed, type_,
+    Action, App, DraftRow, FeedFacts, Page, Part, Place, Reply, Shortcut, Start, Value, fade, hint, json, keycaps,
+    pressed, type_,
 };
 
 use crate::scope::Scope;
 use crate::swipe::{HAS_SWIPE, swipeable};
+
+/// The post with a heart in it, `apps/desktop/frames/_feed/shell.tsx`.
+static FEED: Icon = Icon::svg(
+    "dray-feed",
+    r##"<svg viewBox="0 0 16 16"><path fill="currentColor" fill-rule="evenodd" d="M5.25 1.5h5.5A3.75 3.75 0 0 1 14.5 5.25v3.5a3.75 3.75 0 0 1-3.75 3.75H8.6l-2.75 2.2a.7.7 0 0 1-1.1-.55V12.5A3.75 3.75 0 0 1 1.5 8.75v-3.5A3.75 3.75 0 0 1 5.25 1.5ZM8 5.1C7.3 3.95 4.9 4 4.9 6.05c0 1.7 1.9 2.95 3.1 3.85 1.2-.9 3.1-2.15 3.1-3.85C11.1 4 8.7 3.95 8 5.1Z"></path></svg>"##,
+);
 
 pub struct Sidebar;
 
@@ -142,7 +151,7 @@ impl Part for Sidebar {
                 return true;
             }
             Action::Go(Page::Task) => list::show_open(app, tx),
-            Action::Go(Page::NewTask | Page::NewBot) => list::left_walk(app, None),
+            Action::Go(Page::NewTask | Page::NewBot | Page::Feed) => list::left_walk(app, None),
             _ => {}
         }
         false
@@ -179,6 +188,8 @@ impl Part for Sidebar {
             filter::step(app, delta, tx);
         } else if is(Shortcut::SessionNew) {
             app.act(Action::Go(Page::NewTask), tx);
+        } else if is(Shortcut::FeedOpen) {
+            app.act(Action::Go(Page::Feed), tx);
         } else if is(Shortcut::IssuesOpen) {
             app.act(Action::Go(Page::Issues), tx);
         } else if is(Shortcut::PullsOpen) {
@@ -244,6 +255,7 @@ fn open_draft(app: &App) -> Option<&str> {
 
 fn sidebar(app: &App) -> El {
     let strip = col().key("ways").px(8.0).pt(12.0).gap(1.0).children([
+        way_in(app, "Feed", &FEED, Some(Shortcut::FeedOpen), Page::Feed),
         way_in(
             app,
             "New Task",
@@ -308,11 +320,11 @@ fn fades(app: &App, e: El) -> El {
     }
 }
 
-/// One of the four rows at the top, drawn as an unselected session row is.
+/// One of the rows at the top, drawn as an unselected session row is.
 fn way_in(app: &App, name: &'static str, glyph: &'static rune::Icon, shortcut: Option<Shortcut>, page: Page) -> El {
     let look = app.look();
     // New Task is a verb rather than a place, so it is never lit.
-    let on = app.nav.main() == page && matches!(page, Page::Issues | Page::Pulls);
+    let on = app.nav.main() == page && matches!(page, Page::Issues | Page::Pulls | Page::Feed);
     let ink = if on {
         look.c.foreground
     } else {
@@ -341,13 +353,32 @@ fn way_in(app: &App, name: &'static str, glyph: &'static rune::Icon, shortcut: O
     } else {
         e
     };
+    let waiting = app.part::<FeedFacts>().map_or(0, |f| f.waiting);
+    let waiting = (page == Page::Feed && waiting > 0).then_some(waiting);
     if app.rail() {
+        let dot = || {
+            el().absolute(24.0, 4.0)
+                .size(6.0, 6.0)
+                .radius(3.0)
+                .fill(look.c.accent_command)
+        };
+        let e = e.children(waiting.map(|_| dot()));
         let caps = shortcut.map(|s| hint(app, &[s])).unwrap_or_default();
         let tip = Tip::new(name).keys(caps).side(Side::Right);
         return app.tip(&format!("way/{name}"), e, tip);
     }
     let words = text(name).font(type_::medium(type_::UI)).color(ink).nowrap();
-    let caps = hrow().gap(4.0).children(caps.iter().map(|cap| keycap(look, cap)));
+    let caps = match waiting {
+        Some(waiting) => {
+            let style = TextStyle {
+                features: "'tnum' 1",
+                ..type_::medium(type_::UI)
+            };
+            let count = text(waiting.to_string()).font(style).color(look.c.accent_command);
+            hrow().pr(4.0).child(count)
+        }
+        None => hrow().gap(4.0).children(caps.iter().map(|cap| keycap(look, cap))),
+    };
     let label = hrow().grow(1.0).min_w(0.0).gap(4.0).items_center();
     e.gap(4.0)
         .child(fades(app, label.child(words).child(grow()).child(caps)))

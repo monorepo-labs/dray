@@ -1,9 +1,9 @@
 //! May the agent run this (`PermissionRequest.tsx`)?
 
-use rune::{El, Shadow, Tx, col, row, text};
+use rune::{Color, El, Shadow, TextStyle, Tx, col, row, text};
 use ui_base::dray_core::events::{AgentEvent, AgentEventPayload as P, PermissionOption, PermissionOptionKind as Kind};
 use ui_base::dray_core::harness::Harness;
-use ui_base::kit::{Button, Look, Size, Variant, shadows};
+use ui_base::kit::{Button, Look, Size, Variant, shadows, truncated};
 use ui_base::store::request_of;
 use ui_base::theme::{SCROLL_BAR, ScrollBar};
 use ui_base::turns::tools;
@@ -95,26 +95,27 @@ pub fn sideways(app: &App, id: &str, frame: El, words: El, px: f32, py: f32) -> 
     let bar = if line > room { SCROLL_BAR } else { 0.0 };
     let measured = |of: usize| {
         let id = id.to_string();
-        move |app: &mut App, [_, _, width, _]: [f32; 4]| {
-            app.part_mut::<State>().widths.entry(id.clone()).or_default()[of] = width;
+        move |app: &mut App, [_, _, width, _]: [f32; 4], tx: &mut Tx| {
+            let kept = &mut app.part_mut::<State>().widths.entry(id.clone()).or_default()[of];
+            // Moved by a scroll, not resized.
+            if std::mem::replace(kept, width) == width {
+                tx.live_only();
+            }
         }
     };
-    let words = col().px(px).pt(py).pb(py + bar).on_layout(measured(0)).child(words);
+    let words = col().px(px).pt(py).pb(py + bar).on_layout_tx(measured(0)).child(words);
     let scroller = row()
         .key("argument")
         .w_full()
         .scroll_x()
         .child(words)
         .scroll_bar_styled(app.look().scroll_bar().horizontal());
-    frame.on_layout(measured(1)).child(scroller)
+    frame.on_layout_tx(measured(1)).child(scroller)
 }
 
 pub fn draw(app: &App, ask: &AgentEvent, request: &str, beside: bool) -> Option<El> {
     let P::PermissionRequested {
         tool_name,
-        display_name,
-        title,
-        description,
         input,
         options,
         ..
@@ -125,8 +126,7 @@ pub fn draw(app: &App, ask: &AgentEvent, request: &str, beside: bool) -> Option<
     let look = app.look();
     let c = &look.c;
     let plan = (!beside).then(|| tools::plan_asked(tool_name, input)).flatten();
-    let names = [description, title, display_name];
-    let subject = names.into_iter().find_map(|n| n.as_deref()).unwrap_or(tool_name);
+    let subject = subject(ask);
     let reach = keys::reach(app, request);
     let sent = app.part::<State>()?.sent.contains(request);
 
@@ -156,17 +156,8 @@ pub fn draw(app: &App, ask: &AgentEvent, request: &str, beside: bool) -> Option<
     let picked = picked(app, request, options).filter(|_| reach.owns);
     let answers = sorted(options).into_iter().enumerate().map(|(i, option)| {
         let digit = (reach.owns && i < 9).then_some(i + 1);
-        let to = (ask.session_id.clone(), request.to_string(), option.id.clone());
-        answer(look, option, digit, sent, picked == Some(&option.id)).on_press(move |app: &mut App, _: &mut Tx| {
-            let (session, request, option) = &to;
-            respond(
-                app,
-                session,
-                request,
-                "respond_permission",
-                ("optionId", option.as_str().into()),
-            );
-        })
+        let button = answer(look, option, digit, sent, picked == Some(&option.id));
+        presses(button, ask, request, option)
     });
     let answers = row()
         .w_full()
@@ -191,18 +182,112 @@ pub fn draw(app: &App, ask: &AgentEvent, request: &str, beside: bool) -> Option<
     })
 }
 
-fn answer(look: &Look, option: &PermissionOption, digit: Option<usize>, sent: bool, picked: bool) -> El {
-    let variant = match option.kind {
-        Kind::Once => Variant::Default,
-        Kind::Deny => Variant::Destructive,
+/// What a card asks for, as its harness says it: a sentence, or a plan.
+fn subject(ask: &AgentEvent) -> &str {
+    let P::PermissionRequested {
+        tool_name,
+        display_name,
+        title,
+        description,
+        ..
+    } = &ask.payload
+    else {
+        return "";
+    };
+    let names = [description, title, display_name];
+    names.into_iter().find_map(|n| n.as_deref()).unwrap_or(tool_name)
+}
+
+/// What a post asks to run, as a line of its own under what it is for.
+pub fn post(app: &App, ask: &AgentEvent, request: &str) -> Option<El> {
+    let P::PermissionRequested { tool_name, input, .. } = &ask.payload else {
+        return None;
+    };
+    let c = &app.look().c;
+    let subject = subject(ask);
+    let e = col().key(format!("ask:{request}")).w_full().gap(10.0);
+    if tools::plan_asked(tool_name, input).is_some() {
+        let plan = ui_markdown::Markdown::new(format!("plan:{request}"), subject).font(type_::BASE);
+        return Some(e.child(plan.render(app)));
+    }
+    let words = text(flowed(subject))
+        .font(type_::BASE)
+        .color(c.foreground)
+        .wrap_anywhere()
+        .selectable(true);
+    let command = tools::argument(input).filter(|a| !a.is_empty()).map(|command| {
+        let font = TextStyle {
+            line_height: type_::line(20.0),
+            ..type_::UI.mono()
+        };
+        let words = text(command).font(font).color(c.foreground).selectable(true);
+        let frame = col()
+            .w_full()
+            .radius(radius::LG)
+            .fill(fade(c.muted, 0.5))
+            .clip_rounded(radius::LG);
+        sideways(app, request, frame, words, 15.0, 8.0)
+    });
+    Some(e.child(words).children(command))
+}
+
+/// A post's buttons, always one line: a rule carries its own command, so it is
+/// what gives way.
+pub fn answers(app: &App, ask: &AgentEvent, request: &str) -> Option<El> {
+    let P::PermissionRequested { options, .. } = &ask.payload else {
+        return None;
+    };
+    let look = app.look();
+    let sent = app.part::<State>()?.sent.contains(request);
+    let answers = sorted(options).into_iter().map(|option| {
+        let (variant, ink) = paint(look, option);
+        let gives = variant == Variant::Outline;
+        let label = flowed(&option.label);
+        let words = truncated(&label, 1)
+            .font(type_::medium(type_::SM))
+            .color(ink)
+            .min_w(0.0)
+            .shrink();
+        let button = Button::new(format!("option:{}", option.id))
+            .name(label)
+            .leading(words)
+            .size(Size::Post)
+            .variant(variant)
+            .disabled(sent)
+            .build(look);
+        let button = if gives {
+            button.min_w(0.0).shrink()
+        } else {
+            button.shrink_by(0.0)
+        };
+        presses(button, ask, request, option)
+    });
+    Some(row().min_w(0.0).shrink().gap(6.0).items_center().children(answers))
+}
+
+/// `button`, which answers the card with `option`.
+fn presses(button: El, ask: &AgentEvent, request: &str, option: &PermissionOption) -> El {
+    let (session, request, option) = (ask.session_id.clone(), request.to_string(), option.clone());
+    button.on_press(move |app: &mut App, tx: &mut Tx| allow(app, &session, &request, &option, tx))
+}
+
+fn allow(app: &mut App, session: &str, request: &str, option: &PermissionOption, tx: &mut Tx) {
+    let what = ("optionId", option.id.as_str().into());
+    let said = flowed(&option.label);
+    respond(app, session, request, "respond_permission", what, said, tx);
+}
+
+fn paint(look: &Look, option: &PermissionOption) -> (Variant, Color) {
+    match option.kind {
+        Kind::Once => (Variant::Default, look.c.button_primary_foreground),
+        Kind::Deny => (Variant::Destructive, look.c.destructive),
         // These outlast the call, so they read as a choice and not the obvious one.
-        _ => Variant::Outline,
-    };
-    let ink = match variant {
-        Variant::Default => look.c.button_primary_foreground,
-        Variant::Destructive => look.c.destructive,
-        _ => look.c.foreground,
-    };
+        _ => (Variant::Outline, look.c.foreground),
+    }
+}
+
+fn answer(look: &Look, option: &PermissionOption, digit: Option<usize>, sent: bool, picked: bool) -> El {
+    let (variant, ink) = paint(look, option);
     let mut button = Button::new(format!("option:{}", option.id))
         .label(flowed(&option.label))
         .size(Size::Sm)
@@ -233,21 +318,16 @@ fn answer(look: &Look, option: &PermissionOption, digit: Option<usize>, sent: bo
 }
 
 /// A number moves the pick, and Return presses it.
-pub fn key(app: &mut App, ask: &AgentEvent, digit: Option<usize>) -> bool {
+pub fn key(app: &mut App, ask: &AgentEvent, digit: Option<usize>, tx: &mut Tx) -> bool {
     let (P::PermissionRequested { options, .. }, Some(request)) = (&ask.payload, request_of(ask)) else {
         return false;
     };
     let Some(digit) = digit else {
-        let Some(option) = picked(app, request, options).map(str::to_string) else {
+        let picked = picked(app, request, options);
+        let Some(option) = options.iter().find(|o| picked == Some(o.id.as_str())) else {
             return false;
         };
-        respond(
-            app,
-            &ask.session_id,
-            request,
-            "respond_permission",
-            ("optionId", option.into()),
-        );
+        allow(app, &ask.session_id, request, option, tx);
         return true;
     };
     let Some(option) = sorted(options).get(digit).map(|o| o.id.clone()) else {

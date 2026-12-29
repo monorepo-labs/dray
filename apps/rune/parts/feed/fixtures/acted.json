@@ -1,0 +1,9 @@
+[
+  {"t": 0.1, "type": "click", "key": "option:once"},
+  {"t": 0.3, "type": "click", "key": "pricing:0:choice-0"},
+  {"t": 0.5, "type": "click", "key": "option:deny"},
+  {"t": 0.7, "type": "click", "key": "like"},
+  {"t": 0.9, "type": "click", "key": "reply"},
+  {"t": 1.1, "type": "type", "text": "Which customers grew most?"},
+  {"t": 2.5, "type": "key", "name": "Enter"}
+]

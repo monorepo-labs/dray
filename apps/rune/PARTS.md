@@ -14,9 +14,9 @@ Every screen and behaviour of the React app (`apps/desktop/src`), and the crate 
 | | Jobs | React lines |
 |---|---|---|
 | Wave 1 | 26 | 44,903 |
-| Wave 2 | 38 | 50,825 |
+| Wave 2 | 39 | 50,825 |
 | Wave 3 | 24 | 22,304 |
-| All | 88 | 118,482 in 558 files |
+| All | 89 | 118,482 in 558 files |
 
 <!-- /totals -->
 
@@ -499,9 +499,22 @@ Files: `components/chat/ToolCall.tsx` `components/chat/ToolGroupRow.tsx` `compon
 
 `parts/cards` · needs `kit-controls` `store-chats` · [cases](port/cards.md) · 1,104 lines
 
-Permission and question cards that answer, drawn at `Place::Ask` for a chat's own, which takes keys only in the focused pane, and at `Place::AskBeside` for a subtask's over its parent's composer: cut shorter, taking no caret, second to the keys. The open questions of every session are `app.store.questions` with `card_questions` and `app.dismiss_question`, and their face is `question_glyph` in the kit; `bot-waiting` draws the "Waiting on you" card from them.
+Permission and question cards that answer, drawn at `Place::Ask` for a chat's own, which takes keys only in the focused pane, and at `Place::AskBeside` for a subtask's over its parent's composer: cut shorter, taking no caret, second to the keys. `Place::PostAsk` and `Place::PostAnswers` draw one in the Feed. The question's rows are the Feed's design, not React's: where one answer is asked for, a press or its number sends it. The open questions of every session are `app.store.questions` with `card_questions` and `app.dismiss_question`, and their face is `question_glyph` in the kit; `bot-waiting` draws the "Waiting on you" card from them.
 
 Files: `components/chat/PermissionRequest.tsx` `components/chat/QuestionRequest.tsx` `components/chat/QuestionGlyph.tsx` `components/ui/questionnaire.tsx` `lib/cardKeys.ts` `lib/questionDrafts.ts` `lib/questions.ts`
+
+### feed
+
+`parts/feed` · needs `cards` `prs` `markdown` `editor` · [cases](port/feed.md) · 0 lines
+
+The Feed, the page the app opens on: what waits on the reader and what has finished, newest first. It is not in the React app: its spec is [frames/feed/SPEC.md](../desktop/frames/feed/SPEC.md), drawn by the frames ending in `-4`.
+
+- **What makes a post is `posts.rs` alone**, one function with its own tests. `heard` reads the last words of each unread chat, `gather` puts them with the open cards and questions, and `items` keeps each post with what the reader did to it. Nothing is stored: a restart works it all out again.
+- **The cards are `cards`' own**, at `Place::PostAsk` and `Place::PostAnswers`, and say `Action::Answered` once pressed or turned down.
+- **A post in reach keeps its place.** One the pointer is on or the reader writes in stays where it is on screen as others come in above it (`items::merge`), and nothing above the caret leaves. One with unsent words never does.
+- `FeedFacts` tells the sidebar how many wait, and dictation which box is open.
+- Faces are still, so a page of posts at rest draws nothing.
+- It needs `inView` on `questions_changed`, and `questionsInView` in `live_state`, to know a question is still in its chat's latest message. From an older server that post is an unread one until it is read, and comes back once the question reaches the card.
 
 ### composer
 

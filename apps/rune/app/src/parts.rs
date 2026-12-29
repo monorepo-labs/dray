@@ -37,6 +37,8 @@ pub static PARTS: &[&dyn Part] = &[
     &part_media::Media,
     &part_tools::Tools,
     &part_cards::Cards,
+    // Before the composer, which takes whatever is dictated.
+    &part_feed::Feed,
     // Before the composer, whose Escape takes a queued prompt back once no menu is open.
     &part_mentions::Mentions,
     &part_composer::Composer,
