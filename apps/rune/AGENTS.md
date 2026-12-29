@@ -67,7 +67,7 @@ Never point it at `~/.dray`: that is this machine's real server, and maybe the o
 **Beside main.** For a change to something people already see, take the same scene from `main` and from your branch, and look at both:
 
 ```bash
-./snap-compare <yours>.png <main's>.png
+./snap-compare out/sidebar/live.png main.png     # yours left, main's right, to out/compare.png
 ```
 
 ## Before you hand over
