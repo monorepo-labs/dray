@@ -38,6 +38,36 @@ reads:
   to a line or two. A release with no highlights for an app gets the small
   card there instead, when it carries `notify`.
 
+## 0.54.0 · 2026-12-29 · notify
+
+### New
+
+- **Feed: everything that needs you, in one place.** Questions, permission
+  prompts and finished work from your bots and tasks. Off until you turn it on
+  in Settings → Labs.
+  ![A bot's post: name, message, Like and Reply](changelog/feed.png)
+  <!-- highlight: desktop · action: Turn it on → settings/labs -->
+- **New bot shows who is signed out.** Pick a signed-out agent and you sign it
+  in there. OpenCode's free models need no sign-in.
+
+### Improved
+
+- **Dray takes about a third less disk space.**
+- **Browser pages free their memory sooner.** One only an agent used sleeps 5
+  minutes after its task ends, one you looked at after 15.
+- **Lessons and started tasks fold together.** Several in a row show as one
+  line in a bot's chat, and open at a click.
+- **Dray Island's message bubbles leave after 10 seconds**, whatever their
+  length. One being read aloud stays until it is done.
+
+### Fixed
+
+- **Dray Island no longer keeps every picture in memory.** Twenty screenshots
+  left it at 632 MB, and now 82 MB.
+- **Phones know your computer runs the app.** Its row names it right and says
+  when an update is out.
+- Words typed while a bot's routine saves are kept.
+
 ## 0.53.1 · 2026-12-28 · notify
 
 ### New
