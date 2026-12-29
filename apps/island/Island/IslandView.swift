@@ -515,7 +515,8 @@ private struct ImageViewer: View {
                     let gap: CGFloat = 8
                     HStack(spacing: gap) {
                         ForEach(Array(v.images.enumerated()), id: \.offset) { i, ref in
-                            RemoteImage(ref: ref)
+                            // Whole for the one in view and those peeking beside it; the rest are out of sight.
+                            RemoteImage(ref: ref, room: abs(i - v.index) < 2 ? nil : CGSize(width: 44, height: 44))
                                 .clipShape(RoundedRectangle(cornerRadius: 8))
                                 .frame(width: width, height: geo.size.height)
                                 .opacity(i == v.index ? 1 : 0.4)
@@ -532,7 +533,7 @@ private struct ImageViewer: View {
                     ThumbnailRow(spacing: 4) {
                         ForEach(Array(v.images.enumerated()), id: \.offset) { i, ref in
                             Button { composer.viewing?.index = i } label: {
-                                RemoteImage(ref: ref, fill: true)
+                                RemoteImage(ref: ref, room: CGSize(width: 32, height: 32), fill: true)
                                     .frame(width: 32, height: 32)
                                     .clipShape(RoundedRectangle(cornerRadius: 6))
                                     .opacity(i == v.index ? 1 : 0.45)
@@ -616,13 +617,14 @@ private extension View {
 
 /// A capture or a dropped file alone between text rows: thumbnail and label.
 private struct FileRow: View {
+    @Environment(\.displayScale) private var scale
     let path: String
     let label: String
     let remove: () -> Void
 
     var body: some View {
         HStack(spacing: 8) {
-            if let image = NSImage(contentsOfFile: path) {
+            if let image = ImageLoader.local(path, ImageRoom(CGSize(width: CGFloat.infinity, height: 72), scale: scale, fill: false)) {
                 Image(nsImage: image).resizable().scaledToFit()
                     .frame(maxHeight: 72, alignment: .leading)
                     .clipShape(RoundedRectangle(cornerRadius: 6))
@@ -644,6 +646,7 @@ private struct FileRow: View {
 
 /// Files back to back, sharing one line: the image itself, or a page and its name.
 private struct FileTile: View {
+    @Environment(\.displayScale) private var scale
     let path: String
     let label: String
     let remove: () -> Void
@@ -651,7 +654,7 @@ private struct FileTile: View {
 
     var body: some View {
         Group {
-            if let image = NSImage(contentsOfFile: path) {
+            if let image = ImageLoader.local(path, ImageRoom(CGSize(width: 96, height: 64), scale: scale, fill: true)) {
                 Image(nsImage: image).resizable().scaledToFill()
             } else {
                 VStack(spacing: 4) {
