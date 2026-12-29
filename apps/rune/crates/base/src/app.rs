@@ -341,6 +341,7 @@ impl App {
             now: time::now_millis(),
             ..App::saved(parts, prefs)
         };
+        app.nav.page = Page::Feed;
         // What lies behind a window is only ever seen through on a Mac.
         app.looks = Looks::new(app.look().palette, cfg!(target_os = "macos"));
         app.restore_picks();
@@ -661,7 +662,7 @@ impl App {
                     self.leave_session();
                 }
                 // Asked for with no task open, it starts over all the same.
-                if page.is_new() && self.store.selected().is_none() {
+                if page.is_new() && page != Page::Feed && self.store.selected().is_none() {
                     self.chats(Store::new_task);
                 }
             }
@@ -709,7 +710,7 @@ impl App {
                     None => log::debug!("no bot {id}"),
                 }
             }
-            Action::Typed(_) | Action::Sent { .. } => {}
+            Action::Typed(_) | Action::Sent { .. } | Action::Answered { .. } => {}
             action => log::debug!("nobody took {action:?}"),
         }
     }
@@ -967,7 +968,7 @@ impl App {
     /// whatever has been opened since.
     fn leave_page(&mut self) -> Since {
         self.nav.settings = None;
-        if !matches!(self.nav.page, Page::Task | Page::NewTask) {
+        if !matches!(self.nav.page, Page::Task | Page::NewTask | Page::Feed) {
             self.nav.page = match self.nav.session {
                 Some(_) => Page::Task,
                 None => Page::NewTask,
@@ -1004,7 +1005,7 @@ impl App {
             self.act(Action::Panel(tab), tx);
         }
         self.nav.settings = settings;
-        if !matches!(page, Page::Task | Page::NewTask) {
+        if !matches!(page, Page::Task | Page::NewTask | Page::Feed) {
             self.nav.page = page;
         }
     }

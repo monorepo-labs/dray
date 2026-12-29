@@ -159,6 +159,15 @@ impl Store {
         }
     }
 
+    /// The reader is through with what it said without opening it, a mark put
+    /// back by hand and a turn begun since included.
+    pub fn read_through(&mut self, id: &str) {
+        self.seen.kept_unread.take_if(|kept| kept == id);
+        self.unread_working.remove(id);
+        self.read_if_done(id);
+        self.list_version += 1;
+    }
+
     /// Reading takes looking, which a window behind another rules out, so a turn
     /// that ended meanwhile is read now.
     fn came_back(&mut self) {
@@ -298,6 +307,24 @@ mod tests {
         assert_eq!(store.session("s").unwrap().modified, "2026-01-02T00:00:00Z");
         let asked = Asked::next(&mut store);
         assert_eq!((asked.cmd, &asked.args["read"]), ("mark_session_read", &json!(true)));
+    }
+
+    #[test]
+    fn a_task_read_through_from_elsewhere_loses_its_mark_however_it_came() {
+        let mut store = store();
+        ends(&mut store, "t");
+        store.mark_unread("t");
+        store.take_effects();
+        store.read_through("t");
+        assert!(!store.unread("t"));
+        let asked = Asked::next(&mut store);
+        assert_eq!((asked.cmd, &asked.args["read"]), ("mark_session_read", &json!(true)));
+
+        ends(&mut store, "t");
+        store.event("session_status", &json!({ "sessionId": "t", "status": "in_progress" }));
+        assert!(store.unread("t"), "a turn on top of what it said");
+        store.read_through("t");
+        assert!(!store.unread("t") && store.busy("t"));
     }
 
     /// What each server was told is open since the last look, `server: chats`.

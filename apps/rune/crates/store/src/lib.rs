@@ -59,7 +59,7 @@ pub use picks::{ComposerPrefs, Control, Controls, PREFS_KEY, Pick, STANCES, offe
 pub use provisional::is_provisional;
 pub use questions::{OpenQuestion, Questions, card_questions};
 pub use seen::Looking;
-pub use send::images_of;
+pub use send::{images_of, origin};
 pub use servers::{LOCAL, server_of as server_of_path};
 pub use terminals::{TermTab, Terminals};
 

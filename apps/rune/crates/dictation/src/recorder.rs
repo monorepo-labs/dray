@@ -12,7 +12,7 @@ use dray_core::transcription::TranscribeOutcome;
 use ui_base::kit::{PageVoice, Voice};
 use ui_base::landing::land;
 use ui_base::rune::{AppHandle, Tx};
-use ui_base::{error_text, json, Action, App, Page, Reply, Sound, Start};
+use ui_base::{error_text, json, Action, App, FeedFacts, Page, Reply, Sound, Start};
 
 use crate::level::{voice_level, Crest, Ear, Swell, OUT};
 use crate::{ask, engine, pretend, tell};
@@ -101,6 +101,9 @@ pub fn dictating(app: &App) -> bool {
 
 /// The composer a shortcut speaks into: the one behind whatever covers it.
 pub fn composer(app: &App) -> Target {
+    if app.nav.main() == Page::Feed {
+        return app.part::<FeedFacts>().and_then(|f| f.reply.clone());
+    }
     let draft = || app.part::<Start>().and_then(Start::composer_key);
     app.on_screen().map(str::to_string).or_else(draft)
 }

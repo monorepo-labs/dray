@@ -328,7 +328,7 @@ mod moved_defaults {
 
     #[test]
     fn leave_a_store_with_nothing_in_the_way_untouched() {
-        let held = Overrides::from([(Search, Some(k("j")))]);
+        let held = Overrides::from([(Search, Some(k("y")))]);
         assert_eq!(yield_moved_defaults(&held), held);
     }
 
@@ -341,7 +341,7 @@ mod moved_defaults {
 
     #[test]
     fn put_a_moved_row_back_on_its_old_chord_where_that_is_free() {
-        let held = Overrides::from([(Search, Some(bracket(true))), (TabPrev, Some(k("j")))]);
+        let held = Overrides::from([(Search, Some(bracket(true))), (TabPrev, Some(k("y")))]);
         assert_eq!(yield_moved_defaults(&held)[&PanelTabPrev], Some(bracket(false)));
     }
 

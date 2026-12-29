@@ -80,6 +80,8 @@ pub struct Draw<'a> {
     pub color: Color,
     pub streaming: bool,
     pub plain: bool,
+    /// Its pictures and recordings are drawn elsewhere.
+    pub words: bool,
     pub swaps: Option<Swaps>,
     pub whose: Whose,
     /// Tables, folds and fences met so far, which names each.
@@ -369,6 +371,7 @@ impl<'a> Draw<'a> {
     /// What a link to `path` shows under itself.
     pub fn shows(&self, path: &str) -> Option<MediaKind> {
         match self.paths {
+            _ if self.words => None,
             Paths::Written => crate::file_link::filed(path),
             _ => media_kind(path),
         }
@@ -656,6 +659,7 @@ impl<'d, 'a> Flow<'d, 'a> {
                 }
                 Node::El(e) => self.inline(e, ink),
                 Node::Path { path, line, face, kids } => self.path(path, *line, *face, kids, ink),
+                Node::Picture { .. } | Node::Pictures(_) if self.draw.words => {}
                 Node::Picture { path, alt } => self.local(path, alt, ink),
                 Node::Pictures(kids) => {
                     self.close(ink);
@@ -1178,6 +1182,9 @@ impl<'d, 'a> Flow<'d, 'a> {
     fn web(&mut self, e: &Element, ink: Ink) {
         let src = e.attr("src").unwrap_or_default();
         if self.swapped(Some(src), e.attr("alt").unwrap_or_default(), true, ink) {
+            return;
+        }
+        if self.draw.words {
             return;
         }
         if self.draw.plain {

@@ -21,7 +21,7 @@ use crate::{App, DigitRow, HostCall, Notice, NoticeKind, Report, Sound, Tab, Tab
 /// What the main column shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Page {
-    /// The new-task composer, and what the app opens on.
+    /// The new-task composer.
     #[default]
     NewTask,
     /// The selected session.
@@ -30,13 +30,15 @@ pub enum Page {
     Pulls,
     NewBot,
     Settings,
+    /// What waits on the reader and what has finished, and what the app opens on.
+    Feed,
 }
 
 impl Page {
     /// Whether it stands where a task would, so none is open behind it. A new
     /// bot's dialog lies over the new task's page.
     pub fn is_new(self) -> bool {
-        matches!(self, Page::NewTask | Page::NewBot)
+        matches!(self, Page::NewTask | Page::NewBot | Page::Feed)
     }
 }
 
@@ -252,6 +254,12 @@ pub enum Place<'a> {
     /// "Waiting on you", at the foot of a session's transcript: after a bot
     /// chat's waiting prompts, and before the open cards of either.
     Waiting(&'a str),
+    /// An open card as a post in the Feed has it, under its name line: what is
+    /// asked, and a question's rows. [`Place::PostAnswers`] has a permission's buttons.
+    PostAsk(&'a AgentEvent),
+    /// The buttons that answer a permission's post, which the Feed draws its
+    /// own Reply after. `None` for a card that has none.
+    PostAnswers(&'a AgentEvent),
 
     /// Every part that answers these is drawn, in registry order.
     AboveComposer(Option<&'a str>),
@@ -619,6 +627,12 @@ pub enum Action {
     /// A task picked in a bot's "Waiting on you": light the bot's reply to its
     /// last report in the chat on screen, or open the task where there is none.
     LightTask(String),
+    /// The reader answered this open card, with what they said to it. It is said
+    /// again as an error, and why, where the answer never landed. Offered to every part.
+    Answered {
+        request: String,
+        said: Result<String, String>,
+    },
 }
 
 /// A call the server refused, or that never reached it.

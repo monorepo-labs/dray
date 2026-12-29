@@ -333,6 +333,7 @@ shortcuts! {
         TabNext "tab.next" "Next tab" k("}").shift().code("BracketRight");
         TabReopen "tab.reopen" "Reopen closed tab" k("t").shift();
         ChatBottom "chat.bottom" "Scroll chat to bottom" k("ArrowDown");
+        FeedOpen "feed.open" "Open the Feed" k("j");
         IssuesOpen "issues.open" "Open issues" k("i");
         PullsOpen "pulls.open" "Open pull requests" k("p");
         IssuesSearch "issues.search" "Search issues or pull requests" k("f").shift();
@@ -386,9 +387,14 @@ fn previous_default(s: Shortcut) -> Option<Option<Chord>> {
         S::PanelTabPrev => Some(k("{").shift().code("BracketLeft")),
         S::PanelTabNext => Some(k("}").shift().code("BracketRight")),
         S::PullsOpen => Some(k("i").shift()),
-        S::TabPrev | S::TabNext | S::TabReopen | S::ModeToggle | S::AgentUpdate | S::ServerNext | S::MentionKind => {
-            None
-        }
+        S::FeedOpen
+        | S::TabPrev
+        | S::TabNext
+        | S::TabReopen
+        | S::ModeToggle
+        | S::AgentUpdate
+        | S::ServerNext
+        | S::MentionKind => None,
         _ => return None,
     })
 }
@@ -408,7 +414,10 @@ impl Shortcut {
 
     /// Only this system's own accelerator: the other spelling is a text field's.
     const fn platform_only(self) -> bool {
-        matches!(self, Self::Dictate | Self::PullsOpen | Self::AgentUpdate | Self::Quit)
+        matches!(
+            self,
+            Self::Dictate | Self::FeedOpen | Self::PullsOpen | Self::AgentUpdate | Self::Quit
+        )
     }
 
     /// Given up while a text field has focus, which selects to the line's end with it.

@@ -340,12 +340,12 @@ mod keys {
     #[test]
     fn a_rebound_chord_answers_and_the_old_one_does_not() {
         let mut rt = start(Set::default());
-        let j = crate::Chord {
-            key: "j".into(),
+        let y = crate::Chord {
+            key: "y".into(),
             ..Shortcut::Search.default_chord()
         };
-        rt.state.set_chord(Shortcut::Search, j);
-        press(&mut rt, "c", "j", Code::KeyJ);
+        rt.state.set_chord(Shortcut::Search, y);
+        press(&mut rt, "c", "y", Code::KeyY);
         press(&mut rt, "c", "f", Code::KeyF);
         assert_eq!(said(&mut rt), ["key search", "key f"]);
     }

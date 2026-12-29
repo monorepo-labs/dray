@@ -74,7 +74,7 @@ pub use reply::{chat_scroller, reply, scroll_chat, set_reply, take_reply};
 pub use report::{BrowserTarget, Detail, Outcome, Report, onboarding_failure};
 pub use resize::{CHAT_MIN, Panes};
 pub use runs::{OpenRuns, RunTab};
-pub use start::{DraftRow, Start, draft_key};
+pub use start::{DraftRow, FeedFacts, Start, draft_key};
 pub use tab::{NEW_TASK_ROW, Tab, TabAct, TerminalPlace, Turn};
 pub use taggable::taggable;
 pub use updater::{ManualCheck, UpdateStatus, Updater, VERSION};

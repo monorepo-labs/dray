@@ -98,7 +98,7 @@ impl Store {
                 self.queue_changed(id, queue_of(payload));
             }
             "questions_changed" => {
-                self.questions.changed(id, &payload["questions"]);
+                self.questions.changed(id, &payload["questions"], &payload["inView"]);
                 self.list_version += 1;
             }
             "session_serving" => {
@@ -408,7 +408,8 @@ impl Store {
                 self.tasks.insert(event.session_id, tasks);
             }
         }
-        self.questions.connected(&state["questions"], ours);
+        self.questions
+            .connected(&state["questions"], &state["questionsInView"], ours);
         self.serving.retain(|id, _| !ours(id));
         for of in list("serving") {
             if let (Some(id), Some(ports)) = (of["sessionId"].as_str(), read("ports", of["ports"].clone())) {
