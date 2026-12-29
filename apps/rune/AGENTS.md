@@ -86,21 +86,23 @@ node scripts/parts.mjs             # if you moved a file between jobs
 cargo build --workspace            # the whole app still builds
 ```
 
-Then search the other `rune` PRs' "Needs" for your job's name, and cover what they ask of you. Needs for a job already merged go to the integrators.
+Then search the other Rune PRs' "Needs" for your job's name, and cover what they ask of you. Needs for a job already merged go to the integrators.
 
 ```bash
-gh pr list --label rune --state all --limit 100 --json number,title,body
+gh pr list --base worktree-ivory-topaz-lagoon --state all --limit 300 --json number,title,body
 ```
 
 Check your diff against the review rules, @REVIEW.md: each is a mistake made here before.
 
-Update your section of PARTS.md, then open the PR, with the label from the start:
+Update your section of PARTS.md, then open the PR:
 
 ```bash
-gh pr create --draft --label rune --base worktree-ivory-topaz-lagoon
+gh pr create --draft --base worktree-ivory-topaz-lagoon
 ```
 
-The `rune` label keeps Greptile off it, on purpose; Claude reviews it instead. A PR without the label is Greptile's, which gets the same rules and Rune's source from [.greptile](.greptile/config.json). In the PR, put your snapshots beside React's, and list every case from the notes you did not do.
+Greptile reviews every Rune PR, with these rules and Rune's source ([.greptile](.greptile/config.json)).
+
+In the PR, put your snapshots beside React's, and list every case from the notes you did not do.
 
 ## Rune
 
