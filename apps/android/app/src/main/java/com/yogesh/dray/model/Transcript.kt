@@ -87,6 +87,9 @@ sealed interface Item {
     val newestId: String get() = if (this is Group) calls.lastOrNull()?.id ?: id else id
 }
 
+/** What a fold is known by: every event in it, since the rest of a part landing gives its turn a new id and its calls new groups. */
+fun foldIds(items: List<Item>): List<String> = items.flatMap { if (it is Item.Group) it.calls.map(ToolCall::id) else listOf(it.id) }
+
 /** `replyTo`: what it answers, quoted at the top of its bubble. */
 data class TurnPrompt(val text: String, val from: String?, val images: List<ImageRef>, val replyTo: ReplyRef? = null, val lines: Int = PROMPT_LINES)
 

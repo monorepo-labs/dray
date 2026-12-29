@@ -20,6 +20,7 @@ import com.yogesh.dray.model.clampLines
 import com.yogesh.dray.model.summaryLabel
 import com.yogesh.dray.net.parseConnectLine
 import com.yogesh.dray.store.serverId
+import com.yogesh.dray.ui.Folds
 import com.yogesh.dray.wire.AgentEvent
 import com.yogesh.dray.wire.Payload
 import com.yogesh.dray.wire.SessionItem
@@ -90,6 +91,12 @@ class LogicTest {
         val w = buildTurns(whole, busy = true, inside = false).single()
         assertFalse(w.part)
         assertEquals("5 tool calls · 1 message", summaryLabel(w.work))
+        // What was opened in the part is still open, though the turn has a new id and its calls are grouped.
+        val folds = Folds()
+        folds.toggle(t.work)
+        assertTrue(folds.isOpen(w.work))
+        folds.toggle(w.work)
+        assertFalse(folds.isOpen(w.work) || folds.isOpen(t.work))
     }
 
     @Test
