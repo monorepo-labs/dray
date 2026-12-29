@@ -8,20 +8,46 @@ name: Build Rune
 # release would refuse what those make.
 on:
   push:
-    branches: [main, worktree-ivory-topaz-lagoon, rune-0.53.0]
-    # Too few costs a release its head start and nothing else.
+    branches: [main, rune-0.53.0]
+    # What the app is built from, by cargo's own record of it, and never the site,
+    # the docs, the phones or the React screens. Too few costs a release its head
+    # start and nothing else.
     paths:
       - "apps/rune/**"
-      - "apps/desktop/**"
       - "apps/cli/**"
       - "apps/island/**"
       - "apps/island-linux/**"
-      - "apps/ios/Dray/**"
       - "crates/**"
+      - "apps/desktop/src-tauri/**"
+      - "apps/desktop/public/**"
+      - "apps/desktop/src/App.css"
+      - "apps/desktop/src/assets/**"
+      - "apps/desktop/src/components/holiday/*.webp"
+      - "apps/desktop/src/components/holiday/atlas.json"
+      - "apps/desktop/src/lib/botShapes.ts"
+      - "apps/desktop/scripts/cli-sidecar.sh"
+      - "apps/desktop/scripts/cloud-image.sh"
+      # The bundler's version.
+      - "apps/desktop/package.json"
+      # Dray Island's, as apps/island/project.yml lists them.
+      - "apps/ios/Dray/Wire.swift"
+      - "apps/ios/Dray/BotAvatar.swift"
+      - "apps/ios/Dray/BotFace.swift"
+      - "apps/ios/Dray/Connection.swift"
+      - "apps/ios/Dray/Store.swift"
+      - "apps/ios/Dray/Transcript.swift"
+      - "apps/ios/Dray/BotTranscript.swift"
+      - "apps/ios/Dray/Markdown.swift"
+      - "apps/ios/Dray/Images.swift"
+      - "apps/ios/Dray/Tools.swift"
+      - "apps/ios/Dray/Picks.swift"
+      - "apps/ios/Dray/Sidebar.swift"
+      - "apps/ios/Dray/Pr.swift"
+      - "apps/ios/Dray/PrGlyph.swift"
+      - "apps/ios/Dray/Shimmer.swift"
       - ".github/actions/rune-cache/**"
       - ".github/workflows/build-rune.yml"
       - ".github/workflows/rune-compile.yml"
-      - "!apps/desktop/demo/**"
       - "!apps/rune/bench/**"
       - "!apps/cli/bench/**"
       - "!**/examples/**"
@@ -29,8 +55,6 @@ on:
       - "!**/tests/**"
       - "!**/tests.rs"
       - "!**/*_tests.rs"
-      - "!**/*.test.ts"
-      - "!**/*.test.tsx"
       - "!**/*.md"
       # Prompts, which are compiled in.
       - "apps/desktop/src-tauri/src/**/*.md"

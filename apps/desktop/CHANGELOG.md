@@ -14,7 +14,8 @@ reads:
   listed quietly.
 - A version ending in `-beta.N` shows in the app to readers on Beta alone, and
   never on drayhq.com/changelog. `1.0.0-beta.N` is the desktop app being
-  rebuilt, so its section can sit above a newer `0.x`.
+  rebuilt, whose first stable version is 0.53.0: they come right before it, and
+  above every `0.52.x`.
 - `### New`, `### Improved`, `### Fixed`. Any other heading reaches GitHub
   only.
 - `- **Title.** Description.` or a plain one-liner.
@@ -36,6 +37,61 @@ reads:
   card a picture of its own. Keep the text
   to a line or two. A release with no highlights for an app gets the small
   card there instead, when it carries `notify`.
+
+## 0.53.1 · 2026-12-28 · notify
+
+### New
+
+- **A glow while you dictate a new task.** It rises with your voice, and your
+  words arrive on a wave of light.
+
+### Improved
+
+- **Dictated words arrive sooner on Mac.** About a quarter of a second faster.
+
+## 0.53.0 · 2026-12-28 · notify
+
+### New
+
+- **Less memory, more speed (Rewritten in Rune).**
+  ![Memory 785 to 157 MB, Open remote task 226 to 91 ms, Open app 1.06 to 0.5 s, Open long task 169 to 92 ms](changelog/less-memory.png)
+  <!-- highlight: desktop -->
+- **MCP has its own page in Settings.** See which assistants are connected to
+  your account, and connect another.
+
+### Improved
+
+- **Tasks on other machines open at once.** Their chat shows as you click,
+  even with a long turn running.
+- **Long lists of subtasks fold.** A bot's Tasks tab shows a task's first
+  three, and the rest at a click.
+
+### Fixed
+
+- **Updates finish on Windows.** Restart to update no longer closes Dray and
+  leaves it on the old version.
+- **A sandbox checks your key.** One its vendor refuses is no longer saved as
+  signed in.
+
+## 1.0.0-beta.4 · 2026-12-28 · notify
+
+### New
+
+- **MCP has its own page in Settings.** See which assistants are connected to
+  your account, and connect another. It was at the foot of Servers.
+
+### Improved
+
+- **Long lists of subtasks fold.** A bot's Tasks tab shows a task's first
+  three, and the rest at a click.
+
+### Fixed
+
+- **Settings carry over on every Windows machine.** On some, none came along
+  from the old app.
+- **A sandbox checks your key.** One its vendor refuses is no longer saved as
+  signed in.
+- Agent names stay in one piece when you first set Dray up.
 
 ## 1.0.0-beta.3 · 2026-12-27 · notify
 

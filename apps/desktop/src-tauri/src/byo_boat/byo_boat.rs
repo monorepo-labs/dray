@@ -1901,12 +1901,42 @@ async fn logins_changed(c: &Conn) -> Result<(), String> {
     edit_bases(p, |bases| {
         for b in bases.iter_mut().filter(|b| b.ready() || b.status == BaseStatus::Building) {
             b.logins_due = true;
+            logins_wait().insert(build_key(p, &b.repo), LoginsWait { asked: true, ..Default::default() });
         }
     })
     .await?;
     let c = c.clone();
     tokio::spawn(async move { copy_logins_due(&c).await });
     Ok(())
+}
+
+/// What this server knows of a base's due logins past `logins_due`.
+#[derive(Clone, Copy, Default)]
+struct LoginsWait {
+    /// The reader signed in since: its job starts at once and shows its failure.
+    asked: bool,
+    /// How long the last job nobody asked for left the next one, and since when.
+    held: Option<(tokio::time::Instant, Duration)>,
+}
+
+impl LoginsWait {
+    /// After a failed job nobody asked for: each one starts a sandbox on the
+    /// reader's bill, so the wait doubles, from ten minutes to a day.
+    fn longer(self) -> LoginsWait {
+        let wait = self.held.map_or(Duration::from_secs(10 * 60), |(_, last)| (last * 2).min(Duration::from_secs(24 * 60 * 60)));
+        LoginsWait { asked: false, held: Some((tokio::time::Instant::now(), wait)) }
+    }
+
+    fn over(self) -> bool {
+        self.held.is_none_or(|(since, wait)| since.elapsed() >= wait)
+    }
+}
+
+/// Changed only within an edit of the bases, so it never parts from `logins_due`.
+static LOGINS_WAIT: std::sync::Mutex<std::collections::BTreeMap<String, LoginsWait>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+fn logins_wait() -> std::sync::MutexGuard<'static, std::collections::BTreeMap<String, LoginsWait>> {
+    LOGINS_WAIT.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Every login file an agent or GitHub writes on the sign-ins sandbox, under
@@ -1929,13 +1959,17 @@ fn login_files(home: &Home) -> String {
 
 /// Packs the login files there are, sealed with `DRAY_SEAL`: a key minted for
 /// this one copy, riding the environment alone, so the output a provider may
-/// keep of a command is ciphertext.
+/// keep of a command is ciphertext. Read through once first: just after a wake
+/// Boat still brings the disk in, and tar exits 1 on a file it calls changed
+/// as it was read (#2822, measured). `tr`, not `-w0`, which a Mac's `base64` may
+/// not take: the tests run this there.
 const LOGINS_OUT_SH: &str = r#"set -o pipefail
 cd "$HOME" || exit 1
 set --
 for f in $DRAY_FILES; do [ -f "$f" ] && set -- "$@" "$f"; done
 [ $# -gt 0 ] || { echo none; exit 0; }
-echo; tar czf - "$@" | openssl enc -aes-256-cbc -pbkdf2 -pass env:DRAY_SEAL | base64 -w0"#;
+cat "$@" >/dev/null
+echo; tar czf - "$@" | openssl enc -aes-256-cbc -pbkdf2 -pass env:DRAY_SEAL | base64 | tr -d '\n'"#;
 
 /// Unpacks [`LOGINS_OUT_SH`]'s bundle over a base's own logins, and points
 /// git at gh's again, as the sign-in did.
@@ -1948,6 +1982,11 @@ base64 -d <<'DRAY_SEALED' | openssl enc -d -aes-256-cbc -pbkdf2 -pass env:DRAY_S
 DRAY_SEALED
 if [ -f .config/gh/hosts.yml ]; then gh auth setup-git >/dev/null 2>&1; fi
 echo copied"#;
+
+/// Tries at packing the logins, and the wait between two: a sandbox just woken
+/// can fail the first.
+const READ_TRIES: usize = 3;
+const READ_AGAIN: Duration = Duration::from_secs(2);
 
 /// Jobs waiting to read the sign-ins sandbox, so only the last one stops it.
 static READING_HOME: PerAccount<std::sync::atomic::AtomicUsize> = PerAccount::new();
@@ -1971,13 +2010,20 @@ async fn read_logins(c: Conn, home: String, key: String) -> Result<Option<String
         }
         c.wait_running(&home, START).await?;
         let files = login_files(&read_home(p).await);
-        let ran = exec(c, &home, &format!("{GH_FILE_SH}\n{LOGINS_OUT_SH}"), json!({ "DRAY_FILES": files, "DRAY_SEAL": key }), 120).await?;
-        let sealed = ran.stdout.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or_default().to_string();
-        // Never the output itself in an error: it is the logins.
-        if ran.exit != 0 || sealed.is_empty() {
-            return Err(format!("Couldn't read the sign-ins on {}.", c.label()));
+        for at in 1..=READ_TRIES {
+            let ran = exec(c, &home, &format!("{GH_FILE_SH}\n{LOGINS_OUT_SH}"), json!({ "DRAY_FILES": files, "DRAY_SEAL": key }), 120).await?;
+            let sealed = ran.stdout.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or_default().to_string();
+            if ran.exit == 0 && !sealed.is_empty() {
+                return Ok(Some(sealed).filter(|s| s != "none"));
+            }
+            // Never the output itself, here or in the error: it is the logins.
+            let said = if sealed.is_empty() { "no output" } else { "some output" };
+            eprintln!("[byo {}] reading the sign-ins, try {at} of {READ_TRIES}: exit {}, {said}", p.id(), ran.exit);
+            if at < READ_TRIES {
+                tokio::time::sleep(READ_AGAIN).await;
+            }
         }
-        Ok(Some(sealed).filter(|s| s != "none"))
+        Err(format!("Couldn't read the sign-ins on {}.", c.label()))
     }
     .await;
     if reading.fetch_sub(1, std::sync::atomic::Ordering::SeqCst) == 1 {
@@ -2012,7 +2058,8 @@ async fn copy_logins(c: &Conn, id: &str) -> Result<bool, String> {
 
 /// Starts a sign-ins job on every base a sign-in has changed since it took
 /// its logins, and isn't running another job: after a sign-in, after each job
-/// ends, and on [`watch`]'s minute, which picks them up after a restart.
+/// ends, and on [`watch`]'s minute, which picks them up after a restart. One
+/// that failed with nobody asking is left for its [`LoginsWait`].
 /// Boxed: a job's end calls it, and the cycle through [`start`] otherwise
 /// leaves no future the compiler can prove `Send`.
 fn copy_logins_due(c: &Conn) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
@@ -2022,6 +2069,7 @@ fn copy_logins_due(c: &Conn) -> std::pin::Pin<Box<dyn std::future::Future<Output
             .await
             .into_iter()
             .filter(|b| b.logins_due && b.ready() && b.setup.is_some() && b.status != BaseStatus::Building)
+            .filter(|b| logins_wait().get(&build_key(p, &b.repo)).is_none_or(|w| w.over()))
             .map(|b| b.repo)
             .collect();
         for repo in due {
@@ -2971,7 +3019,7 @@ pub async fn boat_bases(provider: Option<String>) -> Result<Vec<BoatBase>, Strin
         return Ok(bases);
     }
     if let Ok(c) = conn(p).await {
-        drop_cut_off_agents(&c).await;
+        drop_cut_off_upkeep(&c).await;
     }
     fail_cut_off(p).await?;
     Ok(read_bases(p).await)
@@ -3280,6 +3328,7 @@ async fn start(c: Conn, repo: String, job: BaseJob, work: Work) -> Result<BoatBa
         Some(id) => Some(Loose::made(&c, Thing::Sandbox(id.clone())).await),
         None => None,
     };
+    let mut waited = LoginsWait::default();
     let started = edit_base(p, &repo, |b| {
         b.status = BaseStatus::Building;
         b.job = Some(job);
@@ -3292,6 +3341,7 @@ async fn start(c: Conn, repo: String, job: BaseJob, work: Work) -> Result<BoatBa
         }
         if takes_logins {
             b.logins_due = false;
+            waited = logins_wait().remove(&build_key(p, &b.repo)).unwrap_or_default();
         }
     })
     .await?;
@@ -3326,16 +3376,23 @@ async fn start(c: Conn, repo: String, job: BaseJob, work: Work) -> Result<BoatBa
             }
             // The daily check's job leaves the row as it found it, and an asked
             // one that worked leaves a failed build's error standing: neither
-            // touched what the last build did.
+            // touched what the last build did. So does a sign-ins job that
+            // failed with nobody asking, its logins still due.
             let (agents, quiet) = match work {
                 Work::Agents { asked, .. } => (true, !asked),
+                Work::SignIns => (false, !waited.asked && done.is_err()),
                 _ => (false, false),
             };
             if let (Err(e), true) = (&done, quiet) {
-                eprintln!("[byo {}] {repo}'s agents: {e}", p.id());
+                eprintln!("[byo {}] {repo}'s {}: {e}", p.id(), if agents { "agents" } else { "sign-ins" });
             }
             let _ = edit_base(p, &repo, |b| {
                 b.job = None;
+                if quiet && !agents {
+                    b.logins_due = true;
+                    // One the reader finished meanwhile goes at once.
+                    logins_wait().entry(build_key(p, &b.repo)).or_insert(waited.longer());
+                }
                 if quiet || agents && done.is_ok() {
                     b.status = was.status;
                     b.error = was.error;
@@ -3644,8 +3701,7 @@ async fn build(c: &Conn, repo: &str, setup: &BaseSetup, current: bool, lead: usi
         match copy_logins(c, &id).await {
             Ok(true) => format!("From {}", c.label()),
             Ok(false) => from,
-            // The build goes on; a sign-ins job after it tries again, and
-            // says why on the row where it fails too.
+            // The build goes on; a sign-ins job after it tries again.
             Err(e) => {
                 eprintln!("[byo {}] couldn't copy the sign-ins to {repo}'s base: {e}", p.id());
                 edit_base(p, repo, |b| b.logins_due = true).await?;
@@ -5221,19 +5277,20 @@ async fn agents_due(c: &Conn) {
     }
 }
 
-/// Puts back each base whose agents were updating when this server last
-/// stopped: the base itself was never touched, and nobody asked for the job,
-/// so it must not read as a build that failed.
-async fn drop_cut_off_agents(c: &Conn) {
+/// Puts back each base whose agents were updating, or whose sign-ins were
+/// being copied, when this server last stopped: the base itself was never
+/// touched, so it must not read as a build that failed. The sign-ins stay due.
+async fn drop_cut_off_upkeep(c: &Conn) {
     let p = c.account;
     let _one = STARTING.lock().await;
     let cut_off = read_bases(p)
         .await
         .into_iter()
-        .filter(|b| b.status == BaseStatus::Building && b.job == Some(BaseJob::UpdateAgents) && !building_here(p, &b.repo));
+        .filter(|b| b.status == BaseStatus::Building && matches!(b.job, Some(BaseJob::UpdateAgents | BaseJob::SignIns)) && !building_here(p, &b.repo));
     for base in cut_off {
         let _ = edit_base(p, &base.repo, |b| {
             b.status = BaseStatus::Ready;
+            b.logins_due |= b.job == Some(BaseJob::SignIns);
             b.job = None;
             b.steps.clear();
         })
@@ -5768,7 +5825,7 @@ pub async fn watch(sink: crate::sink::Sink) {
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let alone = store::owns_config().await;
     for c in conns().await {
-        drop_cut_off_agents(&c).await;
+        drop_cut_off_upkeep(&c).await;
         if alone {
             let _ = fail_cut_off(c.account).await;
         }

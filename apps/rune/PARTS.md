@@ -1,6 +1,6 @@
 # Parts
 
-Every screen and behaviour of the React app (`apps/desktop/src`), cut into jobs one agent can finish alone. [AGENTS.md](AGENTS.md) says how to do one.
+Every screen and behaviour of the React app (`apps/desktop/src`), and the crate that has it here. The app was ported in these jobs and is released; work on it goes to `main`. [AGENTS.md](AGENTS.md) says how.
 
 - **A job is one heading below.** It names its crate, what it needs, the React files it replaces and a notes file of cases it must match.
 - **Take the whole job, and only its files.** Where two jobs share a crate, each owns the modules in brackets.

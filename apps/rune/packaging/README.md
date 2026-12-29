@@ -114,10 +114,10 @@ gh workflow run release-rune.yml --ref <branch> -f systems=mac
 
 `mac_try=<run id>` takes that run's Mac app and, on one of GitHub's Macs, has the Beta that is out update into it with a page open; then the last Tauri app into it, it into the version after, and that back to Stable ([mac.sh](bundle/try/mac.sh)). A stable version is taken by a Tauri app on Stable, and Beta turned off on it is to offer nothing. It checks which browser engine runs before and after, so that run must have built its own where the engine's number is new.
 
-**Compiled before the tag.** [build-rune.yml](../../../.github/workflows/build-rune.yml) makes the app for every system on each push that changes it, on this app's branch and `main`, with no key in reach: the Mac's binaries, and Linux' and Windows' packages, installed and opened. They are kept 7 days, and a newer push stops an older build. A release then signs, notarizes, checks and publishes.
+**Compiled before the tag.** [build-rune.yml](../../../.github/workflows/build-rune.yml) makes the app for every system on each push to `main` that changes it or what it is built from, with no key in reach: the Mac's binaries, and Linux' and Windows' packages, installed and opened. They are kept 7 days, and a newer push stops an older build. A release then signs, notarizes, checks and publishes.
 
-- It takes only what a push run of that workflow made of the tag's own commit, on one of those branches, and only by the SHA-256 GitHub recorded (`built` and `take` in [rune-release.sh](../../../.github/scripts/rune-release.sh)).
-- A build still going is waited for, but a newer push to the branch still stops it. With none, a failed one, or a browser engine not out yet, the release compiles it all itself, by the same [rune-compile.yml](../../../.github/workflows/rune-compile.yml), and takes about 45 minutes.
+- It takes only what a push run of that workflow made of the tag's own commit, on `main` or that second branch, and only by the SHA-256 GitHub recorded (`built` and `take` in [rune-release.sh](../../../.github/scripts/rune-release.sh)).
+- A build still going is waited for, but a newer push to `main` that starts one still stops it. With none, a failed one, or a browser engine not out yet, the release compiles it all itself, by the same [rune-compile.yml](../../../.github/workflows/rune-compile.yml), and takes about 45 minutes.
 - **Macs are the part we don't control.** GitHub tries for one every 5 minutes and drops the job after 15, so each is asked for several times ([rune-mac-claim](../../../.github/actions/rune-mac-claim/action.yml)). A run can end red over one that never came: *whole* says whether a build is good, and *publish* whether a release is out.
 
 **What a build compiles.** Every crate of ours, each time, and the eight of Rune's and OpenCode's that sit on one we patch. The rest come from GitHub's cache. [warm-rune-cache.yml](../../../.github/workflows/warm-rune-cache.yml) fills it, by the same scripts, from a run on `main`, since a tag can read what `main` saved and nothing any other branch did. It runs when the crates we take change, and once a day. [cache.sh](cache.sh) says what is kept and what a key is made of.
@@ -129,7 +129,7 @@ gh workflow run release-rune.yml --ref <branch> -f systems=mac
 - Nothing is kept that ships as it is: no crate of ours, and none of the browser's engine, whose scripts check Chromium's sum only as they fetch it.
 - To build one from nothing, delete the `rune-*` entries first (`gh cache list --key rune-`).
 
-**To publish one**, push the tag `rune-v<version>`, `VERSION`'s own, on a commit whose *Build Rune* has its *whole* job green. It must be one `main` or this app's branch has: any other is refused. Never a `v*` tag, which releases the Tauri app. A second tag waits for the first. Once every system has passed, and not before:
+**To publish one**, push the tag `rune-v<version>`, `VERSION`'s own, on a commit whose *Build Rune* has its *whole* job green. It must be one `main` has: any other is refused. Never a `v*` tag, which releases the Tauri app. A second tag waits for the first. Once every system has passed, and not before:
 
 1. The engine goes to `browser-engine/<its version>/` on R2, unless that number is out already. Nothing there is ever replaced, and a different engine under that number stops the release: an app knows its engine by its sum.
 2. The app goes to `rune-v<version>/`, and to a GitHub prerelease, a stable version too.
@@ -151,7 +151,7 @@ Once a stable version has been on Beta long enough, and its `## <version> · <da
 gh workflow run rune-stable.yml -f version=0.53.0
 ```
 
-It builds nothing, and runs from `main`, which has it too. `-f check=true` stops before it changes anything.
+It builds nothing, and runs from `main`. `-f check=true` stops before it changes anything.
 
 1. **It refuses** a beta, a version `rune-beta.json` does not offer, one lower than Stable's, one with a system missing, and one with no section in the changelog, which a check only mentions. It stops, too, while a `v*` release of the Tauri app runs.
 2. **It fetches every file as a reader does**, and checks each against the sum GitHub took of it on its release and the updater's signature in the feed.

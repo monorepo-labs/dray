@@ -1292,10 +1292,11 @@ pub(crate) mod elsewhere {
     }
 
     /// [`forward_to`] as one of every machine asked at once: one lately silent
-    /// is not waited out again ([`machines::swept`]).
+    /// is not waited out again ([`machines::swept`]), and one stopped is never
+    /// woken: a listing started every sandbox there was (#2813).
     async fn forward_swept(saved: &machines::Saved, forward: &Forward) -> Result<Response> {
         let answer = machines::swept(saved, "orchestrate", serde_json::to_value(forward)?).await;
-        forwarded(saved, forward, answer).await
+        forwarded(saved, answer)
     }
 
     /// How often a settle waiting on a task machine looks for it gone.
@@ -1396,13 +1397,21 @@ pub(crate) mod elsewhere {
         }
     }
 
+    /// Sends `forward` to `saved` alone, waking it where it is a task machine
+    /// stopped for idleness.
     pub(crate) async fn forward_to(saved: &machines::Saved, forward: &Forward) -> Result<Response> {
         let answer = machines::call_once(saved, "orchestrate", serde_json::to_value(forward)?).await;
-        // Never sent again, as `forwarded` would on a machine it wakes.
+        // Never sent again, as one that finds its machine stopped is.
         if let (Err(machines::Lost { sent: true, .. }), Some(unsure)) = (&answer, unanswered(&forward.line)) {
             return Ok(Response::error(unsure));
         }
-        forwarded(saved, forward, answer.map_err(|lost| lost.why)).await
+        let answer = match answer {
+            Err(_) if crate::byo_boat::wake_if_stopped(saved).await => {
+                machines::call(saved, "orchestrate", serde_json::to_value(forward)?).await
+            }
+            answer => answer.map_err(|lost| lost.why),
+        };
+        forwarded(saved, answer)
     }
 
     /// What to say of an issue or comment sent as `line` that got no answer.
@@ -1413,19 +1422,8 @@ pub(crate) mod elsewhere {
         }
     }
 
-    /// What `forward` came to on `saved`, whose first `answer` this is.
-    async fn forwarded(
-        saved: &machines::Saved,
-        forward: &Forward,
-        answer: Result<serde_json::Value, String>,
-    ) -> Result<Response> {
-        let answer = match answer {
-            // A Boat task machine stopped for idleness is woken by what is sent to it.
-            Err(_) if crate::byo_boat::wake_if_stopped(saved).await => {
-                machines::call(saved, "orchestrate", serde_json::to_value(forward)?).await
-            }
-            answer => answer,
-        };
+    /// `saved`'s `answer` to a forwarded request, its rows marked as that machine's.
+    fn forwarded(saved: &machines::Saved, answer: Result<serde_json::Value, String>) -> Result<Response> {
         let answer = answer.map_err(|e| {
             match e.starts_with("unknown command") {
                 true => anyhow!("{}'s Dray server is too old to take dray requests — update it", saved.name),
@@ -1667,6 +1665,16 @@ pub(crate) mod elsewhere {
         (tabs, unasked)
     }
 
+    /// `why` machine `name` failed, naming it once: some errors carry the name
+    /// already, before a colon, as their own subject, or both.
+    pub(crate) fn named_once(name: &str, why: &str) -> String {
+        let why = why.strip_prefix(&format!("{name}: ")).unwrap_or(why);
+        match why.strip_prefix(name).is_some_and(|rest| rest.starts_with([' ', '\''])) {
+            true => why.to_string(),
+            false => format!("{name}: {why}"),
+        }
+    }
+
     /// `session ls --machine all`: this machine's sessions, then each
     /// connected one's, every row naming where it runs.
     pub async fn list_everywhere(list: ListSessions) -> Result<Response> {
@@ -1682,7 +1690,7 @@ pub(crate) mod elsewhere {
                 Ok(Ok(Response::Listed { sessions: theirs, .. })) => sessions.extend(theirs),
                 Ok(Ok(Response::Error { message })) => unanswered.push(format!("{}: {message}", machine.name)),
                 Ok(Ok(_)) => unanswered.push(format!("{}: answered something else", machine.name)),
-                Ok(Err(e)) => unanswered.push(format!("{}: {e:#}", machine.name)),
+                Ok(Err(e)) => unanswered.push(named_once(&machine.name, &format!("{e:#}"))),
                 Err(_) => unanswered.push(format!("{}: did not answer in time", machine.name)),
             }
         }
@@ -4886,6 +4894,21 @@ mod tests {
         let note = unasked_note(&unasked);
         assert!(note.contains("b-name (could not reach ws://127.0.0.1:9: refused), c-name (c-name did not answer in time)"), "{note}");
         assert!(!note.contains("a-name"), "{note}");
+    }
+
+    /// Every error a listing gets from a sweep names its machine once.
+    #[test]
+    fn a_machine_not_listed_is_named_once() {
+        use elsewhere::named_once;
+        for (why, said) in [
+            ("box: its sandbox is stopped", "box: its sandbox is stopped"),
+            ("box: box did not answer in time", "box did not answer in time"),
+            ("box closed the connection before it answered", "box closed the connection before it answered"),
+            ("box's Dray server is too old", "box's Dray server is too old"),
+            ("boxed in", "box: boxed in"),
+        ] {
+            assert_eq!(named_once("box", why), said);
+        }
     }
 
     /// A create walks `route`, `dispatch` and `create_session` on the socket,

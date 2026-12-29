@@ -130,7 +130,7 @@ Edits the list of machines this one reaches. On a Mac with the app, that is the 
 | Command | What it does |
 |---|---|
 | `add <name> <address>` | Adds a server. It connects first, and is saved only if that works. |
-| `ls` | Lists the servers: name, address, and `connected`, `connecting`, `disconnected` or `off`, then its OS, whether it is a sandbox, and the last error if it failed. `--json` for scripts. |
+| `ls` | Lists the servers: name, address, and `connected`, `connecting`, `disconnected`, `off`, or `stopped` for a sandbox at rest, then its OS, whether it is a sandbox, and the last error if it failed. `--json` for scripts. |
 | `rename <name> <new-name>` | Renames a server. An empty name, `""`, puts back its host. |
 | `connect <name>` | Connects now, or tries again on one that failed. Waits and says how it went. |
 | `disconnect <name>` | Stops connecting. It stays on the list with its token, and its agents keep running. |

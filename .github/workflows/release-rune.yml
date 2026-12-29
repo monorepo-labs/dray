@@ -118,16 +118,12 @@ jobs:
             echo "tag $GITHUB_REF_NAME does not match apps/rune/VERSION $version" >&2
             exit 1
           fi
-          # Only what was merged goes out. The second branch is where this app is
-          # until main has it.
+          # Only what was merged goes out.
           if [ "$GITHUB_REF_TYPE" = tag ]; then
-            merged=
-            for branch in main worktree-ivory-topaz-lagoon; do
-              case "$(gh api "repos/$GITHUB_REPOSITORY/compare/$branch...$GITHUB_SHA" --jq .status)" in
-                behind | identical) merged=$branch ;;
-              esac
-            done
-            [ -n "$merged" ] || { echo "$GITHUB_SHA is on neither main nor this app's branch" >&2; exit 1; }
+            case "$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$GITHUB_SHA" --jq .status)" in
+              behind | identical) ;;
+              *) echo "$GITHUB_SHA is not on main" >&2; exit 1 ;;
+            esac
           fi
           .github/scripts/rune-release.sh newer "$version"
           # Its files are kept for a year wherever they were read. Built again,

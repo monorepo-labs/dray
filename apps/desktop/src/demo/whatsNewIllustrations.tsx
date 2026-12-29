@@ -19,6 +19,7 @@ import ServerFilledIcon from "@/components/icons/ServerFilledIcon";
 import { AGENT_LABELS, HARNESS_ORDER } from "@/lib/model";
 import { cn } from "@/lib/utils";
 import DemoThemeBar from "@/demo/ThemeBar";
+import { BEFORE_AND_NOW } from "@/demo/whatsNewData";
 import { APP_STORE_QR } from "./appStoreQr";
 import "../App.css";
 
@@ -1803,10 +1804,56 @@ function Trackers() {
   );
 }
 
+/// Less memory, more speed: a row a metric, how many times less it takes now
+/// first, then what it took over what it takes, the bars true to the numbers.
+/// Drawn at 504×262.5, the card pixels a `pad` frame leaves inside its edges.
+function LessMemory() {
+  const wide = 504;
+  const high = 262.5;
+  const gap = 3;
+  const tall = (high - gap * 3) / 4;
+  const pad = 10;
+  const bar = (tall - pad * 2 - 2) / 2;
+  const left = 257;
+  const long = wide - 14 - left;
+  const big = 52;
+  const small = 15;
+  // Inter's cap height, which is what centres a line in its row or bar.
+  const drop = (size: number, room: number) => (room + size * 0.727) / 2;
+  const word: React.CSSProperties = { ...HEAD, fontSize: small, letterSpacing: "-0.01em" };
+  return (
+    <svg aria-hidden viewBox={`0 0 ${wide} ${high}`} width={352} className="block">
+      {BEFORE_AND_NOW.map(({ label, unit, before, now }, i) => {
+        const short = (long * now) / before;
+        return (
+          <g key={label} transform={`translate(0 ${i * (tall + gap)})`}>
+            <rect width={wide} height={tall} fill="#F0F0FF" />
+            <text x={12} y={drop(big, tall)} fill={DRAY_BLUE} style={{ ...HEAD, fontSize: big, fontWeight: 500, letterSpacing: "-0.05em" }}>
+              {Number((before / now).toFixed(1))}x
+            </text>
+            <text x={122} y={drop(small, tall)} fill="#0A0A0A" style={word}>
+              {label}
+            </text>
+            <rect x={left} y={pad} width={long} height={bar} fill="#BFBFFA" />
+            <text x={left + long - 8} y={pad + drop(small, bar)} fill="#0A0A0A" textAnchor="end" style={word}>
+              {before} {unit}
+            </text>
+            <rect x={left} y={tall - pad - bar} width={short} height={bar} fill={DRAY_BLUE} />
+            <text x={left + short + 8} y={tall - pad - bar + drop(small, bar)} fill={DRAY_BLUE} style={word}>
+              {now} {unit}
+            </text>
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
+
 const ROWS: {
   title: string;
   takes: Record<string, { name: string; Art: () => ReactNode; ground?: boolean; card?: boolean; bleed?: boolean; pad?: boolean }>;
 }[] = [
+  { title: "Less memory, more speed", takes: { "less-memory": { name: "Four metrics, a pair of bars each and how many times less", Art: LessMemory, pad: true } } },
   { title: "MCP", takes: { "mcp-address": { name: "Claude, ChatGPT and Grok Bot on the one address", Art: McpAddress, pad: true } } },
   { title: "Issue trackers", takes: { trackers: { name: "Jira, Trello and a slot for any other", Art: Trackers, pad: true } } },
   { title: "Import sessions", takes: { "import-sessions": { name: "Seven agents' sessions flowing into Dray", Art: ImportSessions, pad: true } } },
