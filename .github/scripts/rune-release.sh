@@ -34,6 +34,7 @@
 #     run's `index` is the last try's, made for the engine it had.
 #   rune-release.sh unclaimed <work>…
 #     Those no Mac of this run has claimed or done yet, as JSON (rune-mac-claim).
+#     All of them where GitHub won't say.
 #   rune-release.sh wait-mac
 #     Waits for `app-mac`, which a Mac leaves once it has passed every check.
 set -euo pipefail
@@ -52,7 +53,9 @@ parts='{"mac": ["compiled-mac-arm64", "compiled-mac-x64"], "linux": ["packed-lin
 artifacts() { # <run>
   local all
   for try in 1 2 3 4 5; do
-    all=$(gh api "$actions/runs/$1/artifacts?per_page=100") && break
+    # Without a list it is no answer, whatever its status was.
+    all=$(gh api "$actions/runs/$1/artifacts?per_page=100") &&
+      [ "$(jq -r '.artifacts | type' <<< "$all" 2>/dev/null)" = array ] && break
     [ "$try" -lt 5 ] || return 1
     sleep $((try * 3))
   done
@@ -216,10 +219,13 @@ case "${1:-}" in
     ;;
 
   unclaimed)
-    artifacts "$GITHUB_RUN_ID" | jq -c --arg try "$GITHUB_RUN_ATTEMPT" '
+    # A Mac too many ends at its claim, which only one can make. One too few is
+    # a run without its Mac app.
+    made=$(artifacts "$GITHUB_RUN_ID") || { echo "cannot tell what is claimed: taking it that nothing is" >&2; made='{}'; }
+    jq -c --arg try "$GITHUB_RUN_ATTEMPT" '
       . as $all | {sign: "app-mac", arm64: "compiled-mac-arm64", x64: "compiled-mac-x64"} as $makes
       | [$ARGS.positional[] | select($all["claim-\(.)-\($try)"] == null)
-        | select($all[$makes[.]] == null or $all.index == null or $all[$makes[.]].created_at < $all.index.created_at)]' --args "${@:2}"
+        | select($all[$makes[.]] == null or $all.index == null or $all[$makes[.]].created_at < $all.index.created_at)]' --args "${@:2}" <<< "$made"
     ;;
 
   wait-mac)
