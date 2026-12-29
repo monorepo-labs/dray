@@ -7,18 +7,18 @@ import type { Highlight } from "@/lib/changelog";
 /// apps/web/public/changelog/.
 export const NEXT_RELEASE: Highlight[] = [
   {
-    version: "0.53.0",
+    version: "0.54.0",
     item: {
-      title: "Less memory, more speed (Rewritten in Rune)",
+      title: "Feed: everything that needs you, in one place",
       body: "",
       media: [
         {
           kind: "image",
-          url: new URL("../../../web/public/changelog/less-memory.png", import.meta.url).href,
-          alt: "Memory 785 to 157 MB, Open remote task 226 to 91 ms, Open app 1.06 to 0.5 s, Open long task 169 to 92 ms",
+          url: new URL("../../../web/public/changelog/feed.png", import.meta.url).href,
+          alt: "A bot's post, Dark mode is ready, with a picture, liked",
         },
       ],
-      highlight: { apps: ["desktop"], action: null },
+      highlight: { apps: ["desktop"], action: { label: "Turn it on", target: "settings/labs" } },
     },
   },
 ];

@@ -1,0 +1,7 @@
+/* WhatsNewPage's card draws a title and no line under it, so the line is put
+   here for the frames alone. */
+[role="dialog"] article h2::after {
+  content: "Everything that needs you, in one place.";
+  display: block;
+  color: #71717a;
+}
