@@ -39,9 +39,9 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 conf=$here/../../apps/rune/packaging/bundle/tauri.conf.json
-# Where the app is until `main` has it, `main`, and the branch 0.53.0 is built on
-# while 1.0.0-beta.4 is on the first.
-branches='["main", "worktree-ivory-topaz-lagoon", "rune-0.53.0"]'
+# build-rune.yml's own: `main`, and one for a second version of the same commit
+# (apps/rune/packaging/README.md).
+branches='["main", "rune-0.53.0"]'
 actions=repos/${GITHUB_REPOSITORY:-}/actions
 
 # What a build leaves of each system.
