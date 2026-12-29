@@ -72,7 +72,7 @@ fun botShots(items: List<BotItem>, ref: ImageRef): List<Shot>? {
     return sent.takeIf { s -> s.any { it.ref == ref } }
 }
 
-/** A drawn row: an item, or a run of sends folded into one "Messaged" line. */
+/** A drawn row: an item, or a run of one sort folded into one line. */
 sealed interface BotRow {
     val id: String
     val ts: String?
@@ -81,7 +81,18 @@ sealed interface BotRow {
         override val id get() = item.id
         override val ts get() = item.ts
     }
-    data class Talk(override val id: String, val targets: List<String>, override val ts: String?) : BotRow
+    /** "Messaged", one send or more. */
+    data class Talk(override val id: String, val items: List<BotItem.Sent>) : BotRow {
+        override val ts get() = items.first().ts
+    }
+    /** Two or more things learned. */
+    data class Lessons(override val id: String, val items: List<BotItem.Learned>) : BotRow {
+        override val ts get() = items.first().ts
+    }
+    /** Two or more tasks started. */
+    data class Started(override val id: String, val items: List<BotItem.Task>) : BotRow {
+        override val ts get() = items.first().ts
+    }
 }
 
 /** A bot that asked this one something with `dray bot send --ask`. */
@@ -183,19 +194,36 @@ fun botItems(events: List<AgentEvent>): List<BotItem> {
     return items
 }
 
-/** Folds each run of task sends with nothing between into one "Messaged" row. */
-fun botRows(items: List<BotItem>): List<BotRow> {
-    val out = mutableListOf<BotRow>()
+/**
+ * Folds each run of messages to tasks, of things learned or of tasks started, with nothing between,
+ * into one row. Sorts never mix, and one lesson or one task stays a row of its own. The desktop's
+ * `rows` in `items.rs`.
+ *
+ * `held` are the ids rows were drawn under before. A run keeps the one it had when an older page adds
+ * to its start, and with it the reader's place and whether they had it open.
+ */
+fun botRows(items: List<BotItem>, held: Set<String> = emptySet()): List<BotRow> {
+    fun sort(item: BotItem) = when (item) {
+        is BotItem.Sent -> 0
+        is BotItem.Learned -> 1
+        is BotItem.Task -> 2
+        else -> null
+    }
+    val runs = mutableListOf<MutableList<BotItem>>()
     for (item in items) {
-        val last = out.lastOrNull()
-        if (item is BotItem.Sent) {
-            if (last is BotRow.Talk) out[out.lastIndex] = last.copy(targets = last.targets + item.target)
-            else out += BotRow.Talk(item.id, listOf(item.target), item.ts)
-        } else {
-            out += BotRow.One(item)
+        val last = runs.lastOrNull()
+        if (last != null && sort(item) != null && sort(last[0]) == sort(item)) last += item
+        else runs += mutableListOf(item)
+    }
+    return runs.map { run ->
+        val id = (run.firstOrNull { it.id in held } ?: run[0]).id
+        when {
+            run[0] is BotItem.Sent -> BotRow.Talk(id, run.filterIsInstance<BotItem.Sent>())
+            run.size == 1 -> BotRow.One(run[0])
+            run[0] is BotItem.Learned -> BotRow.Lessons(id, run.filterIsInstance<BotItem.Learned>())
+            else -> BotRow.Started(id, run.filterIsInstance<BotItem.Task>())
         }
     }
-    return out
 }
 
 /** Where unread replies begin: the first of the bot's replies after the reader's own last message. The desktop's `firstUnread`. */
@@ -263,9 +291,15 @@ fun previewLine(text: String): String {
     return s.split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" ")
 }
 
+private fun fileKind(l: Lesson): String =
+    mapOf("instructions" to "Rule", "skill" to "Skill", "memory" to "Memory")[l.kind] ?: "Lesson"
+
+/** The grey word a run of lessons opens with: the kind they all are, new, changed or removed, else "Learned". */
+fun runKind(lessons: List<Lesson>): String = lessons.map(::fileKind).distinct().singleOrNull() ?: "Learned"
+
 /** "Rule", "New skill", "Removed memory": `lessonKind`. */
 fun lessonKind(l: Lesson): String {
-    val base = mapOf("instructions" to "Rule", "skill" to "Skill", "memory" to "Memory")[l.kind] ?: "Lesson"
+    val base = fileKind(l)
     return when (l.change) {
         "added" -> "New ${base.lowercase()}"
         "removed" -> "Removed ${base.lowercase()}"
