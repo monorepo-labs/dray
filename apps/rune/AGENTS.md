@@ -86,25 +86,29 @@ node scripts/parts.mjs             # if you moved a file between jobs
 cargo build --workspace            # the whole app still builds
 ```
 
-Then search the other `rune` PRs' "Needs" for your job's name, and cover what they ask of you. Needs for a job already merged go to the integrators.
+Then search the other Rune PRs' "Needs" for your job's name, and cover what they ask of you. Needs for a job already merged go to the integrators.
 
 ```bash
-gh pr list --label rune --state all --limit 100 --json number,title,body
+gh pr list --base worktree-ivory-topaz-lagoon --state all --limit 300 --json number,title,body
 ```
 
-Update your section of PARTS.md, then open the PR, with the label from the start:
+Check your diff against the review rules, @REVIEW.md: each is a mistake made here before.
+
+Update your section of PARTS.md, then open the PR:
 
 ```bash
-gh pr create --draft --label rune --base worktree-ivory-topaz-lagoon
+gh pr create --draft --base worktree-ivory-topaz-lagoon
 ```
 
-The `rune` label keeps Greptile off it; Claude reviews it instead. In the PR, put your snapshots beside React's, and list every case from the notes you did not do.
+Greptile reviews every Rune PR, with these rules and Rune's source ([.greptile](.greptile/config.json)).
+
+In the PR, put your snapshots beside React's, and list every case from the notes you did not do.
 
 ## Rune
 
 - **Its API is searchable** in a clone at our commit: `docs/api-index.md`, then `crates/rune/README.md` and `ARCHITECTURE.md`. Your memory of it is probably wrong; it changes daily.
 - **State changes in handlers, never in `draw`.** A handler gets `(&mut App, &mut Tx)`.
-- **A long list** is `virtual_rows` on an element with `.growth(…)`, alone inside a separate `.scroll(…)` parent. Anything else panics.
+- **A long list** is `virtual_rows` on an element with `.growth(…)`, alone inside a separate `.scroll(…)` parent. No growth, or other children beside the rows, panics; scroll on the same element builds every row.
 - **Costly rows** go behind `rune::memo(key, version, build)`. The version must cover everything the row reads, `look.version()` included.
 - **Nothing moves unless you say so.** Rune eases every change by default; the window lands them all at once, and going to another task, tab, page or project ends what still runs. For something React does animate, say `.animated_changes()` and give it React's own curve, or wrap what moves whole (a menu, a dialog) in `ui_kit::moves`. `app/src/switches.rs` holds every switch to one frame.
 - **A size that decides what is drawn** is read with `ui_base::laid_width(key)` as you draw, so the first frame is right. Kept from `on_layout`, it is a frame late. In a list's rows, read it only where it counts: each row that comes in view draws the window again.
