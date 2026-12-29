@@ -46,8 +46,6 @@ struct State {
     /// The name under the pointer, which is underlined.
     lit: Option<String>,
     scrolled: Rc<Cell<f32>>,
-    /// How many posts scrolling has brought in.
-    opened: usize,
     /// New posts went in above the one the reader was on, from the top of the
     /// list: where that left them, once it is known.
     pushed: Option<Option<f32>>,
@@ -130,12 +128,8 @@ impl Part for Feed {
     }
 
     fn frame(&self, clock: f64, app: &mut App, tx: &mut Tx) -> bool {
-        let away = app.nav.page != Page::Feed;
         let own = app.part_mut::<State>();
         own.clock = clock;
-        if away {
-            own.opened = 0;
-        }
         let mut moved = reply::tidy(app, tx);
         // Twice, as a read a snapshot answers at once moves it again.
         for _ in 0..2 {
@@ -149,7 +143,6 @@ impl Part for Feed {
             items::merge(app, fresh, tx);
             moved = true;
         }
-        moved |= items::settle_push(app, tx);
         moved |= items::tick(app, tx);
         watch(app);
         tell(app) | moved

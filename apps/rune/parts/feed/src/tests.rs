@@ -3,8 +3,10 @@
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use rune::{Key, KeyEvent, Mods, Runtime, Tx};
+use rune::{El, Key, KeyEvent, Mods, Runtime, Tx};
+use ui_base::kit::Tip;
 use ui_base::store::fixture::event_json;
 use ui_base::{Action, App, Page, Part, Place, Value, json, offscreen};
 
@@ -20,7 +22,8 @@ use posts::{Talks, chat_of, feed, question, questions, turn, words_of};
 
 const PARTS: &[&dyn Part] = &[&part_cards::Cards, &ui_prs::PrData, &Feed, &Composer];
 
-/// Stands in for the composer, and keeps what each chat's box is handed.
+/// Stands in for the composer, and keeps what each chat's box is handed. Its
+/// microphone is a button with the app's own tooltip.
 struct Composer;
 
 #[derive(Default)]
@@ -29,6 +32,13 @@ struct Heard(Vec<(String, String)>);
 impl Part for Composer {
     fn id(&self) -> &'static str {
         "composer"
+    }
+
+    fn draw(&self, place: Place, app: &App) -> Option<El> {
+        matches!(place, Place::ComposerSend(_)).then(|| {
+            let button = rune::el().key("mic").size(28.0, 28.0).on_press(|_: &mut App| {});
+            app.tip("mic", button, Tip::new("Dictate"))
+        })
     }
 
     fn act(&self, action: &Action, app: &mut App, _: &mut Tx) -> bool {
@@ -150,12 +160,12 @@ impl Desk {
         these.into_iter().map(|(_, args)| args).collect()
     }
 
-    /// Lets the minute of every post run out.
-    fn minute(&mut self) -> &mut Self {
-        self.window.update(|app, _| {
+    /// Lets the timer of every post run out.
+    fn time_up(&mut self) -> &mut Self {
+        self.window.update(|app, tx| {
             let all = &app.part::<State>().expect("made in init").items;
-            let all: Vec<_> = all.iter().filter_map(Item::minute).collect();
-            all.iter().for_each(|(key, turn)| items::minute_over(app, key, *turn));
+            let all: Vec<_> = all.iter().filter_map(Item::timer).collect();
+            all.iter().for_each(|(key, turn)| items::time_up(app, key, *turn, tx));
         });
         self.wait();
         self
@@ -214,10 +224,10 @@ fn a_like_is_one_thumbs_up_on_the_bots_message_and_reads_its_chat() {
     let to = json!({ "sessionId": chat_of("ceo"), "messageId": words_of("numbers"), "emoji": "👍" });
     assert_eq!(desk.sent("react_to_message"), [to]);
     assert_eq!(desk.sent("mark_session_read").len(), 1);
-    // It stays its minute, and can still be replied to.
+    // It stays a while, and can still be replied to.
     assert_eq!(desk.keys(), [numbers()]);
     assert!(desk.has("reply") && desk.has("read"));
-    desk.minute();
+    desk.time_up();
     assert!(desk.keys().is_empty());
 }
 
@@ -241,7 +251,7 @@ fn a_like_that_never_lands_is_taken_back_and_says_why() {
     desk.click(LIKE);
     assert!(desk.shows("lost the connection to This Mac"));
     assert!(!desk.items()[0].mine.liked && desk.items()[0].waits());
-    desk.minute();
+    desk.time_up();
     assert_eq!(desk.keys(), [numbers()]);
     desk.refuses.store(false, Ordering::Relaxed);
     desk.click(LIKE);
@@ -264,7 +274,7 @@ fn a_reply_goes_to_the_chat_and_shows_under_the_post() {
     assert_eq!(sent[0]["replyTo"]["eventId"], json!(words_of("numbers")));
     assert!(desk.shows("You: Which grew most?"));
     assert!(desk.has("reply") && desk.has(LIKE));
-    desk.minute();
+    desk.time_up();
     assert!(desk.keys().is_empty());
 }
 
@@ -280,21 +290,55 @@ fn words_that_never_arrive_go_back_in_the_box() {
     assert_eq!(mine.editor.as_ref().map(|e| e.value()), Some("Which?"));
 }
 
+/// Whether a post the reader dealt with is on its way out.
+fn counting(desk: &Desk) -> bool {
+    desk.items()[0].timer().is_some()
+}
+
 #[test]
-fn an_empty_box_shuts_and_a_written_one_keeps_its_post() {
+fn an_open_box_stops_the_timer_and_shutting_it_starts_it_again() {
     let mut desk = Desk::new(&["numbers"]);
     desk.click("reply").press(Key::Escape);
-    assert!(desk.has("reply"));
+    assert!(desk.has("reply") && !counting(&desk));
+    desk.click(LIKE);
+    assert!(counting(&desk));
+    // Before a word is typed.
+    desk.click("reply");
+    assert!(!counting(&desk));
+    desk.press(Key::Escape);
+    assert!(counting(&desk));
+    desk.click("reply").write("Wait").press(Key::Escape);
+    assert!(counting(&desk));
+    desk.click("reply");
+    assert!(desk.items()[0].mine.editor.as_ref().expect("open").focused());
+    assert_eq!(desk.items()[0].mine.editor.as_ref().expect("open").value(), "Wait");
+    desk.press(Key::Enter);
+    assert!(counting(&desk) && desk.shows("You: Wait"));
+    desk.time_up();
+    assert!(desk.keys().is_empty());
+}
+
+#[test]
+fn a_like_from_an_open_box_waits_for_it_to_shut() {
+    let mut desk = Desk::new(&["numbers"]);
+    desk.click("reply").write("Wait").click(LIKE);
+    assert!(desk.items()[0].mine.liked && !counting(&desk));
+    desk.window.update(|app, tx| crate::reply::toggle(app, &numbers(), tx));
+    desk.wait();
+    assert!(counting(&desk));
+}
+
+#[test]
+fn words_left_in_a_shut_box_go_to_the_chat_as_the_post_leaves() {
+    let mut desk = Desk::new(&["numbers"]);
     desk.click(LIKE)
         .click("reply")
         .write("Wait")
         .press(Key::Escape)
-        .minute();
-    assert_eq!(desk.keys(), [numbers()]);
-    desk.click("reply");
-    assert_eq!(desk.items()[0].mine.editor.as_ref().expect("open").value(), "Wait");
-    desk.press(Key::Enter).minute();
+        .time_up();
     assert!(desk.keys().is_empty());
+    let heard = &desk.window.state.part::<Heard>().expect("in the test").0;
+    assert_eq!(heard, &[(chat_of("ceo"), "Wait".to_string())]);
 }
 
 #[test]
@@ -306,7 +350,7 @@ fn a_post_above_the_caret_waits_and_one_above_a_left_draft_does_not() {
         let (request, said) = ("pricing".to_string(), Ok("Annual".to_string()));
         app.act(Action::Answered { request, said }, tx);
     });
-    desk.click(&field).minute();
+    desk.click(&field).time_up();
     assert_eq!(desk.keys(), ["ask/pricing", numbers().as_str()]);
     desk.window.pointer_move(20.0, 740.0);
     desk.window.pointer_down(20.0, 740.0);
@@ -325,7 +369,7 @@ fn a_reply_to_a_prompt_leaves_it_to_be_answered() {
     let sent = desk.sent("send_msg");
     assert_eq!(sent[0]["sessionId"], json!(chat_of("developer")));
     assert!(desk.shows("You: Staging?"));
-    desk.minute();
+    desk.time_up();
     desk.click("option:once");
     let sent = desk.sent("respond_permission");
     assert_eq!(
@@ -335,7 +379,7 @@ fn a_reply_to_a_prompt_leaves_it_to_be_answered() {
     assert!(desk.shows("You: Staging?") && desk.shows("You: Allow once"));
     // Only what was said is left.
     assert!(!desk.has("option:once") && !desk.has(LIKE) && !desk.has("feed/reply-to/ask/migrate"));
-    desk.minute();
+    desk.time_up();
     assert!(desk.keys().is_empty());
 }
 
@@ -348,7 +392,7 @@ fn what_was_half_written_under_a_prompt_goes_to_its_chat_with_the_answer() {
     assert!(desk.items()[0].mine.editor.is_none() && !desk.items()[0].mine.replying);
     let heard = &desk.window.state.part::<Heard>().expect("in the test").0;
     assert_eq!(heard, &[(chat_of("developer"), "Is this".to_string())]);
-    desk.minute();
+    desk.time_up();
     assert!(desk.keys().is_empty());
 }
 
@@ -364,7 +408,7 @@ fn one_answer_is_one_press() {
     assert!(desk.shows(words) && !desk.has("pricing:0:choice-0") && !desk.has("skip"));
     assert!(!desk.has(LIKE) && !desk.has("reply"));
     assert_eq!(desk.keys(), ["ask/pricing"]);
-    desk.minute();
+    desk.time_up();
     assert!(desk.keys().is_empty());
 }
 
@@ -469,6 +513,26 @@ fn a_post_coming_in_leaves_the_one_written_in_where_it_was() {
 }
 
 #[test]
+fn a_post_comes_in_on_top_for_a_reader_at_the_top_and_out_of_the_way_of_one_further_down() {
+    let mut desk = Desk::new(&["migrate", "pricing", "reminders", "signin", "numbers", "footer"]);
+    let at = |desk: &Desk| desk.window.state.part::<State>().expect("made in init").scrolled.get();
+    desk.finishes("marketer", "a", "One.");
+    assert_eq!((at(&desk), desk.shows("One.")), (0.0, true));
+    // Held for a reader who writes, and let go as they send.
+    desk.click("reply").write("Yes");
+    desk.window.pointer_move(2.0, 2.0);
+    desk.finishes("marketer", "b", "Two.");
+    assert!(at(&desk) > 0.0);
+    desk.press(Key::Enter);
+    desk.finishes("marketer", "c", "Three.");
+    assert_eq!((at(&desk), desk.shows("Three.")), (0.0, true));
+    desk.window.update(|_, tx| tx.scroll_to_y(crate::view::LIST, 300.0));
+    desk.wait();
+    desk.finishes("marketer", "d", "Four.");
+    assert!(at(&desk) > 400.0, "{}", at(&desk));
+}
+
+#[test]
 fn what_is_left_is_in_sight_once_those_above_it_have_gone() {
     let mut desk = Desk::new(&["numbers"]);
     desk.click("reply").write("Wait");
@@ -477,9 +541,9 @@ fn what_is_left_is_in_sight_once_those_above_it_have_gone() {
     }
     desk.press(Key::Escape);
     let keys: Vec<String> = desk.keys().iter().map(|k| k.to_string()).collect();
-    desk.window.update(move |app, _| {
+    desk.window.update(move |app, tx| {
         let others = keys.iter().filter(|k| **k != numbers());
-        others.for_each(|key| items::leave(app, key));
+        others.for_each(|key| items::leave(app, key, tx));
     });
     desk.wait();
     desk.wait();
@@ -537,7 +601,7 @@ fn a_question_left_in_a_message_is_answered_in_words() {
 }
 
 #[test]
-fn a_long_feed_is_drawn_as_it_is_scrolled_to() {
+fn a_long_feed_draws_only_the_posts_near_the_view() {
     let mut desk = Desk::new(&[]);
     for i in 0..50 {
         let mut ask = posts::permission("signin", 10, "Run it", "ls", "Always");
@@ -551,12 +615,80 @@ fn a_long_feed_is_drawn_as_it_is_scrolled_to() {
         all.filter(|k| k.starts_with("feed/post/") && k.ends_with("/in"))
             .count()
     };
-    assert_eq!((desk.items().len(), drawn(&desk)), (50, items::STEP));
+    assert_eq!(desk.items().len(), 50);
+    assert!((3..20).contains(&drawn(&desk)), "{}", drawn(&desk));
+    let last = post_key(desk.keys().last().expect("fifty"));
+    assert!(desk.window.find(&last).is_none());
     for _ in 0..4 {
         desk.window.update(|_, tx| tx.scroll_to_y(crate::view::LIST, f32::MAX));
         desk.wait();
     }
-    assert_eq!(drawn(&desk), 50);
+    assert!(desk.window.find(&last).is_some());
+    assert!((3..20).contains(&drawn(&desk)), "{}", drawn(&desk));
+}
+
+/// A list's rows are drawn too late to float anything themselves.
+#[test]
+fn what_a_posts_buttons_say_shows_while_they_are_pointed_at() {
+    let mut desk = Desk::new(&["pricing", "signin", "numbers"]);
+    let point = |desk: &mut Desk, (x, y): (f32, f32)| {
+        desk.window.pointer_move(x, y);
+        desk.wait();
+    };
+    let says = |desk: &Desk| desk.window.help_tooltip().map(|(words, _)| words.to_string());
+    let arrow = desk
+        .window
+        .find(&crate::reply::button_key(desk.items()[1].post.key.as_str()));
+    point(&mut desk, arrow.expect("beside Deny"));
+    assert_eq!(says(&desk).as_deref(), Some("Reply"));
+    point(&mut desk, (2.0, 2.0));
+    assert_eq!(says(&desk), None);
+    desk.click("reply").write("Yes");
+    let (mic, send) = (desk.window.find("mic"), desk.window.find("send"));
+    point(&mut desk, mic.expect("in the box"));
+    assert!(desk.shows("Dictate"));
+    point(&mut desk, send.expect("in the box"));
+    assert!(!desk.shows("Dictate"));
+    assert_eq!(says(&desk).as_deref(), Some("Send"));
+}
+
+/// Whether the window, left alone, asks for a frame, or to be woken for one soon.
+fn restless(desk: &mut Desk) -> bool {
+    desk.wait();
+    let soon = |wake: Duration| wake < Duration::from_millis(500);
+    (0..60).any(|_| desk.window.frame(1.0 / 60.0) || desk.window.next_wake().is_some_and(soon))
+}
+
+#[test]
+fn a_post_held_in_place_lets_the_window_rest() {
+    let mut desk = Desk::new(&["pricing", "reminders", "numbers"]);
+    let (x, y) = desk.window.find(&post_key("ask/reminders")).expect("on screen");
+    desk.window.pointer_move(x, y);
+    desk.wait();
+    desk.finishes("marketer", "new", "The launch post is up.");
+    let held = desk.window.state.part::<State>().expect("made in init").pushed;
+    assert!(held.is_some_and(|at| at.is_some()), "{held:?}");
+    assert!(!restless(&mut desk));
+    // The room under it is the list's height, and must not add to it.
+    for i in 0..3 {
+        desk.finishes("marketer", &format!("more{i}"), "The launch post is up.");
+    }
+    let all = desk.window.elements();
+    let list = all
+        .iter()
+        .find(|e| e.key.as_deref().is_some_and(|k| k.ends_with(crate::view::LIST)));
+    assert_eq!(list.expect("drawn").rect[3], 760.0);
+    // One that never got to move the list, seen or not.
+    desk.window.update(|app, tx| {
+        app.part_mut::<State>().pushed = Some(None);
+        tx.scroll_to_y(crate::view::LIST, 0.0);
+    });
+    assert!(!restless(&mut desk));
+    desk.window.update(|app, tx| {
+        app.part_mut::<State>().pushed = Some(None);
+        app.buried(true, tx);
+    });
+    assert!(!restless(&mut desk));
 }
 
 #[test]

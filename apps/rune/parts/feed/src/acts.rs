@@ -18,7 +18,7 @@ fn deal(app: &mut App, key: &str, through: bool) {
     let Some(item) = find(app, key) else { return };
     item.done = through;
     if !through {
-        item.end_minute();
+        item.stop_timer();
     }
     let Body::Said { event: Some(event), .. } = &item.body else {
         return;
@@ -52,7 +52,7 @@ pub fn like(app: &mut App, key: &str, tx: &mut Tx) {
     };
     let (event, whole) = (event.clone(), whole.clone());
     deal(app, key, true);
-    items::start_minute(app, key);
+    items::start_timer(app, key);
     let key = key.to_string();
     if bot {
         let args = json!({ "sessionId": session, "messageId": event, "emoji": LIKE });
@@ -85,12 +85,12 @@ fn liked(app: &mut App, key: &str, session: &str, landed: Result<(), String>) {
 }
 
 /// Clears a post and reads its chat. Nobody is told.
-pub fn mark_read(app: &mut App, key: &str) {
+pub fn mark_read(app: &mut App, key: &str, tx: &mut Tx) {
     let Some(session) = find(app, key).map(|i| i.session.clone()) else {
         return;
     };
     deal(app, key, true);
-    items::leave(app, key);
+    items::leave(app, key, tx);
     read_chat(app, &session);
 }
 
@@ -162,7 +162,7 @@ pub fn say(app: &mut App, key: &str, tx: &mut Tx) {
     let (session, card) = (item.session.clone(), matches!(item.body, Body::Ask(_)));
     if !card {
         deal(app, key, true);
-        items::start_minute(app, key);
+        items::start_timer(app, key);
     }
     let (key, to_chat) = (key.to_string(), chat.clone());
     write(app, &chat, words.clone(), to, tx, move |app, landed, tx| match landed {
@@ -170,7 +170,7 @@ pub fn say(app: &mut App, key: &str, tx: &mut Tx) {
         Ok(()) => read_chat(app, &session),
         Err(why) => give_back(app, &key, to_chat, words, why, tx),
     });
-    items::sweep(app);
+    items::sweep(app, tx);
 }
 
 /// Puts words that never arrived back in their box, ahead of any written since.
@@ -195,6 +195,7 @@ fn give_back(app: &mut App, key: &str, chat: String, words: String, why: String,
         false => format!("{words}\n{since}"),
     });
     (mine.replying, mine.focused) = (true, false);
+    item.stop_timer();
     if !matches!(item.body, Body::Ask(_)) {
         deal(app, key, dealt);
     }
@@ -229,10 +230,9 @@ pub fn answered(app: &mut App, request: &str, said: Result<String, String>, tx: 
             item.mine.error = None;
             item.done = true;
             item.mine.replying = false;
-            let (chat, editor) = (item.who.chat.clone(), item.mine.editor.take());
-            items::start_minute(app, &key);
-            let text = editor.map_or(String::new(), |e| e.value().trim().to_string());
-            if !text.is_empty() {
+            let (chat, unsent) = (item.who.chat.clone(), item.take_draft());
+            items::start_timer(app, &key);
+            if let Some(text) = unsent {
                 let composer = Some(chat);
                 app.act(Action::AppendDraft { composer, text }, tx);
             }
@@ -241,7 +241,7 @@ pub fn answered(app: &mut App, request: &str, said: Result<String, String>, tx: 
             item.mine.answer = None;
             item.mine.error = Some(why);
             item.done = false;
-            item.end_minute();
+            item.stop_timer();
             // The card may be back already, and then nothing else says so.
             app.part_mut::<State>().basis = None;
         }

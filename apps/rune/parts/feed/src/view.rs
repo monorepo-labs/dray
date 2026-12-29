@@ -1,14 +1,17 @@
 //! The page: a column of posts, or the faces of the bots with nothing to say.
 
+use std::borrow::Cow;
+
+use rune::growth::edge::NO_MASK;
 use rune::{
-    Anim, Cursor, Curve, Easing, El, ScrollPos, ScrollSpec, Span, TextDecoration, TextStyle, Transition, Tx, col, icon,
-    row, text,
+    Anim, Cursor, Curve, Easing, El, GrowthSpec, ScrollPos, ScrollSpec, Span, Spring, TextDecoration, TextStyle,
+    Transition, Tx, col, icon, row, text,
 };
 use ui_base::dray_core::events::{AgentEventPayload as P, Question};
 use ui_base::dray_core::github::PrMark;
 use ui_base::dray_core::store::SessionIndexItem;
 use ui_base::faces::{Avatar, Face};
-use ui_base::kit::{Button, STRAY, Size, Tip, Variant, animate_in, focus_ring, truncated};
+use ui_base::kit::{Button, STRAY, Size, Variant, animate_in, focus_ring, truncated};
 use ui_base::store::time;
 use ui_base::theme::ScrollBar;
 use ui_base::{Action, App, PanelTab, Place, fade, icons, type_};
@@ -26,8 +29,8 @@ pub const WIDE: f32 = 520.0;
 const POST: f32 = 600.0;
 /// Between two posts, which goes with the one above.
 const APART: f32 = 48.0;
-/// How close to the last post drawn the rest come in.
-const NEAR: f32 = 600.0;
+/// About what a post takes, until it has been drawn.
+const TALL: f32 = 150.0;
 
 /// A post's key on the page.
 pub fn post_key(key: &str) -> String {
@@ -46,14 +49,34 @@ pub fn page(app: &App) -> El {
         Some(_) => rune::memo::layout_with(LIST, |r| r[3]).unwrap_or(0.0),
         None => 0.0,
     };
-    let (shown, all) = (items::shown(state), state.items.len());
+    // Rows are drawn after the window has gathered what floats, so the microphone's
+    // tooltip goes up from here.
+    if let Some(item) = items::typing(&state.items) {
+        reply::microphone(app, &item.post.key);
+    }
+    // Rows take their height at once, as a page does.
+    let growth = GrowthSpec {
+        spring: Spring::NONE,
+        edge: NO_MASK,
+    };
     let posts = col()
         .key("feed/posts")
         .w_full()
         .max_w(POST)
-        .pt(12.0)
-        .pb(40.0 + room)
-        .children(state.items[..shown].iter().map(|item| leaving(app, item)))
+        .growth(growth)
+        // At the very top a new post pushes the rest down, as in a plain column.
+        .scroll_anchor_off_top()
+        .virtual_rows(
+            state.items.len(),
+            TALL,
+            |app: &App, i| Cow::Owned(post_key(&crate::state(app).items[i].post.key)),
+            |app: &App, i| {
+                let post = leaving(app, &crate::state(app).items[i]);
+                // What it floated comes too late, and would show at the next draw.
+                app.take_layer();
+                post
+            },
+        )
         .on_hover_change(|app: &mut App, on: bool, tx: &mut Tx| {
             if on || crate::state(app).pushed.is_none() {
                 return tx.live_only();
@@ -65,19 +88,24 @@ pub fn page(app: &App) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .items_center()
         .scroll(ScrollSpec::default())
         .scroll_anchor()
         .on_scroll_offset(move |at| scrolled.set(at.offset[1]))
         .on_scroll_offset_state(move |app: &mut App, at: ScrollPos, tx: &mut Tx| {
-            // Told of a new size too, so posts that do not fill the page still open.
-            match shown < all && at.max[1] - at.offset[1] < NEAR {
-                true => app.part_mut::<State>().opened = shown + items::STEP,
-                false => tx.live_only(),
-            }
+            tx.live_only();
+            items::settle_push(app, at.offset[1]);
         })
         .key(LIST)
-        .child(posts);
+        // Round the posts and not on the list, which can't be shorter than its padding.
+        .child(
+            col()
+                .w_full()
+                .shrink_by(0.0)
+                .items_center()
+                .pt(12.0)
+                .pb(40.0 + room)
+                .child(posts),
+        );
     // Over the page, or the column would shift as the bar came and went.
     page.child(list.scroll_bar_styled(app.look().scroll_bar_overlay()))
 }
@@ -465,8 +493,7 @@ fn reply_button(app: &App, item: &Item) -> El {
 /// Beside a permission's answers there is room for its icon alone.
 fn reply_icon(app: &App, item: &Item) -> El {
     let key = item.post.key.clone();
-    let own = reply::button_key(&key);
-    let button = Button::new(own.clone())
+    Button::new(reply::button_key(&key))
         .name("Reply")
         .icon(&glyphs::REPLY)
         .variant(Variant::Ghost)
@@ -475,13 +502,13 @@ fn reply_icon(app: &App, item: &Item) -> El {
         .menu_open(item.mine.replying)
         .build(app.look())
         .shrink_by(0.0)
-        .on_press(move |app: &mut App, tx: &mut Tx| reply::toggle(app, &key, tx));
-    app.tip(&own, button, Tip::new("Reply"))
+        .help("Reply")
+        .on_press(move |app: &mut App, tx: &mut Tx| reply::toggle(app, &key, tx))
 }
 
 fn read_button(app: &App, item: &Item) -> El {
     let look = app.look();
     let key = item.post.key.clone();
     let glyph = icon(&glyphs::READ, 16.0).color(look.c.muted_foreground);
-    wide(app, "read", "Mark as read", glyph).on_press(move |app: &mut App, _: &mut Tx| acts::mark_read(app, &key))
+    wide(app, "read", "Mark as read", glyph).on_press(move |app: &mut App, tx: &mut Tx| acts::mark_read(app, &key, tx))
 }

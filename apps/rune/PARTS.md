@@ -511,7 +511,7 @@ The Feed, the page the app opens on: what waits on the reader and what has finis
 
 - **What makes a post is `posts.rs` alone**, one function with its own tests. `heard` reads the last words of each unread chat, `gather` puts them with the open cards and questions, and `items` keeps each post with what the reader did to it. Nothing is stored: a restart works it all out again.
 - **The cards are `cards`' own**, at `Place::PostAsk` and `Place::PostAnswers`, and say `Action::Answered` once pressed or turned down.
-- **A post in reach keeps its place.** One the pointer is on or the reader writes in stays where it is on screen as others come in above it (`items::merge`), and nothing above the caret leaves. One with unsent words never does.
+- **A post in reach keeps its place.** One the pointer is on or the reader writes in stays where it is on screen as others come in above it (`items::merge`), and nothing above the caret leaves. One with its reply box open never does. Holding one from the top of the list needs room under it (`pushed`), given back as posts leave.
 - `FeedFacts` tells the sidebar how many wait, and dictation which box is open.
 - Faces are still, so a page of posts at rest draws nothing.
 - It needs `inView` on `questions_changed`, and `questionsInView` in `live_state`, to know a question is still in its chat's latest message. From an older server that post is an unread one until it is read, and comes back once the question reaches the card.

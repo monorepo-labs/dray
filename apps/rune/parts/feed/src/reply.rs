@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use rune::{El, Key, KeyEvent, Tx, icon, row};
 use ui_base::icons::lucide;
-use ui_base::kit::{Tip, shadows};
+use ui_base::kit::shadows;
 use ui_base::{App, Page, Place, radius, type_};
 use ui_editor::{Editor, Field};
 use ui_text::highlight::{Kind, Segment};
@@ -44,17 +44,19 @@ pub fn editor() -> Editor {
 pub fn toggle(app: &mut App, key: &str, tx: &mut Tx) {
     let Some(item) = find(app, key) else { return };
     if item.mine.replying {
-        return close(app, key);
+        return close(app, key, tx);
     }
+    item.stop_timer();
     (item.mine.replying, item.mine.focused) = (true, false);
     item.mine.editor.get_or_insert_with(editor).focus(&field_key(key), tx);
 }
 
 /// Shuts it, keeping what was written for when it opens again.
-fn close(app: &mut App, key: &str) {
+fn close(app: &mut App, key: &str, tx: &mut Tx) {
     if let Some(item) = find(app, key) {
         item.mine.replying = false;
-        items::sweep(app);
+        items::start_timer(app, key);
+        items::sweep(app, tx);
     }
 }
 
@@ -83,14 +85,14 @@ pub fn tidy(app: &mut App, tx: &mut Tx) -> bool {
             left.push(key.clone());
         }
     }
-    left.iter().for_each(|key| close(app, key));
+    left.iter().for_each(|key| close(app, key, tx));
     let state = app.part_mut::<State>();
     let moved = !kept && state.writing != writing;
     if moved {
         // What waited above the box the caret was in may go.
         state.writing = writing;
         let nothing_held = state.writing.is_none() && state.hovered.is_none();
-        items::sweep(app);
+        items::sweep(app, tx);
         if nothing_held {
             items::let_go(app, tx);
         }
@@ -117,6 +119,7 @@ pub fn append(app: &mut App, composer: Option<&str>, words: &str, tx: &mut Tx) -
     });
     item.mine.replying = true;
     editor.reveal(&field, tx);
+    item.stop_timer();
     true
 }
 
@@ -166,7 +169,7 @@ fn typed(app: &mut App, key: &str, event: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Escape => {
             if !app.tip_escaped(event, tx) {
                 tx.blur();
-                close(app, key);
+                close(app, key, tx);
             }
             true
         }
@@ -185,13 +188,18 @@ fn typed(app: &mut App, key: &str, event: &KeyEvent, tx: &mut Tx) -> bool {
     }
 }
 
+/// The microphone of a post's reply box, floating its tooltip while that is up.
+pub fn microphone(app: &App, key: &str) -> Vec<El> {
+    app.draw_all(Place::ComposerSend(Some(&composer(key))))
+}
+
 /// A post's reply box, while it is open.
 pub fn draw(app: &App, item: &Item) -> Option<El> {
     let editor = item.mine.editor.as_ref().filter(|_| item.mine.replying)?;
     let look = app.look();
     let c = &look.c;
     let key = item.post.key.clone();
-    let (own, keys, written) = (key.clone(), key.clone(), key.clone());
+    let (own, keys) = (key.clone(), key.clone());
     let placeholder = match item.who.bot {
         Some(_) => format!("Reply to {}", item.who.name),
         None => "Reply to this task".into(),
@@ -204,13 +212,6 @@ pub fn draw(app: &App, item: &Item) -> Option<El> {
     .padding(0.0, 8.0)
     .placeholder(placeholder)
     .on_key(move |app, event, tx| typed(app, &keys, event, tx))
-    .on_change(move |app, _| {
-        // Emptied, a post the reader has dealt with has its minute again.
-        let emptied = find(app, &written).is_some_and(|i| i.done && !i.drafted());
-        if emptied {
-            items::start_minute(app, &written);
-        }
-    })
     .build(look);
     let ready = item.drafted();
     let (fill, ink) = match ready {
@@ -225,13 +226,13 @@ pub fn draw(app: &App, item: &Item) -> Option<El> {
         .size(28.0, 28.0)
         .shrink_by(0.0)
         .center()
-        .radius(radius::SM)
+        .radius(14.0)
         .fill(fill)
         .child(icon(&lucide::ARROW_UP, 16.0).color(ink))
         .on_press(move |app: &mut App, tx: &mut Tx| acts::say(app, &sends, tx))
         .disabled(!ready);
-    let send = (!app.dictating()).then(|| app.tip(&format!("feed/send/{key}"), send, Tip::new("Send")));
-    let mic = app.draw_all(Place::ComposerSend(Some(&composer(&key))));
+    let send = (!app.dictating()).then(|| send.help("Send"));
+    let mic = microphone(app, &key);
     let controls = row()
         .shrink_by(0.0)
         .items_center()
