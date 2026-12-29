@@ -107,6 +107,10 @@ pub struct AppSettings {
     /// stable until it has.
     #[serde(default)]
     pub dray_beta: bool,
+    /// Whether the desktop app has the Feed on, for `active_day` to say. The app
+    /// keeps the switch itself and writes it here; `None` until it has.
+    #[serde(default)]
+    pub feed: Option<bool>,
     /// Fields a newer build wrote, carried back untouched: `SessionIndexItem`'s
     /// own `unknown` bargain, since this file is rewritten whole too.
     #[serde(flatten)]
@@ -180,6 +184,7 @@ impl Default for AppSettings {
             prompt_suggestions: enabled_by_default(),
             auto_update_agents: enabled_by_default(),
             dray_beta: false,
+            feed: None,
             unknown: Default::default(),
         }
     }
@@ -373,6 +378,7 @@ mod tests {
             prompt_suggestions: false,
             auto_update_agents: false,
             dray_beta: true,
+            feed: Some(true),
             unknown: Default::default(),
         };
 

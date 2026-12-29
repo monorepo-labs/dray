@@ -701,7 +701,12 @@ autoUpdateAgents: boolean,
  * sandbox bases (#2754). Told on each connect, as the switch above is;
  * stable until it has.
  */
-drayBeta: boolean, };
+drayBeta: boolean, 
+/**
+ * Whether the desktop app has the Feed on, for `active_day` to say. The app
+ * keeps the switch itself and writes it here; `None` until it has.
+ */
+feed: boolean | null, };
 
 /**
  * Permission stance a session *runs under*, in roughly increasing order of
