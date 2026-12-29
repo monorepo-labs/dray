@@ -566,6 +566,8 @@ pub enum Action {
     /// The comments now ticked in a [`Place::PullBody`], by key.
     PickComments(Vec<String>),
     PickStartModel(ModelPick),
+    /// The checkout picked in a [`Place::StartMachine`], by its path.
+    PickStartMachine(String),
     /// The composer's agent is about to move to this one. Taken by a part that
     /// has something to settle first, and then moves it itself. `step` is the
     /// chord walking the agents, which passes one that is taken.
@@ -579,8 +581,6 @@ pub enum Action {
         effort: Option<Effort>,
         step: bool,
     },
-    /// The checkout picked in a [`Place::StartMachine`], by its path.
-    PickStartMachine(String),
     /// Read again what that tab of the panel shows, for the session on screen or
     /// the row a page has open.
     RefreshPanel(PanelTab),

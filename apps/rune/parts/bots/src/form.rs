@@ -324,8 +324,6 @@ struct Asked {
     avatar: BotAvatar,
     stance: ApprovalPolicy,
     controls: Controls,
-    /// The server picked, whose models the chat's is held to.
-    server: String,
 }
 
 /// The agent the stance menu is for: the composer's, or an edited bot's chat's.
@@ -406,7 +404,6 @@ pub fn submit(app: &mut App, tx: &mut Tx) {
     let to = form.move_to.clone().filter(|_| moving(app, form));
     let harness = harness(app, form);
     let (name, avatar, stance) = (form.name(), form.avatar.clone(), form.stance);
-    let server = form.server.clone();
     app.menu = None;
     change(app, |f| f.busy = true);
     let Some(bot) = editing else {
@@ -415,7 +412,6 @@ pub fn submit(app: &mut App, tx: &mut Tx) {
             avatar,
             stance,
             controls: app.store.controls.clone(),
-            server,
         };
         return create(app, asked, tx);
     };
@@ -513,12 +509,14 @@ fn make(app: &mut App, on: String, asked: Asked) {
     });
 }
 
-/// Starts the bot's chat, the bot speaking first, and opens it. The models are
+/// Starts the bot's chat, the bot speaking first, and opens it. Its model is
+/// held to what the machine it is on lists, Cloud's own included. The models are
 /// read here and not before the bot is made, or a server that is down would be
 /// waited on twice before it is said.
 fn start(app: &mut App, bot: Bot, asked: Asked) {
     let stance = asked.stance;
-    usable_pick(app, asked.controls, &asked.server, move |app, pick, _| {
+    let on = server_of_path(&bot.path).to_string();
+    usable_pick(app, asked.controls, &on, move |app, pick, _| {
         start_on(app, bot, pick, stance);
     });
 }
