@@ -1,0 +1,13 @@
+/* WhatsNewPage's card draws a title and no line under it, so the line is put
+   here for the frames alone. */
+[role="dialog"] article h2::after {
+  content: "Everything that needs you, in one place.";
+  display: block;
+  color: #71717a;
+}
+
+/* dialog.tsx caps every dialog at 100vh - 2rem, which cuts this full-window
+   page 32px short in the app too. Drawn here as it is meant to be. */
+[role="dialog"]:has(article) {
+  max-height: none;
+}
