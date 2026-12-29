@@ -162,6 +162,15 @@ fn load(app: &mut App, id: &str, asked: Asked, then: impl FnOnce(&mut App, &mut 
     });
 }
 
+/// Asks `server` what each agent there is signed in to, drawing on nothing kept.
+/// `then` hears none where it can't say.
+pub fn read(app: &mut App, server: &str, then: impl FnOnce(&mut App, Vec<AgentAccounts>, &mut Tx) + Send + 'static) {
+    let args = json!({ "cwd": "" });
+    call(app, server, "agent_accounts", args, move |app, reply, tx| {
+        then(app, reply.map(list).unwrap_or_default(), tx);
+    });
+}
+
 /// Saves a key into the agent's own store, then reads again. `done` hears
 /// whether it took, so a form closes only on success and a refused key stays in
 /// its field.

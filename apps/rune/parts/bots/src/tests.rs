@@ -7,6 +7,8 @@ use rune::{Cx, El, Env, Key, KeyEvent, Mods, Runtime, TextEdit, Tx, col, el};
 use serde_json::{Value, json};
 use ui_base::cloud::{Server, ServerStatus, SignInAgent};
 use ui_base::dray_core::events::ApprovalPolicy;
+use ui_base::dray_core::harness::Harness;
+use ui_base::dray_core::models::ModelId;
 use ui_base::store::LOCAL;
 use ui_base::{Action, App, Page, Part, Typing, fixture};
 
@@ -690,3 +692,305 @@ fn a_launch_waits_for_the_first_bots_own_server() {
     framed(&mut app);
     assert_eq!(app.nav.new_bot.as_deref(), Some("b2"), "heard, and it has no chat yet");
 }
+
+/// What a machine says of its agents: Claude Code as `claude`, Codex signed
+/// out, pi unread and Grok not installed.
+fn agents(claude: &str) -> Value {
+    let agent = |id: &str, installed: bool, state: &str| json!({ "harness": id, "installed": installed, "accounts": [{ "label": id, "state": state }] });
+    json!([
+        agent("claude_code", true, claude),
+        agent("codex", true, "logged_out"),
+        agent("pi", true, "unknown"),
+        agent("grok", false, "logged_out"),
+    ])
+}
+
+/// A server a bot can be made on, whose sign-ins end as `waited` says.
+fn signing(accounts: Value, waited: Value) -> Vec<(&'static str, Value)> {
+    vec![
+        ("agent_accounts", accounts),
+        (
+            "agent_login_start",
+            json!({ "url": "https://example.com", "code": "AB-CD" }),
+        ),
+        ("agent_login_wait", waited),
+        ("agent_login_again", json!("!gone")),
+        ("agent_login_cancel", Value::Null),
+        ("refresh_models", Value::Null),
+        ("list_models", models("opus")),
+        ("create_bot", made()),
+        ("start_bot", chat()),
+    ]
+}
+
+fn signed_out(app: &App) -> &[Harness] {
+    &form::form(app).expect("open").signed_out
+}
+
+fn pick(app: &mut App, harness: Harness) -> bool {
+    app.offer(&Action::PickAgent { harness, step: false }, &mut Tx::default())
+}
+
+fn signing_in(app: &App) -> bool {
+    ui_signin::dialog::is_open(app, form::SIGN_IN)
+}
+
+#[test]
+fn new_bot_takes_the_pick_of_an_agent_known_to_be_signed_out_alone() {
+    let (mut app, _) = app(&signing(agents("logged_in"), json!("!gone")));
+    assert!(!pick(&mut app, Harness::Codex), "the composer's own pick is as it was");
+    new_bot(&mut app, "Ada");
+    assert_eq!(signed_out(&app), [Harness::Codex]);
+    for other in [Harness::ClaudeCode, Harness::Pi, Harness::Grok] {
+        assert!(!pick(&mut app, other), "{other:?}");
+    }
+    assert!(!signing_in(&app));
+}
+
+#[test]
+fn a_sign_in_closed_early_keeps_the_agent_from_before() {
+    let (mut app, _) = app(&signing(agents("logged_in"), json!("!gone")));
+    new_bot(&mut app, "Ada");
+    assert!(pick(&mut app, Harness::Codex));
+    assert!(signing_in(&app));
+    let (mut rt, key) = window(app);
+    key(&mut rt, Key::Escape, Mods::default());
+    assert!(!signing_in(&rt.state));
+    assert_eq!(rt.state.store.controls.harness, Harness::ClaudeCode);
+    assert_eq!(signed_out(&rt.state), [Harness::Codex]);
+}
+
+#[test]
+fn a_sign_in_that_lands_picks_the_agent_and_takes_its_mark_off() {
+    let (mut app, calls) = app(&signing(agents("logged_in"), json!("!gone")));
+    new_bot(&mut app, "Ada");
+    let codex =
+        json!([{ "harness": "codex", "installed": true, "accounts": [{ "label": "Codex", "state": "logged_in" }] }]);
+    answer(&mut app, &calls, &signing(codex, json!(true)));
+    assert!(pick(&mut app, Harness::Codex));
+    assert!(!signing_in(&app));
+    assert_eq!(app.store.controls.harness, Harness::Codex);
+    assert!(signed_out(&app).is_empty());
+    press(&mut app);
+    assert_eq!(asked(&calls, "start_bot")[0]["harness"], "codex");
+}
+
+#[test]
+fn create_signs_in_an_agent_it_opened_on_signed_out() {
+    let (mut app, calls) = app(&signing(agents("logged_out"), json!("!gone")));
+    new_bot(&mut app, "Ada");
+    press(&mut app);
+    assert!(signing_in(&app));
+    assert!(asked(&calls, "create_bot").is_empty());
+    assert!(form::form(&app).is_some_and(|f| !f.busy));
+}
+
+#[test]
+fn a_state_that_cannot_be_read_marks_and_holds_nothing() {
+    let unread = json!([{ "harness": "claude_code", "installed": true, "accounts": [], "error": "timed out" }]);
+    for accounts in [json!("!not connected"), agents("unknown"), unread] {
+        let (mut app, calls) = app(&signing(accounts, json!("!gone")));
+        new_bot(&mut app, "Ada");
+        assert!(!signed_out(&app).contains(&Harness::ClaudeCode));
+        press(&mut app);
+        assert_eq!(asked(&calls, "create_bot").len(), 1);
+    }
+}
+
+#[test]
+fn the_state_is_the_picked_machines_and_a_late_answer_is_dropped() {
+    let (mut app, _) = app(&signing(agents("logged_out"), json!("!gone")));
+    app.cloud.set_servers(vec![studio()]);
+    new_bot(&mut app, "Ada");
+    let mut heard = Vec::new();
+    app.part_mut::<ui_signin::Machines>().call = |app, server, _, _, land| {
+        app.part_mut::<Late>().0.push((server.into(), land));
+    };
+    form::read_sign_ins(&mut app);
+    change(&mut app, |f| (f.server, f.signed_out) = ("s1".into(), Vec::new()));
+    form::read_sign_ins(&mut app);
+    for (server, land) in std::mem::take(&mut app.part_mut::<Late>().0) {
+        let claude = if server == LOCAL { "logged_out" } else { "logged_in" };
+        heard.push(server);
+        land(&mut app, Ok(agents(claude)), &mut Tx::default());
+        let marked = signed_out(&app).contains(&Harness::ClaudeCode);
+        assert!(!marked, "this machine's own is not the picked one's");
+    }
+    assert_eq!(heard, [LOCAL, "s1"]);
+    assert_eq!(signed_out(&app), [Harness::Codex]);
+    change(&mut app, |f| (f.server, f.signed_out) = (CLOUD.into(), Vec::new()));
+    form::read_sign_ins(&mut app);
+    change(&mut app, |f| f.signed_out = vec![Harness::Codex]);
+    form::read_sign_ins(&mut app);
+    assert!(signed_out(&app).is_empty(), "so nothing is held either");
+    assert!(
+        app.part_mut::<Late>().0.is_empty(),
+        "a machine not made yet has none to ask"
+    );
+}
+
+#[test]
+fn a_machine_that_comes_up_is_asked_again_and_only_then() {
+    let (mut app, calls) = app(&signing(agents("logged_in"), json!("!gone")));
+    let remote = |status: &str| {
+        json!([{
+            "id": "s1", "name": "Studio", "named": false, "url": "wss://box", "on": true, "status": status,
+            "beta": false, "app": false, "transcription": false, "restarting": false, "terminalTabs": true,
+            "cloud": false, "cloudBot": false, "kind": "linux",
+        }])
+    };
+    let hear = |app: &mut App, status| app.heard_from(LOCAL, "servers_changed", remote(status), &mut Tx::default());
+    let asks = || asked(&calls, "agent_accounts").len();
+    hear(&mut app, "connecting");
+    new_bot(&mut app, "Ada");
+    change(&mut app, |f| f.server = "s1".into());
+    form::read_sign_ins(&mut app);
+    let before = asks();
+    hear(&mut app, "connecting");
+    assert_eq!(asks(), before);
+    hear(&mut app, "connected");
+    hear(&mut app, "connected");
+    assert_eq!(asks(), before + 1);
+}
+
+#[test]
+fn the_chord_and_a_bot_being_made_open_no_sign_in() {
+    let (mut app, _) = app(&signing(agents("logged_in"), json!("!gone")));
+    new_bot(&mut app, "Ada");
+    let step = |harness| Action::PickAgent { harness, step: true };
+    assert!(app.offer(&step(Harness::Codex), &mut Tx::default()));
+    assert!(!app.offer(&step(Harness::Pi), &mut Tx::default()));
+    change(&mut app, |f| f.busy = true);
+    assert!(pick(&mut app, Harness::Codex));
+    assert!(!signing_in(&app));
+}
+
+fn row(id: &str, free: Option<bool>) -> Value {
+    json!({ "id": id, "label": id, "arg": id, "efforts": [], "defaultEffort": null, "free": free })
+}
+
+/// A machine whose OpenCode holds `account` and lists `list`.
+fn opencode(account: Value, list: Value, waited: Value) -> Vec<(&'static str, Value)> {
+    let accounts = json!([{ "harness": "opencode", "installed": true, "accounts": [account] }]);
+    let mut answers = signing(accounts, waited);
+    answers.retain(|(cmd, _)| *cmd != "list_models");
+    answers.push(("list_models", list));
+    answers
+}
+
+fn logged_out() -> Value {
+    json!({ "label": "OpenCode", "state": "logged_out" })
+}
+
+/// One free model, one with a price and one it says nothing of.
+fn mixed() -> Value {
+    json!([
+        row("oc/free", Some(true)),
+        row("oc/paid", Some(false)),
+        row("oc/unsaid", None)
+    ])
+}
+
+/// New bot on a signed-out OpenCode, on `model`.
+fn on_opencode(model: &str, list: Value, waited: Value) -> (App, Calls) {
+    let (mut app, calls) = app(&opencode(logged_out(), list, waited));
+    new_bot(&mut app, "Ada");
+    let harness = Harness::OpenCode;
+    assert!(!pick(&mut app, harness), "it can be picked signed out");
+    app.chats(|store| {
+        store.set_harness(harness);
+        store.set_model(ModelId::new(model), None);
+    });
+    (app, calls)
+}
+
+fn pick_model(app: &mut App, model: &str, step: bool) -> bool {
+    let model = ModelId::new(model);
+    app.offer(
+        &Action::PickModel {
+            model,
+            effort: None,
+            step,
+        },
+        &mut Tx::default(),
+    )
+}
+
+#[test]
+fn a_signed_out_opencode_is_unmarked_and_makes_a_bot_on_a_free_model() {
+    let (mut app, calls) = on_opencode("oc/free", mixed(), json!("!gone"));
+    assert_eq!(signed_out(&app), [Harness::OpenCode]);
+    assert!(form::marked(form::form(&app).unwrap()).is_empty());
+    press(&mut app);
+    assert!(!signing_in(&app));
+    assert_eq!(asked(&calls, "start_bot")[0]["model"], "oc/free");
+}
+
+#[test]
+fn its_other_models_are_signed_in_for() {
+    for other in ["oc/paid", "oc/unsaid", "oc/unlisted"] {
+        let (mut app, _) = on_opencode("oc/free", mixed(), json!("!gone"));
+        assert!(pick_model(&mut app, other, true), "the chord goes past it");
+        assert!(!signing_in(&app));
+        assert!(!pick_model(&mut app, "oc/free", false));
+        assert!(pick_model(&mut app, other, false));
+        assert!(signing_in(&app), "{other}");
+        let (mut rt, key) = window(app);
+        key(&mut rt, Key::Escape, Mods::default());
+        assert!(!signing_in(&rt.state));
+        assert_eq!(rt.state.store.controls.model.as_str(), "oc/free");
+
+        let (mut app, calls) = on_opencode(other, mixed(), json!("!gone"));
+        press(&mut app);
+        assert!(signing_in(&app), "{other}, already picked");
+        assert!(asked(&calls, "create_bot").is_empty());
+        assert!(form::form(&app).is_some_and(|f| !f.busy));
+    }
+}
+
+#[test]
+fn with_no_model_picked_it_takes_all_of_them_being_free() {
+    for (other, made) in [(true, 1), (false, 0)] {
+        let list = json!([row("oc/free", Some(true)), row("oc/other", Some(other))]);
+        let (mut app, calls) = on_opencode("", list, json!("!gone"));
+        press(&mut app);
+        assert_eq!(asked(&calls, "create_bot").len(), made);
+        assert_eq!(signing_in(&app), !other);
+    }
+}
+
+#[test]
+fn a_sign_in_picks_the_model_it_was_for_where_it_covers_it() {
+    for (provider, on) in [("oc", "oc/paid"), ("openai", "oc/free")] {
+        let (mut app, calls) = on_opencode("oc/free", mixed(), json!(true));
+        let account = json!({ "provider": provider, "label": provider, "state": "logged_in" });
+        answer(&mut app, &calls, &opencode(account, mixed(), json!(true)));
+        assert!(pick_model(&mut app, "oc/paid", false));
+        assert!(!signing_in(&app));
+        assert_eq!(app.store.controls.model.as_str(), on, "signed in to {provider}");
+        assert!(signed_out(&app).is_empty());
+    }
+}
+
+#[test]
+fn a_model_is_free_by_the_word_of_the_machine_the_bot_will_run_on() {
+    let (mut app, _) = on_opencode("oc/unsaid", mixed(), json!("!gone"));
+    app.cloud.set_servers(vec![studio()]);
+    app.part_mut::<ui_signin::Machines>().call = |app, server, _, _, land| {
+        app.part_mut::<Late>().0.push((server.into(), land));
+    };
+    change(&mut app, |f| f.server = "s1".into());
+    form::read_sign_ins(&mut app);
+    let there = json!([row("oc/paid", Some(true))]);
+    app.answer_everywhere(&["list_models"], move |_, _| Ok(there.clone()));
+    let (on, land) = app.part_mut::<Late>().0.remove(0);
+    assert_eq!(on, "s1");
+    let out = json!([{ "harness": "opencode", "installed": true, "accounts": [logged_out()] }]);
+    land(&mut app, Ok(out), &mut Tx::default());
+    assert!(!pick_model(&mut app, "oc/paid", false));
+    assert!(pick_model(&mut app, "oc/free", true), "which only this machine lists");
+}
+
+/// Calls a test answers itself.
+#[derive(Default)]
+struct Late(Vec<(String, ui_signin::Land)>);

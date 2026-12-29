@@ -15,8 +15,9 @@ use crate::State;
 pub enum For {
     /// The open task's, or the new one's.
     Composer,
-    /// The new task's too, drawn again in the New bot dialog.
-    Bot,
+    /// The new task's too, drawn again in the New bot dialog, with the agents
+    /// signed out where the bot will run.
+    Bot(Vec<Harness>),
     /// A box that starts tasks on a pick of its own, and the server they run on.
     Start(ModelPick, String),
 }
@@ -26,7 +27,7 @@ impl For {
     pub fn id(&self) -> &'static str {
         match self {
             For::Composer => "composer/model",
-            For::Bot => "bot-form/model",
+            For::Bot(_) => "bot-form/model",
             For::Start(..) => "start/model",
         }
     }
@@ -34,6 +35,9 @@ impl For {
     /// Picks another agent.
     pub fn set_harness(&self, app: &mut App, harness: Harness, tx: &mut Tx) {
         let For::Start(pick, _) = self else {
+            if app.offer(&Action::PickAgent { harness, step: false }, tx) {
+                return;
+            }
             app.chats(|store| store.set_harness(harness));
             return app.act(Action::Picked, tx);
         };
@@ -62,6 +66,14 @@ impl For {
                 ..pick.clone()
             }),
             _ => {
+                let pick = Action::PickModel {
+                    model: model.clone(),
+                    effort,
+                    step: false,
+                };
+                if app.offer(&pick, tx) {
+                    return;
+                }
                 app.chats(|store| store.set_model(model, effort));
                 Action::Picked
             }

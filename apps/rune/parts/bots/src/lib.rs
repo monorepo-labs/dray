@@ -14,6 +14,7 @@ use rune::{El, Tx, el};
 use serde_json::{Value, json};
 use ui_base::cloud::{Unsent, server_of_path};
 use ui_base::dray_core::bots::Bot;
+use ui_base::servers::SERVER_CONNECTED;
 use ui_base::store::Read;
 use ui_base::{Action, App, Page, Part, Place, error_text};
 
@@ -37,6 +38,11 @@ pub struct State {
     moved: Option<Bot>,
     launch: launch::Launch,
     unsent: unsent::Texts,
+    /// Numbers each read of who is signed in, so a late one of another machine
+    /// marks nothing.
+    reads: u64,
+    /// The machine last asked, and whether it was up.
+    asked: Option<(String, bool)>,
 }
 
 impl Part for Bots {
@@ -57,7 +63,10 @@ impl Part for Bots {
         }
     }
 
-    fn event(&self, _name: &str, _payload: &Value, app: &mut App, tx: &mut Tx) {
+    fn event(&self, name: &str, _payload: &Value, app: &mut App, tx: &mut Tx) {
+        if ["servers_changed", SERVER_CONNECTED].contains(&name) {
+            form::follow_sign_ins(app);
+        }
         after_delete(app, tx);
         open_moved(app, tx);
     }
@@ -72,6 +81,8 @@ impl Part for Bots {
         let bot = |id: &str| app.store.bots.iter().find(|b| b.id == id).cloned();
         match action {
             Action::Go(Page::NewBot) => form::open_new(app, tx),
+            Action::PickAgent { harness, step } => return form::pick_agent(app, *harness, *step),
+            Action::PickModel { model, effort, step } => return form::pick_model(app, model, *effort, *step),
             Action::EditBot(id) => {
                 if let Some(bot) = bot(id) {
                     form::open_edit(app, bot);
@@ -84,6 +95,17 @@ impl Part for Bots {
             _ => return false,
         }
         true
+    }
+
+    fn connected(&self, app: &mut App) {
+        form::read_sign_ins(app);
+    }
+
+    // The reader may be back from signing an agent in.
+    fn focus(&self, focused: bool, app: &mut App, _tx: &mut Tx) {
+        if focused {
+            form::read_sign_ins(app);
+        }
     }
 
     fn take_unsent(&self, session: &str, app: &mut App, tx: &mut Tx) -> Option<Unsent> {

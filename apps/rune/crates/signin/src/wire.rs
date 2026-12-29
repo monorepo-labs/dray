@@ -81,6 +81,23 @@ pub struct AgentAccounts {
     pub error: Option<String>,
 }
 
+impl AgentAccounts {
+    /// Installed, and known to hold no sign-in. One that couldn't be asked is not.
+    pub fn signed_out(&self) -> bool {
+        let out = |a: &Account| a.state == AccountState::LoggedOut;
+        self.installed && self.error.is_none() && self.accounts.iter().all(out)
+    }
+
+    /// Whether it is signed in to `provider`.
+    pub fn holds(&self, provider: &str) -> bool {
+        let of = |a: &&Account| a.provider.as_deref() == Some(provider);
+        self.accounts
+            .iter()
+            .filter(of)
+            .any(|a| a.state == AccountState::LoggedIn)
+    }
+}
+
 /// A started login: its page, and the code to type there for a device flow. No
 /// `Debug`, since either signs in whoever holds it.
 #[derive(Clone, Default, PartialEq, Deserialize)]

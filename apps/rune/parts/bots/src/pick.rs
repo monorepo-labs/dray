@@ -3,12 +3,11 @@
 
 use rune::Tx;
 use serde_json::json;
-use ui_base::cloud::LOCAL;
 use ui_base::new_task::models_of;
 use ui_base::store::Controls;
 use ui_base::{App, ModelPick};
 
-use crate::server::{CLOUD, call};
+use crate::server::call;
 
 /// `controls`, narrowed to what `server` can run, as the composer sends it.
 pub fn usable_pick(
@@ -18,7 +17,7 @@ pub fn usable_pick(
     then: impl FnOnce(&mut App, ModelPick, &mut Tx) + Send + 'static,
 ) {
     let args = json!({ "harness": controls.harness });
-    let at = if server == CLOUD { LOCAL } else { server }.to_string();
+    let at = server.to_string();
     call(app, &at.clone(), "list_models", args, move |app, reply, tx| {
         // One that will not say leaves the pick standing.
         let pick = app.store.pick_on(&controls, &at, &models_of(reply.ok()));

@@ -255,7 +255,7 @@ fn opencode_configs() -> Vec<std::path::PathBuf> {
 }
 
 /// The reader's global OpenCode config, layers merged at the top level.
-async fn opencode_config() -> serde_json::Map<String, Value> {
+pub(crate) async fn opencode_config() -> serde_json::Map<String, Value> {
     let mut config = serde_json::Map::new();
     for path in opencode_configs() {
         if let Value::Object(layer) = read_json(&path).await {
@@ -305,11 +305,9 @@ fn opencode_reader_from(config: &serde_json::Map<String, Value>, mut providers: 
     };
 
     // A provider configured with its own key is signed in as surely as a saved one.
-    if let Some(Value::Object(custom)) = config.get("provider") {
-        for (id, entry) in custom {
-            if entry.pointer("/options/apiKey").is_some_and(|k| k.as_str().is_some_and(|k| !k.is_empty())) && !providers.contains(id) {
-                providers.push(id.clone());
-            }
+    for id in keyed_providers(config) {
+        if !providers.contains(&id) {
+            providers.push(id);
         }
     }
     if let Some(disabled) = list("disabled_providers") {
@@ -324,6 +322,14 @@ fn opencode_reader_from(config: &serde_json::Map<String, Value>, mut providers: 
         small_model: text("small_model"),
         providers,
     }
+}
+
+/// The providers an OpenCode config gives a key of their own.
+pub(crate) fn keyed_providers(config: &serde_json::Map<String, Value>) -> Vec<String> {
+    let custom = config.get("provider").and_then(Value::as_object);
+    let key = |entry: &Value| entry.pointer("/options/apiKey").and_then(Value::as_str).is_some_and(|key| !key.is_empty());
+    let keyed = custom.into_iter().flatten().filter(|(_, entry)| key(entry));
+    keyed.map(|(id, _)| id.clone()).collect()
 }
 
 fn add_env_providers(harness: Harness, providers: &mut Vec<String>) {

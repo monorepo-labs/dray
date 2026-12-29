@@ -292,7 +292,7 @@ async fn one(harness: Harness, cwd: &str) -> AgentAccounts {
     // and what Add offers.
     if installed && harness == Harness::OpenCode && binpath::opencode_v2().await {
         let (accounts, providers, error) = match opencode_integrations(cwd).await {
-            Ok(all) => (opencode_rows(&all), opencode_providers(&all), None),
+            Ok(all) => (own_keys(opencode_rows(&all)).await, opencode_providers(&all), None),
             Err(err) => (Vec::new(), Vec::new(), Some(format!("{err:#}"))),
         };
         return AgentAccounts {
@@ -728,7 +728,10 @@ async fn codex(cwd: &str) -> anyhow::Result<Vec<Account>> {
     let text = if said.err.is_empty() { said.out } else { said.err };
     // Its login is in the keyring only where its config says so.
     let text = if said.keyring_locked && !said.ok && text.contains("keyring") { KEYRING_LOCKED.to_string() } else { text };
-    let state = codex_state(said.ok, &text);
+    let state = match codex_state(said.ok, &text) {
+        AccountState::LoggedOut if codex_runs_elsewhere().await => AccountState::Unknown,
+        state => state,
+    };
     let signed_in = state == AccountState::LoggedIn;
 
     Ok(vec![Account {
@@ -759,6 +762,27 @@ fn codex_state(ok: bool, text: &str) -> AccountState {
     } else {
         AccountState::Unknown
     }
+}
+
+/// Whether Codex is set to run on a provider other than OpenAI, which its login
+/// says nothing about.
+async fn codex_runs_elsewhere() -> bool {
+    let home = match std::env::var_os("CODEX_HOME").filter(|home| !home.is_empty()) {
+        Some(home) => Some(PathBuf::from(home)),
+        None => std::env::home_dir().map(|home| home.join(".codex")),
+    };
+    let Some(home) = home else { return false };
+    let config = tokio::fs::read_to_string(home.join("config.toml")).await;
+    config.is_ok_and(|config| names_own_provider(&config))
+}
+
+/// Whether a Codex config's top level names a `model_provider` that isn't OpenAI.
+fn names_own_provider(config: &str) -> bool {
+    let top = config.lines().map(str::trim).take_while(|line| !line.starts_with('['));
+    top.filter_map(|line| line.split_once('='))
+        .filter(|(key, _)| key.trim() == "model_provider")
+        .filter_map(|(_, value)| value.trim().split(['"', '\'']).nth(1))
+        .any(|provider| provider != "openai")
 }
 
 /// How Codex is signed in, read off its own credential file.
@@ -811,7 +835,15 @@ impl PiCheck {
 /// and, for a provider that is configured but expired, why it will not serve —
 /// which the list cannot say at all.
 async fn pi(cwd: &str) -> anyhow::Result<Vec<Account>> {
-    let models = crate::harness::pi::models::list().await;
+    // Left to finish on its own when it is given up on: dropped midway it would
+    // leave its pi running, and its answer is kept for the next ask.
+    let asked = tokio::spawn(crate::harness::pi::models::try_list());
+    let (models, unread) = match tokio::time::timeout(PROBE_TIMEOUT, asked).await {
+        Ok(Ok(Ok(models))) => (models, None),
+        Ok(Ok(Err(err))) => (Vec::new(), Some(err)),
+        Ok(Err(err)) => (Vec::new(), Some(err.into())),
+        Err(_) => (Vec::new(), Some(anyhow::anyhow!("pi took too long to answer"))),
+    };
     let served: Vec<String> = crate::harness::pi::models::by_provider(&models)
         .into_iter()
         .map(|(provider, _)| provider)
@@ -827,11 +859,17 @@ async fn pi(cwd: &str) -> anyhow::Result<Vec<Account>> {
         }
     }
 
-    Ok(futures_util::future::join_all(providers.into_iter().map(|provider| {
+    let rows = futures_util::future::join_all(providers.into_iter().map(|provider| {
         let serves_models = served.contains(&provider);
         pi_provider(provider, serves_models, cwd)
     }))
-    .await)
+    .await;
+    // Without the list, only a login that checks out says anything: another may
+    // sit in the environment or an extension, unseen.
+    match unread {
+        Some(err) if rows.iter().all(|row| row.state != AccountState::LoggedIn) => Err(err),
+        _ => Ok(rows),
+    }
 }
 
 async fn pi_provider(provider: String, serves_models: bool, cwd: &str) -> Account {
@@ -1416,16 +1454,17 @@ async fn opencode() -> anyhow::Result<Vec<Account>> {
         serde_json::from_str(&raw).map_err(|err| anyhow::anyhow!("couldn't read OpenCode's credential file: {err}"))?;
 
     if held.is_empty() {
-        return Ok(vec![Account {
+        return Ok(own_keys(vec![Account {
             provider: None,
             label: "OpenCode".to_string(),
-            state: AccountState::LoggedOut,
+            state: if holds_api_key(std::env::vars_os()) { AccountState::Unknown } else { AccountState::LoggedOut },
             detail: None,
             auth_type: None,
             can_sign_out: false,
             can_change_method: false,
             signs_in_elsewhere: false,
-        }]);
+        }])
+        .await);
     }
     let mut rows: Vec<Account> = held
         .into_iter()
@@ -1447,6 +1486,32 @@ async fn opencode() -> anyhow::Result<Vec<Account>> {
         .collect();
     rows.sort_by(|a, b| a.label.cmp(&b.label));
     Ok(rows)
+}
+
+/// Whether the environment holds an API key of any provider, which OpenCode 1
+/// would run on and never list.
+fn holds_api_key(vars: impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)>) -> bool {
+    let mut vars = vars;
+    vars.any(|(name, value)| !value.is_empty() && name.to_string_lossy().ends_with("_API_KEY"))
+}
+
+/// `rows`, with a login unread rather than signed out where the reader's config
+/// gives a provider its own key: OpenCode runs on that and lists no credential.
+async fn own_keys(rows: Vec<Account>) -> Vec<Account> {
+    if rows.iter().any(|row| row.state != AccountState::LoggedOut) {
+        return rows;
+    }
+    let config = crate::cheap_model::opencode_config().await;
+    unread_where_keyed(rows, &config)
+}
+
+fn unread_where_keyed(mut rows: Vec<Account>, config: &serde_json::Map<String, Value>) -> Vec<Account> {
+    if !crate::cheap_model::keyed_providers(config).is_empty() {
+        for row in rows.iter_mut().filter(|row| row.provider.is_none()) {
+            row.state = AccountState::Unknown;
+        }
+    }
+    rows
 }
 
 /// One provider OpenCode 2 can sign into: how, and what it holds.
@@ -1498,20 +1563,33 @@ struct ConnectionStatus {
     message: Option<String>,
 }
 
+/// How many times OpenCode is asked while it lists nothing.
+const OPENCODE_ASKS: usize = 5;
+
 /// `opencode api GET /api/integration`: every provider, its ways in and the
 /// credentials it holds, named and never carrying a secret.
+///
+/// **An empty list is no answer** (v2.6.7): its background server says that for
+/// the first moment after it starts, so a good login would read as signed out.
 async fn opencode_integrations(cwd: &str) -> anyhow::Result<Vec<Integration>> {
     #[derive(Deserialize)]
     struct Body {
         data: Vec<Integration>,
     }
-    let said = run(Harness::OpenCode, &["api", "GET", "/api/integration"], cwd).await?;
-    if !said.ok {
-        anyhow::bail!("OpenCode couldn't list its providers: {}", if said.err.is_empty() { said.out } else { said.err });
+    for _ in 0..OPENCODE_ASKS {
+        let said = run(Harness::OpenCode, &["api", "GET", "/api/integration"], cwd).await?;
+        if !said.ok {
+            anyhow::bail!("OpenCode couldn't list its providers: {}", if said.err.is_empty() { said.out } else { said.err });
+        }
+        let all = serde_json::from_str::<Body>(&said.out)
+            .map_err(|err| anyhow::anyhow!("couldn't read OpenCode's providers: {err}"))?
+            .data;
+        if !all.is_empty() {
+            return Ok(all);
+        }
+        tokio::time::sleep(Duration::from_millis(400)).await;
     }
-    Ok(serde_json::from_str::<Body>(&said.out)
-        .map_err(|err| anyhow::anyhow!("couldn't read OpenCode's providers: {err}"))?
-        .data)
+    anyhow::bail!("OpenCode is still starting")
 }
 
 /// A row per provider holding a credential. One OpenCode says needs signing in
@@ -2302,6 +2380,36 @@ mod tests {
         // Typed by the reader and unknown to this build, so both are offered
         // and pi is what refuses — the same reading the seed list takes.
         assert_eq!(ids("some-new-provider"), vec!["oauth", "api_key"]);
+    }
+
+    #[test]
+    fn codex_on_a_provider_of_its_own_is_not_called_signed_out() {
+        for own in ["model_provider = \"azure\"", "model = \"x\"\nmodel_provider='oss' # local\n[tui]"] {
+            assert!(names_own_provider(own), "{own}");
+        }
+        for openai in ["", "model_provider = \"openai\"", "[profiles.work]\nmodel_provider = \"azure\"", "# model_provider = \"azure\""] {
+            assert!(!names_own_provider(openai), "{openai}");
+        }
+    }
+
+    #[test]
+    fn an_api_key_in_the_environment_may_be_opencodes() {
+        let holds = |name: &str, value: &str| holds_api_key([(name.into(), value.into())].into_iter());
+        assert!(holds("ANTHROPIC_API_KEY", "k"));
+        assert!(!holds("ANTHROPIC_API_KEY", ""));
+        assert!(!holds("PATH", "/bin"));
+    }
+
+    #[test]
+    fn a_key_in_opencodes_own_config_leaves_its_login_unread() {
+        let state = |config: serde_json::Value| {
+            let rows = unread_where_keyed(opencode_rows(&[]), config.as_object().unwrap());
+            rows[0].state
+        };
+        let provider = |key: &str| serde_json::json!({ "provider": { "acme": { "options": { "apiKey": key } } } });
+        assert_eq!(state(provider("{env:ACME}")), AccountState::Unknown);
+        assert_eq!(state(provider("")), AccountState::LoggedOut);
+        assert_eq!(state(serde_json::json!({})), AccountState::LoggedOut);
     }
 
     #[test]

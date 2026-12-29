@@ -13,7 +13,10 @@ use ui_base::store::STANCES;
 use ui_base::{App, Place, fade, type_};
 
 use crate::State;
-use crate::form::{Form, SIGN_IN, can_submit, change, close, harness, shown_server, stance_for, submit, verb, working};
+use crate::form::{
+    Form, SIGN_IN, can_submit, change, close, harness, marked, read_sign_ins, shown_server, stance_for, submit, verb,
+    working,
+};
 use crate::server::{CLOUD, name, remotes};
 
 const KEY: &str = "bot-form";
@@ -196,7 +199,12 @@ fn colours(app: &App, form: &Form) -> El {
 /// Where it runs, on what, and how freely.
 fn pickers(app: &App, form: &Form) -> El {
     let harness = harness(app, form).filter(|h| app.store.stances(*h, "").len() > 1);
-    let model = form.editing.is_none().then(|| app.draw(Place::ModelPicker)).flatten();
+    let out = marked(form);
+    let model = form
+        .editing
+        .is_none()
+        .then(|| app.draw(Place::ModelPicker(&out)))
+        .flatten();
     row()
         .w_full()
         .flex_wrap()
@@ -287,8 +295,12 @@ fn server_menu(app: &App, form: &Form) -> Option<Menu<App>> {
         Item::new(name).checked(value == id).on_select(move |app: &mut App, _| {
             change(app, |f| match f.editing {
                 Some(_) => f.move_to = Some(to.clone()),
-                None => f.server = to.clone(),
+                None => {
+                    f.server = to.clone();
+                    f.signed_out.clear();
+                }
             });
+            read_sign_ins(app);
         })
     };
     let ink = app.look().var("--popover-foreground");
