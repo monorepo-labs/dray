@@ -20,6 +20,8 @@ pub struct Tab {
     pub active: bool,
     /// On screen now, in a pane the reader can see.
     pub shown: bool,
+    /// The reader opened it, or has had it on screen. Otherwise agents alone used it.
+    pub readers: bool,
     /// Given up to free its renderer. It wakes at `url` under the same id.
     pub discarded: bool,
     /// Woken, and its page not loaded yet.
