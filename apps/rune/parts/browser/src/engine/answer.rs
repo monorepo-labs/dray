@@ -198,6 +198,7 @@ impl Engine {
                 let opened = self.load(session, &text(args, "url"), tab);
                 opened
                     .map(|id| {
+                        self.tabs.change(id, |t| t.readers = true);
                         self.focus = Some(Focus::Page(id));
                         Value::Null
                     })

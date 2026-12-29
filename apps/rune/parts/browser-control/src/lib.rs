@@ -12,7 +12,10 @@
 
 mod backend;
 
+use std::collections::HashSet;
+
 // Named as `automation.rs` names them, from the crate it was written in.
+use dray_core::store::{SessionIndexItem, SessionStatus};
 use dray_core::{idle, recording, spawn, store};
 use dray_proto::Request;
 use rune::Tx;
@@ -24,7 +27,7 @@ pub struct BrowserControl;
 /// Puts the verbs on the browser just lent.
 fn connect(app: &mut App) {
     let Some(handle) = app.handle() else { return };
-    let emitter = handle.clone();
+    let (emitter, sweeper) = (handle.clone(), handle.clone());
     backend::connect(backend::Ui {
         post: Box::new(move |job| {
             handle.update_if(move |app, _| match app.part_mut::<Lent>().0.as_deref_mut() {
@@ -35,7 +38,27 @@ fn connect(app: &mut App) {
         emit: Box::new(move |event, payload| {
             emitter.update(move |app, tx| app.emit(event, payload, tx));
         }),
+        sweep: Box::new(move || {
+            sweeper.update_if(|app, _| {
+                backend::turns(working(app));
+                let pages = app.part_mut::<Lent>().0.as_deref_mut();
+                pages.is_some_and(backend::sweep)
+            });
+        }),
     });
+}
+
+/// The sessions whose browser is in use by a turn that runs. A bot's chat may be
+/// several and its routines run beside it, all on one browser, so any of them is all.
+fn working(app: &App) -> HashSet<String> {
+    let store = &app.store;
+    let runs = |i: &&SessionIndexItem| store.status(i) == SessionStatus::InProgress;
+    let bot = |i: &SessionIndexItem| store.bot_at(&i.cwd).map(|b| b.id.as_str());
+    let bots: HashSet<&str> = store.sessions.iter().filter(runs).filter_map(bot).collect();
+    let shares = |i: &&SessionIndexItem| runs(i) || bot(i).is_some_and(|b| bots.contains(b));
+    let listed = store.sessions.iter().filter(shares).map(|i| i.session_id.clone());
+    // An agent may browse for a session no list names.
+    listed.chain(backend::sessions().filter(|id| store.busy(id))).collect()
 }
 
 /// Reads the tabs again.
@@ -58,6 +81,8 @@ impl Part for BrowserControl {
                 refresh(app);
             }
             "browser_changed" => refresh(app),
+            // Heard as it happens, or a page would sleep by when its turn was last seen to run.
+            "session_status" => backend::turns(working(app)),
             "browser_navigated" => {
                 if let Some(tab) = tab() {
                     backend::navigated(tab);

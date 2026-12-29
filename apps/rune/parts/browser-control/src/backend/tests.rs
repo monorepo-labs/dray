@@ -69,6 +69,7 @@ static WORLD: LazyLock<World> = LazyLock::new(|| {
             }));
         }),
         emit: Box::new(move |event, payload| held(&raised).push((event, payload))),
+        sweep: Box::new(|| ()),
     });
     World { jobs, events }
 });
@@ -567,49 +568,146 @@ fn zeros_are_no_size() {
     assert_eq!(size_of(&film), Some(size));
 }
 
-#[test]
-fn only_a_quiet_tab_long_unseen_is_discarded() {
-    let start = Instant::now();
-    let later = start + DISCARD_AFTER;
-    let tab = |id: i32| Tab {
+const SECOND: Duration = Duration::from_secs(1);
+const MINUTE: Duration = Duration::from_secs(60);
+
+fn plain(id: i32) -> Tab {
+    Tab {
         id,
         session: "s".into(),
         ..Tab::default()
-    };
+    }
+}
+
+fn readers(id: i32) -> Tab {
+    Tab {
+        readers: true,
+        ..plain(id)
+    }
+}
+
+/// `tabs`, each last used at `at`, by an agent where `driven`.
+fn used(tabs: &[Tab], at: Instant, driven: bool) -> HashMap<i32, Used> {
+    tabs.iter().map(|t| (t.id, Used { at, driven })).collect()
+}
+
+fn due(tabs: &[Tab], used: &HashMap<i32, Used>, turns: &Turns, now: Instant) -> Vec<i32> {
+    idle(tabs, used, turns, now).map(|t| t.id).collect()
+}
+
+fn running(on: bool) -> HashSet<String> {
+    on.then(|| "s".to_string()).into_iter().collect()
+}
+
+#[test]
+fn only_a_quiet_tab_is_discarded() {
+    let start = Instant::now();
     let tabs = [
-        tab(1),
-        Tab { shown: true, ..tab(2) },
+        plain(1),
+        Tab {
+            shown: true,
+            ..plain(2)
+        },
         Tab {
             loading: true,
-            ..tab(3)
+            ..plain(3)
         },
-        Tab { failed: true, ..tab(4) },
+        Tab {
+            failed: true,
+            ..plain(4)
+        },
         Tab {
             discarded: true,
-            ..tab(5)
+            ..plain(5)
         },
         // A pop-up and its opener, both open.
-        tab(6),
+        plain(6),
         Tab {
             opener: Some(6),
-            ..tab(7)
+            ..plain(7)
         },
         // One whose opener went is an ordinary tab.
         Tab {
             opener: Some(99),
-            ..tab(8)
+            ..plain(8)
         },
-        tab(9),
-        Tab { asks: true, ..tab(10) },
+        plain(9),
+        Tab {
+            asks: true,
+            ..plain(10)
+        },
         Tab {
             dialog: true,
-            ..tab(11)
+            ..plain(11)
         },
     ];
-    let mut seen: HashMap<i32, Instant> = tabs.iter().map(|t| (t.id, start)).collect();
-    seen.insert(9, start + Duration::from_secs(1));
-    let due: Vec<i32> = idle(&tabs, &seen, later).map(|t| t.id).collect();
-    assert_eq!(due, [1, 8]);
+    let mut used = used(&tabs, start, true);
+    used.get_mut(&9).unwrap().at += SECOND;
+    assert_eq!(due(&tabs, &used, &Turns::default(), start + 5 * MINUTE), [1, 8]);
+}
+
+#[test]
+fn a_tab_the_reader_knows_sleeps_later_than_an_agents() {
+    let start = Instant::now();
+    let tabs = [plain(1), readers(2)];
+    let at = |after: Duration| due(&tabs, &used(&tabs, start, true), &Turns::default(), start + after);
+    assert!(at(5 * MINUTE - SECOND).is_empty());
+    assert_eq!(at(5 * MINUTE), [1]);
+    assert_eq!(at(15 * MINUTE - SECOND), [1]);
+    assert_eq!(at(15 * MINUTE), [1, 2]);
+}
+
+#[test]
+fn an_agents_page_waits_for_its_turn_to_end() {
+    let start = Instant::now();
+    // The last is the reader's alone, which no turn is about to go back to.
+    let tabs = [plain(1), readers(2), readers(3)];
+    let mut used = used(&tabs, start, true);
+    used.get_mut(&3).unwrap().driven = false;
+    let mut turns = Turns::default();
+    turns.now(running(true), start);
+    assert_eq!(due(&tabs, &used, &turns, start + 40 * MINUTE), [3]);
+
+    let end = start + 41 * MINUTE;
+    turns.now(running(false), end);
+    assert_eq!(due(&tabs, &used, &turns, end + 5 * MINUTE - SECOND), [3]);
+    // Heard again with nothing new, which is not another end.
+    turns.now(running(false), end + 4 * MINUTE);
+    assert_eq!(due(&tabs, &used, &turns, end + 5 * MINUTE), [1, 2, 3]);
+
+    // The next turn, and another task's end, put nothing to sleep.
+    turns.now(running(true), end + 5 * MINUTE);
+    assert_eq!(due(&tabs, &used, &turns, end + 30 * MINUTE), [3]);
+    turns.now(HashSet::from(["s".into(), "other".into()]), end + 30 * MINUTE);
+    turns.now(running(true), end + 31 * MINUTE);
+    assert_eq!(due(&tabs, &used, &turns, end + 60 * MINUTE), [3]);
+}
+
+#[test]
+fn a_page_used_after_its_turn_counts_from_that_use() {
+    let start = Instant::now();
+    let tabs = [plain(1)];
+    let mut turns = Turns::default();
+    turns.now(running(true), start);
+    turns.now(running(false), start + MINUTE);
+    let used = used(&tabs, start + 3 * MINUTE, true);
+    assert!(due(&tabs, &used, &turns, start + 7 * MINUTE).is_empty());
+    assert_eq!(due(&tabs, &used, &turns, start + 8 * MINUTE), [1]);
+}
+
+#[test]
+fn a_verb_marks_its_tab_as_driven_and_a_look_does_not() {
+    let s = session();
+    let seen = WORLD.tab(&s, |t| t.shown = true);
+    let driven = WORLD.tab(&s, |_| {});
+    step(&s, BrowserAction::Eval { js: "1".into() }).unwrap();
+    WORLD.with(|fake| sweep(fake));
+    let of = |id: i32| held(&USED)[&id].driven;
+    assert_eq!((of(seen), of(driven)), (false, true));
+    // Left alone since, and still known for the agent's as it goes off screen or reloads.
+    WORLD.with(move |fake| fake.tabs.iter_mut().find(|t| t.id == driven).unwrap().shown = true);
+    WORLD.with(move |fake| fake.tabs.iter_mut().find(|t| t.id == driven).unwrap().shown = false);
+    assert!(of(driven));
 }
 
 #[test]

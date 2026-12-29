@@ -21,6 +21,7 @@ mod page;
 #[path = "../../../../desktop/src-tauri/src/browser/profiles.rs"]
 mod profiles;
 mod purge;
+mod settled;
 mod strip;
 
 use std::any::Any;
@@ -48,6 +49,7 @@ use strip::{Seen, Tab, TabInfo, Tabs};
 pub use answer::{answer, close_session};
 pub use page::{has_keys, hold, view};
 pub use purge::sweep;
+pub use settled::{look as look_for_settled, look_at_all as look_for_all_settled};
 
 /// Reports the colour at the top of the page, now and whenever it changes.
 const BG_JS: &str = include_str!("engine/background.js");
@@ -133,6 +135,7 @@ pub struct Engine {
     purges: purge::Purges,
     /// The sessions with a folder here at launch, until the lists say whose are gone.
     unswept: Vec<String>,
+    active: settled::Active,
 }
 
 /// The engine until it is lent, which tells every part: some have not started
@@ -214,6 +217,7 @@ pub fn start(app: &mut App) {
         prompt: None,
         purges: purge::Purges::default(),
         unswept,
+        active: settled::Active::default(),
     };
     left.iter().for_each(|folder| engine.purge(folder));
     engine.soon();
@@ -412,7 +416,8 @@ pub fn open_beside(app: &mut App, session: &str, tab: i64, url: &str) {
     let (opener, active) = (i32::try_from(tab).ok(), engine.tabs.active(session));
     match engine.make(session, url) {
         Ok(page) => {
-            engine.add(session.into(), page, url.into(), opener);
+            let id = engine.add(session.into(), page, url.into(), opener);
+            engine.tabs.change(id, |t| t.readers = true);
             if let Some(active) = active {
                 engine.tabs.activate(active);
             }
@@ -519,7 +524,10 @@ impl Engine {
         };
         let url = self.pages.tab(page).map(|t| t.url.clone()).unwrap_or_default();
         let on = if behind { self.tabs.active(&session) } else { None };
-        self.add(session, page, url, (!behind).then_some(opener));
+        let id = self.add(session, page, url, (!behind).then_some(opener));
+        // Opened behind the page on screen, which is the reader's own click or as good as.
+        let readers = self.shown.contains_key(&opener);
+        self.tabs.change(id, |t| t.readers = readers);
         if let Some(on) = on {
             self.tabs.activate(on);
         }
