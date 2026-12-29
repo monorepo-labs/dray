@@ -314,6 +314,10 @@ reads and drives it over the same WebSocket the desktop and iOS use
   Subtasks card in Waiting on you's shape and cap lists its unsettled
   subtasks, the orb on a working one; never in a bot's chat. Read off the
   index's `parentSessionId` and `adoptedBy`.
+- **A task with more than 3 subtasks shows the first 3**, then "Show all 40"
+  (#2817, `taskLines`): the order never changes and a hidden one at work is not
+  pulled out, so the row wears the orb for it. Opened, it reads "Show less",
+  which scrolls the list back by the rows that go, so it stays where it was.
 
 Left for the tasks building on this: New task (Run with), bots and bot chat,
 Changes, the rest of Settings, the PR sheet, the runs sheet behind "N
