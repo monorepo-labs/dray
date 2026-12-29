@@ -45,6 +45,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,6 +63,8 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -82,12 +85,14 @@ import com.yogesh.dray.model.BotVerdict
 import com.yogesh.dray.model.Picks
 import com.yogesh.dray.model.SessionKey
 import com.yogesh.dray.model.Shot
+import com.yogesh.dray.model.TaskLine
 import com.yogesh.dray.model.chatTime
 import com.yogesh.dray.model.lessonKind
 import com.yogesh.dray.model.prStatus
 import com.yogesh.dray.model.previewLine
 import com.yogesh.dray.model.runningLabel
 import com.yogesh.dray.model.nestTasks
+import com.yogesh.dray.model.taskLines
 import com.yogesh.dray.model.treeParent
 import com.yogesh.dray.model.verdictOf
 import com.yogesh.dray.net.ConnState
@@ -1082,7 +1087,9 @@ fun BotTasksSheet(
             Column(Modifier.padding(horizontal = 8.dp).padding(bottom = 24.dp)) { AttachmentVideo(server, video) { playing = null } }
             return@ModalBottomSheet
         }
-        Column(Modifier.padding(horizontal = 8.dp).padding(bottom = 24.dp).verticalScroll(rememberScrollState())) {
+        val scroll = rememberScrollState()
+        val subRow = with(LocalDensity.current) { SUB_ROW.toPx() }
+        Column(Modifier.padding(horizontal = 8.dp).padding(bottom = 24.dp).verticalScroll(scroll)) {
             // Set-aside tasks are listed but not counted, as the desktop's Tasks tab counts.
             CountTitle("Tasks", tasks.count { store.task(it)?.aside != true }, Modifier.padding(start = 12.dp, bottom = 12.dp))
             if (tasks.isEmpty()) Text(
@@ -1090,19 +1097,29 @@ fun BotTasksSheet(
                 Modifier.fillMaxWidth().padding(vertical = 32.dp).wrapContentWidth().widthIn(max = 280.dp),
                 style = Dray.Font.subhead.copy(color = Dray.secondary), textAlign = TextAlign.Center,
             )
-            // A subtask follows its parent wherever the parent files, one step in, on rails. `guides` says,
-            // per level above, whether that line carries on below.
+            val unfolded = store.botState.unfolded
+            fun lines(k: SessionKey, unfolded: Set<String>) =
+                taskLines(k, nested.second, { it.id }, { it in unfolded }, { store.task(it)?.busy == true && !store.isAsking(it) })
+            // A subtask follows its parent wherever the parent files, one step in, on rails.
             @Composable
-            fun draw(k: SessionKey, depth: Int, guides: List<Boolean>, seen: Set<String>) {
-                val under = nested.second[k.id].orEmpty().filter { it.id !in seen }
-                TaskRow(server, k, depth, guides, opens = under.isNotEmpty()) { dismiss(); open(k) }
-                under.forEachIndexed { i, kid -> draw(kid, depth + 1, guides + (i < under.lastIndex), seen + kid.id) }
+            fun draw(k: SessionKey) {
+                val lines = lines(k, unfolded)
+                for (line in lines) when (line) {
+                    is TaskLine.Task -> key(line.task) { TaskRow(server, line.task, line.depth, line.guides, line.opens) { dismiss(); open(line.task) } }
+                    is TaskLine.Fold -> key("fold", line.parent) {
+                        SubtasksFold(line) {
+                            store.botState.unfolded = if (line.open) unfolded - line.parent else unfolded + line.parent
+                            // The rows that go were above it: scrolled back by their height, it stays under the finger.
+                            if (line.open) scroll.dispatchRawDelta((lines(k, unfolded - line.parent).size - lines.size) * subRow)
+                        }
+                    }
+                }
             }
             // The desktop Tasks tab's break between groups, each under its label.
             groups.forEachIndexed { i, group ->
                 if (i > 0) Spacer(Modifier.height(16.dp))
                 group.state.label?.let { TaskGroupLabel(it, group.rows.size) }
-                for (k in group.rows) draw(k, 0, emptyList(), setOf(k.id))
+                for (k in group.rows) draw(k)
             }
             // The desktop More tab's order: Library, attachments, routines.
             BotLibrary(library, opener::open)
@@ -1118,6 +1135,27 @@ private fun TaskGroupLabel(label: String, count: Int) {
     Row(Modifier.padding(start = 12.dp, bottom = 4.dp).semantics(mergeDescendants = true) { heading() }, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(label, style = Dray.Font.footnote.copy(color = Dray.secondary))
         if (count > 1) Text("$count", style = Dray.Font.footnote.copy(color = Dray.tertiary, fontFeatureSettings = "tnum"))
+    }
+}
+
+/** A subtask's row, a step shorter than its task's. */
+private val SUB_ROW = 40.dp
+
+private fun subIndent(depth: Int) = Rails.x + Rails.step * (depth - 1) + Rails.elbow
+
+/** "Show all 40", or "Show less" once they are, laid out as the last subtask, with the orb of one at work out of sight. */
+@Composable
+private fun SubtasksFold(fold: TaskLine.Fold, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().height(SUB_ROW)
+            .lineageRails(fold.depth, fold.guides, opens = false, mid = SUB_ROW / 2, clear = 0.dp)
+            .clip(RoundedCornerShape(Dray.Radius.md)).clickable(role = Role.Button, onClick = onClick)
+            .padding(start = subIndent(fold.depth), end = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        if (fold.working) Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) { Orb(OrbKind.Working, label = "Working") }
+        Text(if (fold.open) "Show less" else "Show all ${fold.total}", style = Dray.Font.body.copy(color = Dray.secondary), maxLines = 1)
     }
 }
 
@@ -1142,14 +1180,13 @@ private fun TaskRow(
     val background = store.inBackground(key) && !asking
     // A subtask says only whether it is working, and keeps no room for the orb while it is not.
     val faced = !sub || working
-    // A subtask a step shorter than its task.
-    val height = if (sub) 40.dp else 48.dp
+    val height = if (sub) SUB_ROW else 48.dp
     Row(
         Modifier.fillMaxWidth().height(height)
             .lineageRails(depth, guides, opens, mid = height / 2, clear = if (faced) 13.dp else 8.dp)
             .alpha(if (item.aside == true) 0.3f else 1f).clip(RoundedCornerShape(Dray.Radius.md))
             .clickable(onClick = onClick)
-            .padding(start = if (sub) Rails.x + Rails.step * (depth - 1) + Rails.elbow else 12.dp, end = 12.dp),
+            .padding(start = if (sub) subIndent(depth) else 12.dp, end = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
