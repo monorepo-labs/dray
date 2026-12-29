@@ -1961,14 +1961,15 @@ fn login_files(home: &Home) -> String {
 /// this one copy, riding the environment alone, so the output a provider may
 /// keep of a command is ciphertext. Read through once first: just after a wake
 /// Boat still brings the disk in, and tar exits 1 on a file it calls changed
-/// as it was read (#2822, measured).
+/// as it was read (#2822, measured). `tr`, not `-w0`, which a Mac's `base64` may
+/// not take: the tests run this there.
 const LOGINS_OUT_SH: &str = r#"set -o pipefail
 cd "$HOME" || exit 1
 set --
 for f in $DRAY_FILES; do [ -f "$f" ] && set -- "$@" "$f"; done
 [ $# -gt 0 ] || { echo none; exit 0; }
 cat "$@" >/dev/null
-echo; tar czf - "$@" | openssl enc -aes-256-cbc -pbkdf2 -pass env:DRAY_SEAL | base64 -w0"#;
+echo; tar czf - "$@" | openssl enc -aes-256-cbc -pbkdf2 -pass env:DRAY_SEAL | base64 | tr -d '\n'"#;
 
 /// Unpacks [`LOGINS_OUT_SH`]'s bundle over a base's own logins, and points
 /// git at gh's again, as the sign-in did.
