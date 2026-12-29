@@ -88,6 +88,10 @@ fn shown(q: &OpenQuestion) -> bool {
 pub struct QuestionsChanged {
     pub session_id: String,
     pub questions: Vec<OpenQuestion>,
+    /// Those still in the agent's latest message, which the card leaves out and
+    /// the Feed draws. Apart, so an older client goes on seeing the card's alone.
+    #[serde(default)]
+    pub in_view: Vec<OpenQuestion>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -148,9 +152,9 @@ fn edit<R>(app: &Sink, edit: impl FnOnce(&mut Vec<OpenQuestion>) -> (R, Vec<Stri
         let changed: Vec<QuestionsChanged> = dedup(touched)
             .into_iter()
             .map(|session_id| {
-                let questions =
-                    state.kept.open.iter().filter(|q| q.session_id == session_id && shown(q)).cloned().collect();
-                QuestionsChanged { session_id, questions }
+                let its = state.kept.open.iter().filter(|q| q.session_id == session_id).cloned();
+                let (questions, in_view) = its.partition(shown);
+                QuestionsChanged { session_id, questions, in_view }
             })
             .collect();
         (out, changed)
@@ -180,6 +184,12 @@ fn dedup(mut ids: Vec<String>) -> Vec<String> {
 /// Every open question a client is sent, for its first read.
 pub fn all() -> Vec<OpenQuestion> {
     STATE.lock().unwrap_or_else(|e| e.into_inner()).kept.open.iter().filter(|q| shown(q)).cloned().collect()
+}
+
+/// Every open question still in its agent's latest message, for a client's
+/// first read of what [`QuestionsChanged::in_view`] carries after it.
+pub fn in_view() -> Vec<OpenQuestion> {
+    STATE.lock().unwrap_or_else(|e| e.into_inner()).kept.open.iter().filter(|q| q.in_view).cloned().collect()
 }
 
 /// One session's open questions, oldest first, those still in view included.
@@ -754,6 +764,22 @@ mod tests {
         assert!(sent(s).is_empty(), "still the latest message");
         off_screen(s, "a-later-message", &sink);
         assert_eq!(sent(s), ["Which one?"]);
+    }
+
+    #[test]
+    fn a_question_in_view_is_sent_apart_from_the_cards() {
+        let heard = Arc::new(Mutex::new(vec![]));
+        let hears = heard.clone();
+        let sink = Sink::new(move |_, payload| hears.lock().unwrap().push(payload.clone()));
+        let s = "in-view-session";
+        let ours = |list: Vec<OpenQuestion>| list.into_iter().filter(|q| q.session_id == s).count();
+        file(s, "Which one?", QuestionSource::Detected, None, Some(("asked".into(), "Which one?".into())), &sink);
+        assert_eq!((ours(all()), ours(in_view())), (0, 1));
+        off_screen(s, "a-later-message", &sink);
+        assert_eq!((ours(all()), ours(in_view())), (1, 0));
+        let heard = heard.lock().unwrap();
+        let counts = |key: &str| heard.iter().map(|e| e[key].as_array().unwrap().len()).collect::<Vec<_>>();
+        assert_eq!((counts("questions"), counts("inView")), (vec![0, 1], vec![1, 0]));
     }
 
     #[test]

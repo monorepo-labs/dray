@@ -2707,7 +2707,12 @@ export type QuestionSource = "filed" | "tool" | "detected";
  * Emitted as `questions_changed` with a session's whole open list, so a client
  * replaces rather than merges. Never logged.
  */
-export type QuestionsChanged = { sessionId: string, questions: Array<OpenQuestion>, };
+export type QuestionsChanged = { sessionId: string, questions: Array<OpenQuestion>, 
+/**
+ * Those still in the agent's latest message, which the card leaves out and
+ * the Feed draws. Apart, so an older client goes on seeing the card's alone.
+ */
+inView: Array<OpenQuestion>, };
 
 /**
  * Emitted as `queue_changed` with a session's whole queue each time it moves.

@@ -1467,9 +1467,11 @@ impl Live {
         let suggestions: Vec<&Value> = self.suggestions.values().collect();
         // Kept on disk, so read here rather than noted off events.
         let questions = crate::questions::all();
+        let in_view = crate::questions::in_view();
         json!({
             "asks": self.asks, "tasks": tasks, "queued": queued, "serving": serving, "boat": self.boat, "stalls": stalls,
-            "secrets": secrets, "suggestions": suggestions, "questions": questions, "vault": crate::vault::status(),
+            "secrets": secrets, "suggestions": suggestions, "questions": questions, "questionsInView": in_view,
+            "vault": crate::vault::status(),
         })
     }
 
