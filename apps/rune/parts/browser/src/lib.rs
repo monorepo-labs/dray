@@ -142,6 +142,13 @@ impl Part for Browser {
         let tab = payload["tab"].as_i64();
         let now = calls::now(app);
         match name {
+            "browser_tabs" | "session_created" | "session_changed" | "session_status" => {
+                engine::look_for_settled(app, session);
+            }
+            "servers_changed" => engine::look_for_all_settled(app),
+            _ => {}
+        }
+        match name {
             "browser_tabs" => {
                 let tabs = tabs_from(&payload["tabs"]);
                 web(app).land(session, tabs, now);
@@ -181,6 +188,7 @@ impl Part for Browser {
     fn landed(&self, read: &Read, app: &mut App, _: &mut Tx) {
         if *read == Read::Sessions {
             engine::sweep(app);
+            engine::look_for_all_settled(app);
         }
     }
 

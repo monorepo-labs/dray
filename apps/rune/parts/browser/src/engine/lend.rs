@@ -15,6 +15,7 @@ impl Pages for Engine {
             loading: t.loading,
             active: self.tabs.is_active(t),
             shown: self.shown.contains_key(&t.id),
+            readers: t.readers,
             discarded: t.page.is_none(),
             waking: t.waking,
             failed: t.error.is_some(),

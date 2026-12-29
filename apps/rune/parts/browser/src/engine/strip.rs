@@ -51,6 +51,8 @@ pub struct Tab {
     pub asked: Option<(String, String)>,
     pub opener: Option<i32>,
     pub waking: bool,
+    /// The reader opened it, or has had it on screen.
+    pub readers: bool,
 }
 
 impl Tab {
@@ -203,6 +205,8 @@ impl Tabs {
                     url: saved.url,
                     title: saved.title,
                     favicon: saved.favicon,
+                    // What is saved doesn't say, and the reader may have looked at it.
+                    readers: true,
                     ..Tab::default()
                 })
             })
@@ -446,7 +450,7 @@ mod tests {
         let mut next = Tabs::default();
         next.restore("s", saved);
         assert!(next.moved().is_empty());
-        assert!(next.all.iter().all(|t| t.page.is_none()));
+        assert!(next.all.iter().all(|t| t.page.is_none() && t.readers));
         let shown = next.active("s").and_then(|id| next.get(id));
         assert_eq!(shown.map(|t| t.url.as_str()), Some("http://a.test/"));
     }

@@ -31,7 +31,7 @@ What the React app does here. Paths are under `apps/desktop/src` unless they say
 - Favicon 14px; app mark for empty, `data:,` or broken. A driven tab shows an 18px orb, a line along the tab edge and "Agent is <verb>…" tooltip after 700ms; held 8s after the last step, 60s cap while running.
 - Tab right-click: "Duplicate tab".
 - Blank tabs create no browser until given a URL. Parked tabs load when picked. A closed pane shows "This page was closed." Cmd+Shift+T reopens.
-- Tabs unseen for 30 minutes are discarded (not the agent's current one).
+- Tabs unseen for 30 minutes are discarded (not the agent's current one). Rune's sleep sooner: [browser.md](../../desktop/docs/browser.md).
 - Device sizes: Default, Responsive, iPhone SE 375x667, iPhone 15 393x852, Pixel 8 412x915, iPad Mini 768x1024, iPad Air 820x1180, Laptop 1280x800, Desktop 1440x900, MacBook Pro 14 and 16, 1080p, 4K, then saved ones (`ade.browserDevices`). Clamped 200 to 4000.
 - A fixed size centres and clamps to the stage; never scaled. 32px bar with name, size, rotate, delete (confirm), close; save form with width, height, name.
 - Start page: Diff, Files and Terminal cards; local server cards (port, process, "this session"); "Recently visited" (8); hint "Search or enter a URL above, or open a link from the chat."
