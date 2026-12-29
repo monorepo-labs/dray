@@ -246,12 +246,17 @@ pub fn trim_trail<'a>(w: &'a str, lang: &LangInfo) -> &'a str {
     w.trim_end_matches(|c: char| matches!(c, ',' | ';' | ':' | '—' | '–' | '-' | '،' | '؛') || lang.trim.contains(c))
 }
 
-/// The first letter in upper case (not after a digit: "20th").
-pub fn cap(w: &str) -> String {
+/// The first letter in upper case (not after a digit: "20th"), as language `code` writes it.
+// Changed by Dray: `code`, for the dotted capital İ of Turkish and Azerbaijani.
+pub fn cap(w: &str, code: &str) -> String {
     match w.char_indices().find(|(_, c)| c.is_alphanumeric()) {
         Some((i, c)) if c.is_alphabetic() => {
             let mut s = String::from(&w[..i]);
-            s.extend(c.to_uppercase());
+            if c == 'i' && matches!(code, "tr" | "az") {
+                s.push('İ');
+            } else {
+                s.extend(c.to_uppercase());
+            }
             s.push_str(&w[i + c.len_utf8()..]);
             s
         }
@@ -334,8 +339,12 @@ mod tests {
 
     #[test]
     fn caps() {
-        assert_eq!(cap("20th"), "20th");
-        assert_eq!(cap("«привет»"), "«Привет»");
+        assert_eq!(cap("20th", "en"), "20th");
+        assert_eq!(cap("«привет»", "ru"), "«Привет»");
+        assert_eq!(cap("istanbul", "en"), "Istanbul");
+        assert_eq!(cap("istanbul", "tr"), "İstanbul");
+        assert_eq!(cap("«indi", "az"), "«İndi");
+        assert_eq!(cap("ışık", "tr"), "Işık");
         let ru = LangInfo::new("ru");
         assert!(is_end("конец.»", &ru) && is_end("да?", &ru) && !is_end("так,", &ru));
         let mut zh = LangInfo::new("zh");

@@ -387,7 +387,7 @@ impl Transcription<'_> {
             }
             let ended = is_end(&ws[ws.len() - 1].w, &self.m.asr.langs[self.lang]);
             if self.ended {
-                ws[0].w = cap(&ws[0].w);
+                ws[0].w = cap(&ws[0].w, &self.m.asr.langs[self.lang].code); // Changed by Dray: the language.
             }
             let out = self.out(&balance_quotes(ws));
             self.open0 = next;

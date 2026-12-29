@@ -282,7 +282,8 @@ impl<'m> Session<'m> {
     /// Capital after . ? ! (the re-decode sees the frozen sentence as left context and often continues it in
     /// lowercase).
     fn cap_first(&self, ws: &[W]) -> Vec<Word> {
-        self.out(ws, ws.iter().enumerate().map(|(i, w)| if i == 0 && self.ended { cap(&w.w) } else { w.w.clone() }), self.last_end)
+        let code = &self.m.asr.langs[self.lang].code; // Changed by Dray: `cap` takes the language.
+        self.out(ws, ws.iter().enumerate().map(|(i, w)| if i == 0 && self.ended { cap(&w.w, code) } else { w.w.clone() }), self.last_end)
     }
 
     /// Frozen words go out once (commit); the open region and the live tail on every change.
@@ -323,7 +324,7 @@ impl<'m> Session<'m> {
         let mut tail: Vec<Word> = self.out(&tw, tw.iter().map(|w| w.w.clone()), from);
         if self.open.is_empty() && self.ended {
             if let Some(w) = tail.iter_mut().find(|w| w.text.chars().any(|c| c.is_alphanumeric())) {
-                w.text = cap(&w.text);
+                w.text = cap(&w.text, &self.m.asr.langs[self.lang].code);
             }
         }
         // a pause the end-of-turn head says the speaker goes on after: "..." on the last word shown (no mark or a
@@ -417,7 +418,7 @@ impl<'m> Session<'m> {
         }
         let mut ws = self.open[..n].to_vec();
         if self.ended {
-            ws[0].w = cap(&ws[0].w);
+            ws[0].w = cap(&ws[0].w, &self.m.asr.langs[self.lang].code);
         }
         let ws = balance_quotes(ws);
         let words = self.out(&ws, ws.iter().map(|w| w.w.clone()), self.last_end);

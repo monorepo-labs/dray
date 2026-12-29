@@ -173,9 +173,10 @@ SOFTWARE.
 <https://github.com/dkaraush/tinyasr> ·
 <https://huggingface.co/TelegramMessenger/TinyASR>
 
-The speech recognizer behind dictation's TinyASR model, copied unchanged into
-`crates/tinyasr` from commit `c2e03f26442ab2e4b9e14c3919a85eede2f86d84`, by
-Dmytro Karaush and contributors. Its models are downloaded, never shipped, and
+The speech recognizer behind dictation's TinyASR model, by Dmytro Karaush and
+contributors, copied into `crates/tinyasr` from commit
+`c2e03f26442ab2e4b9e14c3919a85eede2f86d84`. We changed how it capitalizes
+Turkish and Azerbaijani, in `text.rs`, `session.rs` and `file.rs`. Its models are downloaded, never shipped, and
 carry the same licence, but for the Silero VAD file beside them, which is MIT
 (<https://github.com/snakers4/silero-vad>). It has no NOTICE file. Apache-2.0:
 
