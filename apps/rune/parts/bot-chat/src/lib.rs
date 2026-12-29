@@ -10,6 +10,7 @@ mod bubble;
 mod chat;
 mod items;
 mod learned;
+mod run;
 mod scroll;
 mod seek;
 mod sends;
@@ -31,7 +32,7 @@ pub struct BotChat;
 
 /// Something done to the chat, for a scene to be drawn in.
 pub enum Pose<'a> {
-    /// A run of messages opened, by its first one's key.
+    /// A run of rows opened, by its first one's key.
     Open(&'a str),
     /// A lesson pressed, by its key, and with what came of an undo.
     Lesson(&'a str, Option<&'a str>),
@@ -48,7 +49,7 @@ pub fn pose(app: &mut App, pose: Pose) {
     app.part_mut::<State>().visit = app.nav.visit;
     match pose {
         Pose::Open(key) => {
-            app.part_mut::<State>().opened.insert(key.into());
+            run::set_open(app, key, true);
         }
         Pose::Lesson(key, error) => {
             learned::toggle(app, key, Value::Null);
@@ -67,7 +68,7 @@ pub fn pose(app: &mut App, pose: Pose) {
 struct State {
     /// The visit all this is of. Left and come back to, a chat starts folded.
     visit: u64,
-    /// Runs of messages opened, by row.
+    /// Runs of rows opened, by row, and a lesson opened while alone.
     opened: HashSet<String>,
     lessons: HashMap<String, learned::Lesson>,
     scroll: scroll::Scroll,
