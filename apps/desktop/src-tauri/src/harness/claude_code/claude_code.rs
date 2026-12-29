@@ -591,14 +591,8 @@ async fn read_stdout(
         // Parsed, but only by a catch-all — the line is a subtype this build
         // has never seen. Recorded alongside outright failures because it is
         // the same coverage gap; the catch-all only stops it costing the line.
-        let unmodeled = match &claude_event {
-            ClaudeCodeEvent::System(parser::SystemEvent::Unrecognized) => Some("unmodeled system subtype"),
-            ClaudeCodeEvent::Result(parser::ResultEvent::Unrecognized) => Some("unmodeled result subtype"),
-            ClaudeCodeEvent::Unrecognized => Some("unmodeled line type"),
-            _ => None,
-        };
-        if let (Some(detail), false) = (unmodeled, filed) {
-            record_failure(ClaudeCode, session_id, "unknown_subtype", detail, &line).await;
+        if let (Some(name), false) = (parser::unmodeled_name(&claude_event, &line), filed) {
+            record_failure(ClaudeCode, session_id, "unknown_subtype", &name, &line).await;
         }
 
         if let ClaudeCodeEvent::PromptSuggestion { suggestion } = &claude_event {
