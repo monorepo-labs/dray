@@ -72,6 +72,104 @@ fn a_tasks_reply_is_lit_with_the_labels_over_it() {
     assert_eq!(context(&chat, "other"), None);
 }
 
+fn lesson(path: &str) -> Value {
+    json!({ "type": "learned", "commit": "c",
+        "files": [{ "path": path, "kind": "memory", "change": "added", "summary": path }] })
+}
+
+fn started(id: &str) -> Value {
+    json!({ "type": "task_started", "taskId": id, "title": format!("Task {id}") })
+}
+
+#[test]
+fn a_jump_opens_the_runs_it_lands_on_and_no_other() {
+    let log = [
+        started("a"),
+        started("b"),
+        report(),
+        reply("Two more."),
+        started("c"),
+        started("d"),
+        lesson("one"),
+        lesson("two"),
+    ];
+    let mut app = world(&log, None);
+    start(&mut app, "s", For::Task("task".into()), &mut Tx::default());
+    let opened = &app.part::<State>().unwrap().opened;
+    let mut opened: Vec<&str> = opened.iter().map(String::as_str).collect();
+    opened.sort_unstable();
+    assert_eq!(opened, ["e4", "e6:one"]);
+}
+
+/// Every label on screen, in the order drawn.
+fn labels(rt: &mut Runtime<App>) -> Vec<String> {
+    for _ in 0..4 {
+        rt.frame(1.0 / 60.0);
+    }
+    rt.elements().into_iter().filter_map(|e| e.label).collect()
+}
+
+fn press(rt: &mut Runtime<App>, label: &str) {
+    labels(rt);
+    let on = rt.elements().into_iter().find(|e| e.label.as_deref() == Some(label));
+    let [x, y, _, h] = on.expect("it is drawn").rect;
+    let (x, y) = (x + 6.0, y + h / 2.0);
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+}
+
+fn lands(rt: &mut Runtime<App>, n: u64, payload: Value) {
+    let e = event_json("s", &format!("e{n}"), n, payload);
+    rt.state.store.event("agent_event", &e);
+}
+
+fn running(log: &[Value]) -> Runtime<App> {
+    let mut app = world(log, None);
+    app.answers(&[(
+        "bot_learned_diff",
+        json!({ "path": "one", "before": "", "after": "A fact.\n" }),
+    )]);
+    let view = |app: &App, _: &mut rune::Cx<App>| crate::view::view(app, "s");
+    Runtime::new(app, view, (600.0, 600.0), Env::new(true, 1.0))
+}
+
+#[test]
+fn a_run_opened_stays_open_as_it_grows() {
+    let mut rt = running(&[lesson("one"), lesson("two")]);
+    assert!(!labels(&mut rt).contains(&"New memory one".into()));
+    press(&mut rt, "Memory 2 updates");
+    lands(&mut rt, 2, lesson("three"));
+    let now = labels(&mut rt);
+    for want in ["Memory 3 updates", "New memory one", "New memory three"] {
+        assert!(now.contains(&want.into()), "{want} in {now:?}");
+    }
+    press(&mut rt, "Memory 3 updates");
+    assert!(!labels(&mut rt).contains(&"New memory one".into()));
+}
+
+/// Folded away, the change being read would go from under the reader.
+#[test]
+fn a_lesson_open_alone_is_still_open_in_the_run_it_joins() {
+    let mut rt = running(&[lesson("one")]);
+    press(&mut rt, "New memory one");
+    lands(&mut rt, 1, lesson("two"));
+    let now = labels(&mut rt);
+    assert!(now.contains(&"New memory one".into()), "{now:?}");
+    assert!(now.contains(&"Undo".into()), "its change too: {now:?}");
+}
+
+#[test]
+fn a_run_of_started_tasks_opens_to_a_line_each() {
+    let mut rt = running(&[started("a"), started("b"), started("c")]);
+    press(&mut rt, "3 tasks");
+    let now = labels(&mut rt);
+    assert!(
+        now.contains(&"Task a".into()) && now.contains(&"Task c".into()),
+        "{now:?}"
+    );
+}
+
 #[test]
 fn a_task_with_no_reply_opens_instead() {
     let mut app = world(&[user("Go.")], None);

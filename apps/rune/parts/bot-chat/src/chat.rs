@@ -1,7 +1,7 @@
 //! What the chat holds, over every session it has had: each agent switch
 //! starts a new one, and the reader sees one conversation.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use ui_base::App;
@@ -152,10 +152,15 @@ pub fn is_bubble(row: &Row) -> bool {
 /// says what came in.
 ///
 /// `named` is the key an event's row is drawn under: a prompt keeps the one it
-/// was drawn under at the send.
-fn lines(items: &[Item], new_from: Option<&str>, named: impl Fn(&Event) -> String) -> Vec<Line> {
+/// was drawn under at the send. `held` are the keys of the rows drawn before.
+fn lines(
+    items: &[Item],
+    new_from: Option<&str>,
+    held: &HashSet<String>,
+    named: impl Fn(&Event) -> String,
+) -> Vec<Line> {
     let shown = items.iter().filter(|i| !matches!(i, Item::Report { .. }));
-    let rows = rows(shown.cloned().collect());
+    let rows = rows(shown.cloned().collect(), held);
     let mut lines = Vec::with_capacity(rows.len());
     let mut before: Option<(String, bool)> = None;
     for row in rows {
@@ -164,7 +169,7 @@ fn lines(items: &[Item], new_from: Option<&str>, named: impl Fn(&Event) -> Strin
         }
         let event = match &row {
             Row::One(item) => item.event(),
-            Row::Talk { .. } => None,
+            _ => None,
         };
         let key = event.map_or_else(|| row.key().into(), &named);
         let at = row.time().to_string();
@@ -207,8 +212,15 @@ pub fn chat(app: &App, session: &str) -> Rc<Chat> {
         Some(chat) => chat.row_id(event).to_string(),
         None => event.id.clone(),
     };
+    let before = built.iter().flat_map(|(_, chat)| &chat.lines);
+    let held: HashSet<String> = before
+        .filter_map(|line| match line {
+            Line::Row { key, .. } => Some(key.clone()),
+            _ => None,
+        })
+        .collect();
     let chat = Rc::new(Chat {
-        lines: lines(&items, key.2.as_deref(), named),
+        lines: lines(&items, key.2.as_deref(), &held, named),
         mine: reader_reactions(&events),
         items,
         events,

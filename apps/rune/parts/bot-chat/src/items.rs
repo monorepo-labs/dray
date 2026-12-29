@@ -188,13 +188,23 @@ impl PartialEq for Item {
     }
 }
 
-/// What a bot's chat draws: its items, with each run of messages between the
-/// bot and its tasks that nothing else interrupts folded into one line.
+/// What a bot's chat draws: its items, with each run of one sort that nothing
+/// else interrupts folded into one line.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Row {
     One(Item),
     /// Reports and sends alone, never empty.
     Talk {
+        key: String,
+        items: Vec<Item>,
+    },
+    /// Two or more things learned.
+    Learned {
+        key: String,
+        items: Vec<Item>,
+    },
+    /// Two or more tasks started.
+    Started {
         key: String,
         items: Vec<Item>,
     },
@@ -205,16 +215,21 @@ impl Row {
     pub fn key(&self) -> &str {
         match self {
             Row::One(item) => item.key(),
-            Row::Talk { key, .. } => key,
+            Row::Talk { key, .. } | Row::Learned { key, .. } | Row::Started { key, .. } => key,
         }
     }
 
-    /// When it happened, or its first message did.
-    pub fn time(&self) -> &str {
+    /// What it draws, one or a run.
+    pub fn items(&self) -> &[Item] {
         match self {
-            Row::One(item) => item.time(),
-            Row::Talk { items, .. } => items.first().map_or("", Item::time),
+            Row::One(item) => std::slice::from_ref(item),
+            Row::Talk { items, .. } | Row::Learned { items, .. } | Row::Started { items, .. } => items,
         }
+    }
+
+    /// When it happened, or the first of it did.
+    pub fn time(&self) -> &str {
+        self.items().first().map_or("", Item::time)
     }
 }
 
@@ -490,23 +505,39 @@ fn command(input: &Value) -> Option<String> {
     }
 }
 
-/// Folds each uninterrupted run of messages between the bot and its tasks into
-/// one row, the way a chat collapses a burst of messages to several people.
-pub fn rows(items: Vec<Item>) -> Vec<Row> {
-    let mut rows: Vec<Row> = Vec::new();
+/// Folds each uninterrupted run of messages between the bot and its tasks, of
+/// things it learned or of tasks it started into one row, the way a chat
+/// collapses a burst of messages to several people. Sorts never mix, and one
+/// lesson or one task stays a row of its own.
+///
+/// `held` are the keys rows were drawn under before. A run keeps the one it had
+/// when an older page adds to its start, and with it the reader's place and
+/// whether they had it open.
+pub fn rows(items: Vec<Item>, held: &HashSet<String>) -> Vec<Row> {
+    let sort = |item: &Item| match item {
+        Item::Report { .. } | Item::Sent { .. } => Some(0),
+        Item::Learned { .. } => Some(1),
+        Item::Task { .. } => Some(2),
+        _ => None,
+    };
+    let mut runs: Vec<Vec<Item>> = Vec::new();
     for item in items {
-        if !matches!(item, Item::Report { .. } | Item::Sent { .. }) {
-            rows.push(Row::One(item));
-        } else if let Some(Row::Talk { items, .. }) = rows.last_mut() {
-            items.push(item);
-        } else {
-            rows.push(Row::Talk {
-                key: item.key().into(),
-                items: vec![item],
-            });
+        match runs.last_mut() {
+            Some(run) if sort(&item).is_some() && sort(&run[0]) == sort(&item) => run.push(item),
+            _ => runs.push(vec![item]),
         }
     }
-    rows
+    let row = |mut items: Vec<Item>| {
+        let was = items.iter().map(Item::key).find(|key| held.contains(*key));
+        let key = was.unwrap_or(items[0].key()).to_string();
+        match (&items[0], items.len()) {
+            (Item::Report { .. } | Item::Sent { .. }, _) => Row::Talk { key, items },
+            (Item::Learned { .. }, 2..) => Row::Learned { key, items },
+            (Item::Task { .. }, 2..) => Row::Started { key, items },
+            _ => Row::One(items.remove(0)),
+        }
+    };
+    runs.into_iter().map(row).collect()
 }
 
 /// The pause after which a chat says the time again, as a messenger does.
@@ -567,15 +598,35 @@ pub fn unread_start(items: &[Item], up_to: Option<&str>, complete: bool) -> Opti
     Some(first_unread(seen).map(String::from))
 }
 
-/// The grey word a Learned line opens with: Rule, New skill, Removed memory.
-/// A kind a later server adds reads as a plain Lesson rather than nothing.
-pub fn lesson_kind(file: &LearnedFile) -> String {
-    let kind = match file.kind.as_str() {
+/// What sort of file was learned. One a later server adds reads as a plain
+/// Lesson rather than nothing.
+fn file_kind(file: &LearnedFile) -> &'static str {
+    match file.kind.as_str() {
         "instructions" => "Rule",
         "skill" => "Skill",
         "memory" => "Memory",
         _ => "Lesson",
-    };
+    }
+}
+
+/// The grey word a run of Learned lines opens with: the kind they all are,
+/// whether new, changed or removed, else Learned.
+pub fn run_kind(items: &[Item]) -> &'static str {
+    let mut kinds = items.iter().filter_map(|item| match item {
+        Item::Learned { file, .. } => Some(file_kind(file)),
+        _ => None,
+    });
+    let first = kinds.next().unwrap_or("Learned");
+    if kinds.all(|kind| kind == first) {
+        first
+    } else {
+        "Learned"
+    }
+}
+
+/// The grey word a Learned line opens with: Rule, New skill, Removed memory.
+pub fn lesson_kind(file: &LearnedFile) -> String {
+    let kind = file_kind(file);
     match file.change.as_str() {
         "added" => format!("New {}", kind.to_lowercase()),
         "removed" => format!("Removed {}", kind.to_lowercase()),

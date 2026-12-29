@@ -16,6 +16,7 @@ const CHAT: &str = "bot-chat";
 const BASIC: &str = include_str!("../fixtures/basic.json");
 const TALK: &str = include_str!("../fixtures/talk.json");
 const LEARNED: &str = include_str!("../fixtures/learned.json");
+const RUNS: &str = include_str!("../fixtures/runs.json");
 
 const TASKS: [(&str, &str); 3] = [
     ("01a1d000-0000-7000-8000-000000000901", "Fix the flaky login test"),
@@ -116,6 +117,11 @@ fn learned(app: &mut App) {
     chat(app, LEARNED, 560.0);
 }
 
+/// A run of tasks started, one of memories and one of mixed lessons.
+fn runs(app: &mut App) {
+    chat(app, RUNS, 860.0);
+}
+
 /// Mid-turn, with one block open.
 fn writing(app: &mut App, kind: Value, text: &str) {
     chat(app, LEARNED, 560.0);
@@ -149,12 +155,14 @@ fn main() {
         ("bot-chat-talk-folded", talk),
         ("bot-chat-reactions-learned", |app| {
             learned(app);
-            app.stage((760.0, 720.0), page);
+            app.stage((760.0, 760.0), page);
+            pose(app, Pose::Open("e2:AGENTS.md"));
             pose(app, Pose::Lesson("e2:AGENTS.md", None));
             pose(app, Pose::Lesson("e2:memory/2026-01-01-panes.md", None));
         }),
         ("learned-failed", |app| {
             learned(app);
+            pose(app, Pose::Open("e2:AGENTS.md"));
             pose(
                 app,
                 Pose::Lesson(
@@ -162,6 +170,14 @@ fn main() {
                     Some("The bot's folder has changes that are not committed."),
                 ),
             );
+        }),
+        ("runs-folded", runs),
+        ("runs-open", |app| {
+            runs(app);
+            for key in ["e2", "e6:memory/2026-01-01-panes.md", "e9:AGENTS.md"] {
+                pose(app, Pose::Open(key));
+            }
+            pose(app, Pose::Lesson("e9:AGENTS.md", None));
         }),
         ("bot-welcome", welcome),
         ("react-menu", |app| {

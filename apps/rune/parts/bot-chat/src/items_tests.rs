@@ -17,6 +17,10 @@ fn items(events: &[Event]) -> Vec<Item> {
     super::items(events, &mut Commands::default())
 }
 
+fn rows(items: Vec<Item>) -> Vec<Row> {
+    super::rows(items, &HashSet::new())
+}
+
 fn ev_by(payload: Value, subagent: Option<&str>) -> Event {
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);
@@ -399,6 +403,8 @@ fn row_kind(row: &Row) -> String {
     match row {
         Row::One(item) => kind(item).into(),
         Row::Talk { items, .. } => format!("talk {}", items.len()),
+        Row::Learned { items, .. } => format!("learned {}", items.len()),
+        Row::Started { items, .. } => format!("started {}", items.len()),
     }
 }
 
@@ -470,6 +476,82 @@ fn folds_a_run_of_messages_with_tasks_into_one_row_broken_by_anything_else() {
     ]));
     let folded: Vec<_> = folded.iter().map(row_kind).collect();
     assert_eq!(folded, ["talk 2", "assistant", "talk 1"]);
+}
+
+fn learned(files: &[(&str, &str, &str)]) -> Event {
+    let file = |(path, kind, change): &(&str, &str, &str)| json!({ "path": path, "kind": kind, "change": change, "summary": "" });
+    let files: Vec<Value> = files.iter().map(file).collect();
+    ev(json!({ "type": "learned", "commit": "c", "files": files }))
+}
+
+fn started(id: &str) -> Event {
+    ev(json!({ "type": "task_started", "taskId": id, "title": "Docs" }))
+}
+
+const NOTE: (&str, &str, &str) = ("memory/a.md", "memory", "added");
+
+fn row_kinds(events: &[Event]) -> Vec<String> {
+    rows(items(events)).iter().map(row_kind).collect()
+}
+
+#[test]
+fn folds_a_run_of_lessons_and_leaves_one_alone() {
+    assert_eq!(row_kinds(&[learned(&[NOTE])]), ["learned"]);
+    // Over two turns, whose ends draw nothing.
+    let run = [
+        learned(&[NOTE]),
+        done(),
+        learned(&[NOTE, ("AGENTS.md", "instructions", "changed")]),
+    ];
+    assert_eq!(row_kinds(&run), ["learned 3"], "one file twice is two");
+    let broken = [learned(&[NOTE]), said("Noted."), learned(&[NOTE])];
+    assert_eq!(row_kinds(&broken), ["learned", "assistant", "learned"]);
+}
+
+#[test]
+fn folds_a_run_of_started_tasks_and_leaves_one_alone() {
+    assert_eq!(row_kinds(&[started("t1")]), ["task"]);
+    assert_eq!(row_kinds(&[started("t1"), started("t2"), started("t3")]), ["started 3"]);
+}
+
+#[test]
+fn never_folds_two_sorts_into_one() {
+    let sent = [
+        call("a", &format!(r#"dray session send {ID} "one""#)),
+        result("a", "sent"),
+    ];
+    let mut log = vec![started("t1"), learned(&[NOTE]), started("t2"), started("t3")];
+    log.extend(sent);
+    log.push(learned(&[NOTE, NOTE]));
+    let want = ["task", "learned", "started 2", "talk 1", "learned 2"];
+    assert_eq!(row_kinds(&log), want);
+}
+
+#[test]
+fn a_run_keeps_its_key_as_it_grows_at_either_end() {
+    let log = [started("t1"), started("t2"), started("t3")];
+    let key_of = |log: &[Event], held: &HashSet<String>| {
+        let rows = super::rows(items(log), held);
+        assert_eq!(rows.len(), 1);
+        rows[0].key().to_string()
+    };
+    let alone = key_of(&log[1..2], &HashSet::new());
+    let held = HashSet::from([alone.clone()]);
+    assert_eq!(key_of(&log[1..], &held), alone, "one landed after it");
+    assert_eq!(key_of(&log, &held), alone, "an older page landed before it");
+}
+
+#[test]
+fn names_a_run_of_lessons_by_the_kind_they_all_are() {
+    let of = |files: &[(&str, &str, &str)]| run_kind(&items(&[learned(files)]));
+    let gone = ("memory/b.md", "memory", "removed");
+    assert_eq!(of(&[NOTE, gone, ("memory/c.md", "memory", "changed")]), "Memory");
+    let rule = ("AGENTS.md", "instructions", "changed");
+    assert_eq!(of(&[rule, rule]), "Rule");
+    let skill = (".claude/skills/a", "skill", "added");
+    assert_eq!(of(&[skill, skill]), "Skill");
+    assert_eq!(of(&[("x", "later", "added"), ("y", "later", "changed")]), "Lesson");
+    assert_eq!(of(&[NOTE, rule]), "Learned");
 }
 
 #[test]

@@ -244,6 +244,8 @@ fn draw(app: &App, session: &str, chat: &Chat, line: &Line, root: &Root) -> El {
     };
     let item = match row {
         Row::Talk { key, items } => return talk::talk(app, key, items),
+        Row::Learned { key, items } => return learned::learned_run(app, key, items),
+        Row::Started { key, items } => return talk::started_run(app, key, items),
         Row::One(item) => item,
     };
     let column = width(app, session);
@@ -255,14 +257,7 @@ fn draw(app: &App, session: &str, chat: &Chat, line: &Line, root: &Root) -> El {
     };
     let several = |lines: Vec<El>| col().w_full().gap(GAP).children(lines);
     match item {
-        Item::Learned {
-            key,
-            session,
-            commit,
-            file,
-            undone,
-            ..
-        } => learned::learned(app, key, session, commit, file, *undone),
+        Item::Learned { .. } => learned::learned(app, item, true).unwrap_or_else(el),
         Item::BotMessage { event, bot_id, title } => {
             let reply = matches!(&event.payload, P::UserMessage { from: Some(from), .. } if from.reply == Some(true));
             let verb = if reply { "Reply from" } else { "Message from" };
@@ -284,7 +279,7 @@ fn draw(app: &App, session: &str, chat: &Chat, line: &Line, root: &Root) -> El {
             };
             talk::bot(app, "Messaged", Edge::Ours, to, Party::new(bot, bot))
         }
-        Item::Task { session, title, .. } => talk::started(app, session, title.as_deref()),
+        Item::Task { .. } => talk::started(app, item).unwrap_or_else(el),
         Item::User { event, reaction } => {
             let of = Said::of(event, session, column).map(|of| Said {
                 reaction: reaction.as_deref(),

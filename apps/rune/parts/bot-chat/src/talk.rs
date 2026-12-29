@@ -1,15 +1,14 @@
 //! The lines that name who the bot talked to: its tasks and the other bots
 //! (`TalkLine`, `BotLine`, `StartedLine`).
 
-use rune::{El, Tx, col, row, text};
+use rune::{El, Tx, row, text};
 use ui_base::dray_core::bots::Bot;
-use ui_base::theme::fade;
 use ui_base::{Action, App, is_mod, type_};
 use ui_talk::{Party, party_chip};
 
-use crate::State;
 use crate::chat::task_of;
 use crate::items::Item;
+use crate::run;
 
 /// Which edge a line stands at. What came in is on the reader's side, where a
 /// relayed message lands.
@@ -42,24 +41,22 @@ fn open_task(app: &mut App, id: &str, tx: &mut Tx) {
 
 /// A task the bot started: a line naming it, which opens it. Whether it is
 /// still working is the Tasks tab's to say.
-pub fn started(app: &App, session: &str, title: Option<&str>) -> El {
-    let held = task_of(app, session).map(|(_, title)| title);
-    let title = held.or(title.map(String::from)).unwrap_or_else(|| "Task".into());
-    let of = session.to_string();
-    let chip = party_chip(app, "party", &[Party::new(session, title)], None, move |app, tx| {
-        open_task(app, &of, tx)
-    });
-    line(app, Some("Started a new task"), Edge::Ours, chip)
+pub fn started(app: &App, item: &Item) -> Option<El> {
+    let party = party(app, item)?;
+    Some(line(app, Some("Started a new task"), Edge::Ours, task(app, &party)))
 }
 
-/// The task a message went to. A send may name its task by the start of its id.
+/// The task a line is about: the one started, or the one a message went to. A
+/// send may name its task by the start of its id.
 fn party(app: &App, item: &Item) -> Option<Party> {
-    let Item::Sent { target, .. } = item else {
-        return None;
+    let (id, fallback) = match item {
+        Item::Sent { target, .. } => (target, "a task"),
+        Item::Task { session, title, .. } => (session, title.as_deref().unwrap_or("Task")),
+        _ => return None,
     };
-    Some(match task_of(app, target) {
+    Some(match task_of(app, id) {
         Some((id, title)) => Party::new(id, title),
-        None => Party::new(target, "a task"),
+        None => Party::new(id, fallback),
     })
 }
 
@@ -68,24 +65,39 @@ fn party(app: &App, item: &Item) -> Option<Party> {
 /// open to a line each. Only sends come here, since a task's own messages to
 /// the bot are left out of the chat.
 pub fn talk(app: &App, key: &str, items: &[Item]) -> El {
+    let parties = parties(app, items);
+    if let [one] = &parties[..] {
+        return line(app, Some("Messaged"), Edge::Ours, task(app, one));
+    }
+    run(app, "Messaged", key, items, &parties)
+}
+
+/// A run of tasks the bot started, folded to one line with their faces.
+pub fn started_run(app: &App, key: &str, items: &[Item]) -> El {
+    let parties = parties(app, items);
+    if let [one] = &parties[..] {
+        return line(app, Some("Started a new task"), Edge::Ours, task(app, one));
+    }
+    run(app, "Started", key, items, &parties)
+}
+
+/// Who `items` are about, each once.
+fn parties(app: &App, items: &[Item]) -> Vec<Party> {
     let mut parties: Vec<Party> = Vec::new();
     for party in items.iter().filter_map(|item| party(app, item)) {
         if !parties.iter().any(|p| p.id == party.id) {
             parties.push(party);
         }
     }
-    if let [one] = &parties[..] {
-        return line(app, Some("Messaged"), Edge::Ours, task(app, one));
-    }
-    let open = app.part::<State>().is_some_and(|s| s.opened.contains(key));
+    parties
+}
+
+/// One line for `items`, which opens to a line each.
+fn run(app: &App, verb: &str, key: &str, items: &[Item], parties: &[Party]) -> El {
+    let open = run::is_open(app, key);
     let of = key.to_string();
-    let chip = party_chip(app, "parties", &parties, Some(open), move |app, _| {
-        let opened = &mut app.part_mut::<State>().opened;
-        if !opened.remove(&of) {
-            opened.insert(of.clone());
-        }
-    });
-    let head = line(app, Some("Messaged"), Edge::Ours, chip);
+    let chip = party_chip(app, "parties", parties, Some(open), move |app, _| run::toggle(app, &of));
+    let head = line(app, Some(verb), Edge::Ours, chip);
     if !open {
         return head;
     }
@@ -93,14 +105,7 @@ pub fn talk(app: &App, key: &str, items: &[Item]) -> El {
         let party = party(app, item)?;
         Some(line(app, None, Edge::Ours, task(app, &party)).key(item.key().to_string()))
     });
-    // Railed and indented as the transcript's own tool groups are, so the
-    // messages read as belonging to the line above.
-    let rail = row()
-        .key("run")
-        .w_full()
-        .child(rune::el().w(1.0).fill(fade(app.look().c.border, 0.6)))
-        .child(col().shrink().pl(12.0).gap(6.0).items_start().children(each));
-    col().w_full().items_start().gap(16.0).child(head).child(rail)
+    run::opened(app, head, each)
 }
 
 fn task(app: &App, party: &Party) -> El {
