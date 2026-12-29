@@ -59,6 +59,7 @@ import com.yogesh.dray.model.buildTurns
 import com.yogesh.dray.model.plural
 import com.yogesh.dray.wire.ImageRef
 import com.yogesh.dray.wire.ReplyRef
+import com.yogesh.dray.net.ConnState
 import com.yogesh.dray.store.cardQuestions
 import com.yogesh.dray.store.cancelQueued
 import kotlinx.coroutines.delay
@@ -73,7 +74,7 @@ fun TranscriptScreen(
     val item = store.items[key]
     val transcript = store.transcripts[key]
     val busy = item?.busy == true
-    val turns = remember(transcript, busy) { transcript?.let { buildTurns(it.events, busy) }.orEmpty() }
+    val turns = remember(transcript, busy) { transcript?.let { buildTurns(it.events, busy, it.beginsInside) }.orEmpty() }
     val asks = store.asks[key].orEmpty()
     val queued = store.queued[key].orEmpty()
     val tasks = store.tasks[key].orEmpty()
@@ -100,6 +101,15 @@ fun TranscriptScreen(
         rowOf = { id -> turns.firstOrNull { t -> t.id == id || t.finalId == id || t.work.any { it.id == id } }?.let { order.indexOf(it.id) } },
         older = { (transcript?.olderBefore != null).also { if (it) store.loadOlder(key) } },
     )
+    // Older turns wait to be asked for; the rest of one only a part of is here is read as its top is reached.
+    val inside = transcript?.beginsInside == true
+    LaunchedEffect(key, inside) {
+        if (!inside) return@LaunchedEffect
+        snapshotFlow {
+            list.layoutInfo.visibleItemsInfo.any { it.key == "older" } && store.serverState[key.server] == ConnState.Connected &&
+                !store.checking(key) && key !in store.olderLoading && key !in store.olderErrors
+        }.collect { if (it) store.loadOlder(key) }
+    }
     // Pinned while within 40dp of the end; only the reader's own scroll moves it.
     var follow by remember { mutableStateOf(true) }
     val slack = with(LocalDensity.current) { 40.dp.toPx() }

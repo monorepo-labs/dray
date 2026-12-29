@@ -7,6 +7,7 @@ import com.yogesh.dray.model.Picks
 import com.yogesh.dray.model.SessionKey
 import com.yogesh.dray.model.Stage
 import com.yogesh.dray.model.ToolState
+import com.yogesh.dray.model.beginsInside
 import com.yogesh.dray.model.buildTurns
 import com.yogesh.dray.model.groupLabel
 import com.yogesh.dray.model.hiding
@@ -24,6 +25,7 @@ import com.yogesh.dray.wire.Payload
 import com.yogesh.dray.wire.SessionItem
 import com.yogesh.dray.wire.wireJson
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -64,6 +66,48 @@ class LogicTest {
         // A call with no result in a session not busy is done, not pending forever.
         assertEquals(ToolState.Done, (t.work[1] as Item.Tool).call.state)
         assertEquals("3 tool calls", summaryLabel(t.work))
+    }
+
+    @Test
+    fun aPartOfATurnGroupsNoCallsItMayHoldOnlySomeOf() {
+        val part = listOf(
+            tool("20", "c1"), result("21", "c1"), tool("22", "c2"), result("23", "c2"),
+            event("24", """{"type":"assistant_text","text":"Now the rest."}"""),
+            tool("25", "c3"), result("26", "c3"), tool("27", "c4"),
+        )
+        assertTrue(beginsInside(part, 40))
+        val t = buildTurns(part, busy = true, inside = true).single()
+        assertTrue(t.part && t.running)
+        // The first run may have begun above, so it says no "Read 2 files"; the next is all here.
+        assertEquals(listOf("20", "22", "24", "group-25"), t.work.map { it.id })
+        // Whole once the page above is laid down, on its prompt and with its full count.
+        val whole = listOf(event("1", """{"type":"user_message","text":"go"}"""), tool("2", "c0"), result("3", "c0")) + part
+        assertFalse(beginsInside(whole, 40))
+        val w = buildTurns(whole, busy = true, inside = false).single()
+        assertFalse(w.part)
+        assertEquals("5 tool calls · 1 message", summaryLabel(w.work))
+    }
+
+    @Test
+    fun onlyTheTurnThePartBeganInsideIsOne() {
+        val turns = buildTurns(listOf(
+            tool("20", "c1"), result("21", "c1"), event("22", """{"type":"turn_completed","status":"success"}"""),
+            event("23", """{"type":"user_message","text":"next"}"""), tool("24", "c2"), tool("25", "c3"),
+        ), busy = true, inside = true)
+        assertEquals(listOf(true, false), turns.map { it.part })
+        assertEquals(listOf("group-24"), turns[1].work.map { it.id })
+    }
+
+    @Test
+    fun aReadBeginsInsideOnlyPastAPromptAndWithMoreAbove() {
+        val said = event("2", """{"type":"assistant_text","text":"Hi."}""")
+        val prompt = event("1", """{"type":"user_message","text":"go"}""")
+        assertFalse(beginsInside(listOf(prompt, said), 40))
+        assertFalse("the log's own start", beginsInside(listOf(said), null))
+        assertFalse(beginsInside(emptyList(), 40))
+        // Typed into the running turn, or a subagent's: neither began it.
+        assertTrue(beginsInside(listOf(event("1", """{"type":"user_message","text":"and","queued":true}""")), 40))
+        assertTrue(beginsInside(listOf(event("1", """{"type":"user_message","text":"go"}""", subagent = """{"id":"x"}""")), 40))
     }
 
     @Test
