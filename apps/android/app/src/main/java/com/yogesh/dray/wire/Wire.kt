@@ -47,7 +47,7 @@ data class Welcome(
     val dev: Boolean? = null,
     /** A hash of the server's token, so one machine reached two ways is one (`serverId`). */
     val identity: String? = null,
-    /** Dray.app's own server, not a `dray-serve`. Absent before #1731, when `dictation` alone said so. */
+    /** The desktop app's own server, on a Mac, Linux or Windows, not a `dray-serve`. Absent before #1731, when `dictation` alone said so. */
     val app: Boolean? = null,
     /** A Dray Cloud machine's way to be woken once paused: kept, since a paused one sends no welcome. */
     val wake: WakeRoute? = null,
@@ -55,8 +55,8 @@ data class Welcome(
     /** The desktop app's server, whose `gh` and keys are the reader's: a `dray-serve` with a model says `dictation` too. */
     val isApp: Boolean get() = app ?: (dictation == true)
 
-    /** Dray on a Mac, whose server follows the app's own updates. */
-    val macApp: Boolean get() = isApp && release == null && dev != true
+    /** A released desktop app, on any computer, whose server follows the app's own updates. */
+    val desktopApp: Boolean get() = isApp && release == null && dev != true
 }
 
 @Serializable

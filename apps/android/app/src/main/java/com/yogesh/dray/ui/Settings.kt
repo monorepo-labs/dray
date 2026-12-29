@@ -552,7 +552,7 @@ private fun StateLine(server: Server) {
         StatusDot(server.id)
         Text(store.stateLabel(server.id), style = Dray.Font.body)
         if (server.on && store.serverState[server.id] == ConnState.Connected && w != null) {
-            Text(if (w.macApp) "Dray ${w.version.orEmpty()}" else "dray ${w.release ?: w.version.orEmpty()}",
+            Text(if (w.desktopApp) "Dray ${w.version.orEmpty()}" else "dray ${w.release ?: w.version.orEmpty()}",
                 style = Dray.Font.body.copy(color = Dray.tertiary), maxLines = 1)
         }
     }
@@ -580,13 +580,13 @@ private fun StatusCard(id: String, scan: () -> Unit) {
             }
         }
         store.serverState[id] == ConnState.Connected && w != null && newer != null -> StatusBox("Update available", true, {
-            if (w.macApp) Text("$newer is out. Update Dray on that Mac.")
+            if (w.desktopApp) Text("$newer is out. Update Dray on that computer.")
             else {
                 Text(if (updating) "Updating. It restarts once no turn is running." else "$newer is out. It restarts once no turn is running.")
                 updateError?.let { Text(sentence(it), color = Dray.destructive) }
             }
         }) {
-            if (!w.macApp) Pill("Update", enabled = !updating) {
+            if (!w.desktopApp) Pill("Update", enabled = !updating) {
                 updating = true
                 updateError = null
                 // `update_server` on the server's own channel; it answers once the new binary is in, and restarts onto it when idle.
@@ -621,7 +621,7 @@ private fun StatusBox(title: String, needsYou: Boolean, detail: @Composable () -
 
 /**
  * The newest stable releases, read as the desktop's `releases.rs` reads them: the stable manifests
- * on GitHub Pages, `cli-stable.json` for a `dray-serve` and `stable.json` for Dray on a Mac.
+ * on GitHub Pages, `cli-stable.json` for a `dray-serve` and `stable.json` for the desktop app.
  * GitHub's releases API is the fallback for a manifest that failed, since it allows 60 reads an
  * hour per address.
  */
@@ -674,7 +674,7 @@ object Releases {
     /** The release a server is behind, or null: a local or dev build is never offered one. */
     fun newer(w: Welcome?): String? {
         w ?: return null
-        val (running, newest) = if (w.macApp) w.version to app else w.release to cli
+        val (running, newest) = if (w.desktopApp) w.version to app else w.release to cli
         if (running == null || newest == null || !behind(running, newest)) return null
         return newest
     }
