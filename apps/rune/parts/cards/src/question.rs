@@ -208,6 +208,7 @@ fn press(app: &mut App, request: &str, spot: Option<Spot>, place: At, key: &KeyE
     }
 }
 
+/// The question on screen, its answers and its buttons, as `place` has them.
 pub fn draw(app: &App, ask: &AgentEvent, request: &str, questions: &[Question], place: At) -> Option<El> {
     let look = app.look();
     let state = app.part::<State>()?;

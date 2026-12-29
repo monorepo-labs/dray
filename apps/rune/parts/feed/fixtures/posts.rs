@@ -38,6 +38,7 @@ const TASKS: [Task; 9] = [
     ("footer", None, "Fix the invoice PDF footer", 40),
 ];
 
+/// The chat a bot talks in.
 pub fn chat_of(bot: &str) -> String {
     format!("{bot}-chat")
 }
@@ -49,6 +50,7 @@ fn asked(session: &str, minutes: i64, payload: Value) -> Value {
     event
 }
 
+/// A command `session` asked to run, with once, a rule and deny to press.
 pub fn permission(session: &str, minutes: i64, words: &str, command: &str, rule: &str) -> Value {
     let options = json!([
         { "id": "once", "label": "Allow once", "kind": "once", "behavior": "allow" },
@@ -62,6 +64,7 @@ pub fn permission(session: &str, minutes: i64, words: &str, command: &str, rule:
     asked(session, minutes, ask)
 }
 
+/// One question of a card, as the wire has it.
 pub fn question(words: &str, multi: bool, options: &[(&str, Option<&str>)]) -> Value {
     let option =
         |(label, about): &(&str, Option<&str>)| json!({ "label": label, "description": about, "preview": null });
@@ -71,6 +74,7 @@ pub fn question(words: &str, multi: bool, options: &[(&str, Option<&str>)]) -> V
     })
 }
 
+/// A card of questions `session` asked.
 pub fn questions(session: &str, minutes: i64, all: Vec<Value>) -> Value {
     let ask = json!({ "type": "questions_asked", "requestId": session, "toolUseId": "t", "questions": all });
     asked(session, minutes, ask)

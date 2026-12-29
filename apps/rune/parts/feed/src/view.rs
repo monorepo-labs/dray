@@ -423,13 +423,14 @@ fn actions(app: &App, item: &Item) -> Option<El> {
         let buttons = app.draw(Place::PostAnswers(ask)).filter(|_| item.mine.answer.is_none());
         let buttons = buttons.map(|b| {
             row()
+                .key("buttons")
                 .w_full()
                 .items_center()
                 .gap(6.0)
                 .child(b)
                 .child(reply_icon(app, item))
         });
-        let written = written.map(|w| row().w_full().child(w));
+        let written = written.map(|w| row().key("written").w_full().child(w));
         let any = buttons.is_some() || written.is_some();
         return any.then(|| {
             let all = col().key("actions").w_full().gap(10.0);
