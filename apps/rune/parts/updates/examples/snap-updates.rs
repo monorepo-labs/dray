@@ -80,7 +80,7 @@ fn servers(app: &mut App, behind: &[&str]) {
 
 fn card(app: &mut App) {
     part(app);
-    app.stage((300.0, 360.0), |_| el());
+    app.stage((300.0, 414.0), |_| el());
     let mut feed = feed()["card"].take();
     for section in feed["sections"].as_array_mut().into_iter().flatten() {
         for i in section["items"].as_array_mut().into_iter().flatten() {
@@ -183,7 +183,7 @@ fn main() {
         ("whats-new-rail", |app| {
             card(app);
             on_the_rail(app);
-            app.stage((360.0, 380.0), |app| {
+            app.stage((360.0, 434.0), |app| {
                 let rail = rune::col().w(56.0).items_center().pb(12.0);
                 let rail = rail.children(app.draw_all(Place::RailFoot));
                 el().child(rail.pin(Some(0.0), None, None, Some(0.0)))
