@@ -101,6 +101,9 @@ rubato = { version = "5", optional = true }
 # Voice activity detection, pure Rust with its weights compiled in: dictation
 # cuts the pauses out before the model reads the audio.
 earshot = { version = "1.2", optional = true }
+# TinyASR's own library, since its models are not GGUF. Copied into the repo at
+# a pinned commit: see crates/tinyasr/README.md. Pure Rust.
+tinyasr = { path = "../../../crates/tinyasr", optional = true }
 # macOS hands a *silent* stream to a process without microphone permission
 # rather than refusing it, so nothing downstream can tell "denied" from "quiet
 # room". This is what actually raises the system prompt. See transcription/.
@@ -256,6 +259,7 @@ desktop = [
   "dep:rubato",
   "dep:earshot",
   "dep:transcribe-cpp",
+  "dep:tinyasr",
   # The client half of the serve wire, for remote servers (servers.rs). TLS
   # for `wss://` through a tunnel: rustls on the system's roots, both already
   # in the tree under `reqwest`, so no OpenSSL and no new crate.
@@ -299,6 +303,7 @@ serve = [
   # Transcribes a phone's or a desktop's dictation (#1731), statically linked:
   # +3.8MB stripped on Linux x64, no library beside the binary to install.
   "dep:transcribe-serve",
+  "dep:tinyasr",
   "dep:earshot",
 ]
 # A new home starts with Dray Bot. For an app's own server, Tauri or not;
@@ -414,6 +419,13 @@ inherits = "release"
 opt-level = "s"
 lto = "fat"
 codegen-units = 1
+
+# Dictation's arithmetic: at "s", or not optimised at all, it falls behind speech.
+[profile.serve.package.tinyasr]
+opt-level = 3
+
+[profile.dev.package.tinyasr]
+opt-level = 3
 
 [profile.serve.package.serde]
 opt-level = 3

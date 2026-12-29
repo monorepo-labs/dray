@@ -25,6 +25,39 @@
    }
   }
  },
+ "a-language": {
+  "machines": {
+   "local": {
+    "installed": [
+     "parakeet-unified-en-0.6b",
+     "tinyasr"
+    ],
+    "selectedModel": "tinyasr",
+    "language": "no-Bokmål",
+    "ready": true
+   }
+  }
+ },
+ "a-language-downloading": {
+  "machines": {
+   "local": {
+    "installed": [
+     "parakeet-unified-en-0.6b"
+    ],
+    "selectedModel": "tinyasr",
+    "language": "es",
+    "downloads": [
+     {
+      "modelId": "tinyasr",
+      "received": 14519117,
+      "total": 34138702,
+      "error": null,
+      "cancelled": false
+     }
+    ]
+   }
+  }
+ },
  "no-microphone": {
   "machines": {
    "local": {

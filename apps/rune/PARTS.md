@@ -1028,6 +1028,8 @@ Settings' Transcription tab: models, where they run, the microphone. **Done**, w
 
 The microphone list, `select_transcription_device`, `set_transcription_mute` and `set_transcribe_on` are answered by `dictation` in the app, as Tauri's app does. Another server's models are read and changed there.
 
+Not in React: TinyASR's row has a language select beside its name. A pick is `select_transcription_language`, then `download_transcription_model` where that language's pack isn't on disk.
+
 Files: `components/settings/TranscriptionSettings.tsx`
 
 ### accounts

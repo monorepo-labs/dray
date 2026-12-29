@@ -7,21 +7,24 @@
 //! Handy names the wrong holder. It covers the whole GGUF family behind one
 //! type, so Whisper,
 //! Parakeet and Canary all load through the same call and this module needs no
-//! per-architecture branch.
+//! per-architecture branch. TinyASR is not GGUF and has a library of its own,
+//! which [`super::session`] hides from here.
 //!
 //! **The backend is a build-time choice, not a runtime one.** `Cargo.toml`
 //! turns the `metal` feature on for macOS and off elsewhere, so `Backend::Auto`
 //! resolves to the GPU on Apple Silicon and to CPU on every other target.
 //! Nothing here can change that, which is why there is no accelerator setting.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use tokio::sync::{Mutex, Notify};
-use transcribe_cpp::{Feature, Model, ModelOptions, RunOptions, Session};
+
+use super::catalog::Choice;
+use super::session::Session;
 
 /// How long a loaded model outlives its last use.
 ///
@@ -34,7 +37,7 @@ pub const IDLE_UNLOAD: Duration = Duration::from_secs(10 * 60);
 /// A loaded model, kept between dictations and dropped after [`IDLE_UNLOAD`].
 ///
 /// Loading is seconds and hundreds of megabytes, so a session dropped after
-/// every recording would put that cost on every press. The id rides along
+/// every recording would put that cost on every press. The choice rides along
 /// because the reader can switch models in settings while one is loaded, and
 /// the *only* way to notice is to compare against what was asked for.
 ///
@@ -90,7 +93,7 @@ impl Default for Engine {
 }
 
 struct Loaded {
-    model_id: String,
+    choice: Choice,
     session: Session,
 }
 
@@ -157,7 +160,7 @@ impl Engine {
     /// `Session::run` is a synchronous C++ call that occupies a core for the
     /// length of the audio, and two of them at once on one model is what the
     /// crate's own per-model run lock exists to prevent.
-    pub async fn transcribe(&self, model_id: &str, path: &Path, audio: Vec<f32>) -> Result<String> {
+    pub async fn transcribe(&self, choice: Choice, files: &[PathBuf], audio: Vec<f32>) -> Result<String> {
         // Silence still costs a full model load and run, and answers with
         // nothing or a hallucinated word — worth refusing before either.
         if audio.len() < super::vad::TARGET_RATE as usize / 4 {
@@ -165,7 +168,7 @@ impl Engine {
         }
 
         self.touch();
-        self.ensure_loaded(self.token(), model_id, path).await?;
+        self.ensure_loaded(self.token(), choice, files).await?;
 
         let mut guard = self.loaded.lock().await;
 
@@ -180,7 +183,7 @@ impl Engine {
         // Read before it is taken, never `take().filter(..)` — that empties the
         // slot on the way past, so a stale call bailing here would evict the
         // model a live one just put in.
-        if !Self::holds(&guard, model_id) {
+        if !Self::holds(&guard, choice) {
             bail!("the transcription model changed while transcribing");
         }
 
@@ -209,13 +212,11 @@ impl Engine {
     /// The slot is empty while lent, and any other load waits for the
     /// [`Loan`] to end — a retry mid-recording runs after the stop rather than
     /// beside a second copy. [`Engine::give_back`] puts it back.
-    pub async fn lend(&self, token: u64, model_id: &str, path: &Path) -> Option<(Session, Loan)> {
-        self.warm(token, model_id.to_string(), path.to_path_buf()).await;
+    pub async fn lend(&self, token: u64, choice: Choice, files: &[PathBuf]) -> Option<(Session, Loan)> {
+        self.warm(token, choice, files).await;
 
         let mut guard = self.loaded.lock().await;
-        let streams = guard
-            .as_ref()
-            .is_some_and(|l| l.model_id == model_id && l.session.model().capabilities().is_ok_and(|c| c.supports_streaming));
+        let streams = guard.as_ref().is_some_and(|l| l.choice == choice && l.session.streams());
         if self.token() != token || !streams {
             return None;
         }
@@ -227,10 +228,10 @@ impl Engine {
 
     /// Returns a lent model, unless an `unload` since `token` said the reader
     /// is done with it.
-    pub async fn give_back(&self, token: u64, model_id: &str, session: Session, loan: Loan) {
+    pub async fn give_back(&self, token: u64, choice: Choice, session: Session, loan: Loan) {
         let mut guard = self.loaded.lock().await;
         if self.token() == token && guard.is_none() {
-            *guard = Some(Loaded { model_id: model_id.to_string(), session });
+            *guard = Some(Loaded { choice, session });
         }
         drop(guard);
         drop(loan);
@@ -256,26 +257,26 @@ impl Engine {
     /// dictation after [`IDLE_UNLOAD`] of quiet is the one that may wait.
     /// Failures are silent — the real transcribe loads again and reports for
     /// itself.
-    pub async fn warm(&self, token: u64, model_id: String, path: PathBuf) {
+    pub async fn warm(&self, token: u64, choice: Choice, files: &[PathBuf]) {
         self.touch();
-        if let Err(e) = self.ensure_loaded(token, &model_id, &path).await {
+        if let Err(e) = self.ensure_loaded(token, choice, files).await {
             eprintln!("could not warm the transcription model: {e:#}");
         }
     }
 
-    /// Puts `model_id` in the slot unless it is already there, or an `unload`
+    /// Puts `choice` in the slot unless it is already there, or an `unload`
     /// has made it unwanted since `token` was taken.
     ///
     /// One loader for both entry points, since the expensive part must happen
     /// once however many callers ask for it at the same moment — a press's
     /// warm still loading when a quick stop asks to transcribe is the ordinary
     /// case.
-    async fn ensure_loaded(&self, token: u64, model_id: &str, path: &Path) -> Result<()> {
+    async fn ensure_loaded(&self, token: u64, choice: Choice, files: &[PathBuf]) -> Result<()> {
         loop {
             // Created before the check, so a return landing between the two
             // still wakes it.
             let returned = self.returned.notified();
-            if Self::holds(&*self.loaded.lock().await, model_id) {
+            if Self::holds(&*self.loaded.lock().await, choice) {
                 return Ok(());
             }
             if !self.lent.load(Ordering::SeqCst) {
@@ -288,7 +289,7 @@ impl Engine {
 
         // Re-checked: the load this queued behind is usually the very one it
         // was about to start.
-        if Self::holds(&*self.loaded.lock().await, model_id) {
+        if Self::holds(&*self.loaded.lock().await, choice) {
             return Ok(());
         }
 
@@ -302,15 +303,12 @@ impl Engine {
 
         // Run with `loaded` released, so `unload` stays instant. `loading` is
         // still held, which is what keeps this the only load in flight.
-        let session = load(path).await?;
+        let session = load(choice, files).await?;
 
         let mut guard = self.loaded.lock().await;
 
         if self.token() == token {
-            *guard = Some(Loaded {
-                model_id: model_id.to_string(),
-                session,
-            });
+            *guard = Some(Loaded { choice, session });
         }
 
         Ok(())
@@ -318,8 +316,8 @@ impl Engine {
 
     /// Whether the slot holds this model. Takes the guard rather than the lock
     /// so a caller already holding it can ask without deadlocking itself.
-    fn holds(slot: &Option<Loaded>, model_id: &str) -> bool {
-        slot.as_ref().is_some_and(|l| l.model_id == model_id)
+    fn holds(slot: &Option<Loaded>, choice: Choice) -> bool {
+        slot.as_ref().is_some_and(|l| l.choice == choice)
     }
 
     /// Drops the loaded model.
@@ -353,17 +351,14 @@ pub(super) fn run_whole(session: &mut Session, audio: Vec<f32>) -> Result<String
         return Ok(String::new());
     }
     let audio = super::vad::trim_silence(audio);
-    let runs = if session.model().supports(Feature::LongForm) {
+    let runs = if session.takes_long_audio() {
         vec![0..audio.len()]
     } else {
         super::vad::windows(&audio)
     };
     let mut text = Vec::new();
     for run in runs {
-        let words = session
-            .run(&audio[run], &RunOptions::default())
-            .context("transcription failed")?
-            .text;
+        let words = session.run(&audio[run]).context("transcription failed")?;
         let words = words.trim();
         if !words.is_empty() {
             text.push(words.to_string());
@@ -372,19 +367,12 @@ pub(super) fn run_whole(session: &mut Session, audio: Vec<f32>) -> Result<String
     Ok(text.join(" "))
 }
 
-async fn load(path: &Path) -> Result<Session> {
-    let path = path.to_path_buf();
+async fn load(choice: Choice, files: &[PathBuf]) -> Result<Session> {
+    let files = files.to_vec();
 
-    tokio::task::spawn_blocking(move || {
-        #[cfg(all(target_os = "linux", feature = "desktop"))]
-        init_backends()?;
-        let model = Model::load_with(&path, &ModelOptions::default())
-            .context("could not load the transcription model")?;
-
-        model.session().context("could not start a model session")
-    })
-    .await
-    .context("the model loader panicked")?
+    tokio::task::spawn_blocking(move || Session::load(choice, &files))
+        .await
+        .context("the model loader panicked")?
 }
 
 /// Registers Linux's backend modules, from the bundle's directory where there
@@ -396,7 +384,7 @@ async fn load(path: &Path) -> Result<Session> {
 /// register and the CPU module answers. Only a directory holding no usable
 /// module at all is, and every dictation then says so.
 #[cfg(all(target_os = "linux", feature = "desktop"))]
-fn init_backends() -> Result<()> {
+pub(super) fn init_backends() -> Result<()> {
     static INIT: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
     INIT.get_or_init(|| {
         match bundled_modules() {
@@ -429,7 +417,14 @@ fn bundled_modules() -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::catalog;
     use super::*;
+
+    /// A model with nothing on disk behind it.
+    fn whisper() -> (Choice, [PathBuf; 1]) {
+        let model = catalog::find("whisper-small").unwrap();
+        (Choice::of(model, &Default::default()), ["/nonexistent".into()])
+    }
 
     /// No model is downloaded in CI, so the reachable assertion is the guard
     /// ahead of the load: a tap on the mic button must cost nothing.
@@ -437,9 +432,10 @@ mod tests {
     async fn audio_shorter_than_a_quarter_second_is_not_transcribed() {
         let engine = Engine::default();
         let audio = vec![0.0; 1000];
+        let (choice, files) = whisper();
 
         let text = engine
-            .transcribe("whisper-small", Path::new("/nonexistent"), audio)
+            .transcribe(choice, &files, audio)
             .await
             .unwrap();
 
@@ -451,10 +447,9 @@ mod tests {
     #[tokio::test]
     async fn a_failed_warm_loads_nothing_and_does_not_panic() {
         let engine = Engine::default();
+        let (choice, files) = whisper();
 
-        engine
-            .warm(engine.token(), "whisper-small".into(), PathBuf::from("/nonexistent"))
-            .await;
+        engine.warm(engine.token(), choice, &files).await;
 
         assert!(engine.loaded.lock().await.is_none());
     }
@@ -471,9 +466,8 @@ mod tests {
             let token = engine.token();
 
             tokio::spawn(async move {
-                engine
-                    .warm(token, "whisper-small".into(), PathBuf::from("/nonexistent"))
-                    .await;
+                let (choice, files) = whisper();
+                engine.warm(token, choice, &files).await;
             })
         });
 
@@ -531,7 +525,8 @@ mod tests {
 
         let waiting = engine.clone();
         let warm = tokio::spawn(async move {
-            waiting.warm(waiting.token(), "whisper-small".into(), PathBuf::from("/nonexistent")).await;
+            let (choice, files) = whisper();
+            waiting.warm(waiting.token(), choice, &files).await;
         });
 
         tokio::time::sleep(Duration::from_millis(50)).await;

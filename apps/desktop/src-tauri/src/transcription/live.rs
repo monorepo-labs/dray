@@ -20,13 +20,13 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
 use tokio::sync::oneshot;
-use transcribe_cpp::{RunOptions, Session, Stream, StreamOptions};
 
 use super::audio::{to_mono, Resampler, Tap};
 use super::vad::Gate;
-use super::catalog::TranscriptionModel;
+use super::catalog::Choice;
 use super::download;
 use super::engine::{run_whole, Engine};
+use super::session::{Session, Stream};
 use super::Heard;
 
 /// How often the worker reads the microphone's buffer. Short enough that a stop
@@ -52,26 +52,26 @@ pub struct Live {
 }
 
 impl Live {
-    /// Starts loading `model` and, if it streams, decoding `tap` as it fills.
+    /// Starts loading `choice` and, if it streams, decoding `tap` as it fills.
     ///
     /// Also the press's warm: a model that cannot stream is loaded and left in
     /// the slot for the batch run at the stop.
-    pub fn start(engine: Engine, model: &'static TranscriptionModel, tap: Tap) -> Self {
+    pub fn start(engine: Engine, choice: Choice, tap: Tap) -> Self {
         // Taken before any await, for [`Engine::token`]'s reason: a switch
         // landing in a gap would otherwise be adopted as this load's own.
         let token = engine.token();
         let (tx, rx) = mpsc::channel();
 
         tauri::async_runtime::spawn(async move {
-            let Ok(path) = download::model_path(model).await else { return };
-            let Some((session, loan)) = engine.lend(token, model.id, &path).await else { return };
+            let Ok(files) = download::paths(&choice).await else { return };
+            let Some((session, loan)) = engine.lend(token, choice, &files).await else { return };
 
-            let decoded = tokio::task::spawn_blocking(move || decode(session, &tap, &rx, model.id)).await;
+            let decoded = tokio::task::spawn_blocking(move || decode(session, &tap, &rx, choice)).await;
             let Ok((session, last)) = decoded else { return };
 
             // Back in the slot before the stop hears anything, so whatever it
             // does next finds the model where it expects it.
-            engine.give_back(token, model.id, session, loan).await;
+            engine.give_back(token, choice, session, loan).await;
             if let Some((reply, heard)) = last {
                 let _ = reply.send(heard);
             }
@@ -112,11 +112,11 @@ fn decode(
     mut session: Session,
     tap: &Tap,
     rx: &mpsc::Receiver<Ask>,
-    model_id: &'static str,
+    choice: Choice,
 ) -> (Session, Option<(oneshot::Sender<Heard>, Heard)>) {
     loop {
         let mut stretch = Stretch::new(tap);
-        let mut stream = session.stream(&RunOptions::default(), &StreamOptions::default()).ok();
+        let mut stream = session.stream();
 
         let ask = loop {
             match rx.recv_timeout(PULL_EVERY) {
@@ -145,15 +145,15 @@ fn decode(
             let speech = stretch.close(&unpulled);
             feed(&mut stream, &speech);
             let streamed = stream.as_mut().and_then(|s| {
-                s.finalize().ok()?;
-                Some(s.text().full.trim().to_string()).filter(|t| !t.is_empty())
+                let text = s.finish().ok()?;
+                Some(text.trim().to_string()).filter(|t| !t.is_empty())
             });
             drop(stream);
             let text = match streamed {
                 Some(text) => Ok(text),
                 None => run_whole(&mut session, stretch.heard),
             };
-            Some(Heard { model_id, text })
+            Some(Heard { choice, text })
         } else {
             drop(stream);
             None

@@ -127,6 +127,10 @@ pub struct TranscriptionSettings {
     /// also what makes the mic button open settings instead of recording.
     #[serde(default)]
     pub model: Option<String>,
+    /// The language a model that takes only one is told to expect, by
+    /// [`crate::transcription::packs`]' code. `None` until one is picked.
+    #[serde(default)]
+    pub language: Option<String>,
     /// An input device *name*, `None` meaning the system default.
     ///
     /// The name and not cpal's enumeration index: the index shifts when a USB
@@ -154,6 +158,7 @@ impl Default for TranscriptionSettings {
     fn default() -> Self {
         Self {
             model: None,
+            language: None,
             device: None,
             mute_while_recording: enabled_by_default(),
             server: None,

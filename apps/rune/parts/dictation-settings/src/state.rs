@@ -20,6 +20,15 @@ pub struct Model {
     pub size_bytes: u64,
     pub speed: u32,
     pub accuracy: u32,
+    /// The languages to pick from, on a model that is told which to expect.
+    pub picks: Vec<Language>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Language {
+    pub code: String,
+    pub name: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -35,6 +44,8 @@ pub struct Status {
     pub models: Vec<Model>,
     pub installed: Vec<String>,
     pub selected_model: Option<String>,
+    /// The code of the picked one of a model's `picks`.
+    pub language: String,
     pub recommended: String,
     pub devices: Vec<Device>,
     pub selected_device: Option<String>,
@@ -327,6 +338,27 @@ pub fn remove(app: &mut App, server: &str, model: &str) {
     write(app, server, "delete_transcription_model", json!({ "modelId": model }));
 }
 
+/// Tells `model` which language to expect, and fetches that language's pack
+/// where this machine has not got it.
+pub fn select_language(app: &mut App, server: &str, model: &str, language: &str) {
+    state(app).drop_download(server, model);
+    let (at, id) = (server.to_string(), model.to_string());
+    let args = json!({ "language": language });
+    ask(app, server, "select_transcription_language", args, move |app, reply| {
+        if let Err(e) = reply {
+            return log::warn!("select_transcription_language on {at}: {}", error_text(&e));
+        }
+        let server = at.clone();
+        ask(app, &server, "transcription_status", json!({}), move |app, reply| {
+            state(app).land(&at, reply);
+            let got = |s: &Status| s.installed.contains(&id);
+            if let Some(Ok(false)) = state(app).machines.get(&at).map(|m| m.as_ref().map(got)) {
+                download(app, &at, &id);
+            }
+        });
+    });
+}
+
 pub fn select_model(app: &mut App, server: &str, model: &str) {
     write(app, server, "select_transcription_model", json!({ "modelId": model }));
 }
@@ -598,6 +630,25 @@ mod tests {
         let here = state(&mut app).machines[LOCAL].as_ref().unwrap();
         assert_eq!(here.devices[0].name, "USB");
         assert!(here.mute_while_recording);
+    }
+
+    #[test]
+    fn picking_a_language_fetches_its_pack_only_where_it_is_missing() {
+        for (installed, fetched) in [(json!([]), true), (json!(["m"]), false)] {
+            let (mut app, asked) = app(&[
+                ("select_transcription_language", Ok(Value::Null)),
+                ("transcription_status", Ok(json!({ "installed": installed }))),
+                ("download_transcription_model", Ok(Value::Null)),
+            ]);
+            select_language(&mut app, LOCAL, "m", "es");
+            let sent = asked.lock().unwrap().clone();
+            assert_eq!(
+                sent[0],
+                ("select_transcription_language".into(), json!({ "language": "es" }))
+            );
+            let download = ("download_transcription_model".into(), json!({ "modelId": "m" }));
+            assert_eq!(sent.contains(&download), fetched);
+        }
     }
 
     #[test]

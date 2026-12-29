@@ -21,6 +21,10 @@ mod engine;
 #[rustfmt::skip]
 #[path = "../../../../desktop/src-tauri/src/transcription/live.rs"]
 mod live;
+#[allow(clippy::all)]
+#[rustfmt::skip]
+#[path = "../../../../desktop/src-tauri/src/transcription/session.rs"]
+mod session;
 #[allow(dead_code, clippy::all)]
 #[rustfmt::skip]
 #[path = "../../../../desktop/src-tauri/src/transcription/recordings.rs"]
@@ -39,6 +43,7 @@ use std::time::Duration;
 use dray_core::sink::Sink;
 use dray_core::transcription as core;
 // `audio.rs` re-exports it from here.
+use dray_core::transcription::catalog::Choice;
 pub use dray_core::transcription::InputDevice;
 /// What a server asks its app of dictation, for [`answer_host`].
 pub use dray_core::transcription::HOSTED;
@@ -160,7 +165,7 @@ enum StartRefusal {
 }
 
 /// The commands [`answer`] knows, which no server is ever asked.
-const COMMANDS: [&str; 13] = [
+const COMMANDS: [&str; 14] = [
     "start_transcription",
     "stop_transcription",
     "cancel_transcription",
@@ -171,6 +176,7 @@ const COMMANDS: [&str; 13] = [
     "cancel_transcription_download",
     "delete_transcription_model",
     "select_transcription_model",
+    "select_transcription_language",
     "select_transcription_device",
     "set_transcription_mute",
     "set_transcribe_on",
@@ -238,6 +244,13 @@ pub async fn answer(cmd: &str, args: Value) -> Reply {
             model().unload().await;
             reply(core::select_transcription_model(text("modelId")).await)
         }
+        "select_transcription_language" => match named("language") {
+            Ok(language) => {
+                model().unload().await;
+                reply(core::select_transcription_language(language).await)
+            }
+            Err(e) => Err(Value::String(e)),
+        },
         "select_transcription_device" => reply(set(|t| t.device = text("device")).await),
         "set_transcription_mute" => reply(set(|t| t.mute_while_recording = args["mute"] == true).await),
         "set_transcribe_on" => reply(set(|t| t.server = text("server").filter(|s| s != LOCAL)).await),
@@ -339,9 +352,10 @@ pub(crate) async fn prune() {
 }
 
 /// The picked model, where it is also on disk.
-async fn ready_model() -> Option<&'static catalog::TranscriptionModel> {
-    let model = catalog::find(&settings::read().await.transcription.model?)?;
-    download::is_installed(model).await.then_some(model)
+async fn ready_model() -> Option<Choice> {
+    let picks = settings::read().await.transcription;
+    let choice = Choice::of(catalog::find(picks.model.as_deref()?)?, &picks);
+    download::is_installed(&choice).await.then_some(choice)
 }
 
 /// The server "Transcribe on" names, or `None` for this machine.
@@ -350,7 +364,7 @@ async fn picked_server() -> Option<String> {
 }
 
 /// Where a recording about to open goes: another machine, or this one's model.
-type Picked = (Option<String>, Option<&'static catalog::TranscriptionModel>);
+type Picked = (Option<String>, Option<Choice>);
 
 /// All a start waits on before the microphone opens, which leaves nothing
 /// behind if it is dropped halfway.
@@ -596,11 +610,11 @@ async fn transcribe(
         return TranscribeOutcome::NeedsModel { audio_path: kept() };
     };
     let run = async {
-        if let Some(heard) = heard.filter(|h| h.model_id == picked.id) {
+        if let Some(heard) = heard.filter(|h| h.choice == picked) {
             return heard.text;
         }
-        let path = download::model_path(picked).await?;
-        model().transcribe(picked.id, &path, audio).await
+        let files = download::paths(&picked).await?;
+        model().transcribe(picked, &files, audio).await
     };
     match run.await {
         Ok(text) if text.is_empty() => {
@@ -612,7 +626,7 @@ async fn transcribe(
         Ok(text) => {
             analytics::track(
                 "feature_used",
-                json!({ "feature": "dictation", "model": picked.id, "via": via }),
+                json!({ "feature": "dictation", "model": picked.model.id, "via": via }),
             );
             match kept() {
                 Some(audio_path) => TranscribeOutcome::TextKept { text, audio_path },
