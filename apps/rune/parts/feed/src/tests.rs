@@ -871,3 +871,64 @@ fn turned_off_it_keeps_nothing_and_does_nothing() {
     desk.wait();
     assert_eq!(desk.items().len(), 2, "on again, the posts are worked out again");
 }
+
+/// Labs' picture of the Feed, alone, with the Feed off as it is there at first.
+fn sample() -> Runtime<App> {
+    let mut app = App::with_parts(PARTS);
+    app.now = ui_base::fixture::NOW;
+    app.stage((600.0, 400.0), |app| {
+        rune::col().size(600.0, 400.0).children(app.draw(Place::FeedSample))
+    });
+    let mut window = offscreen(app);
+    window.frame(1.0 / 60.0);
+    window
+}
+
+#[test]
+fn the_picture_in_labs_is_two_posts_drawn_as_the_feeds() {
+    let window = sample();
+    assert!(!window.state.feed_on());
+    let words: Vec<String> = window.elements().iter().filter_map(|e| e.text.clone()).collect();
+    let words = words.join("\n");
+    for said in [
+        "CEO",
+        "$42.3k",
+        "Like",
+        "Reply",
+        "Mark as read",
+        "Developer",
+        "Open the pricing page",
+        "Annual",
+        "Monthly",
+    ] {
+        assert!(words.contains(said), "no {said} in {words}");
+    }
+}
+
+#[test]
+fn the_picture_in_labs_takes_no_press_and_draws_nothing_at_rest() {
+    let mut window = sample();
+    for at in (0..400)
+        .step_by(10)
+        .flat_map(|y| (0..600).step_by(20).map(move |x| (x as f32, y as f32)))
+    {
+        window.pointer_move(at.0, at.1);
+        window.pointer_down(at.0, at.1);
+        window.pointer_up(at.0, at.1);
+    }
+    window.key(KeyEvent {
+        key: Key::Tab,
+        mods: Mods::default(),
+    });
+    let mut frames = 0;
+    while window.frame(1.0 / 60.0) {
+        frames += 1;
+        assert!(frames < 120, "it never rests");
+    }
+    let state = window.state.part::<State>().expect("made in init");
+    assert!(state.items.is_empty() && state.lit.is_none() && state.hovered.is_none());
+    assert!(!window.elements().iter().any(|e| e.focused));
+    let heard = window.state.part::<Heard>().map_or(0, |h| h.0.len());
+    let counted = window.state.part::<Counted>().map_or(0, |c| c.0.len());
+    assert_eq!((heard, counted), (0, 0));
+}

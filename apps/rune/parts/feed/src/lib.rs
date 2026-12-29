@@ -1,7 +1,7 @@
 //! The Feed, the page the app opens on where the reader has it on: what waits on
 //! them and what has finished, as posts by their bots and tasks
 //! (`apps/desktop/frames/feed`). Off, as it is until Settings › Labs turns it on,
-//! nothing here runs.
+//! nothing here runs but `sample`, which draws the picture on its card there.
 //!
 //! `posts` says what makes one. `heard` reads what was said, `gather` puts the
 //! two together, `items` keeps each post and what the reader did to it, `acts`
@@ -15,6 +15,7 @@ mod items;
 mod media;
 mod posts;
 mod reply;
+mod sample;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -132,7 +133,11 @@ impl Part for Feed {
     }
 
     fn draw(&self, place: Place, app: &App) -> Option<El> {
-        matches!(place, Place::Page(Page::Feed)).then(|| view::page(app))
+        match place {
+            Place::Page(Page::Feed) => Some(view::page(app)),
+            Place::FeedSample => Some(sample::draw(app)),
+            _ => None,
+        }
     }
 
     fn event(&self, name: &str, payload: &Value, app: &mut App, _: &mut Tx) {

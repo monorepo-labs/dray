@@ -3791,6 +3791,8 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "log",
+ "part-cards",
+ "part-feed",
  "rune",
  "serde",
  "serde_json",

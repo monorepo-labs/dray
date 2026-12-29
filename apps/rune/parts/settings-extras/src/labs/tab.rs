@@ -18,24 +18,40 @@ const VOICES_MENU: &str = "labs/voices";
 
 /// The tab's body: a card for each experiment, the island's where there is one.
 pub fn draw(app: &App) -> El {
-    let look = app.look();
-    let feed = Card {
-        key: "labs/feed",
-        label: "Feed",
-        about: "See what needs you and what has finished in one place. Dray opens on it while it's on",
-        picture: pictures::feed(look),
-        status: None,
-        extra: None,
-        on: app.feed_on(),
-        turn: |app, on, tx| app.turn_feed(on, tx),
-    };
     col()
         .w_full()
         .gap(1.0)
         .radius(radius::XL)
         .clip_rounded(radius::XL)
-        .child(feed.draw(look))
+        .child(feed(app))
         .children(HAS_ISLAND.then(|| island(app)))
+}
+
+/// The Feed's card, as wide as the page: its words beside its picture.
+fn feed(app: &App) -> El {
+    let (look, on) = (app.look(), app.feed_on());
+    let turn = move |app: &mut App, tx: &mut Tx| app.turn_feed(!on, tx);
+    let about = "See what needs you and what has finished in one place. Dray opens on it while it's on";
+    let words = col()
+        .w(212.0)
+        .shrink_by(0.0)
+        .px(6.0)
+        .py(6.0)
+        .child(name(look, "Feed").on_press(turn))
+        .child(line(look, about).pt(4.0))
+        .child(
+            row()
+                .pt(12.0)
+                .child(switch(look, "labs/feed", "Feed", on).on_press(turn)),
+        );
+    row()
+        .w_full()
+        .h(202.0)
+        .padding(8.0)
+        .gap(12.0)
+        .fill(card_fill(look))
+        .child(words)
+        .child(col().grow(1.0).min_w(0.0).h_full().child(pictures::feed(app)))
 }
 
 /// Dray Island's two, side by side.
@@ -82,6 +98,20 @@ fn island(app: &App) -> El {
         .children([voice, bubbles].map(|card| card.draw(look)))
 }
 
+/// What an experiment is called. A press on it is one on its switch.
+fn name(look: &Look, label: &str) -> El {
+    text(label)
+        .font(type_::medium(type_::UI))
+        .color(look.c.foreground)
+        .truncate()
+        .role("label")
+        .focusable(false)
+}
+
+fn line(look: &Look, about: &str) -> El {
+    text(about).font(type_::UI).color(look.c.muted_foreground).wrap()
+}
+
 struct Card<'a> {
     key: &'a str,
     label: &'a str,
@@ -97,26 +127,20 @@ impl Card<'_> {
     /// Square where it meets the next: the grid rounds its own outer corners.
     fn draw(self, look: &Look) -> El {
         let (on, turn) = (self.on, self.turn);
-        let label = text(self.label)
-            .font(type_::medium(type_::UI))
-            .color(look.c.foreground)
-            .truncate()
+        let label = name(look, self.label)
             .grow(1.0)
             .min_w(0.0)
-            .role("label")
-            .focusable(false)
             .on_press(move |app: &mut App, tx: &mut Tx| turn(app, !on, tx));
         let head = row().px(6.0).pt(12.0).gap(8.0).items_center().child(label).child(
             switch(look, self.key, self.label, on).on_press(move |app: &mut App, tx: &mut Tx| turn(app, !on, tx)),
         );
-        let about = text(self.about).font(type_::UI).color(look.c.muted_foreground).wrap();
         col()
             .min_w(0.0)
             .padding(8.0)
             .fill(card_fill(look))
             .child(self.picture)
             .child(head)
-            .child(about.px(6.0).pt(4.0).pb(6.0))
+            .child(line(look, self.about).px(6.0).pt(4.0).pb(6.0))
             // Keyed, so the bar coming and going leaves the controls the ones they were.
             .children(self.status.map(|e| e.key("status")))
             .children(self.extra.map(|e| e.key("extra").px(6.0).pb(6.0)))

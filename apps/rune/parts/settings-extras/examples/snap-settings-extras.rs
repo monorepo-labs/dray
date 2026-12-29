@@ -148,7 +148,7 @@ fn hold(app: &mut App) {
 }
 
 fn start(app: &mut App, answers: &[(&str, Value)]) {
-    app.use_parts(&[&SettingsExtras]);
+    app.use_parts(&[&SettingsExtras, &part_cards::Cards, &part_feed::Feed]);
     fixture::world(app);
     app.answers(answers);
 }
@@ -214,7 +214,7 @@ fn labs(app: &mut App, state: &str, voice: &str) {
     let model = json!({ "state": state, "done": 41e6, "total": 118e6 });
     let prefs = json!({ "island.voice": voice, "island.bubbles": "on", "island.phononVoice": "maeve" });
     start(app, &[("island_voice_model", model), ("island_prefs", prefs)]);
-    app.stage((640.0, 480.0), |app| page(app, "labs", "Labs"));
+    app.stage((640.0, 600.0), |app| page(app, "labs", "Labs"));
 }
 
 fn page(app: &App, tab: &'static str, title: &str) -> El {

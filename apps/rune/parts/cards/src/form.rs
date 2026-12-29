@@ -53,6 +53,7 @@ pub struct Form {
 }
 
 impl Form {
+    /// A form with nothing answered yet.
     pub fn new(questions: &[Question]) -> Form {
         Form {
             at: 0,
@@ -78,6 +79,7 @@ impl Form {
         }
     }
 
+    /// The question on screen is the last one.
     pub fn last(&self) -> bool {
         self.at + 1 >= self.answers.len()
     }
@@ -141,11 +143,13 @@ impl Form {
         Step::Focus(Form::first(&questions[self.at]))
     }
 
+    /// Back to the question before. None on the first.
     pub fn back(&mut self, questions: &[Question]) -> Option<Step> {
         self.at = self.at.checked_sub(1)?;
         Some(Step::Focus(Form::first(&questions[self.at])))
     }
 
+    /// Past the question on screen with no answer to it.
     pub fn skip(&mut self, questions: &[Question]) -> Step {
         let answer = &mut self.answers[self.at];
         answer.picked.clear();

@@ -26,7 +26,7 @@ use crate::{State, acts, glyphs, media, reply, state};
 pub const LIST: &str = "feed/list";
 /// The width of a post's words, and of the post.
 pub const WIDE: f32 = 520.0;
-const POST: f32 = 600.0;
+pub const POST: f32 = 600.0;
 /// Between two posts, which goes with the one above.
 const APART: f32 = 48.0;
 /// About what a post takes, until it has been drawn.
@@ -174,7 +174,8 @@ fn leaving(app: &App, item: &Item) -> El {
     }
 }
 
-fn post(app: &App, item: &Item) -> El {
+/// One post, as it stands in the list.
+pub fn post(app: &App, item: &Item) -> El {
     let look = app.look();
     let seed = item.who.bot.as_ref().unwrap_or(&item.who.chat);
     // Still, or ten posts breathing would keep the machine drawing.

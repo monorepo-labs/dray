@@ -507,11 +507,12 @@ Files: `components/chat/PermissionRequest.tsx` `components/chat/QuestionRequest.
 
 `parts/feed` · needs `cards` `prs` `markdown` `editor` · [cases](port/feed.md) · 0 lines
 
-The Feed, what waits on the reader and what has finished, newest first. **An experiment, off until Settings › Labs turns it on** (`App::feed_on`, `crates/base/src/feed.rs`). On, it is the page the app opens on. Off, there is no row, page or ⌘J, and this part does nothing: check `feed_on` before adding work to it. It is not in the React app: its spec is [frames/feed/SPEC.md](../desktop/frames/feed/SPEC.md), drawn by the frames ending in `-4`.
+The Feed, what waits on the reader and what has finished, newest first. **An experiment, off until Settings › Labs turns it on** (`App::feed_on`, `crates/base/src/feed.rs`). On, it is the page the app opens on. Off, there is no row, page or ⌘J, and this part does nothing but draw its picture there: check `feed_on` before adding work to it. It is not in the React app: its spec is [frames/feed/SPEC.md](../desktop/frames/feed/SPEC.md), drawn by the frames ending in `-4`.
 
 - **What makes a post is `posts.rs` alone**, one function with its own tests. `heard` reads the last words of each unread chat, `gather` puts them with the open cards and questions, and `items` keeps each post with what the reader did to it. Nothing is stored: a restart works it all out again.
 - **The cards are `cards`' own**, at `Place::PostAsk` and `Place::PostAnswers`, and say `Action::Answered` once pressed or turned down.
 - **A post in reach keeps its place.** One the pointer is on or the reader writes in stays where it is on screen as others come in above it (`items::merge`), and nothing above the caret leaves. One with its reply box open never does. Holding one from the top of the list needs room under it (`pushed`), given back as posts leave.
+- **Its picture in Labs is `sample`**: two made-up posts through `view::post`, at `Place::FeedSample`, which Labs shrinks and crops. It takes no press, and draws with the Feed off.
 - `FeedFacts` tells the sidebar how many wait, and dictation which box is open.
 - **What it counts** goes out as one `feed_daily` a day (`docs/analytics.md`): `Report::Feed` with a closed word, once the server has taken the press. `items::show` counts a post in view, `items::elsewhere` one dealt with anywhere else.
 - Faces are still, so a page of posts at rest draws nothing.

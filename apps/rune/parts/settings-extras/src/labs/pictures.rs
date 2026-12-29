@@ -1,7 +1,7 @@
-use rune::{Beat, Color, El, LoopSpec, Sequence, Shape, ShapeGradient, col, el, icon, row, text};
+use rune::{Beat, Color, El, LoopSpec, Sequence, Shape, ShapeGradient, col, el, row, text};
 use ui_base::faces::{Avatar, Face, Mood, Motion};
 use ui_base::kit::Look;
-use ui_base::{fade, icons::dray, radius, type_};
+use ui_base::{App, Place, radius, type_};
 
 const HEIGHT: f32 = 128.0;
 
@@ -27,48 +27,16 @@ static TALK: [Beat; 9] = [
     Beat::new(1.6).scale(1.02),
 ];
 
-/// Two posts of the Feed: one with its answers, one with its heart.
-pub fn feed(look: &Look) -> El {
-    let c = &look.c;
-    let line = |w: f32| el().size(w, 5.0).radius(2.5).fill(fade(c.foreground, 0.22));
-    let pill = |w: f32, fill: Color| el().size(w, 14.0).radius(7.0).fill(fill);
-    let post = |hue: f32, colour: &str, name: f32, words: [f32; 2], below: El| {
-        let avatar = Avatar {
-            shape: "round".into(),
-            hue,
-            colour: Some(colour.into()),
-        };
-        let name = el().size(name, 6.0).radius(3.0).fill(fade(c.foreground, 0.7));
-        let said = col()
-            .gap(6.0)
-            .pt(4.0)
-            .child(name)
-            .children(words.map(line))
-            .child(below);
-        row()
-            .gap(10.0)
-            .items_start()
-            .child(Face::new(colour, Some(&avatar)).size(28.0).still().el(look))
-            .child(said)
-    };
-    let answers = [pill(44.0, c.primary), pill(36.0, fade(c.foreground, 0.12))];
-    let answers = row().pt(3.0).gap(6.0).children(answers);
-    let heart = row()
-        .pt(1.0)
-        .child(icon(&dray::HEART, 14.0).color(Color::srgb(0xef4444)));
-    let posts = [
-        post(40.0, "orange", 52.0, [212.0, 148.0], answers),
-        post(250.0, "blue", 40.0, [186.0, 122.0], heart),
-    ];
-    // Side by side, or one over the other would not fit the picture.
-    row()
-        .w_full()
-        .h(HEIGHT)
-        .center()
-        .gap(40.0)
+/// The Feed's own posts on its own ground, a little smaller, running off the
+/// right and the bottom.
+pub fn feed(app: &App) -> El {
+    let posts = app.draw(Place::FeedSample);
+    let posts = posts.map(|e| e.absolute(0.0, 14.0).scale(0.7).origin(0.0, 0.0));
+    el().w_full()
+        .h_full()
         .radius(radius::LG)
         .clip_rounded(radius::LG)
-        .fill(c.background)
+        .fill(app.look().sheet())
         .children(posts)
 }
 

@@ -61,7 +61,8 @@ enum Leaving {
 }
 
 impl Item {
-    fn new(fresh: Fresh) -> Item {
+    /// A post the reader has done nothing to.
+    pub fn new(fresh: Fresh) -> Item {
         Item {
             post: fresh.post,
             session: fresh.session,
@@ -100,6 +101,7 @@ impl Item {
         Some(text).filter(|t| !t.is_empty())
     }
 
+    /// Words are written under it and not sent.
     pub fn drafted(&self) -> bool {
         self.mine.editor.as_ref().is_some_and(|e| !e.value().trim().is_empty())
     }
@@ -124,6 +126,7 @@ impl Item {
         }
     }
 
+    /// It is on its way out of the page.
     pub fn is_leaving(&self) -> bool {
         self.leaving.is_some()
     }
