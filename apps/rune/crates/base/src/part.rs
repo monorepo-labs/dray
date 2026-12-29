@@ -573,6 +573,12 @@ pub enum Action {
         harness: Harness,
         step: bool,
     },
+    /// [`Action::PickAgent`], for a model of the agent already picked.
+    PickModel {
+        model: ModelId,
+        effort: Option<Effort>,
+        step: bool,
+    },
     /// The checkout picked in a [`Place::StartMachine`], by its path.
     PickStartMachine(String),
     /// Read again what that tab of the panel shows, for the session on screen or

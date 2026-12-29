@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use ui_base::cloud::{Server, ServerStatus, SignInAgent};
 use ui_base::dray_core::events::ApprovalPolicy;
 use ui_base::dray_core::harness::Harness;
+use ui_base::dray_core::models::ModelId;
 use ui_base::store::LOCAL;
 use ui_base::{Action, App, Page, Part, Typing, fixture};
 
@@ -862,6 +863,82 @@ fn the_chord_and_a_bot_being_made_open_no_sign_in() {
     change(&mut app, |f| f.busy = true);
     assert!(pick(&mut app, Harness::Codex));
     assert!(!signing_in(&app));
+}
+
+/// New bot on a signed-out OpenCode, on `model`, which lists one free model,
+/// one with a price and one it says nothing of.
+fn on_opencode(model: &str, waited: Value) -> (App, Calls) {
+    let accounts = json!([{ "harness": "opencode", "installed": true, "accounts": [{ "label": "OpenCode", "state": "logged_out" }] }]);
+    let row = |id: &str, free: Value| json!({ "id": id, "label": id, "arg": id, "efforts": [], "defaultEffort": null, "free": free });
+    let list = json!([
+        row("oc/free", json!(true)),
+        row("oc/paid", json!(false)),
+        row("oc/unsaid", Value::Null)
+    ]);
+    let mut answers = signing(accounts, waited);
+    answers.retain(|(cmd, _)| *cmd != "list_models");
+    answers.push(("list_models", list));
+    let (mut app, calls) = app(&answers);
+    new_bot(&mut app, "Ada");
+    let harness = Harness::OpenCode;
+    assert!(!pick(&mut app, harness), "it can be picked signed out");
+    app.chats(|store| {
+        store.set_harness(harness);
+        store.set_model(ModelId::new(model), None);
+    });
+    (app, calls)
+}
+
+fn pick_model(app: &mut App, model: &str, step: bool) -> bool {
+    let model = ModelId::new(model);
+    app.offer(
+        &Action::PickModel {
+            model,
+            effort: None,
+            step,
+        },
+        &mut Tx::default(),
+    )
+}
+
+#[test]
+fn a_signed_out_opencode_is_unmarked_and_makes_a_bot_on_a_free_model() {
+    let (mut app, calls) = on_opencode("oc/free", json!("!gone"));
+    assert_eq!(signed_out(&app), [Harness::OpenCode]);
+    assert!(form::marked(form::form(&app).unwrap()).is_empty());
+    press(&mut app);
+    assert!(!signing_in(&app));
+    assert_eq!(asked(&calls, "start_bot")[0]["model"], "oc/free");
+}
+
+#[test]
+fn its_other_models_are_signed_in_for() {
+    for other in ["oc/paid", "oc/unsaid", "oc/unlisted"] {
+        let (mut app, _) = on_opencode("oc/free", json!("!gone"));
+        assert!(pick_model(&mut app, other, true), "the chord goes past it");
+        assert!(!signing_in(&app));
+        assert!(!pick_model(&mut app, "oc/free", false));
+        assert!(pick_model(&mut app, other, false));
+        assert!(signing_in(&app), "{other}");
+        let (mut rt, key) = window(app);
+        key(&mut rt, Key::Escape, Mods::default());
+        assert!(!signing_in(&rt.state));
+        assert_eq!(rt.state.store.controls.model.as_str(), "oc/free");
+
+        let (mut app, calls) = on_opencode(other, json!("!gone"));
+        press(&mut app);
+        assert!(signing_in(&app), "{other}, already picked");
+        assert!(asked(&calls, "create_bot").is_empty());
+        assert!(form::form(&app).is_some_and(|f| !f.busy));
+    }
+}
+
+#[test]
+fn a_sign_in_for_a_model_picks_it() {
+    let (mut app, _) = on_opencode("oc/free", json!(true));
+    assert!(pick_model(&mut app, "oc/paid", false));
+    assert!(!signing_in(&app));
+    assert_eq!(app.store.controls.model.as_str(), "oc/paid");
 }
 
 /// Calls a test answers itself.

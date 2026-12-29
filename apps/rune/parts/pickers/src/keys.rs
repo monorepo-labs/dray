@@ -80,8 +80,21 @@ fn next_model(app: &mut App, of: &For, tx: &mut Tx) -> bool {
     let rows = shortlist::shortlist(bound.models, &stars, &bound.model);
     if rows.len() > 1 {
         let at = rows.iter().position(|m| m.id == bound.model);
-        let next = rows[at.map_or(0, |at| (at + 1) % rows.len())].id.clone();
-        of.set_model(app, next, None, tx);
+        let (from, now) = (at.map_or(0, |at| at + 1), bound.model.clone());
+        let ahead: Vec<_> = (0..rows.len())
+            .map(|i| rows[(from + i) % rows.len()].id.clone())
+            .collect();
+        let next = ahead.into_iter().find(|model| {
+            let step = Action::PickModel {
+                model: model.clone(),
+                effort: None,
+                step: true,
+            };
+            *model == now || !app.offer(&step, tx)
+        });
+        if let Some(next) = next.filter(|next| *next != now) {
+            of.set_model(app, next, None, tx);
+        }
     }
     true
 }

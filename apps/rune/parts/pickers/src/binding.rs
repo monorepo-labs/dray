@@ -66,6 +66,14 @@ impl For {
                 ..pick.clone()
             }),
             _ => {
+                let pick = Action::PickModel {
+                    model: model.clone(),
+                    effort,
+                    step: false,
+                };
+                if app.offer(&pick, tx) {
+                    return;
+                }
                 app.chats(|store| store.set_model(model, effort));
                 Action::Picked
             }

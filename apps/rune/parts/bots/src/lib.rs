@@ -82,6 +82,7 @@ impl Part for Bots {
         match action {
             Action::Go(Page::NewBot) => form::open_new(app, tx),
             Action::PickAgent { harness, step } => return form::pick_agent(app, *harness, *step),
+            Action::PickModel { model, effort, step } => return form::pick_model(app, model, *effort, *step),
             Action::EditBot(id) => {
                 if let Some(bot) = bot(id) {
                     form::open_edit(app, bot);

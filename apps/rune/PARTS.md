@@ -531,7 +531,7 @@ Files: `components/composer/AttachmentTray.tsx` `hooks/useAttachments.ts` `hooks
 
 Model, effort, fast, agent and stance, and the agents' own updates. **Done**: `./snap pickers`, 17 scenes.
 
-It answers `Place::ComposerModel`, `ComposerStance` and `AgentUpdate` for the composer, `ModelPicker` for New bot (the same pick, drawn again, with the agents to mark as signed out), and `StartModel` for a box that starts tasks on a pick of its own, which hears `Action::PickStartModel`. A change to the composer's own acts `Picked`; a new agent is first offered as `PickAgent`, which New bot takes to sign it in; the agent chord goes past one that is taken. A send waits through `holds_send` while the picked agent's files are written over.
+It answers `Place::ComposerModel`, `ComposerStance` and `AgentUpdate` for the composer, `ModelPicker` for New bot (the same pick, drawn again, with the agents to mark as signed out), and `StartModel` for a box that starts tasks on a pick of its own, which hears `Action::PickStartModel`. A change to the composer's own acts `Picked`; a new agent is first offered as `PickAgent`, which New bot takes to sign it in; the agent chord goes past one that is taken. `PickModel` is the same for a model. A send waits through `holds_send` while the picked agent's files are written over.
 
 What other parts share: `ui_base::agents` (which agents are on, their names, marks and effort words, the auto-update switch), `ui_base::shortlist` (the starred models), the store's `stances`, `stance_for`, `pick_on` and `takes_images`, and `app.cloud.carry_agent`, which takes an added agent to a task's own machine.
 
@@ -804,7 +804,7 @@ Making, editing and deleting a bot. **Done.** The plan, the machine, moving a bo
 
 The new bot dialog and the sign-in after a move call `ui_signin::dialog::forget` in `on_close`, since React mounts a fresh one each time.
 
-**An agent signed out where a new bot will run is signed in before it is picked** (#2834), which React doesn't do. `form::read_sign_ins` asks that machine as the form opens, as its server changes or comes up, and as the window comes back; no answer marks and holds nothing. A press on a marked agent, or Create on one, opens the sign-in; the agent chord goes past it. An agent added over ACP is left out: its sign-in is a terminal, which this dialog can't show.
+**An agent signed out where a new bot will run is signed in before it is picked** (#2834), which React doesn't do. `form::read_sign_ins` asks that machine as the form opens, as its server changes or comes up, and as the window comes back; no answer marks and holds nothing. A press on a marked agent, or Create on one, opens the sign-in; the agent chord goes past it. OpenCode runs its free models with no sign-in, so there it is the model that is signed in for: no mark, and a pick of (`PickModel`) or Create on one its server doesn't list as `free` opens the sign-in. An agent added over ACP is left out: its sign-in is a terminal, which this dialog can't show.
 
 Moving a bot is `Cloud::move_bot` (`crates/cloud/src/moves.rs`, for `lib/botMove.ts`), and what is half written to it goes along: `Part::take_unsent` and `put_unsent`, which this part answers. It keeps up with the text by `Typed` and `Compose`, and the files are `ui_attachments`'.
 
