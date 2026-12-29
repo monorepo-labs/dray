@@ -68,16 +68,16 @@ class PullsTest {
         val old = mapOf("cli" to welcome("""{"release":"0.20.6"}"""), "mac" to welcome("""{"dictation":true}"""))
         assertEquals("mac", pickTracker(listOf("cli", "mac")) { old[it] })
         assertTrue(old.getValue("mac").isApp)
-        assertTrue(old.getValue("mac").macApp)
+        assertTrue(old.getValue("mac").desktopApp)
         assertFalse(old.getValue("cli").isApp)
         assertEquals("cli", pickTracker(listOf("cli", "gone")) { old[it] })
     }
 
     @Test
-    fun aTranscribingServerIsNotUpdatedAsAMac() {
-        assertFalse(welcome("""{"dictation":true,"app":false}""").macApp)
-        assertTrue(welcome("""{"dictation":true,"app":true}""").macApp)
-        assertFalse(welcome("""{"dictation":true,"app":true,"dev":true}""").macApp)
+    fun aTranscribingServerIsNotUpdatedAsTheDesktopApp() {
+        assertFalse(welcome("""{"dictation":true,"app":false}""").desktopApp)
+        assertTrue(welcome("""{"dictation":true,"app":true}""").desktopApp)
+        assertFalse(welcome("""{"dictation":true,"app":true,"dev":true}""").desktopApp)
     }
 
     @Test

@@ -48,6 +48,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.yogesh.dray.model.draftAfterSave
 import com.yogesh.dray.model.nextRunLabel
 import com.yogesh.dray.model.orderRoutines
 import com.yogesh.dray.model.rankRoutines
@@ -237,11 +238,12 @@ fun RoutineDetails(model: BotRoutinesModel, routine: Routine, back: () -> Unit) 
     fun save() {
         if (!ready) return
         saving = true
+        val (sentName, sentPrompt) = shownName to shownPrompt
         scope.launch {
-            val ok = model.save(routine, shownName, shownPrompt)
+            val ok = model.save(routine, sentName, sentPrompt)
             saving = false
             haptics.performHapticFeedback(if (ok) HapticFeedbackType.Confirm else HapticFeedbackType.Reject)
-            if (ok) { name = null; prompt = null }
+            if (ok) { name = draftAfterSave(name, sentName); prompt = draftAfterSave(prompt, sentPrompt) }
         }
     }
 

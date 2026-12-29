@@ -9,6 +9,7 @@ import androidx.compose.runtime.setValue
 import com.yogesh.dray.model.Entry
 import com.yogesh.dray.model.HeldAnswers
 import com.yogesh.dray.model.Kids
+import com.yogesh.dray.model.beginsInside
 import com.yogesh.dray.model.kidsByParent
 import com.yogesh.dray.model.subtasksOf
 import com.yogesh.dray.model.Picks
@@ -202,7 +203,7 @@ class Store(private val context: Context) {
     val transcriptErrors = mutableStateMapOf<SessionKey, String>()
     /** Transcripts a server read has landed for since launch. */
     var serverRead by mutableStateOf(setOf<SessionKey>())
-        private set
+        internal set
     /** An older page that could not be read; the newer turns stay on screen. */
     val olderErrors = mutableStateMapOf<SessionKey, String>()
     var olderLoading by mutableStateOf(setOf<SessionKey>())
@@ -1015,7 +1016,7 @@ class Store(private val context: Context) {
         val before = transcripts[key]?.ids.orEmpty()
         if (transcripts[key] == null) early.getOrPut(key) { mutableListOf() }
         try {
-            val reply = c.call("get_session_by_id", readArgs(key, jsonOf("sessionId" to key.id, "turns" to 8)))
+            val reply = c.call("get_session_by_id", readArgs(key, jsonOf("sessionId" to key.id, "turns" to 8), part = key !in serverRead))
             val snap = withContext(Dispatchers.Default) { Snapshot.decode(reply.ok) }
             if (snap != null) {
                 val raw = reply.ok.toString()
@@ -1030,11 +1031,13 @@ class Store(private val context: Context) {
             val heldById = held.associateBy { it.id }
             val live = (held + early[key].orEmpty()).filter { it.id !in before && it.id !in readIds }
             val first = snap.events.firstOrNull()
-            val i = first?.let { f -> held.indexOfFirst { it.id == f.id } } ?: -1
+            // A part never joins what is held, only the cache and what landed since: it may open on one of those, past a gap.
+            val i = if (first == null || beginsInside(snap.events, snap.olderBefore)) -1 else held.indexOfFirst { it.id == first.id }
             val older = if (i > 0) held.subList(0, i) else emptyList()
             val olderBefore = if (i >= 0) transcripts[key]?.olderBefore else snap.olderBefore
             transcripts[key] = Transcript.of(older + snap.events.map { heldById[it.id] ?: it } + live, olderBefore)
             transcriptErrors.remove(key)
+            olderErrors.remove(key)
             serverRead = serverRead + key
             current += key
             settleTakenBack(key)
@@ -1056,9 +1059,14 @@ class Store(private val context: Context) {
     /**
      * How a transcript is asked for, the desktop's `readAs`: a bot's chat as the conversation alone,
      * anything else over a network with its tool bodies cut, which a row reads by its call.
+     * `part`: of a newest turn too long to come at once its newest part will do (#2788), which a
+     * server from before it ignores, sending the turn whole. Only for a chat's first read: a later one
+     * is laid over what is held, which a part may not reach back to.
      */
-    private fun readArgs(key: SessionKey, args: JsonObject): JsonObject =
-        JsonObject(args + if (bot(key) != null) mapOf("bot" to JsonPrimitive(true)) else mapOf("lite" to JsonPrimitive(true)))
+    private fun readArgs(key: SessionKey, args: JsonObject, part: Boolean = false): JsonObject {
+        val yes = JsonPrimitive(true)
+        return JsonObject(args + if (bot(key) != null) mapOf("bot" to yes) else if (part) mapOf("lite" to yes, "part" to yes) else mapOf("lite" to yes))
+    }
 
     fun callFailed(key: SessionKey, callId: String) = callErrors[key]?.contains(callId) == true
 
@@ -1092,15 +1100,18 @@ class Store(private val context: Context) {
         }
     }
 
+    /** Reads the page above what is held: older turns, or first the rest of the turn it begins inside. */
     fun loadOlder(key: SessionKey) {
         val c = connections[key.server] ?: return
-        val before = transcripts[key]?.olderBefore ?: return
+        val held = transcripts[key] ?: return
+        val before = held.olderBefore ?: return
+        val turns = if (held.beginsInside) 1 else 16
         if (key in olderLoading) return
         olderLoading = olderLoading + key
         olderErrors.remove(key)
         scope.launch {
             try {
-                val reply = c.call("get_session_page", readArgs(key, jsonOf("sessionId" to key.id, "before" to before, "turns" to 16)))
+                val reply = c.call("get_session_page", readArgs(key, jsonOf("sessionId" to key.id, "before" to before, "turns" to turns)))
                 val page = withContext(Dispatchers.Default) { Snapshot.decode(reply.ok) } ?: throw DrayError("Session not found.")
                 val t = transcripts[key] ?: return@launch
                 // A catch-up replaced what this page sat above: laid down now it would leave a gap between them.
