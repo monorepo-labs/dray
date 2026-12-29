@@ -10,7 +10,7 @@ Open them with the Mirror app or `mirror check feed/<name> -o out.png` from `app
 
 | Frame | ID | Shows |
 |---|---|---|
-| `timeline-4` | KrBtR | **The Feed, whole.** The one to match |
+| `timeline-4` | KrBtR | **The Feed, whole.** The one to match, bar the order: its posts are placed to fit every kind on one screen |
 | `kinds-4` | Vn4Kd | Every kind of post |
 | `questions-4` | Qs4Rt | Questions: at rest, typed, picked, long options |
 | `reply-4` | Rp4Wc | Reply: at rest, open, writing, sent, on work and on a prompt |
@@ -39,21 +39,22 @@ An inbox drawn like a social feed. When something needs the reader, it is a post
 3. Work that is done.
 4. Work to review.
 
-One post per update. A finished post is the chat's unread last message.
+One post per update, newest first. A finished post is the chat's unread last message.
 
 ### A post leaves
 
 - About a minute after a like, a reply or an answer. Until then it stays, so the reader can like it and still write.
 - At once after Mark as read.
 - When the reader reads the chat of a finished post.
-- A permission prompt with a reply stays until it is answered. A reply never answers it.
+- When a question or prompt is answered in the chat instead.
+- A question or prompt stays until it is answered, in the Feed or in the chat. A reply never answers it.
 - Any other post stays.
 
 ## What each button does
 
 | Button | Where | Does |
 |---|---|---|
-| Like | Work done, work to review | Sends a 👍: a reaction on a bot's message, a message to one of the reader's own tasks. Never merges anything. The heart turns red, the label stays "Like", nothing moves |
+| Like | Work done, work to review | Sends a 👍: a reaction on a bot's message, a message to one of the reader's own tasks. The heart turns red, the label stays "Like", nothing moves |
 | Reply | Beside Like | Opens the input in its own place. Like folds to its heart |
 | Mark as read | After Reply, on work done and work to review | Clears the post at once and marks that chat read. Sends nothing to the bot or task. Stays after a like or a reply |
 | Reply icon | Right after Deny | Opens and closes the input under the buttons |
@@ -66,10 +67,11 @@ One post per update. A finished post is the chat's unread last message.
 | Answer, small | Inside "Something else…", one answer | Sends what is typed. There once something is typed |
 | Skip | Every question | Skips it |
 
-- An open question or prompt has no Like. A question has no Reply.
+- A like is the same 👍 as in the chat, with all it means there: to a bot with Auto merge on, it is the go-ahead to merge.
+- A question or prompt has no Like, before or after its answer. A question has no Reply.
+- Once answered, only the answer shows: no Like, no Reply. A prompt keeps its command.
 - Questions and permission prompts have no Mark as read: they are answered or skipped.
 - Work ready to merge has no merge button and no line about merging.
-- **A like must not reach a bot as leave to merge.** Today a 👍 to a bot with Auto merge on tells it that it may (`user_reaction_prompt` in `src-tauri/src/bots/react.rs`). A like from the Feed has to go without that line.
 - `react_to_message` refuses a task, so a like on one goes as an ordinary message.
 - There is no dislike. The reader says it in a reply.
 
@@ -163,7 +165,7 @@ No literal colours anywhere. That is what makes every palette work.
 ## Keyboard
 
 - **In the Feed, numbers do nothing** and are not shown.
-- **In the chat card, numbers pick**, with one answer too. The last number goes to "Something else…".
+- **In the chat card, numbers pick.** With one answer, a number sends it at once. With several, it ticks or unticks. The last number goes to "Something else…".
 - **Reply input:** opening it puts the caret in it.
 - **"Something else…":** Return answers, Shift+Return is a new line.
 - Focus rings are the button's own.
@@ -177,7 +179,7 @@ Nobody asked for these and nobody objected. Keep them unless told otherwise, and
 - **A like:** the heart grows in from half its size in 300ms.
 - **Closing the input:** Escape, or leaving it empty. The window losing focus does not close it.
 - **Mark as read** is hidden while the input is open.
-- **After an answer:** a question gets Like alone. A permission prompt gets Like and Reply. A skip shows as "You: Skipped".
+- **A skip** shows as "You: Skipped".
 - **Return in the chat card** sends a question with several answers.
 - **Name line:** a bot's post has the bot, then the task. A task with no bot has its own title and face, then the project. Name, task and pull request number underline when hovered.
 - **Faces:** a post that asks moves at pace 0.5, any other at 0, as the app does for a chat waiting on the reader and an unread one.
@@ -188,27 +190,24 @@ Nobody asked for these and nobody objected. Keep them unless told otherwise, and
 
 **Like**
 
-1. What does a like send on an answered question or prompt? Today only a bot's own words take a reaction.
-2. Does a second click take the like back, and does the post then stay? The frames say yes to both. The app can replace a reaction, not remove one, and a message can't be unsent.
+1. Does a second click take the like back, and does the post then stay? The frames say yes to both. The app can replace a reaction, not remove one, and a message can't be unsent.
 
 **Posts**
 
-3. In what order are they? A4 Timeline's order was picked to fit every kind on one screen.
-4. When is a finished post work to review? The only difference drawn is the pull request number.
-5. What happens to a question or prompt when the reader answers it in the chat instead?
-6. Does the minute survive a restart? Are posts the same on the phone and on another computer?
-7. What do the name, the task and the pull request number open?
-8. What shows when a server is offline, or an answer fails to send?
+2. When is a finished post work to review? The only difference drawn is the pull request number.
+3. Does the minute survive a restart? Are posts the same on the phone and on another computer?
+4. What do the name, the task and the pull request number open?
+5. What shows when a server is offline, or an answer fails to send?
+6. What happens to a half-written reply when its prompt is answered? The frames drop it.
 
 **Questions and prompts**
 
-9. In the chat card, does a number on a one-answer question send it at once? The frame does. Today it selects, and Return sends.
-10. One request can hold several questions. The app's card steps through them with Previous and Next. Neither the Feed nor the new card has been drawn with more than one.
-11. Options with a preview, prompts with more than three choices, a plan to approve, and a prompt with no command are not drawn.
+7. One request can hold several questions. The app's card steps through them with Previous and Next. Neither the Feed nor the new card has been drawn with more than one.
+8. Options with a preview, prompts with more than three choices, a plan to approve, and a prompt with no command are not drawn.
 
 **The rest**
 
-12. ⌘J for the Feed is drawn on the row but was never agreed. Nor were keys to move between posts, like, reply or mark as read.
-13. Does the reply take pictures, @bots, /skills or more than one line? It is drawn as one line of text with a mic.
-14. How it looks in a window narrower than 600, or beside an open panel.
-15. How several pictures, or a very tall one, are shown in one post.
+9. ⌘J for the Feed is drawn on the row but was never agreed. Nor were keys to move between posts, like, reply or mark as read.
+10. Does the reply take pictures, @bots, /skills or more than one line? It is drawn as one line of text with a mic.
+11. How it looks in a window narrower than 600, or beside an open panel.
+12. How several pictures, or a very tall one, are shown in one post.

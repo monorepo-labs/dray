@@ -6,7 +6,6 @@ export const frame = { id: "Ac4Ym", title: "A4 After you act", width: 1928, of: 
 const REPLIED = { ...NUMBERS, id: "numbers-replied" };
 const OWN = { ...PRICING, id: "pricing-own" };
 const SKIPPED = { ...PRICING, id: "pricing-skipped" };
-const AGREED = { ...PRICING, id: "pricing-liked" };
 const ASKED = { ...MIGRATE, id: "migrate-asked" };
 
 export default function Frame() {
@@ -22,7 +21,6 @@ export default function Frame() {
           { caption: "Answered", post: PRICING },
           { caption: "Answered with several", post: REMINDERS },
           { caption: "Answered in your own words", post: OWN },
-          { caption: "Answered, then liked", post: AGREED },
           { caption: "Skipped", post: SKIPPED },
         ],
         [
@@ -38,7 +36,6 @@ export default function Frame() {
         [PRICING.id]: { answer: "Annual" },
         [REMINDERS.id]: { answer: "Under $50, Paid by bank transfer" },
         [OWN.id]: { answer: "Whichever they picked last time" },
-        [AGREED.id]: { answer: "Annual", liked: true },
         [SKIPPED.id]: { answer: "Skipped" },
         [MIGRATE.id]: { answer: "Allow once" },
         [SIGNIN.id]: { answer: "Deny" },

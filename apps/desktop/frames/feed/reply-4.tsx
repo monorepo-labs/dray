@@ -1,4 +1,4 @@
-import { MIGRATE, NUMBERS, SIGNIN } from "../_feed2/data";
+import { MIGRATE, NUMBERS } from "../_feed2/data";
 import Board from "../_feed6/board";
 
 export const frame = { id: "Rp4Wc", title: "A4 Reply, open and sent", width: 1304, of: "frame:feed/liked-replying" };
@@ -21,7 +21,6 @@ export default function Frame() {
           { caption: "Permission prompt, at rest", post: prompt("prompt-rest") },
           { caption: "Reply open, writing", post: prompt("prompt-open") },
           { caption: "Sent, still waiting for an answer", post: prompt("prompt-sent") },
-          { caption: "Denied, then writing", post: SIGNIN },
         ],
       ]}
       start={{
@@ -31,7 +30,6 @@ export default function Frame() {
         sent: { said: ["Which customers grew most?"] },
         "prompt-open": { replying: true, draft: "Is this the staging database?" },
         "prompt-sent": { said: ["Is this the staging database?"] },
-        [SIGNIN.id]: { answer: "Deny", replying: true, draft: "Ten times is enough" },
       }}
     />
   );

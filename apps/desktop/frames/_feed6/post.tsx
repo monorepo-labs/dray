@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils";
 import type { PermissionOption } from "@/types/events";
 
 import type { Post } from "../_feed/data";
-import { Face, Media, ReplyBox } from "../_feed/feed";
+import { asks, Face, Media, ReplyBox } from "../_feed/feed";
 import Byline from "../_feed2/byline";
 import { PullRequest, Words, type Feed } from "../_feed2/feed";
 import Said from "../_feed2/said";
@@ -59,7 +59,16 @@ function Permission({ post, feed, size }: Part) {
       {feed.open(post.id) && (
         <div className="flex gap-1.5">
           {options.map((option) => (
-            <Allow key={option.id} option={option} size={size} onPick={() => feed.answer(post.id, option.label)} />
+            <Allow
+              key={option.id}
+              option={option}
+              size={size}
+              onPick={() => {
+                // Unsent text would hold the post here for good, with no box to clear it in.
+                feed.write(post.id, "");
+                feed.answer(post.id, option.label);
+              }}
+            />
           ))}
           {/* Without this the press blurs an empty box shut and the click opens it again. */}
           <span className="flex shrink-0" onMouseDown={(e) => e.preventDefault()}>
@@ -105,18 +114,18 @@ function Allow({ option, size, onPick }: { option: PermissionOption; size: Size;
   );
 }
 
-/// Like, Reply and Mark as read side by side at the post's left edge. Like hangs out by its own
-/// padding, so with no fill its heart lines up with the words. Reply opens the box
-/// in its own place and Like folds to its heart. A permission prompt has only the
-/// box, a question nothing.
+/// Like, Reply and Mark as read side by side at the post's left edge. Like hangs
+/// out by its own padding, so with no fill its heart lines up with the words.
+/// Reply opens the box in its own place and Like folds to its heart. An open permission prompt has
+/// only the box. A question, and anything answered, has nothing.
 export function Actions({ post, feed, size }: Part) {
   const { Reply } = useContext(Glyphs);
   const { liked, replying, draft } = feed.of(post.id);
-  const question = !!(post.answers || post.questions);
-  if (feed.open(post.id) && (question || !replying)) return null;
+  const prompt = asks(post);
+  if (prompt && !(post.permission && feed.open(post.id) && replying)) return null;
   return (
     <div data-actions="" className="flex items-center gap-1.5">
-      {!feed.open(post.id) && (
+      {!prompt && (
         <Button variant="ghost" aria-label="Like" aria-pressed={liked} onClick={() => feed.like(post.id)} className={cn("-ml-2.5", size.wide, replying && size.folded)}>
           <Heart key={String(liked)} className={cn("fill-current", liked ? "animate-in text-destructive duration-300 zoom-in-50" : "text-muted-foreground")} />
           {!replying && "Like"}
@@ -133,7 +142,7 @@ export function Actions({ post, feed, size }: Part) {
         >
           <ReplyBox post={post} feed={feed} className={cn("py-0 [&_input]:text-sm!", size.box)} />
         </div>
-      ) : question ? null : (
+      ) : (
         <Button variant="ghost" onClick={() => feed.reply(post.id)} className={size.wide}>
           <Reply className="text-muted-foreground" />
           Reply
