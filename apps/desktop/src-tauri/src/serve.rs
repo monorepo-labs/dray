@@ -2146,9 +2146,10 @@ async fn connection(
     // app compares with the newest one out. Set by release-cli.yml alone, so a
     // local build says none and is never offered an update. `dictation` is
     // whether a phone may send its recording here, so it knows to draw a mic:
-    // the Mac's always, a `dray-serve`'s once a model is ready (#1731), read
+    // the Tauri app's always, any other's once a model is ready (#1731), read
     // at connect. `transcription` is whether the models can be managed here,
-    // ready or not, and `app` what `dictation` alone used to say.
+    // ready or not. `app` is whether this is an installed app's own server, by
+    // which a client picks what to measure its version against.
     let dictation = cfg!(feature = "desktop") || crate::transcription::dictation_ready().await;
     let wake = match store::get_home_app_dir().await {
         Ok(home) => crate::cloud_machine::wake_route(&home).await,
@@ -2161,7 +2162,7 @@ async fn connection(
         "stale": stale(),
         "dictation": dictation,
         "transcription": crate::transcription::unsupported().is_none(),
-        "app": cfg!(feature = "desktop"),
+        "app": beside_app(),
         // A dev build's version is whatever its checkout says, never a release.
         "dev": cfg!(debug_assertions),
         // Read by the app to tag a session it starts here, as a closed value.
@@ -3660,6 +3661,32 @@ mod tests {
         let else_ = super::may_dictate("send_msg", false);
         super::BESIDE_APP.store(false, Relaxed);
         assert_eq!((island, others, else_), ([true; 6], [false; 6], true));
+    }
+
+    /// Clients offer an app's server app releases and a `dray-serve` CLI ones,
+    /// going by this alone where the build has no `desktop`.
+    #[cfg(not(feature = "desktop"))]
+    #[tokio::test]
+    async fn the_welcome_tells_an_apps_server_from_a_dray_serve() {
+        use std::sync::atomic::Ordering::Relaxed;
+        async fn app() -> Value {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("ws://{}", listener.local_addr().unwrap());
+            tokio::spawn(async move {
+                let (tcp, _) = listener.accept().await.unwrap();
+                connection(tcp, Sink::new(|_, _| {}), Hub::default(), "tok", Path::new("/nonexistent"), false).await.ok();
+            });
+            let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+            ws.send(Message::text(json!({ "v": PROTOCOL, "token": "tok" }).to_string())).await.unwrap();
+            let welcome = ws.next().await.unwrap().unwrap().into_text().unwrap();
+            serde_json::from_str::<Value>(&welcome).unwrap()["app"].clone()
+        }
+        let _one = HOSTING.lock().await;
+        let alone = app().await;
+        super::BESIDE_APP.store(true, Relaxed);
+        let beside = app().await;
+        super::BESIDE_APP.store(false, Relaxed);
+        assert_eq!((alone, beside), (json!(false), json!(true)));
     }
 
     #[cfg(feature = "desktop")]
