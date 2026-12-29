@@ -247,6 +247,11 @@ reads and drives it over the same WebSocket the desktop and iOS use
   press offers Edit and Delete bot (`delete_bot`, the desktop's confirm). A
   Learned row opens its diff (`bot_learned_diff`) with Undo under it
   (`bot_undo_learned`).
+- **Runs of Learned rows and of started tasks fold** (#2852, the desktop's
+  #2847) as "Messaged" does: "Memory 3 updates", "Learned" where the kinds
+  mix, and "Started [faces] 3 tasks". `botRows` works a run out from the log
+  and keeps the id its row was first drawn under, and `BotFolds` holds what is
+  open for the whole chat, so an opened run stays open as it grows at either end.
 - **A bot's attachments** (#1829, iOS's `BotAttachments`): under the Library
   in the Tasks sheet (`BotAttachments.kt`), every picture and recording in the
   bot's chat, newest first, read back ten at a time through `list_attachments`,

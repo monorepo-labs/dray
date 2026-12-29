@@ -50,6 +50,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -88,6 +89,8 @@ import com.yogesh.dray.model.Shot
 import com.yogesh.dray.model.TaskLine
 import com.yogesh.dray.model.chatTime
 import com.yogesh.dray.model.lessonKind
+import com.yogesh.dray.model.runKind
+import com.yogesh.dray.model.plural
 import com.yogesh.dray.model.prStatus
 import com.yogesh.dray.model.previewLine
 import com.yogesh.dray.model.runningLabel
@@ -131,6 +134,7 @@ import com.yogesh.dray.store.learnedDiff
 import com.yogesh.dray.store.setBotAutoMerge
 import com.yogesh.dray.store.undoLearned
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -295,16 +299,51 @@ fun lateCard(items: List<BotItem>, row: BotRow): Boolean {
     return items.subList(i + 1, items.size).count { it is BotItem.User } >= 3
 }
 
+/**
+ * What the reader has open in a bot's chat, held by the chat: a row scrolled away, or a lesson the
+ * next one folds into a run, loses what it remembers itself.
+ */
+class BotFolds(val scope: CoroutineScope, opened: List<String> = emptyList(), read: List<String> = emptyList()) {
+    /** Runs opened, by row id, and a lesson opened while alone. */
+    var runs by mutableStateOf(opened.toSet())
+        private set
+    /** Every id a row was drawn under, for `botRows`. */
+    val held = opened.toHashSet()
+    private val lessons = HashMap<String, LessonFold>().apply { read.forEach { put(it, LessonFold(reopen = true)) } }
+    /** Lessons whose change is on screen. */
+    val read get() = lessons.filterValues { it.open || it.reopen }.keys.toList()
+
+    fun set(id: String, open: Boolean) { runs = if (open) runs + id else runs - id }
+    fun lesson(id: String) = lessons.getOrPut(id) { LessonFold() }
+}
+
+/**
+ * One lesson's change: read once, open or not, and what came of an undo. `reopen`: it was open when
+ * the chat was left, and its change, which is not saved, is still to be read again.
+ */
+class LessonFold(var reopen: Boolean = false) {
+    var rows by mutableStateOf<List<DiffRow>?>(null)
+    var open by mutableStateOf(false)
+    var reading by mutableStateOf(false)
+    var busy by mutableStateOf(false)
+    var error by mutableStateOf<String?>(null)
+}
+
+/** Saved, so a task opened from a run comes back to the run still open, and to the change being read. */
+@Composable
+fun rememberBotFolds(chat: SessionKey, scope: CoroutineScope): BotFolds =
+    rememberSaveable(chat, saver = listSaver({ listOf(ArrayList(it.runs), ArrayList(it.read)) }, { (runs, read) -> BotFolds(scope, runs, read) })) { BotFolds(scope) }
+
 /** One row of a bot's chat with what goes above it: the NEW divider and a time label. */
 @Composable
-fun BotChatRow(key: SessionKey, rows: List<BotRow>, i: Int, items: List<BotItem>, newFrom: String?, openTask: (SessionKey) -> Unit, openSession: (SessionKey) -> Unit) {
+fun BotChatRow(key: SessionKey, rows: List<BotRow>, i: Int, items: List<BotItem>, newFrom: String?, folds: BotFolds, openTask: (SessionKey) -> Unit, openSession: (SessionKey) -> Unit) {
     val row = rows[i]
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(28.dp)) {
         if (row.id == newFrom) NewDivider()
         timeLabel(rows, i)?.let {
             Text(it, Modifier.fillMaxWidth().padding(top = 8.dp), style = Dray.Font.footnote.copy(color = Dray.tertiary), textAlign = TextAlign.Center)
         }
-        BotRowView(key, row, lateCard(items, row), openTask, openSession)
+        BotRowView(key, row, lateCard(items, row), folds, openTask, openSession)
     }
 }
 
@@ -372,9 +411,8 @@ fun BotUserBubble(text: String, images: List<ImageRef> = emptyList(), reaction: 
 }
 
 @Composable
-private fun BotRowView(key: SessionKey, row: BotRow, late: Boolean, openTask: (SessionKey) -> Unit, openSession: (SessionKey) -> Unit) {
+private fun BotRowView(key: SessionKey, row: BotRow, late: Boolean, folds: BotFolds, openTask: (SessionKey) -> Unit, openSession: (SessionKey) -> Unit) {
     val store = LocalStore.current
-    var expanded by remember { mutableStateOf(false) }
 
     /**
      * The task by its index entry, or by a prefix of its id as `dray session send` takes one: on the
@@ -390,8 +428,8 @@ private fun BotRowView(key: SessionKey, row: BotRow, late: Boolean, openTask: (S
     }
 
     @Composable
-    fun line(verb: String, chip: @Composable () -> Unit) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    fun line(verb: String, modifier: Modifier = Modifier, chip: @Composable () -> Unit) {
+        Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(verb, style = Dray.Font.subhead.copy(color = Dray.tertiary))
             chip()
         }
@@ -414,28 +452,41 @@ private fun BotRowView(key: SessionKey, row: BotRow, late: Boolean, openTask: (S
         Chip(bot?.id ?: id ?: name, bot, bot?.name ?: name, chat?.let { { openSession(it) } })
     }
 
-    when (row) {
-        is BotRow.Talk -> {
-            val seen = mutableSetOf<String>()
-            val parties = row.targets.filter { seen.add(task(it)?.id ?: it) }
-            if (parties.size == 1) line("Messaged") { taskChip(parties[0]) }
-            else Column(Modifier.animateContentSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                line("Messaged") {
-                    Row(Modifier.clickable { expanded = !expanded }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(horizontalArrangement = Arrangement.spacedBy((-8).dp)) {
-                            for (p in parties.take(3)) BotFace(task(p)?.id ?: p, size = 20.dp)
-                        }
-                        Text("${parties.size} tasks", style = Dray.Font.subhead)
-                        Chevron(expanded)
-                    }
-                }
-                if (expanded) Column(
-                    // The rail the opened list hangs on, as iOS draws it.
-                    Modifier.drawBehind { drawLine(Dray.border, Offset.Zero, Offset(0f, size.height), 1.dp.toPx()) }.padding(start = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) { for (p in parties) taskChip(p) }
+    @Composable
+    fun run(verb: String, head: @Composable () -> Unit, each: @Composable () -> Unit) {
+        val open = row.id in folds.runs
+        Column(Modifier.animateContentSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            line(verb, Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClickLabel = if (open) "Hide" else "Show") { folds.set(row.id, !open) }) {
+                head()
+                Chevron(open)
             }
+            if (open) Column(
+                // The rail the opened list hangs on, as iOS draws it.
+                Modifier.drawBehind { drawLine(Dray.border, Offset.Zero, Offset(0f, size.height), 1.dp.toPx()) }.padding(start = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) { each() }
         }
+    }
+
+    /** `ids` are tasks, each with the title to use where the index has none. */
+    @Composable
+    fun tasks(verb: String, alone: String, ids: List<Pair<String, String?>>) {
+        val parties = ids.distinctBy { (id, _) -> task(id)?.id ?: id }
+        parties.singleOrNull()?.let { (id, title) -> return line(alone) { taskChip(id, title) } }
+        run(verb, head = {
+            Row(horizontalArrangement = Arrangement.spacedBy((-8).dp)) {
+                for ((id, _) in parties.take(3)) BotFace(task(id)?.id ?: id, size = 20.dp)
+            }
+            Text("${parties.size} tasks", style = Dray.Font.subhead)
+        }) { for ((id, title) in parties) taskChip(id, title) }
+    }
+
+    when (row) {
+        is BotRow.Talk -> tasks("Messaged", "Messaged", row.items.map { it.target to null })
+        is BotRow.Started -> tasks("Started", "Started a new task", row.items.map { it.sessionId to it.title })
+        is BotRow.Lessons -> run(runKind(row.items.map { it.lesson }), head = {
+            Text(plural(row.items.size, "update"), style = Dray.Font.subhead)
+        }) { for (item in row.items) key(item.id) { LearnedRow(SessionKey(key.server, item.sessionId), item, folds) } }
         is BotRow.One -> when (val item = row.item) {
             is BotItem.User -> BotUserBubble(item.text, item.images, item.reaction, item.replyTo, item.id)
             // Passed back to the bot that asked, so not said to the reader: the row alone, the words
@@ -457,7 +508,10 @@ private fun BotRowView(key: SessionKey, row: BotRow, late: Boolean, openTask: (S
                 BotUserBubble(item.text, lines = 1)
             }
             is BotItem.BotSent -> line("Messaged") { botChip(item.botId, item.name) }
-            is BotItem.Learned -> LearnedRow(SessionKey(key.server, item.sessionId), item)
+            is BotItem.Learned -> LearnedRow(SessionKey(key.server, item.sessionId), item, folds) {
+                // The next lesson to land folds this one into a run, which has to open on what is being read.
+                folds.set(row.id, it)
+            }
             is BotItem.Secret -> SecretAnswerLine(item.answer, key.server)
             is BotItem.Sent -> {}
         }
@@ -605,75 +659,82 @@ private fun AutoMergeStrip(server: String, bot: Bot) {
  * which reverts that file or skill and tells the bot. The desktop's `LearnedLine`.
  */
 @Composable
-private fun LearnedRow(key: SessionKey, item: BotItem.Learned) {
+private fun LearnedRow(key: SessionKey, item: BotItem.Learned, folds: BotFolds, opened: (Boolean) -> Unit = {}) {
     val store = LocalStore.current
-    val scope = rememberCoroutineScope()
-    var rows by remember { mutableStateOf<List<DiffRow>?>(null) }
-    var open by remember { mutableStateOf(false) }
-    var reading by remember { mutableStateOf(false) }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
+    val fold = folds.lesson(item.id)
 
-    fun toggle() {
-        if (open) { open = false; return }
-        if (rows != null) { open = true; return }
-        if (reading) return
-        reading = true
-        error = null
-        scope.launch {
+    /** `asked`: by a tap, which is told why a read failed. */
+    fun show(asked: Boolean) {
+        if (fold.rows != null) { fold.open = true; return }
+        if (fold.reading) return
+        fold.reading = true
+        fold.error = null
+        folds.scope.launch {
             try {
                 val d = store.learnedDiff(key, item.commit, item.lesson.path)
-                rows = withContext(Dispatchers.Default) { unifiedDiff(d.before, d.after) }
-                open = true
+                fold.rows = withContext(Dispatchers.Default) { unifiedDiff(d.before, d.after) }
+                fold.open = true
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                error = e.message ?: "The change couldn't be read."
+                if (asked) fold.error = e.message ?: "The change couldn't be read."
             } finally {
-                reading = false
+                fold.reading = false
             }
         }
     }
 
+    fun toggle() {
+        val open = !fold.open
+        opened(open)
+        if (open) show(asked = true) else fold.open = false
+    }
+
+    LaunchedEffect(fold) {
+        if (!fold.reopen) return@LaunchedEffect
+        fold.reopen = false
+        show(asked = false)
+    }
+
     Column(Modifier.fillMaxWidth().animateContentSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
-            Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClickLabel = if (open) "Hide change" else "Show change", onClick = ::toggle),
+            Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClickLabel = if (fold.open) "Hide change" else "Show change", onClick = ::toggle),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(lessonKind(item.lesson), style = Dray.Font.subhead.copy(color = Dray.tertiary))
             Text(
-                item.lesson.summary, Modifier.weight(1f, fill = false), maxLines = if (open) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis,
+                item.lesson.summary, Modifier.weight(1f, fill = false), maxLines = if (fold.open) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis,
                 style = Dray.Font.subhead.copy(
                     color = Dray.text.copy(alpha = if (item.undone) 0.5f else 0.8f),
                     textDecoration = if (item.undone) TextDecoration.LineThrough else null,
                 ),
             )
-            if (reading) CircularProgressIndicator(Modifier.size(12.dp), color = Dray.tertiary, strokeWidth = 1.5.dp)
-            else Chevron(open)
+            if (fold.reading) CircularProgressIndicator(Modifier.size(12.dp), color = Dray.tertiary, strokeWidth = 1.5.dp)
+            else Chevron(fold.open)
         }
-        val r = rows
-        if (open && r != null) {
+        val r = fold.rows
+        if (fold.open && r != null) {
             LearnedDiff(item.lesson.path, r)
             if (item.undone) Text("Undone", style = Dray.Font.footnote.copy(color = Dray.tertiary))
             else Row(
-                Modifier.clip(CircleShape).clickable(enabled = !busy) {
-                    busy = true
-                    error = null
-                    scope.launch {
+                Modifier.clip(CircleShape).clickable(enabled = !fold.busy) {
+                    fold.busy = true
+                    fold.error = null
+                    folds.scope.launch {
                         runCatching { store.undoLearned(key, item.commit, item.lesson.path) }
-                            .onFailure { error = it.message ?: "Couldn't undo it." }
-                        busy = false
+                            .onFailure { fold.error = it.message ?: "Couldn't undo it." }
+                        fold.busy = false
                     }
                 }.padding(horizontal = 6.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Icon(Icons.AutoMirrored.Outlined.Undo, null, Modifier.size(16.dp), tint = if (busy) Dray.tertiary else Dray.secondary)
-                Text(if (busy) "Undoing…" else "Undo", style = Dray.Font.footnote.copy(color = if (busy) Dray.tertiary else Dray.secondary))
+                Icon(Icons.AutoMirrored.Outlined.Undo, null, Modifier.size(16.dp), tint = if (fold.busy) Dray.tertiary else Dray.secondary)
+                Text(if (fold.busy) "Undoing…" else "Undo", style = Dray.Font.footnote.copy(color = if (fold.busy) Dray.tertiary else Dray.secondary))
             }
         }
-        error?.let { Text(sentence(it), style = Dray.Font.footnote.copy(color = Dray.destructive)) }
+        fold.error?.let { Text(sentence(it), style = Dray.Font.footnote.copy(color = Dray.destructive)) }
     }
 }
 
