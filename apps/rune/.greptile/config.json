@@ -6,7 +6,7 @@
   "rules": [
     {
       "id": "rune-pinned-commit",
-      "rule": "We build on one commit of anomalyco/rune: the `rev` on the `rune = ` line of apps/rune/Cargo.toml. The clone you have may be newer. Judge a Rune call by the source at that commit, and where you could only read newer source, say so in the comment instead of reporting a call as missing or misused."
+      "rule": "We build on one commit of anomalyco/rune: the `rev` on the `rune = ` line of apps/rune/Cargo.toml. The clone you get is Rune's newest, often a thousand commits ahead, so read files at our commit where you can (`git show <rev>:<path>`). Judge a Rune call by the source at that commit, and where you could only read newer source, say so in the comment instead of reporting a call as missing or misused."
     },
     {
       "id": "rune-own-patches",

@@ -100,7 +100,7 @@ Update your section of PARTS.md, then open the PR, with the label from the start
 gh pr create --draft --label rune --base worktree-ivory-topaz-lagoon
 ```
 
-The `rune` label keeps Greptile off it; Claude reviews it instead. In the PR, put your snapshots beside React's, and list every case from the notes you did not do.
+The `rune` label keeps Greptile off it, on purpose; Claude reviews it instead. A PR without the label is Greptile's, which gets the same rules and Rune's source from [.greptile](.greptile/config.json). In the PR, put your snapshots beside React's, and list every case from the notes you did not do.
 
 ## Rune
 
