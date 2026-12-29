@@ -176,10 +176,19 @@ index dd306401..c561a2de 100644
      };
  
 diff --git a/packages/desktop/apps/browser-engine/src/cdp_ledger/dispatch.rs b/packages/desktop/apps/browser-engine/src/cdp_ledger/dispatch.rs
-index 3390fe39..ec921c4d 100644
+index 3390fe39..34f7fcea 100644
 --- a/packages/desktop/apps/browser-engine/src/cdp_ledger/dispatch.rs
 +++ b/packages/desktop/apps/browser-engine/src/cdp_ledger/dispatch.rs
-@@ -41,6 +41,26 @@ fn send_cdp_or_reject(
+@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
+ use cef::{ImplBrowser, ImplBrowserHost};
+ use serde_json::{Value, json};
+ 
+-use crate::frame_authority::{Dispatch, Post};
++use crate::frame_authority::{COVERED_SHOT, Dispatch, Post};
+ use crate::output::Output;
+ use crate::wire::EngineMsg;
+ 
+@@ -41,6 +41,43 @@ fn send_cdp_or_reject(
      true
  }
  
@@ -192,33 +201,69 @@ index 3390fe39..ec921c4d 100644
 +    out_tx: &Output,
 +    method: &str,
 +    params: Value,
++    post: Post,
 +) {
 +    let pending = CdpPending::Raw {
 +        request_id,
 +        max_bytes: max_cdp_response_bytes(method),
-+        typed: Some((Post::None, None)),
++        typed: Some((post, None)),
 +        reach: None,
 +        is_tracing_start: false,
 +    };
 +    send_cdp_or_reject(tab_id, request_id, t, next_cdp_id, out_tx, pending, method, params, None);
 +}
 +
++/// Takes the pictures no extension frame shows in, and refuses the others.
++pub(crate) fn send_held_shots(tab_id: u64, t: &crate::engine::ManagedTab, next_cdp_id: &AtomicI32, out_tx: &Output) {
++    let (shots, rev) = {
++        let mut ledger = t.cdp_ledger.lock().unwrap();
++        (ledger.take_shots(), ledger.exclusion_revision)
++    };
++    for shot in shots {
++        if shot.covered {
++            send_cdp_err(out_tx, tab_id, shot.request, COVERED_SHOT);
++        } else {
++            let method = "Page.captureScreenshot";
++            send_dray_cdp(tab_id, shot.request, t, next_cdp_id, out_tx, method, shot.params, Post::Shot(rev));
++        }
++    }
++}
++
  /// Validates and dispatches one `HostMsg::TypedCdpCall`: whole extension tabs are refused,
  /// `Input.*` routes through the serialized per-tab [`crate::input_guard::InputGuard`],
  /// `Page.handleJavaScriptDialog` refuses while a user prompt/leave dialog is active, profiling is
+@@ -166,6 +203,12 @@ pub(crate) fn handle_typed_cdp_call(
+             }
+             Post::None
+         }
++        Ok(Dispatch::Send(Post::Shot(_))) if surface != crate::engine::Surface::Clean => {
++            if !t.cdp_ledger.lock().unwrap().hold_shot(request_id, params) {
++                send_cdp_err(out_tx, tab_id, request_id, COVERED_SHOT);
++            }
++            return;
++        }
+         Ok(Dispatch::Send(post)) => post,
+     };
+     let started_trace = method == "Tracing.start";
 diff --git a/packages/desktop/apps/browser-engine/src/cdp_ledger/mod.rs b/packages/desktop/apps/browser-engine/src/cdp_ledger/mod.rs
-index c590701c..40fb258d 100644
+index c590701c..11e21974 100644
 --- a/packages/desktop/apps/browser-engine/src/cdp_ledger/mod.rs
 +++ b/packages/desktop/apps/browser-engine/src/cdp_ledger/mod.rs
-@@ -16,7 +16,7 @@ use crate::frame_authority::Reach;
+@@ -16,12 +16,12 @@ use crate::frame_authority::Reach;
  use crate::output::Output;
  use crate::wire::EngineMsg;
  
 -pub(crate) use dispatch::{handle_site_cookies, handle_typed_cdp_call};
-+pub(crate) use dispatch::{handle_site_cookies, handle_typed_cdp_call, send_dray_cdp};
++pub(crate) use dispatch::{handle_site_cookies, handle_typed_cdp_call, send_dray_cdp, send_held_shots};
  pub use observer::TabCdpObserver;
  pub(crate) use observer::{dispatch_ready_first_load, dispatch_released_url_retry};
  pub(crate) use scanner::{TopLevelCdp, scan_top_level_cdp};
+ 
+-pub(super) const EXTENSION_SURFACE: &str =
++pub(crate) const EXTENSION_SURFACE: &str =
+     "Agent browser tools cannot read or act on extension pages or tabs with extension frames.";
+ 
+ /// Hard engine-side byte cap on `Runtime.evaluate` / `Runtime.callFunctionOn` CDP responses
 @@ -68,7 +68,7 @@ pub(crate) fn granted_origin(
      t.cdp_ledger.lock().unwrap().granted_origin(reach, &|o| permissions.has_inherited_default_grant(o))
  }
@@ -228,6 +273,22 @@ index c590701c..40fb258d 100644
      let _ = out_tx.send(EngineMsg::CdpResponse { tab_id, request_id, ok, result });
  }
  
+diff --git a/packages/desktop/apps/browser-engine/src/cdp_ledger/observer/events.rs b/packages/desktop/apps/browser-engine/src/cdp_ledger/observer/events.rs
+index 16286d83..cf9d5a3f 100644
+--- a/packages/desktop/apps/browser-engine/src/cdp_ledger/observer/events.rs
++++ b/packages/desktop/apps/browser-engine/src/cdp_ledger/observer/events.rs
+@@ -103,7 +103,10 @@ impl TabCdpObserver {
+         // requests are never forwarded.
+         if !obs.forward
+             || method.starts_with("ServiceWorker.")
+-            || (self.extensions_active && method.starts_with("Page."))
++            // Dray's tabs go by where their page went.
++            || (self.extensions_active
++                && method.starts_with("Page.")
++                && !(method == "Page.frameNavigated" && params["frame"]["parentId"].is_null()))
+             || matches!(method.as_str(), "Page.frameRequestedNavigation" | "Page.windowOpen")
+             || whole_tab
+             || blocked
 diff --git a/packages/desktop/apps/browser-engine/src/cef_runtime.rs b/packages/desktop/apps/browser-engine/src/cef_runtime.rs
 index d35ea469..4a0226bb 100644
 --- a/packages/desktop/apps/browser-engine/src/cef_runtime.rs
@@ -290,8 +351,65 @@ index d35ea469..4a0226bb 100644
              // (`mac_app::decide_cookie_key`), while keeping `--use-mock-keychain` for every other
              // signature, `OPENCODE_BROWSER_MOCK_KEYCHAIN=1` runs and a locked or missing keychain,
              // so no run ever prompts; `Profile::open` keeps mock-key runs out of a Keychain profile.
+diff --git a/packages/desktop/apps/browser-engine/src/context/extensions.rs b/packages/desktop/apps/browser-engine/src/context/extensions.rs
+index 7cc6d618..a4333225 100644
+--- a/packages/desktop/apps/browser-engine/src/context/extensions.rs
++++ b/packages/desktop/apps/browser-engine/src/context/extensions.rs
+@@ -26,7 +26,7 @@ fn is_blocked_file_url(url: &str) -> bool {
+     browser_policy::is_file_scheme(cur)
+ }
+ 
+-fn allow_non_file_url(url: &str) -> bool {
++pub(super) fn allow_non_file_url(url: &str) -> bool {
+     !is_blocked_file_url(url)
+ }
+ 
+@@ -111,7 +111,7 @@ pub fn disallow_extension_file_access(ext_id: &str, normalized_path: &str) -> bo
+         return false;
+     }
+     let path_id = generate_id_for_normalized_path(normalized_path);
+-    let Some(ctx) = cef::request_context_get_global_context() else { return false };
++    let Some(ctx) = crate::dray::extension_context() else { return false };
+     let key = CefString::from("extensions.settings");
+     if ctx.has_preference(Some(&key)) == 0 || ctx.can_set_preference(Some(&key)) == 0 {
+         return false;
+@@ -151,7 +151,7 @@ pub fn disallow_extension_file_access(ext_id: &str, normalized_path: &str) -> bo
+ /// global `CefRequestContext` (`native_messaging.blocklist = ["*"]`, empty allowlist, user-level
+ /// hosts disabled). Runs alongside C++ `PermissionsData` stripping of `nativeMessaging`.
+ pub fn lockdown_global_native_messaging() {
+-    let Some(ctx) = cef::request_context_get_global_context() else { return };
++    let Some(ctx) = crate::dray::extension_context() else { return };
+     for (name, items) in [("native_messaging.blocklist", &["*"][..]), ("native_messaging.allowlist", &[][..])] {
+         let _ = write_global_pref(&ctx, name, |val| {
+             let Some(mut list) = cef::list_value_create() else { return false };
+@@ -165,6 +165,16 @@ pub fn lockdown_global_native_messaging() {
+     let _ = set_optional_bool_pref(&ctx, "native_messaging.user_level_hosts", false);
+ }
+ 
++/// Lets extensions Chromium was handed as a folder, as all of ours are, start again by themselves.
++/// Outside its developer mode it turns one off for good at its first `chrome.runtime.reload`, which
++/// is how a password manager clears its memory as it locks.
++pub fn allow_reloads() {
++    let Some(ctx) = crate::dray::extension_context() else { return };
++    if !set_optional_bool_pref(&ctx, "extensions.ui.developer_mode", true) {
++        eprintln!("context: an extension that starts itself again will stay off");
++    }
++}
++
+ /// Post-load fail-closed verification (`review-rd274.md` Round-3 §1a + deny-by-default lockdown):
+ /// reads back Chromium's persisted `extensions.settings.<loaded_id>` after `Extensions.loadUnpacked`
+ /// succeeds and requires ALL THREE:
+@@ -177,7 +187,7 @@ pub fn lockdown_global_native_messaging() {
+ /// uninstalls the extension before a single line of SW JS runs.
+ pub fn verify_extension_file_access_disabled(loaded_id: &str) -> bool {
+     const EXTENSION_ALLOW_FILE_ACCESS: i32 = 1 << 2;
+-    let Some(ctx) = cef::request_context_get_global_context() else { return false };
++    let Some(ctx) = crate::dray::extension_context() else { return false };
+     let key = CefString::from("extensions.settings");
+     // Each parent stays bound while its children are read (see `disallow_extension_file_access`).
+     let Some(settings) = ctx.preference(Some(&key)) else { return false };
 diff --git a/packages/desktop/apps/browser-engine/src/context/isolated.rs b/packages/desktop/apps/browser-engine/src/context/isolated.rs
-index 63b7c58b..68ead364 100644
+index 63b7c58b..96657b2a 100644
 --- a/packages/desktop/apps/browser-engine/src/context/isolated.rs
 +++ b/packages/desktop/apps/browser-engine/src/context/isolated.rs
 @@ -81,6 +81,8 @@ pub(super) struct ContextEntry {
@@ -334,7 +452,20 @@ index 63b7c58b..68ead364 100644
                  prefs::apply_context_prefs(ctx, proxy.as_ref(), self.require_proxy)
                      && (self.resource_filter.is_none() || prefs::set_and_verify_bool_pref(ctx, "printing.enabled", false))
              });
-@@ -257,6 +267,7 @@ pub(super) fn create_isolated_context(
+@@ -244,6 +254,12 @@ wrap_request_context_handler! {
+             if !self.ready.load(Ordering::Acquire) {
+                 return Some(UrlFilterResourceHandler::new(is_about_blank, deny_all));
+             }
++            // As `DefaultRequestContextHandler` has it: no extension reads a file.
++            let initiator = request_initiator.map(CefString::to_string).unwrap_or_default();
++            if self.lasting && (browser.is_none() || browser_policy::extension_origin(&initiator)) {
++                use super::extensions::allow_non_file_url;
++                return Some(UrlFilterResourceHandler::new(allow_non_file_url, allow_non_file_url));
++            }
+             self.resource_filter.as_ref().and_then(|hook| {
+                 hook(browser, frame, request, is_navigation, is_download, request_initiator, disable_default_handling)
+             })
+@@ -257,6 +273,7 @@ pub(super) fn create_isolated_context(
      ready_loads: Arc<Mutex<Vec<DeferredOutcome>>>,
      pump: Sender<crate::Event>,
      hooks: ContextHooks,
@@ -342,7 +473,7 @@ index 63b7c58b..68ead364 100644
  ) -> Result<ContextEntry, &'static str> {
      let initialized = Arc::new(AtomicBool::new(false));
      let prefs_ok = Arc::new(AtomicBool::new(false));
-@@ -276,13 +287,14 @@ pub(super) fn create_isolated_context(
+@@ -276,13 +293,14 @@ pub(super) fn create_isolated_context(
          Arc::new(Mutex::new(hooks.on_initialized)),
          hooks.resource_filter,
          pump,
@@ -359,7 +490,7 @@ index 63b7c58b..68ead364 100644
          accept_language_list: CefString::default(),
          cookieable_schemes_list: CefString::default(),
          cookieable_schemes_exclude_defaults: i32::from(hooks.exclude_default_cookie_schemes),
-@@ -300,5 +312,6 @@ pub(super) fn create_isolated_context(
+@@ -300,5 +318,6 @@ pub(super) fn create_isolated_context(
          ready,
          proxy: proxy_arc,
          deferred_loads,
@@ -367,10 +498,19 @@ index 63b7c58b..68ead364 100644
      })
  }
 diff --git a/packages/desktop/apps/browser-engine/src/context/mod.rs b/packages/desktop/apps/browser-engine/src/context/mod.rs
-index 9c3250e0..2f950901 100644
+index 9c3250e0..ecbec9e1 100644
 --- a/packages/desktop/apps/browser-engine/src/context/mod.rs
 +++ b/packages/desktop/apps/browser-engine/src/context/mod.rs
-@@ -215,6 +215,25 @@ impl ContextPool {
+@@ -54,7 +54,7 @@ mod prefs;
+ 
+ pub use extensions::{
+     DefaultRequestContextHandler, canonical_extension_load_path, disallow_extension_file_access,
+-    generate_id_for_normalized_path, lockdown_global_native_messaging,
++    allow_reloads, generate_id_for_normalized_path, lockdown_global_native_messaging,
+     verify_extension_file_access_disabled,
+ };
+ pub use isolated::{ContextHooks, ResourceHook};
+@@ -215,6 +215,33 @@ impl ContextPool {
          g
      }
  
@@ -393,10 +533,18 @@ index 9c3250e0..2f950901 100644
 +        !self.entries[&key].initialized.load(Ordering::Acquire)
 +    }
 +
++    /// A lasting profile's context, once it is up.
++    pub fn profile_context(&self, kind: &ContextKind) -> Option<RequestContext> {
++        let ContextKind::Preview { workspace, .. } = kind else { return None };
++        let key = ContextKey::Preview { workspace: workspace.trim().to_owned(), grant: String::new() };
++        let entry = self.entries.get(&key).filter(|e| e.lasting && e.ready.load(Ordering::Acquire))?;
++        Some(entry.ctx.clone())
++    }
++
      /// Resolves (or creates) the partitioned `CefRequestContext` for `kind` with default hooks.
      pub fn resolve(
          &mut self,
-@@ -255,6 +274,8 @@ impl ContextPool {
+@@ -255,6 +282,8 @@ impl ContextPool {
                  if ws.is_empty() || gr.is_empty() {
                      return Err(ProxyFatal::new("browser.context.invalid"));
                  }
@@ -405,7 +553,7 @@ index 9c3250e0..2f950901 100644
                  (ContextKey::Preview { workspace: ws.to_owned(), grant: gr.to_owned() }, None, false)
              }
              ContextKind::Artifact { artifact_id } => {
-@@ -298,6 +319,7 @@ impl ContextPool {
+@@ -298,6 +327,7 @@ impl ContextPool {
                  self.ready_loads.clone(),
                  self.pump.clone(),
                  hooks,
@@ -413,7 +561,7 @@ index 9c3250e0..2f950901 100644
              )
              .map_err(ProxyFatal::new)?;
              self.entries.insert(key.clone(), entry);
-@@ -486,7 +508,7 @@ impl ContextPool {
+@@ -486,7 +516,7 @@ impl ContextPool {
              ContextKind::Default | ContextKind::Private => None,
              ContextKind::Preview { workspace, grant } => Some(ContextKey::Preview {
                  workspace: workspace.trim().to_owned(),
@@ -423,7 +571,7 @@ index 9c3250e0..2f950901 100644
              ContextKind::Artifact { artifact_id } => Some(ContextKey::Artifact(artifact_id.trim().to_owned())),
              ContextKind::RemoteServer { server_id, .. } => Some(ContextKey::RemoteServer(server_id.trim().to_owned())),
 diff --git a/packages/desktop/apps/browser-engine/src/engine.rs b/packages/desktop/apps/browser-engine/src/engine.rs
-index 0c882b81..1bd6fc5b 100644
+index 0c882b81..ca3684eb 100644
 --- a/packages/desktop/apps/browser-engine/src/engine.rs
 +++ b/packages/desktop/apps/browser-engine/src/engine.rs
 @@ -57,6 +57,8 @@ pub(crate) struct ManagedTab {
@@ -447,7 +595,22 @@ index 0c882b81..1bd6fc5b 100644
          crate::host_clipboard::fail_all_pending(&self.browser, &self.host_clipboard_writes);
          let reg = self._cdp_reg.take();
          let host = self.host.clone();
-@@ -142,6 +149,7 @@ pub struct EngineManager {
+@@ -130,18 +137,20 @@ pub struct EngineManager {
+     mach_port: Arc<AtomicU32>,
+     out_tx: crate::output::Output,
+     events: std::sync::mpsc::Sender<crate::Event>,
+-    extensions: Option<crate::extensions::ExtensionHost>,
++    extensions: Option<crate::extensions::profiles::Profiles>,
+     rejected_exts: Vec<String>,
+     app_handles_ext_tabs: bool,
+     next_ext_open_req: u64,
+     pending_ext_opens: HashMap<u64, (String, i64, String)>,
+     unmanaged_ext_tabs: usize,
+-    seed_probe: Option<BrowserHost>,
++    /// By profile.
++    seed_probe: HashMap<String, BrowserHost>,
+     next_ext_tab_id: u64,
+     pub(super) next_cdp_id: Arc<AtomicI32>,
      next_eref: u64,
      /// Agent commands waiting, in arrival order, for their tab's `WebAuthn.enable` reply.
      passkey_held: Vec<HostMsg>,
@@ -455,7 +618,16 @@ index 0c882b81..1bd6fc5b 100644
      default_locked: bool, // `context::lock_chrome_services` held on `Default`
      pub(super) ext_clipboard_write_ids: Arc<Mutex<HashSet<String>>>,
      pub(super) registered_ext_ids: Arc<Mutex<HashSet<String>>>,
-@@ -197,6 +205,7 @@ impl EngineManager {
+@@ -189,7 +198,7 @@ impl EngineManager {
+         launch_mode: crate::startup::LaunchMode,
+         #[cfg(windows)] gpu: Option<Arc<crate::d3d_frames::Gpu>>,
+         #[cfg(target_os = "linux")] transport: crate::dmabuf_frames::Transport,
+-        extensions: Option<crate::extensions::ExtensionHost>,
++        extensions: Option<crate::extensions::profiles::Profiles>,
+         rejected_exts: Vec<String>,
+     ) -> Self {
+         if let Some(global) = cef::request_context_get_global_context() {
+@@ -197,6 +206,7 @@ impl EngineManager {
              crate::permissions::scrub_legacy_content_settings(&global);
              crate::context::disable_non_proxied_udp(&global);
          }
@@ -463,7 +635,13 @@ index 0c882b81..1bd6fc5b 100644
          // Chrome services official lacks, off on `Default` too; else `Default` tabs are refused (N9).
          let default_locked = cef::request_context_get_global_context().is_some_and(|g| crate::context::lock_chrome_services(&g));
          let ext_clipboard_write_ids = Arc::new(Mutex::new(extensions.as_ref().map(|e| e.clipboard_write_ext_ids()).unwrap_or_default()));
-@@ -222,6 +231,7 @@ impl EngineManager {
+@@ -217,11 +227,12 @@ impl EngineManager {
+             next_ext_open_req: 1,
+             pending_ext_opens: HashMap::new(),
+             unmanaged_ext_tabs: 0,
+-            seed_probe: None,
++            seed_probe: HashMap::new(),
+             next_ext_tab_id: 1_000_000,
              next_cdp_id: Arc::new(AtomicI32::new(100)),
              next_eref: 1,
              passkey_held: Vec::new(),
@@ -471,7 +649,7 @@ index 0c882b81..1bd6fc5b 100644
              default_locked,
              ext_clipboard_write_ids,
              registered_ext_ids,
-@@ -260,7 +270,10 @@ impl EngineManager {
+@@ -260,7 +271,10 @@ impl EngineManager {
          for t in self.tabs.values() {
              t.cpu_shm.lock().unwrap().reset_for_disconnect();
              crate::host_clipboard::fail_all_pending(&t.browser, &t.host_clipboard_writes);
@@ -482,7 +660,7 @@ index 0c882b81..1bd6fc5b 100644
          self.previews.cancel_all_proxies();
          self.downloads.cancel_all_pending_saves();
          self.on_disconnect_lifecycle();
-@@ -270,10 +283,17 @@ impl EngineManager {
+@@ -270,10 +284,17 @@ impl EngineManager {
          if self.refuse_if_controlled_tab_blocked(&msg) {
              return true;
          }
@@ -500,7 +678,7 @@ index 0c882b81..1bd6fc5b 100644
          self.handle_msg(msg)
      }
  
-@@ -350,6 +370,7 @@ impl Drop for EngineManager {
+@@ -350,6 +371,7 @@ impl Drop for EngineManager {
  
  pub(crate) use extensions::{Surface, classify_surface};
  mod dispatch;
@@ -538,10 +716,109 @@ index 23ecb43b..39bf00d9 100644
                  self.ensure_tab_unfrozen(tab_id);
                  self.set_user_reclaimed(tab_id, false);
 diff --git a/packages/desktop/apps/browser-engine/src/engine/extensions.rs b/packages/desktop/apps/browser-engine/src/engine/extensions.rs
-index 3b6f7f8b..3a0df564 100644
+index 3b6f7f8b..2eb741a2 100644
 --- a/packages/desktop/apps/browser-engine/src/engine/extensions.rs
 +++ b/packages/desktop/apps/browser-engine/src/engine/extensions.rs
-@@ -564,7 +564,7 @@ impl EngineManager {
+@@ -42,7 +42,7 @@ impl EngineManager {
+     }
+ 
+     pub fn shutdown_extensions(&mut self) {
+-        if let Some(probe) = self.seed_probe.take() {
++        for (_, probe) in self.seed_probe.drain() {
+             probe.close_browser(1);
+         }
+         if let Some(ext) = &self.extensions {
+@@ -183,13 +183,13 @@ impl EngineManager {
+     }
+ 
+     pub(super) fn cmd_extension_metrics(&self, request_id: u64) {
+-        let metrics = self.extensions.as_ref().map(|e| e.metrics.clone()).unwrap_or_default();
++        let metrics = self.extensions.as_ref().map(|e| e.metrics()).unwrap_or_default();
+         let _ = self.out_tx.send(EngineMsg::ExtensionMetrics { request_id, metrics });
+     }
+ 
+-    pub(super) fn run_ext_effects(&mut self, effects: Vec<crate::extensions::ExtEffect>) {
++    pub(super) fn run_ext_effects(&mut self, effects: crate::extensions::profiles::Effects) {
+         use crate::extensions::ExtEffect;
+-        for effect in effects {
++        for (profile, effect) in effects {
+             match effect {
+                 ExtEffect::OpenTab { ext_id, url, active, reply_to } => {
+                     if self.app_handles_ext_tabs {
+@@ -208,7 +208,8 @@ impl EngineManager {
+                         }
+                         let _ = self.out_tx.send(EngineMsg::ExtensionOpenTab {
+                             request_id,
+-                            ext_id,
++                            // The client knows no profiles, and the app has to know which one asks.
++                            ext_id: format!("{ext_id}@{profile}"),
+                             url,
+                             active,
+                         });
+@@ -232,7 +233,7 @@ impl EngineManager {
+                             1.0,
+                             active,
+                             Vec::new(),
+-                            ContextKind::Default,
++                            crate::dray::context_for(&profile),
+                             None,
+                             false,
+                             false,
+@@ -346,9 +347,9 @@ impl EngineManager {
+                         });
+                     }
+                 }
+-                ExtEffect::OpenSeedProbe { url } => self.open_seed_probe(&url),
++                ExtEffect::OpenSeedProbe { url } => self.open_seed_probe(&profile, &url),
+                 ExtEffect::CloseSeedProbe => {
+-                    if let Some(probe) = self.seed_probe.take() {
++                    if let Some(probe) = self.seed_probe.remove(&profile) {
+                         probe.close_browser(1);
+                     }
+                 }
+@@ -424,17 +425,16 @@ impl EngineManager {
+                     let _ = self.out_tx.send(EngineMsg::ExtensionNotificationClear { ext_id, notif_id });
+                 }
+                 ExtEffect::WakeExtensionWorker { ext_id } => {
+-                    if !self.extensions.as_ref().is_some_and(|e| e.is_loaded_extension(&ext_id)) {
++                    if !self.extensions.as_ref().is_some_and(|e| e.is_loaded_extension(&profile, &ext_id)) {
+                         continue;
+                     }
+                     static SW_WAKE_SEQ: AtomicU64 = AtomicU64::new(0);
+                     let host = self
+                         .tabs
+                         .values()
+-                        .find(|t| !t.isolated && !t.prompts.agent_driven.load(Ordering::Acquire))
+-                        .or_else(|| self.tabs.values().find(|t| !t.isolated))
++                        .find(|t| crate::dray::profile(&t.context) == Some(profile.as_str()))
+                         .map(|t| t.host.clone())
+-                        .or_else(|| self.seed_probe.clone());
++                        .or_else(|| self.seed_probe.get(&profile).cloned());
+                     if let Some(host) = host {
+                         let base = crate::extensions::sw_wake::SW_WAKE_ID_BASE
+                             + ((SW_WAKE_SEQ.fetch_add(2, Ordering::Relaxed) % 9_000_000) as i32);
+@@ -452,15 +452,16 @@ impl EngineManager {
+         }
+     }
+ 
+-    pub(super) fn open_seed_probe(&mut self, url: &str) {
+-        if self.seed_probe.is_some() {
+-            if let Some(ext) = &mut self.extensions {
++    pub(super) fn open_seed_probe(&mut self, profile: &str, url: &str) {
++        let mut ctx = self.extensions.as_ref().and_then(|e| e.context(profile));
++        if ctx.is_none() || self.seed_probe.contains_key(profile) {
++            if let Some(ext) = self.extensions.as_mut().and_then(|e| e.expecting(Some(profile))) {
+                 ext.cancel_expected_target();
+             }
+             return;
+         }
+         let Some(ext_id) = crate::extensions::manifest::extension_id_from_url(url).map(str::to_owned) else {
+-            if let Some(ext) = &mut self.extensions {
++            if let Some(ext) = self.extensions.as_mut().and_then(|e| e.expecting(Some(profile))) {
+                 ext.cancel_expected_target();
+             }
+             return;
+@@ -564,7 +565,7 @@ impl EngineManager {
              self.downloads.clone(),
              null_out.clone(),
          );
@@ -550,6 +827,70 @@ index 3b6f7f8b..3a0df564 100644
          let jsdialog = TabDialogHandler::new(
              u64::MAX,
              prompt_shared.clone(),
+@@ -624,27 +625,29 @@ impl EngineManager {
+             Some(&CefString::from(url)),
+             Some(&browser_settings),
+             None,
+-            None,
++            ctx.as_mut(),
+         ) {
+             if let Some(host) = browser.host() {
+                 host.was_hidden(1);
+-                self.seed_probe = Some(host);
+-            } else if let Some(ext) = &mut self.extensions {
++                crate::dray::made_browser();
++                self.seed_probe.insert(profile.to_owned(), host);
++            } else if let Some(ext) = self.extensions.as_mut().and_then(|e| e.expecting(Some(profile))) {
+                 ext.cancel_expected_target();
+             }
+-        } else if let Some(ext) = &mut self.extensions {
++        } else if let Some(ext) = self.extensions.as_mut().and_then(|e| e.expecting(Some(profile))) {
+             ext.cancel_expected_target();
+         }
+     }
+ 
+     pub(super) fn expect_ext_tab_target(
+         &mut self,
++        profile: Option<&str>,
+         isolated: bool,
+         is_preview: bool,
+         is_popup: bool,
+         allowed_ext_url: Option<&str>,
+     ) {
+-        let Some(ext) = &mut self.extensions else {
++        let Some(ext) = self.extensions.as_mut().and_then(|e| e.expecting(profile)) else {
+             return;
+         };
+         if isolated || is_preview {
+@@ -662,6 +665,7 @@ impl EngineManager {
+ 
+     pub(super) fn notify_ext_tab_opened(
+         &mut self,
++        profile: &str,
+         tab_id: u64,
+         initial_url: &str,
+         width_pt: f32,
+@@ -675,6 +679,7 @@ impl EngineManager {
+             .as_mut()
+             .map(|ext| {
+                 ext.on_tab_opened(
++                    profile,
+                     tab_id,
+                     initial_url,
+                     width_pt.round() as i32,
+diff --git a/packages/desktop/apps/browser-engine/src/engine/lifecycle.rs b/packages/desktop/apps/browser-engine/src/engine/lifecycle.rs
+index 61fd51f8..13609816 100644
+--- a/packages/desktop/apps/browser-engine/src/engine/lifecycle.rs
++++ b/packages/desktop/apps/browser-engine/src/engine/lifecycle.rs
+@@ -405,7 +405,7 @@ impl EngineManager {
+             || self.downloads.has_active()
+             || self.cookies.has_in_flight()
+             || self.contexts.has_pending_loads()
+-            || self.extensions.as_ref().is_some_and(crate::extensions::ExtensionHost::has_in_flight)
++            || self.extensions.as_ref().is_some_and(crate::extensions::profiles::Profiles::has_in_flight)
+         {
+             return true;
+         }
 diff --git a/packages/desktop/apps/browser-engine/src/engine/nav.rs b/packages/desktop/apps/browser-engine/src/engine/nav.rs
 index e327908c..3cf11323 100644
 --- a/packages/desktop/apps/browser-engine/src/engine/nav.rs
@@ -568,10 +909,59 @@ index e327908c..3cf11323 100644
                  tab_id, t.download_gen, id, action, &t.browser, &t.host, &roots, block_downloads, &self.downloads,
              );
 diff --git a/packages/desktop/apps/browser-engine/src/engine/open_tab.rs b/packages/desktop/apps/browser-engine/src/engine/open_tab.rs
-index 20077936..d0d77998 100644
+index 20077936..5eeaf7c9 100644
 --- a/packages/desktop/apps/browser-engine/src/engine/open_tab.rs
 +++ b/packages/desktop/apps/browser-engine/src/engine/open_tab.rs
-@@ -162,8 +162,9 @@ impl EngineManager {
+@@ -24,11 +24,11 @@ impl EngineManager {
+         self.send_refused(tab_id, fatal.reason);
+     }
+ 
+-    fn abort_open_tab(&mut self, tab_id: u64, preview_grant: Option<&Arc<PreviewGrant>>, cancel_ext_target: bool) {
++    fn abort_open_tab(&mut self, tab_id: u64, preview_grant: Option<&Arc<PreviewGrant>>, expected_in: Option<&str>) {
+         crate::input_fps::remove_pane(tab_id);
+         self.release_preview(tab_id, preview_grant);
+         self.release_tab_context(tab_id);
+-        if cancel_ext_target && let Some(ext) = &mut self.extensions {
++        if let Some(ext) = self.extensions.as_mut().and_then(|e| e.expecting(expected_in)) {
+             ext.cancel_expected_target();
+         }
+         self.send_refused(tab_id, "browser.context.unavailable");
+@@ -65,6 +65,11 @@ impl EngineManager {
+                 ext.on_tab_closed(tab_id);
+             }
+         }
++        let (page, context) = self.extension_page(context, is_popup);
++        let (url, allow_extension_pages, ext_open_request_id) = match &page {
++            Some((request, page)) => (page.as_str(), true, (*request != 0).then_some(*request)),
++            None => (url, allow_extension_pages && is_popup, ext_open_request_id),
++        };
+         // Normalize legacy `isolated: true` into a dedicated per-tab `ContextKind::Private`.
+         let mut effective_context = if isolated_flag && context.is_default() && preview_spec.is_none() {
+             crate::wire::ContextKind::Private
+@@ -110,11 +115,13 @@ impl EngineManager {
+             let init = if resolved_ctx.defer_initial_load { "about:blank".to_owned() } else { internal };
+             (init, display, true, false, false)
+         } else {
+-            let isolated = effective_context.is_isolated();
++            // A lasting profile's pages have extensions, as `Default`'s do.
++            let isolated = effective_context.is_isolated() && !crate::dray::is_profile(&effective_context);
+             let allow_ext = allow_extension_pages && !isolated && !agent_driven;
+             let is_popup_valid = is_popup && allow_ext;
+             let loaded_ext_list: Vec<String> = if allow_ext {
+-                self.extensions.as_ref().map(|e| e.list_actions().into_iter().map(|a| a.ext_id).collect()).unwrap_or_default()
++                let folder = crate::dray::profile(&effective_context);
++                self.extensions.as_ref().zip(folder).map(|(e, folder)| e.ids_in(folder)).unwrap_or_default()
+             } else {
+                 Vec::new()
+             };
+@@ -156,14 +163,16 @@ impl EngineManager {
+             context_ready = resolved_ctx.ready;
+             deferred_initial = resolved_ctx.deferred_initial;
+             tab_generation = resolved_ctx.generation;
++            self.start_profile_extensions(&effective_context);
+             self.seed_remote_partition(&effective_context);
+             let sign_in_defers = !resolved_ctx.defer_initial_load
+                 && self.gate_remote_open(&effective_context, tab_id, tab_generation, target_url);
              if sign_in_defers {
                  deferred_initial.store(true, Ordering::Release);
              }
@@ -582,7 +972,15 @@ index 20077936..d0d77998 100644
                  resolved_ctx.defer_initial_load || sign_in_defers,
                  is_allowed_ext_url.is_some(),
                  target_url,
-@@ -273,19 +274,21 @@ impl EngineManager {
+@@ -175,6 +184,7 @@ impl EngineManager {
+             (init, display, isolated, allow_ext, is_popup_valid)
+         };
+         let is_preview = preview_grant.is_some();
++        let profile = crate::dray::profile(&effective_context).map(str::to_owned);
+         let file_roots = Arc::new(Mutex::new(if is_preview { Vec::new() } else { file_roots }));
+         let allowed_ext_ids = Arc::new(Mutex::new(allowed_ext_list));
+         let view_state = Arc::new(Mutex::new(ViewRectState {
+@@ -273,19 +283,21 @@ impl EngineManager {
          );
          let download_gen = self.downloads.alloc_tab_gen();
          let download_alive = Arc::new(AtomicBool::new(true));
@@ -607,13 +1005,35 @@ index 20077936..d0d77998 100644
          );
          let jsdialog = crate::prompts::TabDialogHandler::new(
              tab_id, self.prompt_shared.clone(), prompts.clone(), preview_grant.clone(), self.out_tx.clone(),
-@@ -370,14 +373,21 @@ impl EngineManager {
-         // Tell ExtensionHost what kind of OSR target CEF is about to create synchronously.
-         self.expect_ext_tab_target(isolated, is_preview, is_popup, is_allowed_ext_url.as_deref());
+@@ -298,7 +310,7 @@ impl EngineManager {
+             tab_id, self.out_tx.clone(), Arc::new(crate::find::FindState::default()),
+         );
+         let ext_menus = (!isolated && !is_popup && preview_grant.is_none())
+-            .then(|| self.extensions.as_ref().map(|e| e.context_menu_catalog()))
++            .then(|| self.extensions.as_ref()?.context_menu_catalog(profile.as_deref()?))
+             .flatten();
+         let context_menu = crate::menu::TabContextMenuHandler::new(
+             tab_id, self.prompt_shared.clone(), prompts.clone(), file_roots.clone(),
+@@ -363,34 +375,44 @@ impl EngineManager {
+         // Hard fail-closed invariant: an isolated or preview tab must NEVER open without a
+         // dedicated `CefRequestContext` (falling back to `None` would open it inside `Default`).
+         if ((effective_context.is_isolated() || is_preview) && req_ctx.is_none()) || (req_ctx.is_none() && !self.default_locked) {
+-            self.abort_open_tab(tab_id, preview_grant.as_ref(), false);
++            self.abort_open_tab(tab_id, preview_grant.as_ref(), None);
+             return;
+         }
  
+-        // Tell ExtensionHost what kind of OSR target CEF is about to create synchronously.
+-        self.expect_ext_tab_target(isolated, is_preview, is_popup, is_allowed_ext_url.as_deref());
+-
 -        let Some(browser) = cef::browser_host_create_browser_sync(
 +        crate::dray::set_shared_texture(shared_texture);
 +        let Ok(popup) = self.take_popup(tab_id, &effective_context, url) else { return };
++        // Tell ExtensionHost what kind of OSR target CEF is about to create synchronously. A page's
++        // pop-up it has seen already.
++        if popup.is_none() {
++            self.expect_ext_tab_target(profile.as_deref(), isolated, is_preview, is_popup, is_allowed_ext_url.as_deref());
++        }
 +        let adopted = popup.as_ref().and_then(|p| {
 +            p.attach(client.clone());
 +            prompts.set_pending_top_url(Some(url.to_owned()));
@@ -631,7 +1051,23 @@ index 20077936..d0d77998 100644
              if let Some(req_id) = ext_open_request_id
                  && let Some((sid, rpc_id, _)) = self.pending_ext_opens.remove(&req_id)
                  && let Some(ext) = &mut self.extensions
-@@ -413,7 +423,7 @@ impl EngineManager {
+             {
+                 ext.fail_tab_create(&sid, rpc_id, "Could not create browser tab.");
+             }
+-            self.abort_open_tab(tab_id, preview_grant.as_ref(), true);
++            self.abort_open_tab(tab_id, preview_grant.as_ref(), profile.as_deref());
+             return;
+         };
+         let Some(host) = browser.host() else {
+-            self.abort_open_tab(tab_id, preview_grant.as_ref(), true);
++            self.abort_open_tab(tab_id, preview_grant.as_ref(), profile.as_deref());
+             return;
+         };
++        crate::dray::made_browser();
+         // Initial visibility, FPS throttling, and GPU frame ring release are applied
+         // uniformly via `self.on_tab_opened` right after insertion into `self.tabs`.
+ 
+@@ -413,7 +435,7 @@ impl EngineManager {
                  selection, clipboard_gate, host_clipboard_writes, input_guard, emulation_scale, internal_picked, pending_clears,
                  prompts, menu: menu_state, download_gen, prior_download_gens, download_alive,
                  context: effective_context, last_loading: false, generation: tab_generation,
@@ -640,7 +1076,7 @@ index 20077936..d0d77998 100644
                  render_mode: lifecycle::TabRenderMode::AwakeBackground, awake,
                  shown: focused,
                  frames,
-@@ -434,6 +444,12 @@ impl EngineManager {
+@@ -434,11 +456,17 @@ impl EngineManager {
              self.send_color_scheme(&t.host, dark);
          }
          self.on_tab_opened(tab_id, focused, is_popup);
@@ -653,11 +1089,26 @@ index 20077936..d0d77998 100644
          if !had_awake && self.has_awake_tabs() {
              self.cookies.flush_on_wake(&self.contexts);
          }
+-        if !isolated && !is_preview && !is_popup {
+-            self.notify_ext_tab_opened(tab_id, &initial_url, width_pt, height_pt, focused, ext_open_request_id, agent_driven);
++        if !is_preview && !is_popup && let Some(profile) = &profile {
++            self.notify_ext_tab_opened(profile, tab_id, &initial_url, width_pt, height_pt, focused, ext_open_request_id, agent_driven);
+         }
+         if let Some(reason) = refused_reason {
+             self.send_refused(tab_id, reason);
 diff --git a/packages/desktop/apps/browser-engine/src/engine/picks.rs b/packages/desktop/apps/browser-engine/src/engine/picks.rs
-index bd5d0d1a..4066474c 100644
+index bd5d0d1a..19a5fc09 100644
 --- a/packages/desktop/apps/browser-engine/src/engine/picks.rs
 +++ b/packages/desktop/apps/browser-engine/src/engine/picks.rs
-@@ -59,6 +59,8 @@ impl EngineManager {
+@@ -14,6 +14,7 @@ impl EngineManager {
+     pub fn poll_picks(&mut self) {
+         for (&tab_id, t) in &self.tabs {
+             crate::cdp_ledger::flush_outbox(&t.cdp_ledger, &t.host);
++            crate::cdp_ledger::send_held_shots(tab_id, t, &self.next_cdp_id, &self.out_tx);
+             crate::input_guard::pump(
+                 tab_id,
+                 &t.input_guard,
+@@ -59,6 +60,8 @@ impl EngineManager {
                  clears.push(clear);
              }
          }
@@ -666,6 +1117,256 @@ index bd5d0d1a..4066474c 100644
          self.poll_cookie_mirror();
          for clear in clears {
              if let Some(tab) = self.tabs.get(&clear.tab_id) {
+diff --git a/packages/desktop/apps/browser-engine/src/engine/profile_cookies.rs b/packages/desktop/apps/browser-engine/src/engine/profile_cookies.rs
+index b60b3172..deb728aa 100644
+--- a/packages/desktop/apps/browser-engine/src/engine/profile_cookies.rs
++++ b/packages/desktop/apps/browser-engine/src/engine/profile_cookies.rs
+@@ -325,8 +325,10 @@ impl EngineManager {
+     /// that was a remote partition's last tab, the cookie mirror for that partition stops.
+     pub(super) fn release_tab_context(&mut self, tab_id: u64) {
+         self.cookies.cancel_tab_gate(tab_id);
+-        if let Some(crate::context::ContextKey::RemoteServer(id)) = self.contexts.release_tab(tab_id) {
+-            self.cookies.on_partition_dropped(&id);
++        match self.contexts.release_tab(tab_id) {
++            Some(crate::context::ContextKey::RemoteServer(id)) => self.cookies.on_partition_dropped(&id),
++            Some(crate::context::ContextKey::Preview { workspace, .. }) => self.close_profile_extensions(&workspace),
++            _ => {}
+         }
+     }
+ }
+diff --git a/packages/desktop/apps/browser-engine/src/extensions/cdp/bindings.rs b/packages/desktop/apps/browser-engine/src/extensions/cdp/bindings.rs
+index 30a5fec0..feb20b3f 100644
+--- a/packages/desktop/apps/browser-engine/src/extensions/cdp/bindings.rs
++++ b/packages/desktop/apps/browser-engine/src/extensions/cdp/bindings.rs
+@@ -303,11 +303,9 @@ impl ExtensionHost {
+         else {
+             return;
+         };
+-        // Bounded candidate window (<= 49 IDs, saturating arithmetic — zero overflow / OOM).
++        // Bounded: every profile's tabs count in one row, so these can be far apart.
+         let base = self.ext_last_known_session_id.get(ext_id).copied().unwrap_or(0).max(seed);
+-        let lo = base.saturating_sub(16).max(1);
+-        let hi = base.saturating_add(32);
+-        let candidates: Vec<i32> = (lo..=hi).collect();
++        let candidates: Vec<i32> = crate::dray::tab_ids(base).collect();
+         let probe_id = self.next_probe_id;
+         self.next_probe_id += 1;
+         self.probe_in_flight.insert(
+@@ -363,6 +361,7 @@ impl ExtensionHost {
+             map.insert(remaining_unbound[0], cid);
+             *last_known = (*last_known).max(cid);
+         }
++        crate::dray::saw_tab_id(*last_known);
+         if let Some(cid) = self.active_chromium_tab_id_for(ext_id) {
+             self.broadcast_active_tab_for(ext_id, cid);
+         }
+@@ -375,7 +374,7 @@ impl ExtensionHost {
+         };
+         let prev_last = self.ext_last_known_session_id.get(ext_id).copied().unwrap_or(0);
+         let min_ok = seed.saturating_sub(16).max(1);
+-        let max_ok = prev_last.max(seed).saturating_add(64);
++        let max_ok = (*crate::dray::tab_ids(prev_last.max(seed)).end()).saturating_add(32);
+         if cid < min_ok || cid > max_ok {
+             return;
+         }
+@@ -392,6 +391,7 @@ impl ExtensionHost {
+             map.insert(tab.engine_tab_id, cid);
+             let last_known = self.ext_last_known_session_id.entry(ext_id.to_owned()).or_insert(0);
+             *last_known = (*last_known).max(cid);
++            crate::dray::saw_tab_id(cid);
+             self.announce_active_tab_for(ext_id);
+         }
+     }
+diff --git a/packages/desktop/apps/browser-engine/src/extensions/cdp/replies.rs b/packages/desktop/apps/browser-engine/src/extensions/cdp/replies.rs
+index 95f2a74d..b036392a 100644
+--- a/packages/desktop/apps/browser-engine/src/extensions/cdp/replies.rs
++++ b/packages/desktop/apps/browser-engine/src/extensions/cdp/replies.rs
+@@ -332,6 +332,7 @@ impl ExtensionHost {
+             self.seed_eval_id = None;
+             if let Some(seed_val) = msg.pointer("/result/result/value").and_then(Value::as_i64).and_then(valid_chromium_id) {
+                 self.seed_session_id = Some(seed_val);
++                crate::dray::saw_tab_id(seed_val);
+                 self.trigger_tab_id_probes_all();
+             }
+             effects.push(ExtEffect::CloseSeedProbe);
+diff --git a/packages/desktop/apps/browser-engine/src/extensions/mod.rs b/packages/desktop/apps/browser-engine/src/extensions/mod.rs
+index 9fb1bb09..6185588b 100644
+--- a/packages/desktop/apps/browser-engine/src/extensions/mod.rs
++++ b/packages/desktop/apps/browser-engine/src/extensions/mod.rs
+@@ -24,6 +24,7 @@ pub mod integrity;
+ mod lifecycle;
+ pub mod manifest;
+ pub mod pipe;
++pub mod profiles;
+ mod rpc;
+ mod shared;
+ pub mod sw_wake;
+@@ -43,7 +44,8 @@ use serde_json::{Value, json};
+ 
+ use self::integrity::VerifiedExtension;
+ use self::manifest::{ExtensionManifest, extension_label, extension_page_url};
+-use self::pipe::{CdpPipe, PipeInbound};
++use self::pipe::PipeInbound;
++use self::profiles::HostPipe;
+ use tab_lifecycle::ExtTabLifecycle;
+ 
+ pub(super) const WINDOW_ID: i32 = 1;
+@@ -315,7 +317,7 @@ pub(super) struct ProbeInFlight {
+ }
+ 
+ pub struct ExtensionHost {
+-    pub(super) pipe: CdpPipe,
++    pub(super) pipe: HostPipe,
+     inbound_rx: Receiver<PipeInbound>,
+     wake_pending: Arc<AtomicBool>,
+     next_cdp_id: i64,
+@@ -380,8 +382,8 @@ pub struct ExtensionHost {
+ }
+ 
+ impl ExtensionHost {
+-    pub fn new(
+-        pipe: CdpPipe,
++    fn new(
++        pipe: HostPipe,
+         inbound_rx: Receiver<PipeInbound>,
+         wake_pending: Arc<AtomicBool>,
+         stub_dirs_by_id: HashMap<String, PathBuf>,
+diff --git a/packages/desktop/apps/browser-engine/src/frame_authority.rs b/packages/desktop/apps/browser-engine/src/frame_authority.rs
+index 3cb1eebc..5992c532 100644
+--- a/packages/desktop/apps/browser-engine/src/frame_authority.rs
++++ b/packages/desktop/apps/browser-engine/src/frame_authority.rs
+@@ -19,6 +19,7 @@ pub const INTERNAL_ID_BASE: i32 = 1_600_000_000;
+ 
+ pub(crate) const EXTENSION_FRAME: &str = "Agent browser tools cannot use extension frames: the frame shows an extension's document, which runs with that extension's privileges. Omit frameID to use the page around it, or use another frame from browser.frames({tabID}).";
+ pub(crate) const UNAVAILABLE_FRAME: &str = "Frame is unavailable. Call browser.frames({tabID}) and use a current frameID from this tab; omit frameID for the main frame.";
++pub(crate) const COVERED_SHOT: &str = "A browser extension shows something of its own on this page, such as a password manager's menu, and no picture is taken of that. Take the focus off the field, or ask the user to close it, and try again.";
+ pub(crate) const UNPREPARED: &str = "This page's frames could not be prepared for agent browser tools. Reload the page and retry.";
+ 
+ #[derive(Clone, Copy, PartialEq, Eq)]
+@@ -37,6 +38,8 @@ pub enum Post {
+     Resolve(String),
+     /// `DOM.getNodeForLocation`: the hit frame must be usable.
+     Hit,
++    /// `Page.captureScreenshot`: no extension frame may have come since, by `exclusion_revision`.
++    Shot(u64),
+     /// `Page.getFrameTree`: ingest, then remove excluded subtrees before the app sees it.
+     Tree,
+ }
+@@ -69,6 +72,16 @@ enum Internal {
+     Guard { session: String },
+     Prepare { session: Option<String> },
+     Tree { session: Option<String> },
++    /// Where an extension frame is on the page, for the picture waiting to know (`hold_shot`).
++    Cover { shot: u64, session: Option<String> },
++}
++
++/// A picture of a page with extension frames in it, until it is known whether one shows.
++pub struct HeldShot {
++    pub request: u64,
++    pub params: Value,
++    left: usize,
++    pub covered: bool,
+ }
+ 
+ #[derive(Default, Clone, Copy, PartialEq, Eq)]
+@@ -149,6 +162,7 @@ pub struct EngineCdpLedger {
+     /// frame/context change, overflow, or `Unprepared`) so unrelated background ad/analytics
+     /// subframes reloading do not cause false `InputGuard` refusals.
+     pub exclusion_revision: u64,
++    shots: Vec<HeldShot>,
+ }
+ 
+ impl EngineCdpLedger {
+@@ -556,6 +570,7 @@ impl EngineCdpLedger {
+             }
+             "DOM.getNodeForLocation" => Ok(Dispatch::Send(Post::Hit)),
+             "Page.getFrameTree" => Ok(Dispatch::Send(Post::Tree)),
++            "Page.captureScreenshot" => Ok(Dispatch::Send(Post::Shot(self.exclusion_revision))),
+             _ => Ok(Dispatch::Send(Post::None)),
+         }
+     }
+@@ -564,6 +579,8 @@ impl EngineCdpLedger {
+     pub fn finish_typed(&mut self, post: &Post, session: Option<&str>, result: &mut Value) -> Result<(), String> {
+         match post {
+             Post::None => Ok(()),
++            Post::Shot(rev) if *rev != self.exclusion_revision && self.has_excluded() => Err(COVERED_SHOT.into()),
++            Post::Shot(_) => Ok(()),
+             Post::Frame(fid) => self.post_check(fid),
+             Post::Resolve(fid) => {
+                 let oid = result.get("object").and_then(|o| o.get("objectId")).and_then(Value::as_str);
+@@ -602,6 +619,54 @@ impl EngineCdpLedger {
+         }
+     }
+ 
++    /// Keeps a picture back until it is known whether an extension frame shows in it: a password
++    /// manager's menu lists sign-ins. False where nobody can tell.
++    pub fn hold_shot(&mut self, request: u64, params: Value) -> bool {
++        let mut frames: Vec<(String, Option<String>)> = self
++            .frames
++            .iter()
++            .filter(|(_, f)| f.extension && !f.parent.as_deref().is_some_and(|p| self.excluded(p)))
++            .map(|(id, f)| (id.clone(), f.parent.as_ref().and_then(|p| self.frames.get(p)?.session.clone())))
++            .collect();
++        let unlisted = |id: &&String| !self.frames.contains_key(*id);
++        frames.extend(self.extension_targets.values().filter(unlisted).map(|id| (id.clone(), None)));
++        if frames.is_empty() || self.overflow {
++            return false;
++        }
++        self.shots.push(HeldShot { request, params, left: frames.len(), covered: false });
++        for (id, session) in frames {
++            let track = Internal::Cover { shot: request, session: session.clone() };
++            let ask = self.msg("DOM.getFrameOwner", json!({ "frameId": id }), session.as_deref(), Some(track));
++            self.outbox.push(ask);
++        }
++        true
++    }
++
++    /// The pictures whose answer is in.
++    pub fn take_shots(&mut self) -> Vec<HeldShot> {
++        let (done, held) = std::mem::take(&mut self.shots).into_iter().partition(|s| s.left == 0);
++        self.shots = held;
++        done
++    }
++
++    /// A frame's element, then its box. One without a box isn't drawn.
++    fn on_cover(&mut self, shot: u64, session: Option<String>, ok: bool, body: Option<&Value>) -> Vec<String> {
++        let node = body.filter(|_| ok).and_then(|b| b.get("backendNodeId")?.as_i64());
++        if let Some(node) = node {
++            let track = Internal::Cover { shot, session: session.clone() };
++            return vec![self.msg("DOM.getBoxModel", json!({ "backendNodeId": node }), session.as_deref(), Some(track))];
++        }
++        let undrawn = body.is_some_and(|b| b.to_string().contains("Could not compute box model"));
++        let small = body.filter(|_| ok).map(|b| &b["model"]).is_some_and(|m| {
++            m["width"].as_f64().is_some_and(|w| w < 3.0) || m["height"].as_f64().is_some_and(|h| h < 3.0)
++        });
++        if let Some(held) = self.shots.iter_mut().find(|s| s.request == shot) {
++            held.left = held.left.saturating_sub(1);
++            held.covered |= !undrawn && !small;
++        }
++        Vec::new()
++    }
++
+     fn prune(&self, tree: &mut Value) {
+         if let Some(children) = tree.get_mut("childFrames").and_then(Value::as_array_mut) {
+             children.retain(|c| {
+@@ -1085,6 +1150,7 @@ impl EngineCdpLedger {
+                 }
+                 Some(out)
+             }
++            Internal::Cover { shot, session } => Some(self.on_cover(shot, session, ok, body)),
+             Internal::Resume { worker: true, .. } => Some(Vec::new()),
+             Internal::Resume { session, worker: false } if !ok && !gone && live(&Some(session.clone())) => Some(self.unprepare()),
+             Internal::Prepare { session } if !ok && !gone && live(&session) => Some(self.unprepare()),
+@@ -1098,6 +1164,9 @@ impl EngineCdpLedger {
+         self.state = ArmState::Unprepared;
+         self.exclusion_revision = self.exclusion_revision.wrapping_add(1);
+         self.internal.clear();
++        for held in &mut self.shots {
++            (held.left, held.covered) = (0, true);
++        }
+         self.guarded_ext_frames.clear();
+         self.guard_waiters.clear();
+         let sessions: Vec<String> = self.web_sessions.keys().chain(self.extension_targets.keys()).cloned().collect();
 diff --git a/packages/desktop/apps/browser-engine/src/handlers/request.rs b/packages/desktop/apps/browser-engine/src/handlers/request.rs
 index a9bb9058..27f88824 100644
 --- a/packages/desktop/apps/browser-engine/src/handlers/request.rs
@@ -704,8 +1405,21 @@ index a9bb9058..27f88824 100644
                  } else {
                      // Reject synthetic modifier-click bypasses (e.g. `new MouseEvent('click', { ctrlKey: true })`)
                      // without a real user gesture by converting to the blocked-popup bar (`review-rd-engine.md`).
+diff --git a/packages/desktop/apps/browser-engine/src/input_guard.rs b/packages/desktop/apps/browser-engine/src/input_guard.rs
+index 0058b167..3b759c08 100644
+--- a/packages/desktop/apps/browser-engine/src/input_guard.rs
++++ b/packages/desktop/apps/browser-engine/src/input_guard.rs
+@@ -642,7 +642,7 @@ fn is_ambiguous_focused_url(url: &str) -> bool {
+ /// every ancestor's `url()` with `input_document` AND consulting `EngineCdpLedger`/`TabPrompts` so
+ /// `about:blank`/`about:srcdoc` (including `?`/`#`) frames that inherited a `chrome-extension://`
+ /// origin fail closed (`chromium.ts:1121-1124, 2552`; READER-12 #444 Blocker #4 & Round-2 #2).
+-fn check_focused_frame(browser: &Browser, ledger: &Mutex<EngineCdpLedger>, prompts: &TabPrompts) -> Result<(), &'static str> {
++pub(crate) fn check_focused_frame(browser: &Browser, ledger: &Mutex<EngineCdpLedger>, prompts: &TabPrompts) -> Result<(), &'static str> {
+     let Some(main) = browser.main_frame() else { return Err(CHANGED) };
+     let main_id = CefString::from(&main.identifier()).to_string();
+     let Some(mut cur) = browser.focused_frame() else { return Err(CHANGED) };
 diff --git a/packages/desktop/apps/browser-engine/src/lib.rs b/packages/desktop/apps/browser-engine/src/lib.rs
-index 5aee4d9a..afcd60b2 100644
+index 5aee4d9a..435821c5 100644
 --- a/packages/desktop/apps/browser-engine/src/lib.rs
 +++ b/packages/desktop/apps/browser-engine/src/lib.rs
 @@ -13,6 +13,7 @@ mod d3d_frames;
@@ -736,7 +1450,23 @@ index 5aee4d9a..afcd60b2 100644
      /// Linux: a tab's frames can't come the way they do.
      #[cfg(target_os = "linux")]
      FramesFailed(dmabuf_frames::Failure),
-@@ -515,6 +520,8 @@ fn run_browser_inner(
+@@ -500,21 +505,15 @@ fn run_browser_inner(
+         main_args_override,
+     );
+     context::lockdown_global_native_messaging();
+-    let menu_storage_dir = _cef.download_roots().profile.join("opencode-ext-menus");
+     let ext_host = ext_pipe_bundle.map(|(pipe, rx_in, wake)| {
+         pipe.mark_adopted_by_cef();
+-        extensions::ExtensionHost::new(
+-            pipe,
+-            rx_in,
+-            wake,
+-            stub_dirs_by_id,
+-            stub_root.clone(),
+-            Some(menu_storage_dir),
+-        )
++        extensions::profiles::Profiles::new(pipe, rx_in, wake, stub_dirs_by_id, stub_root.clone(), events.clone())
+     });
      step("cef_initialized");
      #[cfg(windows)]
      modal_pump::install();
@@ -745,7 +1475,7 @@ index 5aee4d9a..afcd60b2 100644
  
      let (out_tx, out_rx) = output::Output::channel();
      {
-@@ -679,6 +686,10 @@ fn run_browser_inner(
+@@ -679,6 +678,10 @@ fn run_browser_inner(
                      manager.on_tab_meta(tab_id, url, title, loading, audible);
                      true
                  }
@@ -756,7 +1486,7 @@ index 5aee4d9a..afcd60b2 100644
                  Event::WebNav(sig) => {
                      #[cfg(target_os = "macos")]
                      step_pump_cadence(&mut pump_state, PumpEvent::Activity(Instant::now()));
-@@ -689,6 +700,31 @@ fn run_browser_inner(
+@@ -689,6 +692,31 @@ fn run_browser_inner(
          };
      }
  
@@ -788,7 +1518,7 @@ index 5aee4d9a..afcd60b2 100644
      'run: loop {
          // What already waits goes before CEF's work, so the app's first messages (Hello, the tab
          // it opens) don't queue behind it; at most a turn's worth, so CEF's work keeps its turn.
-@@ -719,8 +755,12 @@ fn run_browser_inner(
+@@ -719,8 +747,12 @@ fn run_browser_inner(
                  pump_at = None;
              }
              last_pump = now;
@@ -802,7 +1532,7 @@ index 5aee4d9a..afcd60b2 100644
              // A person's print dialog keeps this call until it closes: meanwhile its loop runs
              // the engine's turn (`modal_pump`), so the app's messages and the other tabs go on.
              #[cfg(windows)]
-@@ -745,7 +785,19 @@ fn run_browser_inner(
+@@ -745,7 +777,19 @@ fn run_browser_inner(
              });
          }
          #[cfg(target_os = "macos")]
@@ -823,7 +1553,7 @@ index 5aee4d9a..afcd60b2 100644
          #[cfg(target_os = "linux")]
          let run_loop_hit_cap = glib_pump::drain(MAX_DRAIN);
          in_autorelease_pool(|| manager.poll_frames());
-@@ -762,6 +814,8 @@ fn run_browser_inner(
+@@ -762,6 +806,8 @@ fn run_browser_inner(
          let cap_at = last_pump + pump_state.cap();
          #[cfg(any(target_os = "macos", target_os = "linux"))]
          let cap_at = if run_loop_hit_cap { cap_at.min(now + BURST_PUMP_DELAY) } else { cap_at };
@@ -832,7 +1562,7 @@ index 5aee4d9a..afcd60b2 100644
          let frame_wake = manager.next_frame_wake(now, FRAME_RETRY);
          let cookie_wake = manager.next_cookie_wake(now, has_awake);
          let wake = [pump_at, Some(cap_at), quit_at, frame_wake, cookie_wake]
-@@ -789,6 +843,7 @@ fn run_browser_inner(
+@@ -789,6 +835,7 @@ fn run_browser_inner(
              break;
          }
      }

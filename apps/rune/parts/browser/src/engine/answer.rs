@@ -9,7 +9,7 @@ use rune::AppHandle;
 use serde_json::{Value, json};
 use ui_base::{App, Reply, Work};
 
-use super::{Engine, Focus, browser_dir, files, find, find_mut, history, profiles};
+use super::{Engine, Focus, browser_dir, extend, files, find, find_mut, history, profiles};
 use crate::calls::web;
 
 /// How long a copy waits for the cookies of the profile it is made of.
@@ -27,11 +27,11 @@ const NOT_COPIED: [&str; 8] = [
     "dray-tabs.json",
 ];
 
-fn text(args: &Value, name: &str) -> String {
+pub(super) fn text(args: &Value, name: &str) -> String {
     args[name].as_str().unwrap_or_default().into()
 }
 
-fn id(args: &Value, name: &str) -> Option<i32> {
+pub(super) fn id(args: &Value, name: &str) -> Option<i32> {
     args[name].as_i64().and_then(|id| i32::try_from(id).ok())
 }
 
@@ -57,6 +57,9 @@ pub fn answer(cmd: &str, args: &Value, app: &mut App) -> Option<Work> {
             }
             Ok(Value::Null)
         }));
+    }
+    if cmd.starts_with("browser_extension") {
+        return extend::answer(cmd, args, app);
     }
     let session = text(args, "sessionId");
     let reply = match cmd {

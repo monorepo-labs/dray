@@ -1,6 +1,7 @@
 //! `./snap browser`
 
 use part_browser::Browser;
+use part_browser::extensions::{Adding, Extension, Review};
 use part_browser::prompts::{Ask, Asked, DialogKind, Form, Open, PermissionKind};
 use part_browser::settings::{COPY_FROM, Naming};
 use part_browser::web::{Field, Pane, Viewport, Web};
@@ -360,7 +361,67 @@ fn main() {
             n.edit = TextEdit::new("Work");
             n.confirming = Some("p-7f3a".into());
         }),
+        ("settings-extensions", |app| {
+            settings(app);
+            extensions(app);
+            app.part_mut::<Adding>().removing = Some("nngceckbapebfimnlniiiahkandclblb".into());
+        }),
+        ("settings-extension-asks", |app| {
+            settings(app);
+            extensions(app);
+            app.part_mut::<Adding>().review = Some(Review {
+                name: "1Password – Password Manager".into(),
+                version: "8.12.51.2".into(),
+                access: vec![
+                    "Read and change all your data on all websites".into(),
+                    "Talk to apps on this computer".into(),
+                ],
+                works: true,
+                ..Review::default()
+            });
+        }),
+        ("extensions-menu", |app| {
+            page(app, json!({}));
+            extensions(app);
+            let menu = format!("browser/{ID}/extensions");
+            app.open_menu(&menu, At::Key(menu.clone(), Side::Bottom));
+        }),
     ]);
+}
+
+fn extensions(app: &mut App) {
+    let one = |id: &str, name: &str, version: &str, on: bool| {
+        let options = Some(format!("chrome-extension://{id}/options.html"));
+        let (id, name, version) = (id.into(), name.into(), version.into());
+        Extension {
+            id,
+            name,
+            version,
+            on,
+            options,
+            ..Extension::default()
+        }
+    };
+    web(app).extensions = vec![
+        one(
+            "ddkjiahejlhfcafbddmgiahcphecmpfh",
+            "uBlock Origin Lite",
+            "2026.1228.1533",
+            true,
+        ),
+        one(
+            "nngceckbapebfimnlniiiahkandclblb",
+            "Bitwarden Password Manager",
+            "2026.11.3",
+            true,
+        ),
+        one(
+            "aeblfdkhhhdcdjpifhhbdiojplfjncoa",
+            "1Password – Password Manager",
+            "8.12.51.2",
+            false,
+        ),
+    ];
 }
 
 /// The page with a question of its own.
@@ -391,7 +452,7 @@ fn password(again: bool) -> Ask {
 
 fn settings(app: &mut App) {
     world(app);
-    app.stage((640.0, 360.0), |app| {
+    app.stage((640.0, 640.0), |app| {
         let tab = app.draw(Place::SettingsTab("browser")).unwrap_or_else(el);
         col().w_full().padding(24.0).fill(app.look().sheet()).child(tab)
     });

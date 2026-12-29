@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -14,6 +15,7 @@ use cef::{
     AudioHandler, Browser, BrowserHost, Callback, CefString, Client, CommandHandler,
     ContextMenuHandler, DialogHandler, DisplayHandler, DownloadHandler, FindHandler, Frame,
     FrameHandler, ImplBrowser, ImplBrowserHost, ImplCallback, ImplClient, ImplDisplayHandler,
+    ImplDevToolsMessageObserver, ImplPreferenceManager, ImplValue, WrapDevToolsMessageObserver, wrap_dev_tools_message_observer, DevToolsMessageObserver,
     ImplFrame, ImplFrameHandler, ImplLifeSpanHandler, ImplLoadHandler, ImplNavigationEntry,
     ImplRenderHandler, ImplRequestHandler, ImplResourceRequestHandler, JsdialogHandler,
     LifeSpanHandler, LoadHandler, PaintElementType, PermissionHandler, ProcessId, ProcessMessage,
@@ -43,6 +45,11 @@ pub fn set_root(root: PathBuf) {
 /// it stays a throwaway preview rather than reaching outside the root.
 pub fn profile(context: &ContextKind) -> Option<&str> {
     let ContextKind::Preview { workspace, .. } = context else { return None };
+    folder_name(workspace)
+}
+
+/// As [`profile`], of `ContextKind::Preview { workspace }`.
+pub fn folder_name(workspace: &str) -> Option<&str> {
     let name = workspace.trim().strip_prefix(PROFILE)?;
     let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
     // `Default` is OpenCode's own shared profile, whose cookies stay apart from these.
@@ -66,7 +73,17 @@ pub fn is_page_blob(url: &str) -> bool {
 
 /// The profile's folder, or None for every other context.
 pub fn cache_path(context: &ContextKind) -> Option<PathBuf> {
-    Some(PROFILES.get()?.join(profile(context)?))
+    folder(profile(context)?)
+}
+
+/// A profile's folder, by name.
+pub fn folder(name: &str) -> Option<PathBuf> {
+    Some(PROFILES.get()?.join(name))
+}
+
+/// A lasting profile's own context.
+pub fn context_for(folder: &str) -> ContextKind {
+    ContextKind::Preview { workspace: format!("{PROFILE}{folder}"), grant: "dray".into() }
 }
 
 /// The preferences `Default` gets. A preview's stricter ones turn off QUIC and secure DNS too.
@@ -77,7 +94,7 @@ pub fn apply_prefs(ctx: &RequestContext) -> bool {
 }
 
 /// What this build answers to `hello`. Raise it when a call's shape changes.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// The page calls Dray makes that are refused otherwise: a page shown, or shot, at a set size;
 /// `dray browser press`, whose clipboard keys `browser_policy` turns away; a close the page may
@@ -90,6 +107,9 @@ pub const PASSED: [&str; 5] = [
     "Page.close",
     "Runtime.evaluate",
 ];
+
+/// The one of [`PASSED`] the reader sends too, and it reaches an extension's page as any other.
+pub const READERS: &str = "Input.dispatchKeyEvent";
 
 /// Chromium's own range is wider, and a page at 20% or 500% is already past reading.
 pub const ZOOM_LEVELS: (f64, f64) = (-5.0, 7.0);
@@ -647,8 +667,131 @@ wrap_resource_request_handler! {
     }
 }
 
+// Extensions, which `crate::extensions::profiles` runs in each lasting profile.
+
+thread_local! {
+    static CONTEXT: std::cell::RefCell<Option<RequestContext>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f` with [`extension_context`] answering this profile's.
+pub fn in_context<T>(context: &RequestContext, f: impl FnOnce() -> T) -> T {
+    let before = CONTEXT.replace(Some(context.clone()));
+    let out = f();
+    CONTEXT.set(before);
+    out
+}
+
+/// The context whose preferences say what an extension may do.
+pub fn extension_context() -> Option<RequestContext> {
+    CONTEXT.with_borrow(Clone::clone).or_else(cef::request_context_get_global_context)
+}
+
+/// Has Chromium call `folder` its last used profile, which is where DevTools' `Extensions.*` go;
+/// none for the empty name.
+pub fn set_last_used(folder: &str) -> bool {
+    let Some(prefs) = cef::preference_manager_get_global() else { return false };
+    let Some(mut value) = cef::value_create() else { return false };
+    let mut error = CefString::from(" ");
+    value.set_string(Some(&CefString::from(folder)));
+    prefs.set_preference(Some(&CefString::from("profile.last_used")), Some(&mut value), Some(&mut error)) != 0
+}
+
+/// DevTools' names for the profiles, by folder.
+static CONTEXT_IDS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+
+/// The answer to [`ask_context_id`], once.
+pub fn context_id(folder: &str) -> Option<String> {
+    CONTEXT_IDS.lock().unwrap().remove(folder)
+}
+
+/// Asks what DevTools calls a profile, of an empty page made for it. The caller closes that.
+pub fn ask_context_id(folder: &str, context: &mut RequestContext, events: Sender<crate::Event>) -> Option<Browser> {
+    CONTEXT_IDS.lock().unwrap().remove(folder);
+    let window = WindowInfo::default().set_as_windowless(Default::default());
+    let mut client = AskingClient::new(());
+    let settings = cef::BrowserSettings { windowless_frame_rate: 1, ..Default::default() };
+    let blank = CefString::from("about:blank");
+    let browser = cef::browser_host_create_browser_sync(
+        Some(&window), Some(&mut client), Some(&blank), Some(&settings), None, Some(context),
+    )?;
+    made_browser();
+    let host = browser.host()?;
+    host.was_hidden(1);
+    let registered = Arc::new(Mutex::new(None));
+    let mut answer = ContextIdAnswer::new(folder.to_owned(), events, registered.clone());
+    *registered.lock().unwrap() = host.add_dev_tools_message_observer(Some(&mut answer));
+    host.send_dev_tools_message(Some(br#"{"id":1,"method":"Target.getTargetInfo"}"#));
+    Some(browser)
+}
+
+wrap_client! {
+    struct AskingClient {
+        _none: (),
+    }
+
+    impl Client {
+        fn render_handler(&self) -> Option<RenderHandler> {
+            Some(PopupRender::new())
+        }
+    }
+}
+
+wrap_dev_tools_message_observer! {
+    struct ContextIdAnswer {
+        folder: String,
+        events: Sender<crate::Event>,
+        // Its registration, kept for as long as the page is there.
+        _registered: Arc<Mutex<Option<cef::Registration>>>,
+    }
+
+    impl DevToolsMessageObserver {
+        fn on_dev_tools_method_result(
+            &self,
+            _browser: Option<&mut Browser>,
+            message_id: ::std::os::raw::c_int,
+            _success: ::std::os::raw::c_int,
+            result: Option<&[u8]>,
+        ) {
+            let answer: Value = result.and_then(|r| serde_json::from_slice(r).ok()).unwrap_or_default();
+            if message_id == 1 && let Some(id) = answer["targetInfo"]["browserContextId"].as_str() {
+                CONTEXT_IDS.lock().unwrap().insert(self.folder.clone(), id.to_owned());
+                let _ = self.events.send(crate::Event::Pump(0));
+            }
+        }
+    }
+}
+
+/// Chromium numbers its tabs in one row for every profile, and an extension host finds its own by
+/// trying numbers. The newest one seen, and how many browsers were made since.
+static TAB_IDS: Mutex<(i32, i32)> = Mutex::new((0, 0));
+const MAX_TAB_IDS: i32 = 512;
+
+pub fn made_browser() {
+    TAB_IDS.lock().unwrap().1 += 1;
+}
+
+pub fn saw_tab_id(id: i32) {
+    let mut ids = TAB_IDS.lock().unwrap();
+    if id > ids.0 {
+        *ids = (id, 0);
+    }
+}
+
+/// The numbers to try for tabs opened around `known` or since.
+pub fn tab_ids(known: i32) -> std::ops::RangeInclusive<i32> {
+    let (newest, since) = *TAB_IDS.lock().unwrap();
+    window_of_ids(known, newest, since)
+}
+
+fn window_of_ids(known: i32, newest: i32, since: i32) -> std::ops::RangeInclusive<i32> {
+    let end = known.max(newest).saturating_add(32).saturating_add(since.saturating_mul(2));
+    known.saturating_sub(16).max(end.saturating_sub(MAX_TAB_IDS)).max(1)..=end
+}
+
 #[cfg(test)]
 mod tests {
+    use super::window_of_ids;
+
     use super::link_opener;
 
     #[test]
@@ -658,5 +801,14 @@ mod tests {
             script.contains(r#"const url = "https://x.test/?q=\"+alert(1)+\"\\";"#),
             "{script}"
         );
+    }
+
+    #[test]
+    fn the_numbers_to_try_for_a_tab_reach_past_what_other_profiles_opened() {
+        assert_eq!(window_of_ids(100, 100, 0), 84..=132);
+        assert_eq!(window_of_ids(100, 300, 5), 84..=342, "another profile is further on");
+        assert_eq!(window_of_ids(3, 0, 0), 1..=35);
+        assert_eq!(window_of_ids(10, 5000, 0), 4520..=5032, "never more than Chromium answers at once");
+        assert_eq!(*window_of_ids(i32::MAX, i32::MAX, i32::MAX).end(), i32::MAX);
     }
 }

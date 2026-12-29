@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::address::{Visit, host_of, loopback, matching};
+use crate::extensions::Extension;
 use crate::icons::Icons;
 use crate::page_menu;
 use crate::prompts::Prompts;
@@ -281,6 +282,8 @@ pub struct Web {
     failed: HashMap<i64, Failure>,
     served: HashMap<u16, Served>,
     pub profiles: Option<Profiles>,
+    /// The extensions installed, once read.
+    pub extensions: Vec<Extension>,
     /// Session to the space it is filed in, as last told to the engine.
     pub spaces: BTreeMap<String, String>,
     pub viewports: HashMap<String, Viewport>,

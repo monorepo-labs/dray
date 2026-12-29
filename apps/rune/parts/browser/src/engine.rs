@@ -10,6 +10,7 @@
 //! Chromium is ready are told so, as in the Tauri app.
 
 mod answer;
+mod extend;
 mod files;
 #[allow(dead_code, clippy::all)]
 #[rustfmt::skip]
@@ -48,6 +49,7 @@ use crate::{page_menu, prompts};
 use strip::{Seen, Tab, TabInfo, Tabs};
 
 pub use answer::{answer, close_session};
+pub use extend::{close_popup, popup, popup_view};
 pub use page::{has_keys, hold, view};
 pub use purge::sweep;
 pub use settled::{look as look_for_settled, look_at_all as look_for_all_settled};
@@ -134,6 +136,8 @@ pub struct Engine {
     /// When the timer for the next question to come alive runs out.
     prompt: Option<Instant>,
     purges: purge::Purges,
+    /// The tab an extension's popup is up for.
+    popup: Option<i32>,
     /// The sessions with a folder here at launch, until the lists say whose are gone.
     unswept: Vec<String>,
     active: settled::Active,
@@ -217,6 +221,7 @@ pub fn start(app: &mut App) {
         focus: None,
         prompt: None,
         purges: purge::Purges::default(),
+        popup: None,
         unswept,
         active: settled::Active::default(),
     };
@@ -270,6 +275,7 @@ pub fn frame(app: &mut App, tx: &mut Tx) {
         if seen && engine.pages.painting() {
             tx.wake_after(Duration::ZERO);
         }
+        engine.leave_popup();
     }
 }
 
@@ -311,9 +317,11 @@ fn look(app: &mut App, tx: &mut Tx) -> bool {
     let asked = engine.asked();
     engine.pages.host().sync_hovered_cursor(tx, covered, |page| {
         let tab = engine.tabs.of_page(page);
-        tab.is_some_and(|id| engine.shown.contains_key(&id) && !asked.contains_key(&id.into()))
+        engine.pages.popup().is_some_and(|(popup, _)| popup == page)
+            || tab.is_some_and(|id| engine.shown.contains_key(&id) && !asked.contains_key(&id.into()))
     });
     let menu = engine.menu();
+    engine.popups_keyboard(tx);
     let focus = engine.focus.take();
     engine.copies(tx);
     if came {
@@ -505,6 +513,17 @@ impl Engine {
                     if let Some(done) = self.waiting.remove(&call) {
                         done(reply);
                     }
+                }
+                Event::Wanted {
+                    request,
+                    profile,
+                    url,
+                    active,
+                } => self.wanted(request, &profile, &url, active),
+                Event::Raised { tab } => self.raised(tab),
+                Event::Broken { extension } => {
+                    log::warn!("browser: the files of extension {extension} changed on the disk");
+                    self.leaving.push(("browser_extensions_moved", Value::Null));
                 }
                 Event::Said { tab, method, params } => {
                     if let Some(id) = self.tabs.of_page(tab) {
@@ -763,7 +782,11 @@ impl Engine {
             return Ok(());
         };
         let (session, url) = (tab.session.clone(), tab.url.clone());
-        let made = self.make(&session, if url.is_empty() { "about:blank" } else { &url });
+        let of_extension = tab.of_extension();
+        let made = match of_extension {
+            true => self.pages.open_for(&profiles::dir_of(&session), &url, 0),
+            false => self.make(&session, if url.is_empty() { "about:blank" } else { &url }),
+        };
         self.soon();
         let page = match made {
             Ok(page) => page,
@@ -773,7 +796,12 @@ impl Engine {
             }
         };
         self.spare(&session);
-        self.tabs.change(id, |t| t.woke(page));
+        self.tabs.change(id, |t| {
+            t.woke(page);
+            if of_extension {
+                t.opens(&url);
+            }
+        });
         self.fit(id);
         self.show();
         Ok(())

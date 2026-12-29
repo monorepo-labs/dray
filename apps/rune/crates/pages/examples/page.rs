@@ -53,7 +53,7 @@ fn poll(w: &mut Window, _: f64, tx: &mut Tx) -> bool {
                 w.tabs.retain(|t| *t != tab);
                 show(w, w.shown);
             }
-            Event::Answered { .. } | Event::Said { .. } => {}
+            _ => {}
         }
     }
     if w.tabs.is_empty() {

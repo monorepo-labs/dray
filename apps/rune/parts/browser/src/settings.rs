@@ -147,6 +147,7 @@ pub fn tab(app: &App) -> El {
         .gap(16.0)
         .child(card(look, [per_task]))
         .child(profiles.build(look))
+        .child(crate::extensions::section(app))
         .child(visit)
 }
 

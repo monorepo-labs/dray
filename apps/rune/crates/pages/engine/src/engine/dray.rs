@@ -7,7 +7,9 @@ use cef::{ImplBrowser, ImplBrowserHost, ImplCookieManager, ImplRequestContext};
 use serde_json::{Value, json};
 
 use super::EngineManager;
+use crate::context::ContextPool;
 use crate::dray;
+use crate::extensions::profiles::{Profiles, page_grant};
 use crate::wire::{ContextKind, EngineMsg, HostMsg};
 
 /// How long a tab waits for its profile. Past it the tab opens anyway, and is refused.
@@ -49,12 +51,36 @@ pub(super) fn is_own_call(msg: &HostMsg) -> bool {
     dray::call(method, params).is_some_and(|call| call["op"] != "cdp")
 }
 
+/// Whether a tab's profile still comes up, its extensions included: a page that loads before an ad
+/// blocker shows its ads.
+fn loads(contexts: &mut ContextPool, extensions: &mut Option<Profiles>, context: &ContextKind) -> bool {
+    let Some(folder) = dray::profile(context) else { return false };
+    contexts.loads_profile(context)
+        || extensions.as_mut().is_some_and(|e| !e.ready(folder, contexts.profile_context(context)))
+}
+
+/// Whether one of `dray::PASSED` stays out of the extensions: their pages, their frames in a page,
+/// and the worlds their scripts have beside a page's own.
+fn agent_may(t: &super::ManagedTab, method: &str, params: &Value) -> Result<(), &'static str> {
+    let surface = super::classify_surface(Some(&t.browser), t.is_popup, &t.snap, &t.prompts, &t.cdp_ledger);
+    if surface == super::Surface::WholeTab {
+        return Err(crate::cdp_ledger::EXTENSION_SURFACE);
+    }
+    if params.get("contextId").is_some() || params.get("uniqueContextId").is_some() {
+        return Err("Only the page's own world can be scripted.");
+    }
+    if method.starts_with("Input.") {
+        crate::input_guard::check_focused_frame(&t.browser, &t.cdp_ledger, &t.prompts)?;
+    }
+    Ok(())
+}
+
 impl EngineManager {
     /// Keeps a message to a tab whose profile isn't up yet; answers any other.
     pub(super) fn hold_for_profile(&mut self, msg: HostMsg) -> Option<HostMsg> {
         if let HostMsg::OpenTab { tab_id, context, .. } = &msg
             && !self.held.tabs.contains_key(tab_id)
-            && self.contexts.loads_profile(context)
+            && loads(&mut self.contexts, &mut self.extensions, context)
         {
             self.held.tabs.insert(*tab_id, (context.clone(), Instant::now()));
         }
@@ -74,9 +100,9 @@ impl EngineManager {
 
     /// Opens the tabs whose profile came up, then tells them the rest.
     pub(super) fn release_held(&mut self) {
-        let contexts = &mut self.contexts;
+        let (contexts, extensions) = (&mut self.contexts, &mut self.extensions);
         let before = self.held.tabs.len();
-        self.held.tabs.retain(|_, (context, since)| since.elapsed() < PROFILE_WAIT && contexts.loads_profile(context));
+        self.held.tabs.retain(|_, (context, since)| since.elapsed() < PROFILE_WAIT && loads(contexts, extensions, context));
         if self.held.tabs.len() == before {
             return;
         }
@@ -116,6 +142,12 @@ impl EngineManager {
                 t.snap.lock().unwrap().zoom = dray::factor(level);
                 reply(true, json!({ "zoom": dray::factor(level) }));
             }
+            // The reader is at this tab: the bar's extensions, and a click on one, are about it.
+            Some("front") => {
+                reply(true, json!({}));
+                let effects = self.extensions.as_mut().map(|e| e.come_to_front(tab_id)).unwrap_or_default();
+                self.run_ext_effects(effects);
+            }
             Some("flush") => {
                 let out_tx = self.out_tx.clone();
                 let mut done = crate::cookies::completion_cb(move || {
@@ -132,7 +164,13 @@ impl EngineManager {
                     return reply(false, json!({ "message": format!("'{method}' is not one of Dray's calls") }));
                 }
                 let params = call.get("params").cloned().unwrap_or_else(|| json!({}));
-                crate::cdp_ledger::send_dray_cdp(tab_id, request_id, t, &self.next_cdp_id, &self.out_tx, method, params);
+                // Whoever doesn't say it is the reader is held to what an agent may do.
+                let readers = call["by"] == "reader" && method == dray::READERS;
+                if !readers && let Err(why) = agent_may(t, method, &params) {
+                    return reply(false, json!({ "message": why }));
+                }
+                let post = crate::frame_authority::Post::None;
+                crate::cdp_ledger::send_dray_cdp(tab_id, request_id, t, &self.next_cdp_id, &self.out_tx, method, params, post);
             }
             _ => reply(false, json!({ "message": "unknown Dray call" })),
         }
@@ -160,6 +198,40 @@ impl EngineManager {
                 Err(())
             }
             popup => Ok(popup),
+        }
+    }
+
+    /// What a tab opened for an extension shows: the page a grant names, with the request of the
+    /// extension's it answers, and the profile. The client knows no profile for an extension's
+    /// pop-up, which is the reader's own.
+    pub(super) fn extension_page(&self, context: ContextKind, is_popup: bool) -> (Option<(u64, String)>, ContextKind) {
+        if is_popup && let Some(front) = self.extensions.as_ref().and_then(Profiles::front) {
+            return (None, dray::context_for(front));
+        }
+        let ContextKind::Preview { grant, .. } = &context else { return (None, context) };
+        let page = page_grant(grant).map(|(request, url)| (request, url.to_owned()));
+        match (page, dray::profile(&context)) {
+            (Some(page), Some(folder)) => (Some(page), dray::context_for(folder)),
+            _ => (None, context),
+        }
+    }
+
+    /// For a tab that got here without waiting for its profile, as after the GPU gave out.
+    pub(super) fn start_profile_extensions(&mut self, context: &ContextKind) {
+        if let Some(folder) = dray::profile(context)
+            && let Some(extensions) = &mut self.extensions
+        {
+            extensions.ready(folder, self.contexts.profile_context(context));
+        }
+    }
+
+    pub(super) fn close_profile_extensions(&mut self, workspace: &str) {
+        let Some(folder) = dray::folder_name(workspace).map(str::to_owned) else { return };
+        if let Some(probe) = self.seed_probe.remove(&folder) {
+            probe.close_browser(1);
+        }
+        if let Some(extensions) = &mut self.extensions {
+            extensions.close(&folder);
         }
     }
 

@@ -95,8 +95,8 @@ All set at build time, in `OC/crates/browser-pane/src/source.rs`:
 |---|---|---|
 | `opencode.ai` | The index. Once after the first frame, then hourly while no engine is listed. Not again once installed, until a page opens | Yes, build variable |
 | The archive host | Engine download | Yes, our index names it |
-| `clients2.google.com` | Installing a Chrome extension (`browser-extensions/src/crx.rs`) | Goes away if we cut extensions |
-| `edge.microsoft.com` | Installing an Edge extension, same file | Same |
+| `clients2.google.com` | Installing a Chrome extension (`browser-extensions/src/crx.rs`) | No: the store signs what it sends |
+| `edge.microsoft.com` | Never: `ui-pages` takes Chrome Web Store links alone | |
 | `www.google.com` | A search typed in the address bar (`browser-policy/src/lib.rs`) | Source edit |
 
 - Whatever page the reader opens is fetched too, of course.
@@ -121,7 +121,7 @@ All set at build time, in `OC/crates/browser-pane/src/source.rs`:
 | `crates/net-trust` | 2,081 | Yes. TLS and download trust |
 | `crates/authenticode` | 32 | Yes. Windows signature check, wraps `rune-update` |
 | `crates/tar-zst` | 6 | Yes. Wraps `rune-update` |
-| `crates/browser-extensions` | 4,862, plus a 905-line `extensions/shim.js` in the engine | Cut if we can. The engine compiles three of its files by path |
+| `crates/browser-extensions` | 4,862, plus a 905-line `extensions/shim.js` in the engine | Used by `crates/pages/src/extensions.rs`. The engine compiles three of its files by path |
 | `crates/leveldb-ro` | 1,034 | Only for importing data from other browsers |
 | `crates/opencode-i18n` | 2,176, plus about 20 MB of locale files | Cut. The pane uses it in two places |
 | `features/browser` | 31,313 | No |
@@ -160,7 +160,7 @@ All set at build time, in `OC/crates/browser-pane/src/source.rs`:
 - Very little. `browser-pane` has `engine` (off by default, so without it the pane says Unsupported) and `faults` (tests).
 - `browser-extensions` has `install`, on by default.
 - No feature turns off extensions, cookie import, history, preview or prefetch. Those cuts are source edits.
-- Best cuts, in order: `opencode-i18n`, `browser-extensions` with its shim, the Electron cookie migration (`cookies/electron*.rs`), `preview`, then history with SQLite if we keep `dray-history.json`.
+- Best cuts, in order: `opencode-i18n`, the Electron cookie migration (`cookies/electron*.rs`), `preview`, then history with SQLite if we keep `dray-history.json`.
 - Each cut makes taking later fixes from them harder. Cut `opencode-i18n` first and stop there until the browser works.
 
 ## 3. Verbs and calls
