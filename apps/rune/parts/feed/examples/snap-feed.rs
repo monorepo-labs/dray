@@ -24,8 +24,27 @@ fn show(app: &mut App, names: &[&str], height: f32) {
     });
 }
 
+/// What's New's picture, `changelog/feed-posts.png`: Labs' two posts at 16:9, down
+/// to the box for an answer of one's own. 2560×1440 at `--scale 4`.
+fn picture(app: &mut App) {
+    app.use_parts(PARTS);
+    app.stage((640.0, 360.0), |app| {
+        let posts = col()
+            .w(600.0)
+            .h(TO_THE_BOX)
+            .clip_y()
+            .children(app.draw(Place::FeedSample));
+        let ground = col().w_full().h_full().center().pb(4.0);
+        ground.fill(app.look().sheet()).child(posts)
+    });
+}
+
+/// How far down the two posts that box ends.
+const TO_THE_BOX: f32 = 294.0;
+
 fn main() {
     snapshot::run(&[
+        ("whats-new", picture),
         ("timeline", |app| {
             let all = ["migrate", "pricing", "reminders", "numbers"];
             show(app, &all, 984.0);

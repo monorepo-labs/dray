@@ -53,7 +53,7 @@ reads:
 - **Feed: everything that needs you, in one place.** Questions, permission
   prompts and finished work from your bots and tasks. Off until you turn it on
   in Settings → Labs.
-  ![A bot's post, Dark mode is ready, with a picture, liked](changelog/feed.png)
+  ![Two posts in the Feed: the CEO's December numbers, liked, and the Developer asking whether pricing opens on annual or monthly](changelog/feed-posts.png)
   <!-- highlight: desktop · action: Turn it on → settings/labs -->
 - **New bot shows who is signed out.** Pick a signed-out agent and you sign it
   in there. OpenCode's free models need no sign-in.
