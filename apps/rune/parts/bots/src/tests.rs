@@ -865,20 +865,35 @@ fn the_chord_and_a_bot_being_made_open_no_sign_in() {
     assert!(!signing_in(&app));
 }
 
-/// New bot on a signed-out OpenCode, on `model`, which lists one free model,
-/// one with a price and one it says nothing of.
-fn on_opencode(model: &str, waited: Value) -> (App, Calls) {
-    let accounts = json!([{ "harness": "opencode", "installed": true, "accounts": [{ "label": "OpenCode", "state": "logged_out" }] }]);
-    let row = |id: &str, free: Value| json!({ "id": id, "label": id, "arg": id, "efforts": [], "defaultEffort": null, "free": free });
-    let list = json!([
-        row("oc/free", json!(true)),
-        row("oc/paid", json!(false)),
-        row("oc/unsaid", Value::Null)
-    ]);
+fn row(id: &str, free: Option<bool>) -> Value {
+    json!({ "id": id, "label": id, "arg": id, "efforts": [], "defaultEffort": null, "free": free })
+}
+
+/// A machine whose OpenCode holds `account` and lists `list`.
+fn opencode(account: Value, list: Value, waited: Value) -> Vec<(&'static str, Value)> {
+    let accounts = json!([{ "harness": "opencode", "installed": true, "accounts": [account] }]);
     let mut answers = signing(accounts, waited);
     answers.retain(|(cmd, _)| *cmd != "list_models");
     answers.push(("list_models", list));
-    let (mut app, calls) = app(&answers);
+    answers
+}
+
+fn logged_out() -> Value {
+    json!({ "label": "OpenCode", "state": "logged_out" })
+}
+
+/// One free model, one with a price and one it says nothing of.
+fn mixed() -> Value {
+    json!([
+        row("oc/free", Some(true)),
+        row("oc/paid", Some(false)),
+        row("oc/unsaid", None)
+    ])
+}
+
+/// New bot on a signed-out OpenCode, on `model`.
+fn on_opencode(model: &str, list: Value, waited: Value) -> (App, Calls) {
+    let (mut app, calls) = app(&opencode(logged_out(), list, waited));
     new_bot(&mut app, "Ada");
     let harness = Harness::OpenCode;
     assert!(!pick(&mut app, harness), "it can be picked signed out");
@@ -903,7 +918,7 @@ fn pick_model(app: &mut App, model: &str, step: bool) -> bool {
 
 #[test]
 fn a_signed_out_opencode_is_unmarked_and_makes_a_bot_on_a_free_model() {
-    let (mut app, calls) = on_opencode("oc/free", json!("!gone"));
+    let (mut app, calls) = on_opencode("oc/free", mixed(), json!("!gone"));
     assert_eq!(signed_out(&app), [Harness::OpenCode]);
     assert!(form::marked(form::form(&app).unwrap()).is_empty());
     press(&mut app);
@@ -914,7 +929,7 @@ fn a_signed_out_opencode_is_unmarked_and_makes_a_bot_on_a_free_model() {
 #[test]
 fn its_other_models_are_signed_in_for() {
     for other in ["oc/paid", "oc/unsaid", "oc/unlisted"] {
-        let (mut app, _) = on_opencode("oc/free", json!("!gone"));
+        let (mut app, _) = on_opencode("oc/free", mixed(), json!("!gone"));
         assert!(pick_model(&mut app, other, true), "the chord goes past it");
         assert!(!signing_in(&app));
         assert!(!pick_model(&mut app, "oc/free", false));
@@ -925,7 +940,7 @@ fn its_other_models_are_signed_in_for() {
         assert!(!signing_in(&rt.state));
         assert_eq!(rt.state.store.controls.model.as_str(), "oc/free");
 
-        let (mut app, calls) = on_opencode(other, json!("!gone"));
+        let (mut app, calls) = on_opencode(other, mixed(), json!("!gone"));
         press(&mut app);
         assert!(signing_in(&app), "{other}, already picked");
         assert!(asked(&calls, "create_bot").is_empty());
@@ -935,23 +950,45 @@ fn its_other_models_are_signed_in_for() {
 
 #[test]
 fn with_no_model_picked_it_takes_all_of_them_being_free() {
-    let row = |id: &str, free: bool| json!({ "id": id, "label": id, "arg": id, "efforts": [], "defaultEffort": null, "free": free });
-    for (paid, made) in [(false, 1), (true, 0)] {
-        let (mut app, calls) = on_opencode("", json!("!gone"));
-        let list = json!([row("oc/free", true), row("oc/other", !paid)]);
-        answer(&mut app, &calls, &[("list_models", list), ("create_bot", self::made())]);
+    for (other, made) in [(true, 1), (false, 0)] {
+        let list = json!([row("oc/free", Some(true)), row("oc/other", Some(other))]);
+        let (mut app, calls) = on_opencode("", list, json!("!gone"));
         press(&mut app);
         assert_eq!(asked(&calls, "create_bot").len(), made);
-        assert_eq!(signing_in(&app), paid);
+        assert_eq!(signing_in(&app), !other);
     }
 }
 
 #[test]
-fn a_sign_in_for_a_model_picks_it() {
-    let (mut app, _) = on_opencode("oc/free", json!(true));
-    assert!(pick_model(&mut app, "oc/paid", false));
-    assert!(!signing_in(&app));
-    assert_eq!(app.store.controls.model.as_str(), "oc/paid");
+fn a_sign_in_picks_the_model_it_was_for_where_it_covers_it() {
+    for (provider, on) in [("oc", "oc/paid"), ("openai", "oc/free")] {
+        let (mut app, calls) = on_opencode("oc/free", mixed(), json!(true));
+        let account = json!({ "provider": provider, "label": provider, "state": "logged_in" });
+        answer(&mut app, &calls, &opencode(account, mixed(), json!(true)));
+        assert!(pick_model(&mut app, "oc/paid", false));
+        assert!(!signing_in(&app));
+        assert_eq!(app.store.controls.model.as_str(), on, "signed in to {provider}");
+        assert!(signed_out(&app).is_empty());
+    }
+}
+
+#[test]
+fn a_model_is_free_by_the_word_of_the_machine_the_bot_will_run_on() {
+    let (mut app, _) = on_opencode("oc/unsaid", mixed(), json!("!gone"));
+    app.cloud.set_servers(vec![studio()]);
+    app.part_mut::<ui_signin::Machines>().call = |app, server, _, _, land| {
+        app.part_mut::<Late>().0.push((server.into(), land));
+    };
+    change(&mut app, |f| f.server = "s1".into());
+    form::read_sign_ins(&mut app);
+    let there = json!([row("oc/paid", Some(true))]);
+    app.answer_everywhere(&["list_models"], move |_, _| Ok(there.clone()));
+    let (on, land) = app.part_mut::<Late>().0.remove(0);
+    assert_eq!(on, "s1");
+    let out = json!([{ "harness": "opencode", "installed": true, "accounts": [logged_out()] }]);
+    land(&mut app, Ok(out), &mut Tx::default());
+    assert!(!pick_model(&mut app, "oc/paid", false));
+    assert!(pick_model(&mut app, "oc/free", true), "which only this machine lists");
 }
 
 /// Calls a test answers itself.

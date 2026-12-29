@@ -30,6 +30,8 @@ struct Heard {
     menu: Option<Option<String>>,
     /// The agent it takes the pick of, as New bot does.
     takes: Option<Harness>,
+    /// The picks it was offered, the chord's own steps aside.
+    asked: usize,
 }
 
 impl Part for Around {
@@ -47,7 +49,10 @@ impl Part for Around {
         match action {
             Action::PickStartModel(pick) => heard.start = Some(pick.clone()),
             Action::Picked => heard.picked += 1,
-            Action::PickAgent { harness, .. } => return heard.takes == Some(*harness),
+            Action::PickAgent { harness, step } => {
+                heard.asked += usize::from(!step);
+                return heard.takes == Some(*harness);
+            }
             _ => return false,
         }
         true
@@ -328,6 +333,13 @@ fn a_list_new_on_hand_is_given_its_stars_once() {
         shortlist::toggle_star(&mut app, ClaudeCode, id);
     }
     app.chats(|store| store.set_harness(ClaudeCode));
+    let others = ["codex", "pi", "omp", "fx", "grok", "opencode", "antigravity"];
+    app.prefs.set("ade.disabledAgents", json!(others));
+    let heard = app.part_mut::<Heard>();
+    (heard.takes, heard.asked) = (Some(ClaudeCode), 0);
+    assert!(press(&mut app, &letter("a")));
+    assert_eq!(app.part::<Heard>().unwrap().asked, 0, "the only one is no move");
+    app.part_mut::<Heard>().takes = Some(Codex);
     frame(&mut app, 0.0);
     assert!(
         shortlist::stars(&app, ClaudeCode).is_empty(),

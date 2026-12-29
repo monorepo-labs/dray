@@ -5,11 +5,12 @@ use serde_json::json;
 use ui_base::cloud::{Cancel, Error, LOCAL, SignInAgent, server_of_path};
 use ui_base::dray_core::bots::{Bot, BotAvatar};
 use ui_base::dray_core::events::ApprovalPolicy;
-use ui_base::dray_core::models::{Effort, ModelId};
+use ui_base::dray_core::models::{Effort, Model, ModelId};
 use ui_base::dray_core::session::Harness;
+use ui_base::new_task::models_of;
 use ui_base::store::Controls;
 use ui_base::{Action, App, ModelPick, Page, faces};
-use ui_signin::{accounts, dialog};
+use ui_signin::{AgentAccounts, accounts, dialog};
 
 use crate::State;
 use crate::pick::usable_pick;
@@ -41,6 +42,16 @@ pub struct Form {
     pub placed: Option<String>,
     /// The agents known to be signed out where a new bot will run.
     pub signed_out: Vec<Harness>,
+    /// What one that [`has_free`] lists there, while it is signed out.
+    listed: Vec<Model>,
+    wanted: Option<Wanted>,
+}
+
+/// A model waiting on whether the sign-in it asked for covers it.
+struct Wanted {
+    model: ModelId,
+    effort: Option<Effort>,
+    from: (Harness, ModelId),
 }
 
 impl Form {
@@ -60,6 +71,8 @@ impl Form {
             made: None,
             placed: None,
             signed_out: Vec::new(),
+            listed: Vec::new(),
+            wanted: None,
         }
     }
 
@@ -132,11 +145,55 @@ pub fn read_sign_ins(app: &mut App) {
     let Some((on, _)) = now else {
         return change(app, |f| f.signed_out.clear());
     };
-    accounts::signed_out(app, &on, move |app, out, _| {
-        if app.part_mut::<State>().reads == read {
-            change(app, |f| f.signed_out = out);
+    accounts::read(app, &on.clone(), move |app, agents, tx| {
+        if app.part_mut::<State>().reads != read {
+            return;
         }
+        pick_wanted(app, &agents, tx);
+        let out = agents.iter().filter(|a| a.signed_out()).map(|a| a.harness);
+        let out: Vec<Harness> = out.filter(|h| ui_signin::SignInAgent::of(*h).is_some()).collect();
+        let by_model = out.iter().copied().find(|h| has_free(*h));
+        change(app, |f| {
+            // Held once its models are in, or it would hold the free ones too.
+            let known = |h: &Harness| !has_free(*h) || f.signed_out.contains(h);
+            f.signed_out = out.into_iter().filter(known).collect();
+        });
+        let Some(harness) = by_model else { return };
+        call(
+            app,
+            &on,
+            "list_models",
+            json!({ "harness": harness }),
+            move |app, reply, _| {
+                if app.part_mut::<State>().reads != read {
+                    return;
+                }
+                change(app, |f| {
+                    f.listed = models_of(reply.ok());
+                    if !f.signed_out.contains(&harness) {
+                        f.signed_out.push(harness);
+                    }
+                });
+            },
+        );
     });
+}
+
+/// Picks the model a sign-in was for, where that signed in to its provider and
+/// the reader has picked nothing since.
+fn pick_wanted(app: &mut App, agents: &[AgentAccounts], tx: &mut Tx) {
+    let mut wanted = None;
+    change(app, |f| wanted = f.wanted.take());
+    let Some(Wanted { model, effort, from }) = wanted else {
+        return;
+    };
+    let (harness, now) = (app.store.controls.harness, &app.store.controls.model);
+    let provider = model.as_str().split_once('/').map_or("", |(provider, _)| provider);
+    let held = agents.iter().any(|a| a.harness == harness && a.holds(provider));
+    if held && (harness, now) == (from.0, &from.1) {
+        app.chats(|store| store.set_model(model, effort));
+        app.act(Action::Picked, tx);
+    }
 }
 
 /// Asks again once that machine came up, or there is one at last.
@@ -160,6 +217,16 @@ fn has_free(harness: Harness) -> bool {
 /// The agents to mark as signed out.
 pub fn marked(form: &Form) -> Vec<Harness> {
     form.signed_out.iter().copied().filter(|h| !has_free(*h)).collect()
+}
+
+/// Whether a signed-out agent runs `model` by its own word. With none picked it
+/// takes one it lists itself.
+fn runs_free(form: &Form, model: &ModelId) -> bool {
+    let free = |m: &Model| m.free == Some(true);
+    match model.is_unset() {
+        true => !form.listed.is_empty() && form.listed.iter().all(free),
+        false => form.listed.iter().any(|m| m.id == *model && free(m)),
+    }
 }
 
 /// Takes a new bot's pick of an agent that is signed out, and signs it in first.
@@ -192,12 +259,7 @@ pub fn pick_model(app: &mut App, model: &ModelId, effort: Option<Effort>, step: 
     if !has_free(agent) || !form.signed_out.contains(&agent) || *model == app.store.controls.model {
         return false;
     }
-    if app
-        .store
-        .models()
-        .iter()
-        .any(|m| m.id == *model && m.free == Some(true))
-    {
+    if runs_free(form, model) {
         return false;
     }
     if !step && !form.busy {
@@ -206,8 +268,8 @@ pub fn pick_model(app: &mut App, model: &ModelId, effort: Option<Effort>, step: 
     true
 }
 
-/// Signs `harness` in where the bot will run, then picks it, and `model` with
-/// it. Closed before that, the pick stays where it was.
+/// Signs `harness` in where the bot will run, then picks it, and `model` where
+/// that sign-in covers it. Closed before that, the pick stays where it was.
 fn sign_in_to_pick(app: &mut App, harness: Harness, model: Option<(ModelId, Option<Effort>)>) {
     let on = form(app).and_then(|form| runs_on(app, form));
     let Some((on, agent)) = on.zip(ui_signin::SignInAgent::of(harness)) else {
@@ -219,7 +281,12 @@ fn sign_in_to_pick(app: &mut App, harness: Harness, model: Option<(ModelId, Opti
         if !signed_in {
             return;
         }
-        change(app, |f| f.signed_out.retain(|h| *h != harness));
+        let from = (harness, app.store.controls.model.clone());
+        let wanted = model.clone().map(|(model, effort)| Wanted { model, effort, from });
+        change(app, |f| {
+            f.signed_out.retain(|h| *h != harness);
+            f.wanted = wanted;
+        });
         // Signed out, either server may have listed none.
         if there != app.store.active_server() {
             call(app, &there, "refresh_models", json!({}), |_, _, _| ());
@@ -227,9 +294,6 @@ fn sign_in_to_pick(app: &mut App, harness: Harness, model: Option<(ModelId, Opti
         app.chats(|store| {
             if store.controls.harness != harness {
                 store.set_harness(harness);
-            }
-            if let Some((model, effort)) = model.clone() {
-                store.set_model(model, effort);
             }
             store.refresh_models();
         });
@@ -332,35 +396,12 @@ pub fn submit(app: &mut App, tx: &mut Tx) {
     let Some(form) = form(app).filter(|f| can_submit(app, f)) else {
         return;
     };
-    let agent = app.store.controls.harness;
-    if form.editing.is_none() && form.signed_out.contains(&agent) {
-        if !has_free(agent) {
-            return sign_in_to_pick(app, agent, None);
-        }
-        // By the list of the machine it will run on, which may not be the
-        // composer's, nor be in yet.
-        let (controls, server) = (app.store.controls.clone(), form.server.clone());
-        app.menu = None;
-        change(app, |f| f.busy = true);
-        let picked = (server.clone(), agent, controls.model.clone());
-        return usable_pick(app, controls, &server, move |app, _, free, tx| {
-            change(app, |f| f.busy = false);
-            let now = &app.store.controls;
-            let on = self::form(app).map(|f| f.server.clone());
-            if on != Some(picked.0) || (now.harness, &now.model) != (picked.1, &picked.2) {
-                return submit(app, tx);
-            }
-            match free {
-                true => send(app, tx),
-                false => sign_in_to_pick(app, agent, None),
-            }
-        });
+    let on = &app.store.controls;
+    let agent = on.harness;
+    let runs = has_free(agent) && runs_free(form, &on.model);
+    if form.editing.is_none() && form.signed_out.contains(&agent) && !runs {
+        return sign_in_to_pick(app, agent, None);
     }
-    send(app, tx);
-}
-
-fn send(app: &mut App, tx: &mut Tx) {
-    let Some(form) = form(app) else { return };
     let editing = form.editing.clone();
     let to = form.move_to.clone().filter(|_| moving(app, form));
     let harness = harness(app, form);
@@ -477,7 +518,7 @@ fn make(app: &mut App, on: String, asked: Asked) {
 /// waited on twice before it is said.
 fn start(app: &mut App, bot: Bot, asked: Asked) {
     let stance = asked.stance;
-    usable_pick(app, asked.controls, &asked.server, move |app, pick, _, _| {
+    usable_pick(app, asked.controls, &asked.server, move |app, pick, _| {
         start_on(app, bot, pick, stance);
     });
 }

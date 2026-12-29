@@ -162,21 +162,13 @@ fn load(app: &mut App, id: &str, asked: Asked, then: impl FnOnce(&mut App, &mut 
     });
 }
 
-/// Asks `server` which of the agents a dialog can sign in are signed out there,
-/// drawing on nothing kept. `then` hears none where it can't say.
-pub fn signed_out(app: &mut App, server: &str, then: impl FnOnce(&mut App, Vec<Harness>, &mut Tx) + Send + 'static) {
-    call(
-        app,
-        server,
-        "agent_accounts",
-        json!({ "cwd": "" }),
-        move |app, reply, tx| {
-            let agents = reply.map(list::<AgentAccounts>).unwrap_or_default();
-            let out = agents.iter().filter(|a| a.signed_out()).map(|a| a.harness);
-            let out = out.filter(|h| SignInAgent::of(*h).is_some()).collect();
-            then(app, out, tx);
-        },
-    );
+/// Asks `server` what each agent there is signed in to, drawing on nothing kept.
+/// `then` hears none where it can't say.
+pub fn read(app: &mut App, server: &str, then: impl FnOnce(&mut App, Vec<AgentAccounts>, &mut Tx) + Send + 'static) {
+    let args = json!({ "cwd": "" });
+    call(app, server, "agent_accounts", args, move |app, reply, tx| {
+        then(app, reply.map(list).unwrap_or_default(), tx);
+    });
 }
 
 /// Saves a key into the agent's own store, then reads again. `done` hears

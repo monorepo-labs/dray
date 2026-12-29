@@ -38,7 +38,7 @@ pub fn key(key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
         let mut ahead = (0..agents.len()).map(|i| agents[(from + i) % agents.len()]);
         let next = ahead.find(|&harness| {
             let step = Action::PickAgent { harness, step: true };
-            harness == now || !app.offer(&step, tx)
+            !app.offer(&step, tx)
         });
         if let Some(next) = next.filter(|next| *next != now || agents.len() == 1) {
             of.set_harness(app, next, tx);
