@@ -96,6 +96,14 @@ impl Field {
     fn note(&mut self) {
         self.touched |= self.edit.text != self.from;
     }
+
+    /// `sent` was saved, and reads `text` on the server. What was typed since
+    /// it was sent stays the reader's.
+    fn saved(&mut self, sent: &str, text: &str) {
+        if self.edit.text == sent {
+            *self = Field::new(text);
+        }
+    }
 }
 
 pub fn state(app: &App) -> &State {
@@ -371,15 +379,24 @@ pub fn save(app: &mut App) {
     };
     d.saving = true;
     let id = d.id.clone();
-    let args = json!({ "id": id, "name": d.name.edit.text, "prompt": d.prompt.edit.text });
+    let (name, prompt) = (d.name.edit.text.to_string(), d.prompt.edit.text.to_string());
+    let args = json!({ "id": id, "name": name, "prompt": prompt });
     change_routine(app, "update_routine", args, "Couldn't save it", move |state, ok| {
-        if let Some(d) = state.details.as_mut().filter(|d| d.id == id) {
-            d.saving = false;
-            if ok {
-                discard(state);
-            }
-        }
+        saved(state, &id, &name, &prompt, ok);
     });
+}
+
+/// A save of `name` and `prompt` was answered, and the list read again.
+pub(crate) fn saved(state: &mut State, id: &str, name: &str, prompt: &str, ok: bool) {
+    let now = state.open_routine().map(|r| (r.name.clone(), r.prompt.clone()));
+    let Some(d) = state.details.as_mut().filter(|d| d.id == id) else {
+        return;
+    };
+    d.saving = false;
+    if let Some((new_name, new_prompt)) = now.filter(|_| ok) {
+        d.name.saved(name, &new_name);
+        d.prompt.saved(prompt, &new_prompt);
+    }
 }
 
 /// Puts the server's own text back in both fields.
