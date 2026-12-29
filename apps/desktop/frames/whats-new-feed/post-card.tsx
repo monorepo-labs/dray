@@ -1,7 +1,7 @@
 import { Face, PALE, Picture } from "../_whats-new-feed/parts";
 import { Actions, Name, Night, Says } from "../_whats-new-feed/social";
 
-export const frame = { id: "lMBZM", title: "D Post card, alone", width: 2560, height: 1440 };
+export const frame = { id: "lMBZM", title: "D Post card, alone", width: 2560, height: 1440, status: "final" };
 
 // One card the size of the picture, its photo running edge to edge.
 export default function Frame() {

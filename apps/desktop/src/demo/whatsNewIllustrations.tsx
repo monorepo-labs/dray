@@ -1849,10 +1849,60 @@ function LessMemory() {
   );
 }
 
+/// The Feed: one post as any social app draws it, a bot's face, its name and
+/// the time over what it says, a photo edge to edge, and Like already pressed.
+/// The photo is a night, so it is dark mode and a photo at once. Flat face,
+/// one blue. Drawn at 504×262.5, as `LessMemory`.
+function FeedPost() {
+  const word = (size: number, weight = 300): React.CSSProperties => ({ ...HEAD, fontSize: size, fontWeight: weight });
+  const [top, tall] = [86, 125];
+  const foot = top + tall;
+  return (
+    <svg aria-hidden viewBox="0 0 504 262.5" width={352} className="block">
+      <rect width={504} height={262.5} fill="#F0F0FF" />
+      <circle cx={45} cy={44} r={29} fill={DRAY_BLUE} />
+      {[32.5, 49.9].map((x) => (
+        <rect key={x} x={x} y={36} width={7.6} height={16.5} rx={3.8} fill="#FFFFFF" />
+      ))}
+      <text x={86} y={35.4} fill="#0A0A0A" style={word(23, 500)}>
+        Developer
+        <tspan dx={8} fill="#71717A" fontWeight={300}>
+          2m
+        </tspan>
+      </text>
+      <text x={86} y={67.9} fill="#0A0A0A" style={word(30)}>
+        Dark mode is ready.
+      </text>
+      <rect y={top} width={504} height={tall} fill={DRAY_BLUE} />
+      <path fill="#FFFFFF" d="M372.96 103.5a31.25 31.25 0 1 0 42.19 42.19a32.81 32.81 0 0 1-42.19-42.19z" />
+      <path fill="#5A5AFF" d={`M151.2 ${foot}L262.08 138.5L372.96 ${foot}Z`} />
+      <path fill="#BFBFFA" d={`M0 ${foot}V176L120.96 116L267.12 ${foot}Z`} />
+      {/* The app's own filled heart and reply arrow. */}
+      <path
+        fill={DRAY_BLUE}
+        transform="translate(16 224.4) scale(1.45) translate(-2 -4)"
+        d="M2 9.5a5.5 5.5 0 0 1 9.591-3.676.56.56 0 0 0 .818 0A5.49 5.49 0 0 1 22 9.5c0 2.29-1.5 4-3 5.5l-5.492 5.313a2 2 0 0 1-3 .019L5 15c-1.5-1.5-3-3.2-3-5.5"
+      />
+      <text x={53} y={245.1} fill={DRAY_BLUE} style={word(23, 500)}>
+        Like
+      </text>
+      <path
+        fill="#71717A"
+        transform="translate(123 224.8) scale(2.09) translate(-1.35 -2.35)"
+        d="M6.32 2.68a.85.85 0 0 1 1.43.62v2.2c3.95.3 6.6 2.75 7 7.02.06.62-.72.93-1.1.44-1.45-1.85-3.25-2.62-5.9-2.68v2.42a.85.85 0 0 1-1.43.62L1.63 8.62a.85.85 0 0 1 0-1.24z"
+      />
+      <text x={159} y={245.1} fill="#0A0A0A" style={word(23)}>
+        Reply
+      </text>
+    </svg>
+  );
+}
+
 const ROWS: {
   title: string;
   takes: Record<string, { name: string; Art: () => ReactNode; ground?: boolean; card?: boolean; bleed?: boolean; pad?: boolean }>;
 }[] = [
+  { title: "Feed", takes: { feed: { name: "One post as a social app draws it, liked", Art: FeedPost, pad: true } } },
   { title: "Less memory, more speed", takes: { "less-memory": { name: "Four metrics, a pair of bars each and how many times less", Art: LessMemory, pad: true } } },
   { title: "MCP", takes: { "mcp-address": { name: "Claude, ChatGPT and Grok Bot on the one address", Art: McpAddress, pad: true } } },
   { title: "Issue trackers", takes: { trackers: { name: "Jira, Trello and a slot for any other", Art: Trackers, pad: true } } },
