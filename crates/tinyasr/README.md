@@ -9,9 +9,9 @@ Check that nothing else here has moved:
 ```bash
 at=$(mktemp -d)
 git clone -q --filter=blob:none --no-checkout https://github.com/dkaraush/tinyasr "$at/git"
-git -C "$at/git" archive c2e03f26 src include LICENSE | tar -x -C crates/tinyasr
-git diff -R crates/tinyasr   # shows that change alone
-git checkout crates/tinyasr   # puts it back
+mkdir "$at/theirs"
+git -C "$at/git" archive c2e03f26 src include LICENSE | tar -x -C "$at/theirs"
+for part in src include LICENSE; do diff -r "$at/theirs/$part" "crates/tinyasr/$part"; done   # shows that change alone
 ```
 
 To update: copy the same three from a newer commit, make the change again unless it is there, read its LICENSE again, and change the commit above and in `THIRD-PARTY-LICENSES.md`. The models are pinned apart, in `transcription/packs.rs`.
