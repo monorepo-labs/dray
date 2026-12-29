@@ -1041,6 +1041,7 @@ dependencies = [
  "part-dictation",
  "part-dictation-settings",
  "part-docs",
+ "part-feed",
  "part-files",
  "part-first-run",
  "part-handoff",
@@ -3454,6 +3455,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "part-feed"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "log",
+ "part-cards",
+ "part-dictation",
+ "part-media",
+ "rune",
+ "serde_json",
+ "ui-base",
+ "ui-editor",
+ "ui-markdown",
+ "ui-pictures",
+ "ui-prs",
+ "ui-text",
+]
+
+[[package]]
 name = "part-files"
 version = "0.1.0"
 dependencies = [
@@ -3771,6 +3791,8 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "log",
+ "part-cards",
+ "part-feed",
  "rune",
  "serde",
  "serde_json",

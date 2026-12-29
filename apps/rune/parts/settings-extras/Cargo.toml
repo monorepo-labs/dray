@@ -15,5 +15,10 @@ ui-base.workspace = true
 ui-breaks.workspace = true
 ui-settings-rows.workspace = true
 
+[dev-dependencies]
+# For snapshots and tests alone: the Feed draws the picture on its card.
+part-cards.workspace = true
+part-feed.workspace = true
+
 [lints]
 workspace = true

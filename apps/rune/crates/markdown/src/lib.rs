@@ -13,6 +13,7 @@ mod html;
 mod inline_mark;
 mod link_dialog;
 mod marks;
+mod media;
 #[cfg(test)]
 mod message_tests;
 mod pieces;
@@ -34,6 +35,7 @@ pub use doc::markdown_doc;
 pub use file_link::file_link;
 pub use inline_mark::{inline_button, inline_link, inline_mark};
 pub use link_dialog::{ask_link, link_dialog};
+pub use media::{media, video, watch_video};
 pub use pieces::copies_whole;
 pub use render::{OpenFile, Whose, file_id, follow, open_url, url_id};
 pub use run::{Ink, Run, Underline};
@@ -54,6 +56,7 @@ pub struct Markdown {
     hugs: bool,
     joined: bool,
     plain: bool,
+    words: bool,
     swaps: Option<Swaps>,
     whose: Whose,
 }
@@ -85,6 +88,7 @@ impl Markdown {
             hugs: false,
             joined: false,
             plain: false,
+            words: false,
             swaps: None,
             whose: Whose::default(),
         }
@@ -172,6 +176,12 @@ impl Markdown {
         self
     }
 
+    /// Draws its words alone, for a caller that shows its [`media`] itself.
+    pub fn words(mut self) -> Self {
+        self.words = true;
+        self
+    }
+
     /// Has `swaps` draw the pictures and links it knows. It may read anything, so
     /// the text is drawn anew each time.
     pub fn swapping(mut self, swaps: Swaps) -> Self {
@@ -203,6 +213,7 @@ impl Markdown {
                 color: self.color.unwrap_or(look.c.foreground),
                 streaming: self.streaming,
                 plain: self.plain,
+                words: self.words,
                 swaps: self.swaps,
                 whose: self.whose.clone(),
                 place: Cell::new(render::Place {
@@ -235,7 +246,7 @@ impl Markdown {
             return build();
         }
         // A recording plays, and its player is drawn new each frame.
-        if self.paths != Paths::Off && app.is_some() && names_video(&self.source) {
+        if self.paths != Paths::Off && !self.words && app.is_some() && names_video(&self.source) {
             return build();
         }
         let code_theme = app.and_then(|app| app.prefs.str(ui_code::CODE_THEME_KEY));
@@ -282,6 +293,7 @@ impl Markdown {
             self.hugs,
             self.joined,
             self.plain,
+            self.words,
             self.paths,
             look.version(),
         )

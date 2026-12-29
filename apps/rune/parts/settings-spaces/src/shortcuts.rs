@@ -78,7 +78,7 @@ pub fn tab(app: &App) -> El {
         let title = group.label();
         let shortcuts = Shortcut::ALL
             .iter()
-            .filter(|s| s.offered() && s.group() == group && matches(s.label(), title))
+            .filter(|s| app.offers(**s) && s.group() == group && matches(s.label(), title))
             .map(|s| shortcut_row(app, *s));
         let digits = DigitRow::ALL
             .into_iter()
@@ -537,9 +537,9 @@ mod tests {
         assert_eq!(refused(&app), Some("Reserved for a system shortcut."));
         press(&mut app, Shortcut::Search, key("5", "Digit5", ACCEL));
         assert_eq!(refused(&app), Some("Already used by Go to tab (9 is the last)."));
-        press(&mut app, Shortcut::Search, key("j", "KeyJ", ACCEL));
+        press(&mut app, Shortcut::Search, key("y", "KeyY", ACCEL));
         assert_eq!((refused(&app), state(&app).shortcuts.recording), (None, None));
-        assert_eq!(keycaps(&app, Shortcut::Search).last().unwrap(), "J");
+        assert_eq!(keycaps(&app, Shortcut::Search).last().unwrap(), "Y");
     }
 
     #[test]

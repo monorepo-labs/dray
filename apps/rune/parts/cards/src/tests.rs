@@ -284,7 +284,7 @@ fn a_panes_question_waits_for_the_focus_to_take_the_caret_and_the_keys() {
     desk.press(digit(2)).press(Key::Enter);
     assert_eq!(desk.focused(), None);
     desk.focus("site");
-    assert_eq!(desk.focused().as_deref(), Some("q:0:choice-0"));
+    assert_eq!(desk.focused().as_deref(), Some("q:0:item"));
     // Nothing was picked behind the reader's back.
     desk.press(Key::Enter);
     assert!(desk.shows("Which?"));
@@ -316,15 +316,37 @@ fn a_card_answered_in_a_pane_stays_answered_as_the_focus_moves() {
 #[test]
 fn a_question_takes_the_caret_and_is_answered_by_keys_alone() {
     let mut desk = Desk::new(&[("asking", two())]);
-    assert_eq!(desk.focused().as_deref(), Some("q:0:choice-0"));
+    assert_eq!(desk.focused().as_deref(), Some("q:0:item"));
     assert!(desk.shows("Question 1 of 2"));
     // Nothing is chosen yet, so Return has nothing to go on with.
     desk.press(Key::Enter);
     assert!(desk.shows("Which?"));
-    desk.press(digit(2)).press(Key::Enter);
+    // Where one answer is asked for, its number is the answer.
+    desk.press(digit(2));
     assert!(desk.shows("Checks?"));
     desk.press(digit(1)).press(digit(3)).press(Key::Enter);
     assert_eq!(desk.answers(), json!({ "Which?": "npm", "Checks?": "Types, Lint" }));
+}
+
+#[test]
+fn a_lone_question_is_sent_by_its_number() {
+    let one = questions("q", &[question("Which?", &["pnpm", "npm"], false)]);
+    let mut desk = Desk::new(&[("asking", one)]);
+    desk.press(digit(2));
+    assert_eq!(desk.answers(), json!({ "Which?": "npm" }));
+    // It went once: another press finds nothing to answer.
+    desk.press(digit(1)).click("q:0:choice-0");
+    assert!(desk.sent().is_empty());
+}
+
+#[test]
+fn the_number_after_the_last_choice_goes_to_the_box() {
+    let one = questions("q", &[question("Which?", &["pnpm", "npm"], false)]);
+    let mut desk = Desk::new(&[("asking", one)]);
+    desk.press(digit(3));
+    assert_eq!(desk.focused().as_deref(), Some("q:0:text"));
+    desk.write("2 of them").press(Key::Enter);
+    assert_eq!(desk.answers(), json!({ "Which?": "2 of them" }));
 }
 
 #[test]
@@ -333,20 +355,23 @@ fn a_question_met_behind_another_view_takes_the_caret_on_the_way_back() {
     assert_eq!(desk.focused(), None);
     desk.window.update(|app, _| app.nav.view = View::Chat);
     desk.wait();
-    assert_eq!(desk.focused().as_deref(), Some("q:0:choice-0"));
+    assert_eq!(desk.focused().as_deref(), Some("q:0:item"));
 }
 
 #[test]
-fn arrows_move_the_pick_and_step_between_questions() {
+fn arrows_pick_nothing_and_step_between_questions() {
     let mut desk = Desk::new(&[("asking", two())]);
     desk.press(Key::Down).press(Key::Down).press(Key::Right);
-    assert_eq!(desk.focused().as_deref(), Some("q:0:choice-0"));
-    // From the box, Down is the caret's own.
-    desk.press(Key::Up);
+    assert_eq!(desk.focused().as_deref(), Some("q:0:choice-1"));
+    assert!(desk.shows("Which?"), "a press would answer, so none is made");
+    desk.press(Key::Up).press(Key::Up);
     assert_eq!(desk.focused().as_deref(), Some("q:0:text"));
+    // From the box, Up is the caret's own.
     desk.press(Key::Up);
     assert_eq!(desk.focused().as_deref(), Some("q:0:text"));
     desk.press_with(Key::Enter, cmd());
+    assert!(desk.shows("Which?"));
+    desk.click("q:0:choice-0");
     assert!(desk.shows("Checks?"));
     desk.press(Key::Right);
     assert!(desk.shows("Checks?"));
@@ -359,8 +384,8 @@ fn arrows_move_the_pick_and_step_between_questions() {
 #[test]
 fn words_of_ones_own_take_a_radios_place_and_join_the_ticks() {
     let mut desk = Desk::new(&[("asking", two())]);
-    desk.press(digit(1)).click("q:0:text").write("deno 2");
-    desk.press(Key::Enter);
+    desk.press(digit(1)).press(Key::Left);
+    desk.click("q:0:text").write("deno 2").press(Key::Enter);
     desk.press(digit(2)).click("q:1:text").write("Smoke").press(Key::Enter);
     assert_eq!(desk.answers(), json!({ "Which?": "deno 2", "Checks?": "Tests, Smoke" }));
 }
@@ -383,30 +408,31 @@ fn shift_return_is_a_new_line_in_the_box() {
 #[test]
 fn a_skipped_question_is_left_out() {
     let mut desk = Desk::new(&[("asking", two())]);
-    desk.press(digit(1)).click("skip").click("skip");
+    desk.press(digit(1)).press(Key::Left).click("skip").click("skip");
     assert_eq!(desk.answers(), json!({}));
 }
 
 #[test]
 fn next_stays_on_a_question_with_no_answer() {
-    let mut desk = Desk::new(&[("asking", two())]);
+    let all = [
+        question("Checks?", &["Types", "Tests"], true),
+        question("Which?", &["pnpm", "npm"], false),
+    ];
+    let mut desk = Desk::new(&[("asking", questions("q", &all))]);
     desk.click("next");
-    assert!(desk.shows("Which?") && desk.shows("Question 1 of 2"));
-    assert_eq!(desk.focused().as_deref(), Some("q:0:choice-0"));
-    desk.press(Key::Down).click("next").click("previous");
+    assert!(desk.shows("Checks?") && desk.shows("Question 1 of 2"));
+    desk.press(digit(1)).click("next");
     assert!(desk.shows("Which?"));
+    desk.click("previous");
+    assert!(desk.shows("Checks?"));
 }
 
 #[test]
 fn a_half_filled_card_outlives_a_visit_to_another_chat() {
     let mut desk = Desk::new(&[("asking", two())]);
-    desk.press(digit(3))
-        .press(Key::Enter)
-        .click("q:1:text")
-        .open("done")
-        .open("asking");
+    desk.press(digit(3)).click("q:1:text").open("done").open("asking");
     assert!(desk.shows("Checks?"));
-    assert_eq!(desk.focused().as_deref(), Some("q:1:choice-0"));
+    assert_eq!(desk.focused().as_deref(), Some("q:1:item"));
     desk.press(digit(1)).press(Key::Enter);
     assert_eq!(desk.answers(), json!({ "Which?": "bun", "Checks?": "Types" }));
 }
@@ -432,7 +458,7 @@ fn a_childs_question_leaves_the_caret_alone() {
     assert_eq!(desk.focused(), None);
     // The keys still reach it, with nothing else up.
     desk.press(digit(2));
-    assert_eq!(desk.focused().as_deref(), Some("q:0:choice-1"));
+    assert!(desk.shows("Checks?"));
 }
 
 #[test]

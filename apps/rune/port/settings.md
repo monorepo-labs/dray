@@ -31,7 +31,7 @@ What the React app does here. Paths are under `apps/desktop/src` unless they say
 | browser, Browser | "New fresh profile per task"; Profiles (New profile, copy from, rename, delete) | browser |
 | shortcuts, Shortcuts | Search, "Reset all to defaults", a card per group, note to Island | settings |
 | island, Island | Dray Island switch; Shortcut, Open with (Mac), Hold to talk, Screenshot key (Mac); Position; Layout, Messages; notes | settings |
-| labs, Labs | Voice replies card, Message bubbles card | settings |
+| labs, Labs | Feed card (not in React: the Feed's switch, on every platform, its words left of a picture the Feed draws), Voice replies card, Message bubbles card | settings |
 | composer, Composer | "Prompt suggestions"; handoff preview, Buttons list, Add button, notes | settings (first row); handoff |
 | breaks, Breaks | Break reminders (Preview), Remind every, Cards grid (3 columns), note | settings; BreakTile and scenes by desktop |
 | changelog, Changelog | Releases with New, Improved, Fixed | settings; fetch and parse by updates |

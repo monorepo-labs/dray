@@ -98,8 +98,8 @@ pub fn press(app: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     };
     match &ask.payload {
-        P::PermissionRequested { .. } => permission::key(app, &ask, digit),
-        P::QuestionsAsked { questions, .. } => question::hand_in(app, &ask, questions, key, tx),
+        P::PermissionRequested { .. } => permission::key(app, &ask, digit, tx),
+        P::QuestionsAsked { .. } => question::hand_in(app, &ask, key, tx),
         _ => false,
     }
 }

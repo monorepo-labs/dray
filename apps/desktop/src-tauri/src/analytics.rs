@@ -303,6 +303,25 @@ async fn with_sign_in(event: &'static str, mut properties: Value) -> Value {
     properties
 }
 
+/// What `event` says of the install beside its own properties: [`with_sign_in`],
+/// and on a day of use whether the Feed is on.
+async fn with_install(event: &'static str, properties: Value) -> Value {
+    let properties = with_sign_in(event, properties).await;
+    match event {
+        "active_day" => with_feed(properties, settings::read().await.feed),
+        _ => properties,
+    }
+}
+
+/// `properties` with `feed`, `on` or `off`. Left out where no app here has said,
+/// one from before the Feed included.
+fn with_feed(mut properties: Value, feed: Option<bool>) -> Value {
+    if let (Value::Object(props), Some(on)) = (&mut properties, feed) {
+        props.insert("feed".into(), if on { "on" } else { "off" }.into());
+    }
+    properties
+}
+
 /// Why the sign-in gate is up: a reader who never signed in, Settings' Sign
 /// in, sign-in now required (#1590), or a sign-in that went away.
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq)]
@@ -1053,6 +1072,176 @@ pub async fn flush_remote_turns() {
     flush_daily(REMOTE_TURNS).await;
 }
 
+/// The Feed's day, in the app's home: only the app draws the Feed.
+const FEED_DAY: &str = "feed-daily.json";
+
+/// Something the reader did in the Feed, or that became of a post there. Each
+/// is a number in its day's `feed_daily`, and never says which post.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FeedCount {
+    /// Gone to by the reader. The app starting on it is none.
+    Opened,
+    /// A post that came into sight.
+    Shown,
+    Liked,
+    Replied,
+    Answered,
+    Skipped,
+    Allowed,
+    Denied,
+    MarkedRead,
+    /// A shown post that left as its chat was read anywhere but there.
+    ReadElsewhere,
+    /// A shown post that left as its question was answered anywhere but there.
+    AnsweredElsewhere,
+}
+
+impl FeedCount {
+    pub const ALL: [FeedCount; 11] = [
+        Self::Opened,
+        Self::Shown,
+        Self::Liked,
+        Self::Replied,
+        Self::Answered,
+        Self::Skipped,
+        Self::Allowed,
+        Self::Denied,
+        Self::MarkedRead,
+        Self::ReadElsewhere,
+        Self::AnsweredElsewhere,
+    ];
+
+    fn word(self) -> &'static str {
+        match self {
+            Self::Opened => "opened",
+            Self::Shown => "shown",
+            Self::Liked => "liked",
+            Self::Replied => "replied",
+            Self::Answered => "answered",
+            Self::Skipped => "skipped",
+            Self::Allowed => "allowed",
+            Self::Denied => "denied",
+            Self::MarkedRead => "marked_read",
+            Self::ReadElsewhere => "read_elsewhere",
+            Self::AnsweredElsewhere => "answered_elsewhere",
+        }
+    }
+}
+
+/// How long the Feed had been on as it was turned off, never the day it began.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+pub enum FeedKept {
+    #[serde(rename = "under_1d")]
+    UnderDay,
+    #[serde(rename = "1d_3d")]
+    Days,
+    #[serde(rename = "3d_7d")]
+    Week,
+    #[serde(rename = "7d_30d")]
+    Month,
+    #[serde(rename = "over_30d")]
+    Longer,
+}
+
+impl FeedKept {
+    /// The bucket `ms` milliseconds fall in.
+    pub fn of(ms: i64) -> FeedKept {
+        match ms / (24 * 60 * 60 * 1000) {
+            ..1 => Self::UnderDay,
+            1..3 => Self::Days,
+            3..7 => Self::Week,
+            7..30 => Self::Month,
+            _ => Self::Longer,
+        }
+    }
+}
+
+/// Reports the Feed's switch really moving: on, or off after that long.
+pub fn feed_turned(off: Option<FeedKept>) {
+    let (event, props) = feed_turned_event(off);
+    track(event, props);
+}
+
+fn feed_turned_event(off: Option<FeedKept>) -> (&'static str, Value) {
+    let props = match off {
+        None => json!({ "feature": "feed_on" }),
+        Some(kept) => json!({ "feature": "feed_off", "on_for": kept }),
+    };
+    ("feature_used", props)
+}
+
+/// Keeps whether the Feed is on where the server finds it: `active_day` goes out
+/// from either, and only the app has the switch.
+pub async fn feed_is(on: bool) {
+    // In turn, or an off right after an on reads what the on has yet to replace.
+    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _turn = TURN.lock().await;
+    if settings::read().await.feed == Some(on) {
+        return;
+    }
+    if let Err(e) = settings::update(|s| s.feed = Some(on)).await {
+        eprintln!("[settings write err] {e:#}");
+    }
+}
+
+/// Counts something in the Feed today, never an event each.
+pub async fn feed_count(what: FeedCount) {
+    add_feed(Some(what)).await;
+}
+
+/// Notes a day the app was used with the Feed on, so one it is ignored on goes
+/// out too, in zeros.
+pub async fn feed_day() {
+    if counts_feed() && enabled().await && claim_day("feed_daily".into(), today()) {
+        add_feed(None).await;
+    }
+}
+
+/// Sends the Feed's days before today, for a launch with it off.
+pub async fn flush_feed() {
+    flush_daily(FEED_DAY).await;
+}
+
+/// Only a build that can report keeps a day, or a dev one, which prints it.
+fn counts_feed() -> bool {
+    reports() || cfg!(debug_assertions)
+}
+
+async fn add_feed(what: Option<FeedCount>) {
+    if !counts_feed() {
+        return;
+    }
+    let _held = DAILY.lock().await;
+    let Ok(home) = crate::store::get_home_app_dir().await else { return };
+    let path = home.join(FEED_DAY);
+    let mut days = read_daily(&path).await;
+    if enabled().await {
+        merge_feed(&mut days, what, chrono::Local::now().to_rfc3339());
+    }
+    flush_daily_at(&path, days, &today()).await;
+}
+
+/// Adds one to `what` on `at`'s day, which is one entry whatever happens in it:
+/// an update half-way through leaves it to the newer version.
+fn merge_feed(days: &mut Vec<Counted>, what: Option<FeedCount>, at: String) {
+    let day = at.get(..10).map(str::to_string);
+    let same = |c: &Counted| c.at.get(..10).map(str::to_string) == day;
+    let at_day = days.iter().position(same).unwrap_or_else(|| {
+        let props = FeedCount::ALL.map(|c| (c.word().to_string(), 0.into())).into_iter().collect();
+        days.push(Counted { event: "feed_daily".into(), props, count: 1, at: at.clone() });
+        days.len() - 1
+    });
+    let counted = &mut days[at_day];
+    counted.props.extend(app_properties());
+    if at > counted.at {
+        counted.at = at;
+    }
+    if let Some(what) = what {
+        let n = counted.props.get(what.word()).and_then(Value::as_u64).unwrap_or(0);
+        counted.props.insert(what.word().into(), n.saturating_add(1).into());
+    }
+}
+
 fn today() -> String {
     chrono::Local::now().format("%Y-%m-%d").to_string()
 }
@@ -1101,6 +1290,9 @@ fn due(days: Vec<Counted>, today: &str) -> (Vec<Counted>, Vec<Counted>) {
 /// One day's count as the event it goes out as, on that day.
 fn daily_event(c: Counted) -> (&'static str, Value, Option<String>) {
     let mut props = c.props;
+    if c.event == "feed_daily" {
+        return ("feed_daily", Value::Object(props), Some(c.at));
+    }
     props.insert("count".into(), c.count.into());
     ("turns_daily", Value::Object(props), Some(c.at))
 }
@@ -1732,7 +1924,7 @@ async fn send(event: &'static str, throttle: Throttle, properties: Value) -> boo
         // A dev build has no key, so this is the only way to see what it would
         // send: the whole property set, base included, as PostHog would get it.
         if cfg!(debug_assertions) {
-            let props = Value::Object(event_properties(with_sign_in(event, properties.clone()).await));
+            let props = Value::Object(event_properties(with_install(event, properties.clone()).await));
             eprintln!("[analytics] would send {}", json!({ "event": event, "properties": props }));
         }
         // A `dray-serve` ships with no key: its errors and usage wait for the app.
@@ -1757,7 +1949,7 @@ async fn send(event: &'static str, throttle: Throttle, properties: Value) -> boo
         return true;
     }
 
-    let props = event_properties(with_sign_in(event, properties).await);
+    let props = event_properties(with_install(event, properties).await);
 
     let body = json!({
         "api_key": key,
@@ -1789,7 +1981,7 @@ async fn send_batch(events: Vec<(&'static str, Value, Option<String>)>) {
     let Some(key) = api_key() else {
         if cfg!(debug_assertions) && enabled().await {
             for (event, properties, at) in events {
-                let props = Value::Object(event_properties(with_sign_in(event, properties).await));
+                let props = Value::Object(event_properties(with_install(event, properties).await));
                 eprintln!("[analytics] would send {}", json!({ "event": event, "properties": props, "timestamp": at }));
             }
         }
@@ -1804,7 +1996,7 @@ async fn send_batch(events: Vec<(&'static str, Value, Option<String>)>) {
     let mut batch = Vec::with_capacity(events.len());
     for (event, properties, at) in events {
         let properties = without_acp_ids(properties);
-        let mut props = event_properties(with_sign_in(event, properties).await);
+        let mut props = event_properties(with_install(event, properties).await);
         props.insert("distinct_id".into(), distinct_id.clone().into());
         let mut one = json!({ "event": event, "properties": props });
         if let Some(at) = at {
@@ -2089,6 +2281,14 @@ mod tests {
         assert!(with_sign_in("app_started", json!({})).await.get("signed_in").is_some());
         assert!(with_sign_in("active_day", json!({})).await.get("signed_in").is_some());
         assert!(with_sign_in("feature_used", json!({ "feature": "fork" })).await.get("signed_in").is_none());
+    }
+
+    #[test]
+    fn a_day_of_use_says_whether_the_feed_is_on_where_an_app_said() {
+        let day = |feed| with_feed(json!({ "via": "desktop" }), feed);
+        assert_eq!(day(Some(true)), json!({ "via": "desktop", "feed": "on" }));
+        assert_eq!(day(Some(false)), json!({ "via": "desktop", "feed": "off" }));
+        assert_eq!(day(None), json!({ "via": "desktop" }));
     }
 
     /// A failed turn reads as one closed word, the reader's own Stop and a
@@ -2463,5 +2663,51 @@ mod tests {
         assert_eq!(event, "turns_daily");
         assert_eq!(props["count"], json!(2));
         assert_eq!(at.as_deref(), Some("2026-12-15T21:30:00+00:00"), "the day's last turn");
+    }
+
+    /// The Feed's day is one event of numbers, with a zero for each thing not
+    /// done, and an update half-way through splits nothing.
+    #[test]
+    fn the_feeds_day_is_one_event_of_numbers() {
+        let mut days = Vec::new();
+        merge_feed(&mut days, None, "2026-12-15T09:00:00+00:00".into());
+        let (event, idle, _) = daily_event(days[0].clone());
+        assert_eq!(event, "feed_daily");
+        for what in FeedCount::ALL {
+            assert_eq!(idle[what.word()], json!(0), "{what:?}");
+        }
+        assert!(idle.get("count").is_none());
+        let keys = idle.as_object().unwrap().len();
+        assert_eq!(keys, FeedCount::ALL.len() + app_properties().len(), "numbers and the app's own, nothing else");
+
+        days[0].props.insert("app_version".into(), "0.0.1".into());
+        merge_feed(&mut days, Some(FeedCount::Liked), "2026-12-15T10:00:00+00:00".into());
+        merge_feed(&mut days, Some(FeedCount::Liked), "2026-12-15T11:00:00+00:00".into());
+        merge_feed(&mut days, Some(FeedCount::Opened), "2026-12-16T08:00:00+00:00".into());
+        assert_eq!(days.len(), 2);
+        let (past, kept) = due(days, "2026-12-16");
+        assert_eq!((past.len(), kept.len()), (1, 1));
+        let (_, props, at) = daily_event(past.into_iter().next().unwrap());
+        assert_eq!((&props["liked"], &props["opened"]), (&json!(2), &json!(0)));
+        assert_eq!(props["app_version"], json!(crate::about::version()));
+        assert_eq!(at.as_deref(), Some("2026-12-15T11:00:00+00:00"));
+    }
+
+    #[test]
+    fn the_feeds_switch_says_how_long_it_was_on_in_steps() {
+        const DAY: i64 = 24 * 60 * 60 * 1000;
+        let (event, on) = feed_turned_event(None);
+        assert_eq!((event, on), ("feature_used", json!({ "feature": "feed_on" })));
+        for (ms, word) in [
+            (-1, "under_1d"),
+            (DAY - 1, "under_1d"),
+            (DAY, "1d_3d"),
+            (3 * DAY, "3d_7d"),
+            (7 * DAY, "7d_30d"),
+            (30 * DAY, "over_30d"),
+        ] {
+            let (_, off) = feed_turned_event(Some(FeedKept::of(ms)));
+            assert_eq!(off, json!({ "feature": "feed_off", "on_for": word }), "{ms}");
+        }
     }
 }

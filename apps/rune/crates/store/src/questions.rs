@@ -1,6 +1,9 @@
 //! What the agents asked and nobody has answered (`lib/questions.ts`), by
 //! session. Nothing is ever merged: a connect's `live_state` carries the whole
 //! list, `questions_changed` one session's, and each replaces what it covers.
+//!
+//! Those still in their agent's latest message come apart, since the "Waiting on
+//! you" card leaves them out. A server from before that sends none.
 
 use std::collections::HashMap;
 
@@ -10,34 +13,46 @@ use serde_json::Value;
 use crate::read;
 
 #[derive(Default)]
-pub struct Questions(HashMap<String, Vec<OpenQuestion>>);
+pub struct Questions {
+    open: HashMap<String, Vec<OpenQuestion>>,
+    in_view: HashMap<String, Vec<OpenQuestion>>,
+}
 
 impl Questions {
     /// A server's whole list, for the sessions that are `its`. One too old to
     /// keep questions sends none.
-    pub(crate) fn connected(&mut self, all: &Value, its: impl Fn(&str) -> bool) {
-        self.0.retain(|id, _| !its(id));
-        for question in asked(all) {
-            self.0.entry(question.session_id.clone()).or_default().push(question);
+    pub(crate) fn connected(&mut self, all: &Value, in_view: &Value, its: impl Fn(&str) -> bool) {
+        for (held, now) in [(&mut self.open, all), (&mut self.in_view, in_view)] {
+            held.retain(|id, _| !its(id));
+            for question in asked(now) {
+                held.entry(question.session_id.clone()).or_default().push(question);
+            }
         }
     }
 
-    pub(crate) fn changed(&mut self, session: &str, now: &Value) {
-        self.0.insert(session.into(), asked(now).collect());
+    pub(crate) fn changed(&mut self, session: &str, now: &Value, in_view: &Value) {
+        self.open.insert(session.into(), asked(now).collect());
+        self.in_view.insert(session.into(), asked(in_view).collect());
     }
 
     pub(crate) fn forget(&mut self, session: &str) {
-        self.0.remove(session);
+        self.open.remove(session);
+        self.in_view.remove(session);
     }
 
     /// A session's, in the order the server keeps them.
     pub fn of(&self, session: &str) -> &[OpenQuestion] {
-        self.0.get(session).map_or(&[], Vec::as_slice)
+        self.open.get(session).map_or(&[], Vec::as_slice)
+    }
+
+    /// Those its agent asked in its latest message, which no card shows yet.
+    pub fn in_view(&self, session: &str) -> &[OpenQuestion] {
+        self.in_view.get(session).map_or(&[], Vec::as_slice)
     }
 
     /// Takes one off, ahead of the server saying so.
     pub fn dismiss(&mut self, session: &str, id: &str) {
-        if let Some(held) = self.0.get_mut(session) {
+        if let Some(held) = self.open.get_mut(session) {
             held.retain(|q| q.id != id);
         }
     }
@@ -97,6 +112,20 @@ mod tests {
         );
         assert_eq!(shown(&store, true), ["filed"]);
         assert_eq!(shown(&store, false), ["tool", "filed"]);
+    }
+
+    #[test]
+    fn those_in_view_are_kept_apart_from_the_cards() {
+        let mut store = Store::default();
+        let held = |store: &Store| store.questions.in_view("s").len();
+        store.event("live_state", &json!({ "questionsInView": [q("a", "08", None)] }));
+        assert_eq!((shown(&store, false).len(), held(&store)), (0, 1));
+        let now = json!({ "sessionId": "s", "questions": [q("a", "08", None)], "inView": [] });
+        store.event("questions_changed", &now);
+        assert_eq!((shown(&store, false).len(), held(&store)), (1, 0));
+        // An older server names none.
+        store.event("questions_changed", &json!({ "sessionId": "s", "questions": [] }));
+        assert_eq!((shown(&store, false).len(), held(&store)), (0, 0));
     }
 
     #[test]

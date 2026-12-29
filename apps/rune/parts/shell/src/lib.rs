@@ -89,7 +89,7 @@ fn view(app: &App) -> View {
 
 /// Whether what is up in the main column is a page of its own, over any row.
 fn paged(page: Page) -> bool {
-    matches!(page, Page::Issues | Page::Pulls)
+    matches!(page, Page::Issues | Page::Pulls | Page::Feed)
 }
 
 /// Whether a view stays mounted once it is left. A terminal rests its shell when
@@ -125,7 +125,7 @@ fn size_panes(app: &mut App, clock: f64, tx: &mut Tx) -> bool {
     app.panes.sidebar.widen = app.unfolded;
     app.panes.panel.edge = if panel_left(app) { Edge::Right } else { Edge::Left };
     // The new task has none, so the next task's comes up at its own width.
-    let mounted = app.nav.main() != Page::NewTask;
+    let mounted = !app.nav.main().is_new();
     let on_screen = ((SIDEBAR_WIDTH, sidebar), mounted.then_some((key.as_str(), panel)));
     let rail = app.rail();
     let moved = app.panes.tick(&app.prefs, facts, on_screen, clock, tx);

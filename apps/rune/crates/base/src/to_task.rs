@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 
+use dray_core::events::ReplyRef;
 use dray_core::github::PrMark;
 use dray_core::stalls::pr_status;
 use dray_core::store::SessionIndexItem;
@@ -24,12 +25,40 @@ impl App {
         tx: &mut Tx,
         land: impl FnOnce(&mut App, Result<(), String>, &mut Tx) + Send + 'static,
     ) {
+        self.tell_task(task, to_task(task, prompt), tx, land);
+    }
+
+    /// Sends a session the reader's own words from outside its chat, about the
+    /// message or question `reply` names.
+    pub fn reply_to_task(
+        &mut self,
+        task: &SessionIndexItem,
+        words: String,
+        reply: ReplyRef,
+        tx: &mut Tx,
+        land: impl FnOnce(&mut App, Result<(), String>, &mut Tx) + Send + 'static,
+    ) {
+        let mut args = to_task(task, words);
+        let from = ui_store::origin();
+        args["replyTo"] = json!(reply);
+        args["device"] = json!(from.device);
+        args["sentAt"] = json!(from.sent_at);
+        self.tell_task(task, args, tx, land);
+    }
+
+    fn tell_task(
+        &mut self,
+        task: &SessionIndexItem,
+        args: Value,
+        tx: &mut Tx,
+        land: impl FnOnce(&mut App, Result<(), String>, &mut Tx) + Send + 'static,
+    ) {
         if task.archived {
             // React throws it, and draws the error with its `Error: ` in front.
             let why = "Error: This task is settled. Unsettle it to send it work.";
             return land(self, Err(why.into()), tx);
         }
-        self.call("send_msg", to_task(task, prompt), move |app, reply, tx| {
+        self.call("send_msg", args, move |app, reply, tx| {
             land(app, reply.map(drop).map_err(|e| error_text(&e)), tx)
         });
     }

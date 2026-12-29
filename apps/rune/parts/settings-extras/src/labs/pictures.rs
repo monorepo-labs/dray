@@ -1,7 +1,7 @@
 use rune::{Beat, Color, El, LoopSpec, Sequence, Shape, ShapeGradient, col, el, row, text};
 use ui_base::faces::{Avatar, Face, Mood, Motion};
 use ui_base::kit::Look;
-use ui_base::{radius, type_};
+use ui_base::{App, Place, radius, type_};
 
 const HEIGHT: f32 = 128.0;
 
@@ -26,6 +26,19 @@ static TALK: [Beat; 9] = [
     Beat::new(1.44).scale(1.09),
     Beat::new(1.6).scale(1.02),
 ];
+
+/// The Feed's own posts on its own ground, a little smaller, running off the
+/// right and the bottom.
+pub fn feed(app: &App) -> El {
+    let posts = app.draw(Place::FeedSample);
+    let posts = posts.map(|e| e.absolute(0.0, 14.0).scale(0.7).origin(0.0, 0.0));
+    el().w_full()
+        .h_full()
+        .radius(radius::LG)
+        .clip_rounded(radius::LG)
+        .fill(app.look().sheet())
+        .children(posts)
+}
 
 /// The bot's face as it moves while its reply is read out.
 pub fn voice(look: &Look) -> El {

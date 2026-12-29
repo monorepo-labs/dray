@@ -4,7 +4,7 @@
 //! and cuts every report down again before anything leaves: features, onboarding
 //! and the sign-in gate ([`report`]), a day of use, and calls that fail
 //! ([`calls`]). What this process alone sees it sends itself, through the same
-//! core and the same opt-out: its launch and its crashes ([`process`]).
+//! core and the same opt-out: its launch, its crashes and the Feed ([`process`]).
 //!
 //! It draws nothing. Nothing here may fail loudly either: a feature must never
 //! break because counting it did.
@@ -17,7 +17,7 @@ use std::collections::HashSet;
 
 use rune::Tx;
 use serde_json::{Value, json};
-use ui_base::{Action, App, FailedCall, Part};
+use ui_base::{Action, App, FailedCall, Part, Report};
 
 pub struct Telemetry;
 
@@ -49,12 +49,21 @@ impl Part for Telemetry {
         }
     }
 
-    fn opened(&self, _app: &mut App) {
-        process::launched();
+    fn opened(&self, app: &mut App) {
+        process::launched(app.feed_on());
     }
 
     fn act(&self, action: &Action, app: &mut App, _tx: &mut Tx) -> bool {
+        // A send is a day of use too, for a window left open and in front overnight.
+        if matches!(action, Action::Sent { .. }) && app.feed_on() {
+            process::feed_day();
+        }
         let Action::Report(what) = action else { return false };
+        match what {
+            Report::FeedTurned(off) => process::feed_turned(*off),
+            Report::Feed(what) => process::feed_count(*what),
+            _ => {}
+        }
         if let Some((cmd, args)) = report::frame(what, app.part_mut()) {
             tell(app, cmd, args);
         }
@@ -66,6 +75,9 @@ impl Part for Telemetry {
     fn focus(&self, focused: bool, app: &mut App, _tx: &mut Tx) {
         if focused {
             tell(app, "track_active_day", json!({}));
+            if app.feed_on() {
+                process::feed_day();
+            }
         }
     }
 
@@ -90,7 +102,7 @@ fn tell(app: &mut App, cmd: &str, args: Value) {
 #[cfg(test)]
 mod tests {
     use rune::Tx;
-    use ui_base::{Report, Work};
+    use ui_base::Work;
 
     use super::*;
 

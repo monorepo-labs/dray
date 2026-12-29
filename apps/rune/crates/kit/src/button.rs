@@ -26,6 +26,9 @@ pub enum Size {
     Icon,
     IconSm,
     IconXs,
+    /// The Feed's own, two points taller than the rest.
+    Post,
+    IconPost,
 }
 
 /// Chroma under this is a grey with no hue, to Chromium, in a colour written as hex.
@@ -68,11 +71,13 @@ impl Size {
             Size::Icon => metrics([32.0, 0.0, 0.0, 0.0, radius::LG, 16.0], (14.0, 20.0)),
             Size::IconSm => metrics([28.0, 0.0, 0.0, 0.0, radius::MD, 16.0], (14.0, 20.0)),
             Size::IconXs => metrics([24.0, 0.0, 0.0, 0.0, radius::MD, 12.0], (14.0, 20.0)),
+            Size::Post => metrics([34.0, 12.0, 9.0, 6.0, radius::LG, 16.0], (14.0, 20.0)),
+            Size::IconPost => metrics([34.0, 0.0, 0.0, 0.0, radius::LG, 16.0], (14.0, 20.0)),
         }
     }
 
     const fn square(self) -> bool {
-        matches!(self, Size::Icon | Size::IconSm | Size::IconXs)
+        matches!(self, Size::Icon | Size::IconSm | Size::IconXs | Size::IconPost)
     }
 }
 

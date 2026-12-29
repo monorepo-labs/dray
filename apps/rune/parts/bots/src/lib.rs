@@ -78,6 +78,9 @@ impl Part for Bots {
 
     fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
         unsent::heard(app, action);
+        if let Action::FeedTurned(false) = action {
+            launch::again(app);
+        }
         let bot = |id: &str| app.store.bots.iter().find(|b| b.id == id).cloned();
         match action {
             Action::Go(Page::NewBot) => form::open_new(app, tx),

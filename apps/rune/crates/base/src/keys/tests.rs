@@ -321,6 +321,10 @@ mod moved_defaults {
     use super::*;
     use Shortcut::*;
 
+    fn yield_moved_defaults(held: &Overrides) -> Overrides {
+        super::yield_moved_defaults(held, false)
+    }
+
     /// ⌘⌥[, or ⌘⇧[.
     fn bracket(alt: bool) -> Chord {
         if alt { PanelTabPrev } else { TabPrev }.default_chord()

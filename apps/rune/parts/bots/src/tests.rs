@@ -681,6 +681,43 @@ fn a_launch_leaves_a_reader_who_went_somewhere_first() {
 }
 
 #[test]
+fn a_launch_on_the_feed_opens_no_bot() {
+    let mut app = launched(json!([made()]));
+    app.turn_feed(true, &mut Tx::default());
+    app.nav.page = Page::Feed;
+    app.store.land_sessions(json!([chat()]));
+    app.store.lists_read = [LOCAL.to_string()].into();
+    assert_eq!(framed(&mut app), (Page::Feed, None));
+}
+
+#[test]
+fn the_feed_turned_off_while_it_is_up_lands_on_the_first_bot_under_settings() {
+    let mut app = launched(json!([made()]));
+    app.turn_feed(true, &mut Tx::default());
+    app.nav.page = Page::Feed;
+    app.store.land_sessions(json!([chat()]));
+    app.store.lists_read = [LOCAL.to_string()].into();
+    framed(&mut app);
+    app.nav.settings = Some("labs");
+    app.turn_feed(false, &mut Tx::default());
+    assert_eq!(framed(&mut app), (Page::Task, Some("chat-2".into())));
+    assert_eq!(app.nav.settings, Some("labs"), "the reader is still in Settings");
+}
+
+#[test]
+fn the_feed_turned_off_from_elsewhere_moves_nothing() {
+    let mut app = launched(json!([made()]));
+    app.turn_feed(true, &mut Tx::default());
+    app.nav.page = Page::Feed;
+    app.store.land_sessions(json!([chat()]));
+    app.store.lists_read = [LOCAL.to_string()].into();
+    framed(&mut app);
+    app.act(Action::Go(Page::NewTask), &mut Tx::default());
+    app.turn_feed(false, &mut Tx::default());
+    assert_eq!(framed(&mut app), (Page::NewTask, None));
+}
+
+#[test]
 fn a_launch_waits_for_the_first_bots_own_server() {
     let mut bot = made();
     bot["path"] = json!(ui_base::store::place::qualify("/home/ada/.dray/bots/ada", "s1"));

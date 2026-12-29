@@ -1,4 +1,5 @@
-//! A launch opens on the first bot rather than the new-task page.
+//! A launch opens on the first bot rather than the new-task page. So does the
+//! Feed being turned off while it is open.
 
 use rune::Tx;
 use ui_base::cloud::server_of_path;
@@ -11,17 +12,30 @@ use crate::State;
 pub(crate) enum Launch {
     #[default]
     Waiting,
+    /// The Feed was up as it went off, that many moves in. The reader is in
+    /// Settings, and stays there.
+    Again(u64),
     /// The bot is open, or the reader went somewhere first.
     Over,
+}
+
+/// The Feed is going off: what lies under Settings becomes what a launch opens.
+pub(crate) fn again(app: &mut App) {
+    if app.nav.page == Page::Feed {
+        app.part_mut::<State>().launch = Launch::Again(app.moves());
+    }
 }
 
 /// Once the tasks here and on the first bot's own server are in, or its chat
 /// reads as none and a second one starts. Only while the reader has gone nowhere.
 pub(crate) fn open_first(app: &mut App, tx: &mut Tx) -> bool {
-    if app.part::<State>().is_some_and(|s| s.launch == Launch::Over) {
-        return false;
-    }
-    if app.moves() != 0 || app.nav.page != Page::NewTask || app.nav.settings_open() {
+    let launch = app.part::<State>().map_or(Launch::Waiting, |s| s.launch);
+    let stayed = match launch {
+        Launch::Waiting => app.moves() == 0 && !app.nav.settings_open(),
+        Launch::Again(moves) => app.moves() == moves,
+        Launch::Over => return false,
+    };
+    if !stayed || app.nav.page != Page::NewTask {
         app.part_mut::<State>().launch = Launch::Over;
         return false;
     }
@@ -34,6 +48,8 @@ pub(crate) fn open_first(app: &mut App, tx: &mut Tx) -> bool {
     }
     let id = first.id.clone();
     app.part_mut::<State>().launch = Launch::Over;
+    let settings = app.nav.settings;
     app.act(Action::OpenBot(id), tx);
+    app.nav.settings = settings;
     true
 }

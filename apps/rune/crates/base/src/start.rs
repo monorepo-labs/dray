@@ -26,6 +26,15 @@ pub struct Start {
     pub drafts: Vec<DraftRow>,
 }
 
+/// What the rest of the app knows of the Feed, which the `feed` part keeps.
+#[derive(Clone, Default)]
+pub struct FeedFacts {
+    /// Posts still waiting on the reader, which its row in the sidebar counts.
+    pub waiting: usize,
+    /// The composer key of the reply open there, which dictation speaks into.
+    pub reply: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DraftRow {
     pub id: String,

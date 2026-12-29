@@ -1,5 +1,5 @@
-//! A question card's answers and what each key and button does to them: the
-//! rules of `@shadcn/react/questionnaire`, with nothing drawn.
+//! A question card's answers and what each key and button does to them, with
+//! nothing drawn. One answer is a press; several are ticked, then sent.
 
 use std::collections::BTreeSet;
 
@@ -29,26 +29,20 @@ pub enum Step {
 pub struct Answer {
     pub picked: BTreeSet<usize>,
     pub text: TextEdit,
-    /// Whether the text is an answer: a pick on a single-select takes it back,
-    /// and leaves the words in the box.
+    /// Whether the text is an answer: a pick where only one is asked for takes it
+    /// back, and leaves the words in the box.
     pub typed: bool,
     pub skipped: bool,
-    /// The reader tried to go on with nothing answered.
-    tried: bool,
 }
 
 impl Answer {
-    fn given(&self) -> bool {
+    /// Whether anything was picked or typed.
+    pub fn given(&self) -> bool {
         self.typed || !self.picked.is_empty()
     }
 
     fn settled(&self) -> bool {
         self.skipped || self.given()
-    }
-
-    /// Drawn in red.
-    pub fn missing(&self) -> bool {
-        self.tried && !self.settled()
     }
 }
 
@@ -59,6 +53,7 @@ pub struct Form {
 }
 
 impl Form {
+    /// A form with nothing answered yet.
     pub fn new(questions: &[Question]) -> Form {
         Form {
             at: 0,
@@ -84,12 +79,13 @@ impl Form {
         }
     }
 
+    /// The question on screen is the last one.
     pub fn last(&self) -> bool {
         self.at + 1 >= self.answers.len()
     }
 
-    /// Clicks a choice: a radio takes the pick, a checkbox turns over.
-    pub fn click(&mut self, asked: &Question, choice: usize) {
+    /// Ticks a choice or unticks it. Where one is asked for, it is the pick.
+    fn click(&mut self, asked: &Question, choice: usize) {
         let answer = &mut self.answers[self.at];
         answer.skipped = false;
         if !asked.multi_select {
@@ -98,6 +94,14 @@ impl Form {
         } else if !answer.picked.remove(&choice) {
             answer.picked.insert(choice);
         }
+    }
+
+    /// A press on a choice. Where one is asked for it answers the question.
+    pub fn pick(&mut self, questions: &[Question], choice: usize) -> Option<Step> {
+        let asked = &questions[self.at];
+        asked.options.get(choice)?;
+        self.click(asked, choice);
+        (!asked.multi_select).then(|| self.forward(questions))?
     }
 
     /// The box's words changed.
@@ -112,117 +116,74 @@ impl Form {
         }
     }
 
-    /// The first choice, or the box where there are none.
+    /// Where the keyboard starts: on the question, whose keys pick, or in the box
+    /// where that is all there is.
     pub fn first(asked: &Question) -> Spot {
         match asked.options.is_empty() {
             true => Spot::Text,
-            false => Spot::Choice(0),
+            false => Spot::Item,
         }
     }
 
-    /// Where the keyboard goes to put a missing answer right.
-    fn wrong(&self, asked: &Question) -> Step {
-        Step::Focus(Form::first(asked))
+    /// On to the next question, or away with the last. It stays on one with no answer.
+    pub fn forward(&mut self, questions: &[Question]) -> Option<Step> {
+        self.answers[self.at].settled().then(|| self.go(questions))
     }
 
-    /// Next, and Send on the last question. It stays on one with no answer.
-    pub fn forward(&mut self, questions: &[Question]) -> Step {
-        let answer = &mut self.answers[self.at];
-        answer.tried = true;
-        if !answer.settled() {
-            return self.wrong(&questions[self.at]);
+    /// Past the question on screen. The last goes to the first nothing was said
+    /// to, and sends where there is none.
+    fn go(&mut self, questions: &[Question]) -> Step {
+        if !self.last() {
+            self.at += 1;
+        } else if let Some(at) = self.answers.iter().position(|a| !a.settled()) {
+            self.at = at;
+        } else {
+            return Step::Send;
         }
-        if self.last() {
-            return self.send(questions);
-        }
-        self.at += 1;
-        Step::Focus(Spot::Item)
+        Step::Focus(Form::first(&questions[self.at]))
     }
 
-    /// Sends, or goes to the first question nothing was said to.
-    fn send(&mut self, questions: &[Question]) -> Step {
-        for (at, answer) in self.answers.iter_mut().enumerate() {
-            answer.tried = true;
-            if !answer.settled() {
-                self.at = at;
-                return self.wrong(&questions[at]);
-            }
-        }
-        Step::Send
-    }
-
-    pub fn back(&mut self) -> Option<Step> {
+    /// Back to the question before. None on the first.
+    pub fn back(&mut self, questions: &[Question]) -> Option<Step> {
         self.at = self.at.checked_sub(1)?;
-        Some(Step::Focus(Spot::Item))
+        Some(Step::Focus(Form::first(&questions[self.at])))
     }
 
+    /// Past the question on screen with no answer to it.
     pub fn skip(&mut self, questions: &[Question]) -> Step {
         let answer = &mut self.answers[self.at];
         answer.picked.clear();
         answer.typed = false;
         answer.skipped = true;
-        if self.last() {
-            return self.send(questions);
-        }
-        self.at += 1;
-        Step::Focus(Spot::Item)
+        self.go(questions)
     }
 
-    /// Whether Return on `spot` goes on rather than doing nothing.
-    pub fn answered_at(&self, spot: Spot) -> bool {
-        let answer = &self.answers[self.at];
-        match spot {
-            Spot::Choice(i) => answer.picked.contains(&i),
-            Spot::Text => answer.typed,
-            Spot::Item => false,
-        }
-    }
-
-    /// Where Up and Down go from `spot`, picking the radio they land on.
-    pub fn arrow(&mut self, asked: &Question, spot: Spot, down: bool) -> Option<Spot> {
-        let answer = &self.answers[self.at];
+    /// Where Up and Down go from `spot`. They pick nothing: a press would answer.
+    pub fn arrow(&self, asked: &Question, spot: Spot, down: bool) -> Option<Spot> {
         let mut stops: Vec<_> = (0..asked.options.len()).map(Spot::Choice).collect();
         stops.extend(asked.free_text.then_some(Spot::Text));
         let len = stops.len();
         let to = match stops.iter().position(|s| *s == spot) {
             Some(at) => stops[(at + if down { 1 } else { len - 1 }) % len],
-            None => {
-                let given = stops.iter().find(|s| self.answered_at(**s));
-                *given.or(if down { stops.first() } else { stops.last() })?
-            }
+            None => *if down { stops.first() } else { stops.last() }?,
         };
-        if to == spot {
-            return None;
-        }
-        if let (Spot::Choice(to), false) = (to, asked.multi_select) {
-            // A skipped question's radios are no group to a browser, so arrows
-            // don't move between them.
-            if answer.skipped && matches!(spot, Spot::Choice(_)) {
-                return None;
-            }
-            self.click(asked, to);
-        }
-        Some(to)
-    }
-
-    /// Where Left and Right go from one radio: only ever to another.
-    pub fn sideways(&mut self, asked: &Question, from: usize, right: bool) -> Option<Spot> {
-        let len = asked.options.len();
-        if len < 2 || self.answers[self.at].skipped {
-            return None;
-        }
-        let to = (from + if right { 1 } else { len - 1 }) % len;
-        self.click(asked, to);
-        Some(Spot::Choice(to))
+        (to != spot).then_some(to)
     }
 
     /// Right steps on only from a question that is answered or skipped.
-    pub fn onward(&mut self) -> Option<Step> {
-        if self.last() || !self.answers[self.at].settled() {
+    pub fn onward(&mut self, questions: &[Question]) -> Option<Step> {
+        if self.last() {
             return None;
         }
-        self.at += 1;
-        Some(Step::Focus(Spot::Item))
+        self.forward(questions)
+    }
+
+    /// Everything answered, in one line for the post it was asked in.
+    pub fn said(&self, questions: &[Question]) -> String {
+        let answers = self.answers(questions);
+        let said = questions.iter().filter_map(|q| answers.get(&q.question)?.as_str());
+        let said = said.collect::<Vec<_>>().join(", ");
+        if said.is_empty() { "Skipped".into() } else { said }
     }
 
     /// The answers by each question's own words, several as one string. One

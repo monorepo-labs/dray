@@ -934,6 +934,7 @@ impl Sending {
         let mut args = self.picks();
         let picked = || self.prompt.attachments.iter().map(|a| a.path.clone()).collect();
         let paths: Vec<String> = self.uploaded.clone().unwrap_or_else(picked);
+        let origin = origin();
         let more = json!({
             "sessionId": self.session,
             "prompt": self.prompt.text,
@@ -944,8 +945,8 @@ impl Sending {
             "worktreeName": null,
             "baseRef": self.prompt.base_ref.as_ref().filter(|_| self.starts && self.worktree),
             "isNewSession": self.starts,
-            "device": device(),
-            "sentAt": time::wall_clock(chrono::Local::now()),
+            "device": origin.device,
+            "sentAt": origin.sent_at,
             // The composer drew a bot's first pick, so these are the reader's own.
             "firstPickShown": true,
         });
@@ -1026,6 +1027,20 @@ pub fn images_of(attachments: &[Attachment]) -> Vec<ImageRef> {
             mime_type: a.mime_type.clone(),
         })
         .collect()
+}
+
+/// Where and when the reader's own words are sent, which the agent is told.
+pub struct Origin {
+    pub device: &'static str,
+    pub sent_at: String,
+}
+
+/// This machine, now.
+pub fn origin() -> Origin {
+    Origin {
+        device: device(),
+        sent_at: time::wall_clock(chrono::Local::now()),
+    }
 }
 
 fn device() -> &'static str {
