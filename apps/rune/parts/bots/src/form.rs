@@ -113,16 +113,24 @@ fn runs_on(app: &App, form: &Form) -> Option<String> {
     form.placed.clone().or_else(shared)
 }
 
+/// That machine and whether it is up.
+fn machine_now(app: &App) -> Option<(String, bool)> {
+    let on = runs_on(app, form(app).filter(|f| f.editing.is_none())?)?;
+    let up = app.machines.servers.connected(&on);
+    Some((on, up))
+}
+
 /// Asks the machine a new bot will run on which agents are signed out there.
 /// Until it answers, and where it can't, none is.
 pub fn read_sign_ins(app: &mut App) {
+    let now = machine_now(app);
     let state = app.part_mut::<State>();
     state.reads += 1;
+    state.asked = now.clone();
     let read = state.reads;
-    let Some(form) = form(app).filter(|f| f.editing.is_none()) else {
-        return;
+    let Some((on, _)) = now else {
+        return change(app, |f| f.signed_out.clear());
     };
-    let Some(on) = runs_on(app, form) else { return };
     accounts::signed_out(app, &on, move |app, out, _| {
         if app.part_mut::<State>().reads == read {
             change(app, |f| f.signed_out = out);
@@ -130,16 +138,30 @@ pub fn read_sign_ins(app: &mut App) {
     });
 }
 
+/// Asks again once that machine came up, or there is one at last.
+pub fn follow_sign_ins(app: &mut App) {
+    let now = machine_now(app);
+    if app.part::<State>().is_some_and(|s| s.asked == now) {
+        return;
+    }
+    if now.as_ref().is_some_and(|(_, up)| *up) {
+        return read_sign_ins(app);
+    }
+    app.part_mut::<State>().asked = now;
+}
+
 /// Takes a new bot's pick of an agent that is signed out, and signs it in first.
-pub fn pick_agent(app: &mut App, harness: Harness) -> bool {
+/// The chord's own `step` goes past it, and nothing is signed in while the bot
+/// is being made.
+pub fn pick_agent(app: &mut App, harness: Harness, step: bool) -> bool {
     let Some(form) = form(app).filter(|f| f.editing.is_none()) else {
         return false;
     };
     if dialog::is_open(app, SIGN_IN) {
         return true;
     }
-    let out = form.signed_out.contains(&harness);
-    if out {
+    let (out, busy) = (form.signed_out.contains(&harness), form.busy);
+    if out && !step && !busy {
         sign_in_to_pick(app, harness);
     }
     out
@@ -153,17 +175,20 @@ fn sign_in_to_pick(app: &mut App, harness: Harness) {
         return;
     };
     app.menu = None;
+    let there = on.clone();
     dialog::open(app, SIGN_IN, &on, agent, move |app, signed_in, _, tx| {
-        dialog::forget(app, SIGN_IN);
         if !signed_in {
             return;
         }
         change(app, |f| f.signed_out.retain(|h| *h != harness));
+        // Signed out, either server may have listed none.
+        if there != app.store.active_server() {
+            call(app, &there, "refresh_models", json!({}), |_, _, _| ());
+        }
         app.chats(|store| {
             if store.controls.harness != harness {
                 store.set_harness(harness);
             }
-            // Signed out, it may have listed none.
             store.refresh_models();
         });
         app.act(Action::Picked, tx);

@@ -35,7 +35,7 @@ impl For {
     /// Picks another agent.
     pub fn set_harness(&self, app: &mut App, harness: Harness, tx: &mut Tx) {
         let For::Start(pick, _) = self else {
-            if app.offer(&Action::PickAgent(harness), tx) {
+            if app.offer(&Action::PickAgent { harness, step: false }, tx) {
                 return;
             }
             app.chats(|store| store.set_harness(harness));

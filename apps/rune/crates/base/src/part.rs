@@ -567,8 +567,12 @@ pub enum Action {
     PickComments(Vec<String>),
     PickStartModel(ModelPick),
     /// The composer's agent is about to move to this one. Taken by a part that
-    /// has something to settle first, and then moves it itself.
-    PickAgent(Harness),
+    /// has something to settle first, and then moves it itself. `step` is the
+    /// chord walking the agents, which passes one that is taken.
+    PickAgent {
+        harness: Harness,
+        step: bool,
+    },
     /// The checkout picked in a [`Place::StartMachine`], by its path.
     PickStartMachine(String),
     /// Read again what that tab of the panel shows, for the session on screen or

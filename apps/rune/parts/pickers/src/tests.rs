@@ -47,7 +47,7 @@ impl Part for Around {
         match action {
             Action::PickStartModel(pick) => heard.start = Some(pick.clone()),
             Action::Picked => heard.picked += 1,
-            Action::PickAgent(harness) => return heard.takes == Some(*harness),
+            Action::PickAgent { harness, .. } => return heard.takes == Some(*harness),
             _ => return false,
         }
         true
@@ -669,7 +669,8 @@ fn an_agent_another_part_takes_stays_where_it_was() {
     For::Bot(vec![Codex]).set_harness(&mut app, Codex, &mut tx);
     assert_eq!(on(&app).0, ClaudeCode);
     assert!(press(&mut app, &letter("a")));
-    assert_eq!(on(&app).0, ClaudeCode, "nor by its chord");
+    assert_eq!(on(&app).0, Pi, "its chord goes past it");
+    app.chats(|store| store.set_harness(ClaudeCode));
     For::Bot(vec![Codex]).set_harness(&mut app, Pi, &mut tx);
     assert_eq!(on(&app).0, Pi);
 }

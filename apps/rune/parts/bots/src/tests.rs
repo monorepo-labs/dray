@@ -727,7 +727,7 @@ fn signed_out(app: &App) -> &[Harness] {
 }
 
 fn pick(app: &mut App, harness: Harness) -> bool {
-    app.offer(&Action::PickAgent(harness), &mut Tx::default())
+    app.offer(&Action::PickAgent { harness, step: false }, &mut Tx::default())
 }
 
 fn signing_in(app: &App) -> bool {
@@ -819,10 +819,49 @@ fn the_state_is_the_picked_machines_and_a_late_answer_is_dropped() {
     assert_eq!(signed_out(&app), [Harness::Codex]);
     change(&mut app, |f| (f.server, f.signed_out) = (CLOUD.into(), Vec::new()));
     form::read_sign_ins(&mut app);
+    change(&mut app, |f| f.signed_out = vec![Harness::Codex]);
+    form::read_sign_ins(&mut app);
+    assert!(signed_out(&app).is_empty(), "so nothing is held either");
     assert!(
         app.part_mut::<Late>().0.is_empty(),
         "a machine not made yet has none to ask"
     );
+}
+
+#[test]
+fn a_machine_that_comes_up_is_asked_again_and_only_then() {
+    let (mut app, calls) = app(&signing(agents("logged_in"), json!("!gone")));
+    let remote = |status: &str| {
+        json!([{
+            "id": "s1", "name": "Studio", "named": false, "url": "wss://box", "on": true, "status": status,
+            "beta": false, "app": false, "transcription": false, "restarting": false, "terminalTabs": true,
+            "cloud": false, "cloudBot": false, "kind": "linux",
+        }])
+    };
+    let hear = |app: &mut App, status| app.heard_from(LOCAL, "servers_changed", remote(status), &mut Tx::default());
+    let asks = || asked(&calls, "agent_accounts").len();
+    hear(&mut app, "connecting");
+    new_bot(&mut app, "Ada");
+    change(&mut app, |f| f.server = "s1".into());
+    form::read_sign_ins(&mut app);
+    let before = asks();
+    hear(&mut app, "connecting");
+    assert_eq!(asks(), before);
+    hear(&mut app, "connected");
+    hear(&mut app, "connected");
+    assert_eq!(asks(), before + 1);
+}
+
+#[test]
+fn the_chord_and_a_bot_being_made_open_no_sign_in() {
+    let (mut app, _) = app(&signing(agents("logged_in"), json!("!gone")));
+    new_bot(&mut app, "Ada");
+    let step = |harness| Action::PickAgent { harness, step: true };
+    assert!(app.offer(&step(Harness::Codex), &mut Tx::default()));
+    assert!(!app.offer(&step(Harness::Pi), &mut Tx::default()));
+    change(&mut app, |f| f.busy = true);
+    assert!(pick(&mut app, Harness::Codex));
+    assert!(!signing_in(&app));
 }
 
 /// Calls a test answers itself.

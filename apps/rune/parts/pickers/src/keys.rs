@@ -4,7 +4,7 @@ use rune::{KeyEvent, Tx};
 use ui_base::agents::picker_agents;
 use ui_base::dray_core::models::{Effort, Model};
 use ui_base::store::{Control, offers_fast};
-use ui_base::{App, Page, Shortcut, Start, pressed, shortlist};
+use ui_base::{Action, App, Page, Shortcut, Start, pressed, shortlist};
 
 use crate::binding::{Binding, For};
 use crate::updates;
@@ -34,8 +34,15 @@ pub fn key(key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
         }
         let agents = picker_agents(app, &bound.server);
         let at = agents.iter().position(|a| *a == bound.harness);
-        let next = agents[at.map_or(0, |at| (at + 1) % agents.len())];
-        of.set_harness(app, next, tx);
+        let (from, now) = (at.map_or(0, |at| at + 1), bound.harness);
+        let mut ahead = (0..agents.len()).map(|i| agents[(from + i) % agents.len()]);
+        let next = ahead.find(|&harness| {
+            let step = Action::PickAgent { harness, step: true };
+            harness == now || !app.offer(&step, tx)
+        });
+        if let Some(next) = next.filter(|next| *next != now || agents.len() == 1) {
+            of.set_harness(app, next, tx);
+        }
         return true;
     }
     if is(app, Shortcut::EffortNext, tx) {
