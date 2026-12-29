@@ -10,7 +10,7 @@ use ui_base::store::request_of;
 use ui_base::{Action, App, Page};
 use ui_editor::Editor;
 
-use crate::gather::{About, Body, Fresh, Who};
+use crate::gather::{self, About, Body, Fresh, Who};
 use crate::posts::{Post, What, question_key};
 use crate::{State, count, on_screen, view};
 
@@ -248,6 +248,21 @@ pub fn merge(app: &mut App, fresh: Vec<Fresh>, tx: &mut Tx) {
         count(app, what);
     }
     sweep(app, tx);
+}
+
+/// Has the post `question` is in on the page again, with why it could not be put
+/// away.
+pub fn come_back(app: &mut App, question: &str, why: String, tx: &mut Tx) {
+    let fresh = gather::posts(app);
+    merge(app, fresh, tx);
+    let mut items = app.part_mut::<State>().items.iter_mut();
+    let holds =
+        |i: &&mut Item| matches!(&i.body, Body::Said { questions, .. } if questions.iter().any(|q| q == question));
+    if let Some(item) = items.find(holds) {
+        item.mine.error = Some(why);
+        // Counted before it left.
+        item.shown = true;
+    }
 }
 
 /// Notes where holding a post in place left the list, as it moves.

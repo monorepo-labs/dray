@@ -57,7 +57,8 @@ pub fn question_key(id: &str) -> String {
 
 /// Every post there is, newest first.
 ///
-/// A card or a question is one until it is answered. A turn's last message is
+/// A card is one until it is answered, and a question until it is answered or put
+/// away. A turn's last message is
 /// one while its chat is unread, and one with a question in it is that one post.
 /// Of a hidden task only the cards are, as only those reach the chat it is of.
 pub fn posts(chats: &[Chat]) -> Vec<Post> {

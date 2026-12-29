@@ -270,6 +270,7 @@ fn serve(app: &mut App, talks: Talks, hear: impl Fn(&str, &Value) -> Result<(), 
         "react_to_message",
         "respond_permission",
         "answer_questions",
+        "dismiss_question",
     ];
     app.answer_with(&cmds, move |cmd, args| {
         hear(cmd, args)?;

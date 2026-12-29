@@ -10,6 +10,7 @@ Not ported: the React app has none. [SPEC.md](../../desktop/frames/feed/SPEC.md)
 - **A stalled task's need** and **a secret or a sign-in to give** are on the "Waiting on you" card and in the chat alone.
 - **The space that is up** filters the posts, as it does notifications.
 - **A message is cut** after a few lines (`words.rs`). A plan and a question are shown whole.
+- **Mark as read on a question asked in a message** closes it as the "Waiting on you" card's X does (`dismiss_question`): the agent is told nothing. Only question cards and prompts go without the button.
 - **A post leaves 15 seconds after a response**, counted from the last one.
 - **A post with its reply box open never leaves.** Those above it wait too, but only while the caret is in the box.
 - **What is half written under a prompt** goes to its chat's own box once the prompt is answered. The frames drop it.
