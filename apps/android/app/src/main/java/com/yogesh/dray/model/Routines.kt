@@ -46,6 +46,9 @@ fun nextRunLabel(r: Routine, now: Long, zone: ZoneId = ZoneId.systemDefault(), l
     }
 }
 
+/** What a field still holds once `sent` was saved from it: null, the routine's own text, unless more was typed since. */
+fun draftAfterSave(draft: String?, sent: String): String? = draft.takeIf { it != sent }
+
 /** Each routine's place, active above paused, the list's own order within each. */
 fun rankRoutines(list: List<Routine>): Map<String, Int> =
     list.sortedBy { it.paused }.mapIndexed { i, r -> r.id to i }.toMap()

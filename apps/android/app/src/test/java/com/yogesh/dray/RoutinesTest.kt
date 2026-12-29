@@ -1,5 +1,6 @@
 package com.yogesh.dray
 
+import com.yogesh.dray.model.draftAfterSave
 import com.yogesh.dray.model.nextRunLabel
 import com.yogesh.dray.model.orderRoutines
 import com.yogesh.dray.model.rankRoutines
@@ -9,6 +10,7 @@ import com.yogesh.dray.wire.RoutineSchedule
 import com.yogesh.dray.wire.decodeList
 import com.yogesh.dray.wire.wireJson
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 import java.time.ZoneOffset
 import java.time.ZonedDateTime
@@ -57,6 +59,15 @@ class RoutinesTest {
         assertEquals(emptyList<Int>(), list[0].schedule.days)
         assertEquals(false, list[0].paused)
         assertEquals("Mon, Tue at 09:00", scheduleLabel(list[1]))
+    }
+
+    @Test fun aSaveKeepsWhatWasTypedSinceItWasSent() {
+        assertEquals("Check mail, then rest", draftAfterSave("Check mail, then rest", "Check mail"))
+        // Sent whole, or never touched: the routine's own text shows, and moves with it.
+        assertNull(draftAfterSave("Check mail", "Check mail"))
+        assertNull(draftAfterSave(null, "Check mail"))
+        // Emptied meanwhile is typed too.
+        assertEquals("", draftAfterSave("", "Check mail"))
     }
 
     @Test fun activeRankAbovePausedAndAToggleKeepsItsPlace() {
