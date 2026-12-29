@@ -111,7 +111,7 @@ pub fn response(request_id: &str, message: &Value) -> Value {
         Some("initialize") => Ok(json!({
             "protocolVersion": message["params"]["protocolVersion"],
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": SERVER, "version": env!("CARGO_PKG_VERSION")},
+            "serverInfo": {"name": SERVER, "version": crate::about::version()},
         })),
         // Loaded up front rather than behind ToolSearch, a hop the bot would
         // otherwise take on every silent turn.

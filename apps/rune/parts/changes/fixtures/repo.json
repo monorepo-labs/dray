@@ -1,0 +1,163 @@
+{
+ "working": {
+  "base": "aaaa",
+  "head": "bbbb",
+  "files": [
+   {
+    "path": "src/lib/greeting.ts",
+    "oldPath": null,
+    "status": "modified",
+    "added": 4,
+    "removed": 2,
+    "binary": false
+   },
+   {
+    "path": "src/components/layout/navigation/SidebarHeader.tsx",
+    "oldPath": "src/components/Header.tsx",
+    "status": "renamed",
+    "added": 1,
+    "removed": 1,
+    "binary": false
+   },
+   {
+    "path": "src/new.rs",
+    "oldPath": null,
+    "status": "added",
+    "added": 5,
+    "removed": 0,
+    "binary": false
+   },
+   {
+    "path": "src/old.rs",
+    "oldPath": null,
+    "status": "deleted",
+    "added": 0,
+    "removed": 5,
+    "binary": false
+   },
+   {
+    "path": "data/huge.csv",
+    "oldPath": null,
+    "status": "modified",
+    "added": 20480,
+    "removed": 1,
+    "binary": false
+   },
+   {
+    "path": "docs/latin1.txt",
+    "oldPath": null,
+    "status": "modified",
+    "added": 3,
+    "removed": 3,
+    "binary": false
+   },
+   {
+    "path": "assets/logo.png",
+    "oldPath": null,
+    "status": "modified",
+    "added": 0,
+    "removed": 0,
+    "binary": true
+   }
+  ],
+  "added": 20493,
+  "removed": 12
+ },
+ "commit": {
+  "base": "",
+  "head": "",
+  "files": [
+   {
+    "path": "src/lib/greeting.ts",
+    "oldPath": null,
+    "status": "modified",
+    "added": 4,
+    "removed": 2,
+    "binary": false
+   },
+   {
+    "path": "src/components/layout/navigation/SidebarHeader.tsx",
+    "oldPath": "src/components/Header.tsx",
+    "status": "renamed",
+    "added": 1,
+    "removed": 1,
+    "binary": false
+   },
+   {
+    "path": "src/new.rs",
+    "oldPath": null,
+    "status": "added",
+    "added": 5,
+    "removed": 0,
+    "binary": false
+   }
+  ],
+  "added": 10,
+  "removed": 3
+ },
+ "files": {
+  "src/lib/greeting.ts": {
+   "oldText": "import { clock } from \"@/lib/clock\";\n\ntype Options = {\n  name: string;\n  loud?: boolean;\n};\n\n/// Says hello, by the time of day.\nexport function greeting({ name, loud = false }: Options): string {\n  const hour = clock.now().getHours();\n  const word = hour < 12 ? \"Good morning\" : \"Good afternoon\";\n  const line = `${word}, ${name}`;\n  return loud ? line.toUpperCase() : line;\n}\n\nconst cache = new Map<string, string>();\n\nexport function remember(key: string, value: string) {\n  cache.set(key, value);\n}\n\nexport function recall(key: string) {\n  return cache.get(key);\n}\n\nexport function forget(key: string) {\n  cache.delete(key);\n}\n\nexport const size = () => cache.size;\n",
+   "newText": "import { clock } from \"@/lib/clock\";\n\ntype Options = {\n  name: string;\n  loud?: boolean;\n};\n\n/// Says hello, by the time of day.\nexport function greeting({ name, loud = false }: Options): string {\n  const hour = clock.now().getHours();\n  const word = hour < 12 ? \"Good morning\" : hour < 18 ? \"Good afternoon\" : \"Good evening\";\n  const line = `${word}, ${name.trim()}`;\n  if (!name) return word;\n  return loud ? line.toUpperCase() : line;\n}\n\nconst cache = new Map<string, string>();\n\nexport function remember(key: string, value: string) {\n  cache.set(key, value);\n}\n\nexport function recall(key: string) {\n  return cache.get(key);\n}\n\nexport function forget(key: string) {\n  cache.delete(key);\n}\n\nexport const size = () => cache.size;\nexport const clear = () => cache.clear();\n",
+   "unreadable": null
+  },
+  "src/new.rs": {
+   "oldText": null,
+   "newText": "//! A new file.\n\npub fn answer() -> u32 {\n    42\n}\n",
+   "unreadable": null
+  },
+  "src/old.rs": {
+   "oldText": "//! A old file.\n\npub fn answer() -> u32 {\n    42\n}\n",
+   "newText": null,
+   "unreadable": null
+  },
+  "src/components/layout/navigation/SidebarHeader.tsx": {
+   "oldText": "export const HEIGHT = 36;\nexport const EDGE = 8;\n",
+   "newText": "export const HEIGHT = 40;\nexport const EDGE = 8;\n",
+   "unreadable": null
+  },
+  "docs/latin1.txt": {
+   "oldText": null,
+   "newText": null,
+   "unreadable": "binary"
+  }
+ },
+ "log": [
+  {
+   "sha": "1f2e3d4c1f2e3d4c1f2e3d4c1f2e3d4c1f2e3d4c",
+   "parent": "p",
+   "subject": "Say good evening after six",
+   "body": "",
+   "author": "Ada Lovelace",
+   "authorEmail": "",
+   "authoredAt": "2026-01-01T11:48:00Z"
+  },
+  {
+   "sha": "9ab8c7d69ab8c7d69ab8c7d69ab8c7d69ab8c7d6",
+   "parent": "p",
+   "subject": "Trim the name before greeting anyone, so that a stray space never reaches the page",
+   "body": "",
+   "author": "Ada Lovelace",
+   "authorEmail": "",
+   "authoredAt": "2026-01-01T09:02:00Z"
+  },
+  {
+   "sha": "4b5a69784b5a69784b5a69784b5a69784b5a6978",
+   "parent": "p",
+   "subject": "Keep greetings in one place",
+   "body": "Every screen had its own copy of the words, and three of them disagreed about when the morning ends.\n\nThe clock is passed in now, so a test can say what time it is. Nothing else reads the hour itself, and the two callers that formatted a date with it have moved to the shared helper.\n\n- greeting() answers the line\n- remember() and recall() keep it",
+   "author": "Grace Hopper",
+   "authorEmail": "",
+   "authoredAt": "2025-12-30T10:00:00Z"
+  },
+  {
+   "sha": "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+   "parent": null,
+   "subject": "First commit",
+   "body": "",
+   "author": "Grace Hopper",
+   "authorEmail": "",
+   "authoredAt": "2025-11-04T10:00:00Z"
+  }
+ ]
+}

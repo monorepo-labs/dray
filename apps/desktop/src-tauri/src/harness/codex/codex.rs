@@ -500,7 +500,7 @@ pub(super) async fn handshake(client: &RpcClient) -> Result<()> {
         "clientInfo": {
             "name": CLIENT_NAME,
             "title": "Dray",
-            "version": env!("CARGO_PKG_VERSION"),
+            "version": crate::about::version(),
         }
     });
 

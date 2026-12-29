@@ -1,0 +1,18 @@
+{
+  "context": {
+    "repos": ["anomalyco/rune"]
+  },
+  "instructions": "This folder is Dray's desktop app on Rune, a Rust UI framework. Rune is new and changes daily, so what you remember of it, or know of React and other frameworks, is often wrong here. Read its source before you say a call is misused.",
+  "rules": [
+    {
+      "id": "rune-pinned-commit",
+      "rule": "We build on one commit of anomalyco/rune: the `rev` on the `rune = ` line of apps/rune/Cargo.toml. The clone you get is Rune's newest, often a thousand commits ahead, so read files at our commit where you can (`git show <rev>:<path>`). Judge a Rune call by the source at that commit, and where you could only read newer source, say so in the comment instead of reporting a call as missing or misused."
+    },
+    {
+      "id": "rune-own-patches",
+      "rule": "apps/rune/patches holds our own fixes to some of Rune's crates, applied to its source as it builds. Each folder's README says what it fixes and why. That they differ from Rune, reach into its private code or replace its files is their purpose, not misuse. Do review the patches themselves for bugs.",
+      "scope": ["patches/**"]
+    }
+  ],
+  "ignorePatterns": "Cargo.lock\n**/crates/faces/src/generated.rs\n**/crates/icons/src/generated.rs\n**/crates/icons/src/files/names.txt\n**/crates/icons/src/files/glyphs.txt\n**/crates/code/src/colours.txt\n**/crates/code/src/kinds.txt\n**/crates/code/src/languages.txt\n**/bench/results/**\n**/fixtures/**/*.json\n**/fixtures/**/*.txt\n**/fixtures/**/*.tree\n**/fixtures/**/*.md\n**/fixtures/**/*.svg\n**/fixtures/**/*.mp4\n**/fixtures/**/*.localstorage\n**/fixtures/**/*.localstorage-wal\n**/crates/carry/fixtures/chromium-sqlite\n**/crates/carry/fixtures/chromium-leveldb/**\n*.png\n*.gif\n*.ttf"
+}

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Dray
+Comment=Desktop app for coding agents
+Exec=dray-app %U
+Icon=dray-app
+Terminal=false
+Categories=Development;
+MimeType=x-scheme-handler/dray;
+StartupWMClass=dray-rune

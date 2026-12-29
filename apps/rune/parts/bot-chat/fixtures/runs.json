@@ -1,0 +1,15 @@
+[
+  ["2026-01-01T09:00", {"type": "user_message", "text": "Three things: the login test, the pricing page and the sidebar jump."}],
+  ["2026-01-01T09:01", {"type": "assistant_text", "text": "On it."}],
+  ["2026-01-01T09:02", {"type": "task_started", "taskId": "01a1d000-0000-7000-8000-000000000901", "title": "Fix the flaky login test"}],
+  ["2026-01-01T09:03", {"type": "task_started", "taskId": "01a1d000-0000-7000-8000-000000000912", "title": "New pricing page"}],
+  ["2026-01-01T09:04", {"type": "task_started", "taskId": "01a1d000-0000-7000-8000-000000000913", "title": "Why does the sidebar jump when a pull request merges while the list is scrolled"}],
+  ["2026-01-01T09:05", {"type": "assistant_text", "text": "A task each. I noted what you told me about panes."}],
+  ["2026-01-01T09:06", {"type": "learned", "commit": "c0ffee", "files": [{"path": "memory/2026-01-01-panes.md", "kind": "memory", "change": "added", "summary": "Panes start at 420 points"}]}],
+  ["2026-01-01T09:07", {"type": "learned", "commit": "c0ffee", "files": [{"path": "memory/2026-01-01-panes.md", "kind": "memory", "change": "changed", "summary": "Panes start at 320 points, and at 420 in the bot's chat"}, {"path": "memory/2025-12-01-old.md", "kind": "memory", "change": "removed", "summary": "Panes start at 480 points"}]}],
+  ["2026-01-01T09:08", {"type": "user_message", "text": "Always check the narrow pane."}],
+  ["2026-01-01T09:09", {"type": "learned", "commit": "c0ffee", "files": [{"path": "AGENTS.md", "kind": "instructions", "change": "changed", "summary": "Check the narrow pane before saying a change is done"}, {"path": ".claude/skills/narrow", "kind": "skill", "change": "added", "summary": "Look at the narrow pane"}]}],
+  ["2026-01-01T09:10", {"type": "assistant_text", "text": "Will do."}],
+  ["2026-01-01T09:11", {"type": "task_started", "taskId": "01a1d000-0000-7000-8000-000000000901", "title": "Fix the flaky login test"}],
+  ["2026-01-01T09:12", {"type": "learned", "commit": "c0ffee", "files": [{"path": "memory/2026-01-02-alone.md", "kind": "memory", "change": "added", "summary": "One of each stays a row of its own"}]}]
+]

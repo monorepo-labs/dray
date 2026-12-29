@@ -1,0 +1,1 @@
+[ {"t":0.2,"type":"move","x":600,"y":500}, {"t":0.3,"type":"click","key":"ask"}, {"t":0.6,"type":"click","key":"answer"},{"t":0.8,"type":"click","key":"again"} ]

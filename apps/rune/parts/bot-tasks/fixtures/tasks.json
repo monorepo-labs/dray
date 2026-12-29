@@ -1,0 +1,16 @@
+[
+  { "id": "1", "title": "Fix the pricing page copy", "item": { "pinned": true }, "pr": { "number": 912 } },
+  { "id": "2", "title": "Ask which launch date to use", "asks": true },
+  { "id": "3", "title": "Audit the landing page", "item": { "status": "in_progress" } },
+  { "id": "a", "title": "Run the docs build", "tasked": true },
+  { "id": "e", "title": "Run the docs dev server", "tasked": true, "ports": [4321] },
+  { "id": "4", "title": "Ship the changelog page", "item": { "status": "completed" }, "pr": { "number": 915 } },
+  { "id": "5", "title": "Add dark mode to docs", "pr": { "number": 916, "checksState": "RUNNING", "mergeStateStatus": "BLOCKED" } },
+  { "id": "6", "title": "Rename the CLI flags", "pr": { "number": 917, "mergeable": "CONFLICTING", "mergeStateStatus": "DIRTY" }, "fix": ["conflict", 3] },
+  { "id": "7", "title": "Draft the onboarding email", "pr": { "number": 918, "isDraft": true, "mergeStateStatus": "DRAFT" } },
+  { "id": "b", "title": "Fix the flaky login test", "pr": { "number": 919, "checksState": "FAILING", "mergeStateStatus": "UNSTABLE" }, "fix": ["checksFailing", 12] },
+  { "id": "c", "title": "Tighten the footer spacing", "pr": { "number": 920, "mergeStateStatus": "BLOCKED", "reviewDecision": "CHANGES_REQUESTED" }, "fix": ["changesRequested", 120] },
+  { "id": "d", "title": "Add a pricing FAQ", "pr": { "number": 921, "mergeStateStatus": "BLOCKED", "reviewDecision": "REVIEW_REQUIRED" } },
+  { "id": "8", "title": "Bump the Shiki version", "pr": { "number": 901, "state": "MERGED", "mergeable": null, "mergeStateStatus": null } },
+  { "id": "9", "title": "Try a new sidebar font", "item": { "aside": true } }
+]

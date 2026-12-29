@@ -1,0 +1,66 @@
+FRAMES drawn 13 unchanged 14 skipped 0 views 14 polls 27 | events drawn/not: assistant_text 0/17, delta 0/10, live_state 1/0, local_server_changed 2/0, model_request_started 0/1, servers_changed 1/0
+FRAMES drawn 2 unchanged 0 skipped 0 views 0 polls 0 | events drawn/not: assistant_text 0/52, tool_call_completed 0/8, tool_call_started 0/17
+FRAMES drawn 1 unchanged 0 skipped 0 views 0 polls 0 | events drawn/not: assistant_text 0/11, tool_call_completed 0/54, tool_call_started 0/52
+FRAMES drawn 2 unchanged 0 skipped 0 views 0 polls 0 | events drawn/not: assistant_text 0/1, tool_call_completed 0/18, tool_call_started 0/11
+FRAMES drawn 2 unchanged 0 skipped 0 views 0 polls 0 | events drawn/not: assistant_text 0/40, tool_call_started 0/1
+FRAMES drawn 2 unchanged 0 skipped 0 views 0 polls 0 | events drawn/not: assistant_text 0/37, tool_call_completed 0/29, tool_call_started 0/40
+FRAMES drawn 2 unchanged 0 skipped 0 views 0 polls 1 | events drawn/not: assistant_text 0/2, tool_call_completed 0/47, tool_call_started 0/37
+FRAMES drawn 33 unchanged 3 skipped 0 views 10 polls 41 | events drawn/not: assistant_text 0/10, tool_call_completed 0/4, tool_call_started 0/2
+FRAMES drawn 27 unchanged 1 skipped 0 views 0 polls 27 | events drawn/not: assistant_text 0/52, tool_call_completed 0/4, tool_call_started 0/12
+FRAMES drawn 23 unchanged 1 skipped 0 views 1
+FRAMES drawn 22 unchanged 2 skipped 0 views 0 polls 25 | events drawn/not: tool_call_completed 0/27, tool_call_started 0/18
+FRAMES drawn 23 unchanged 0 skipped 0 views 0 polls 22 | events drawn/not: assistant_text 0/30
+FRAMES drawn 21 unchanged 1 skipped 0 views 0 polls 23 | events drawn/not: assistant_text 0/46, tool_call_completed 0/18, tool_call_started 0/31
+FRAMES drawn 22 unchanged 3 skipped 0 views 0 polls 25 | events drawn/not: assistant_text 0/4, tool_call_completed 0/52, tool_call_started 0/45
+FRAMES drawn 21 unchanged 1 skipped 0 views 0 polls 22 | events drawn/not: assistant_text 0/4, tool_call_completed 0/10, tool_call_started 0/4
+FRAMES drawn 24 unchanged 1 skipped 0 views 3 polls 26 | events drawn/not: assistant_text 0/49, tool_call_completed 0/1, tool_call_started 0/4
+FRAMES drawn 22 unchanged 1 skipped 0 views 0 polls 24 | events drawn/not: assistant_text 0/27, tool_call_completed 0/40, tool_call_started 0/49
+FRAMES drawn 21 unchanged 1 skipped 0 views 0 polls 23 | events drawn/not: tool_call_completed 0/38, tool_call_started 0/27
+FRAMES drawn 22 unchanged 1 skipped 0 views 0 polls 23 | events drawn/not: assistant_text 0/19, tool_call_completed 0/1
+FRAMES drawn 22 unchanged 2 skipped 0 views 2 polls 24 | events drawn/not: assistant_text 0/53, tool_call_completed 0/13, tool_call_started 0/19
+FRAMES drawn 23 unchanged 0 skipped 0 views 0 polls 24 | events drawn/not: assistant_text 0/8, tool_call_completed 0/49, tool_call_started 0/53
+FRAMES drawn 23 unchanged 0 skipped 0 views 0 polls 23 | events drawn/not: assistant_text 0/1, tool_call_completed 0/18, tool_call_started 0/8
+FRAMES drawn 22 unchanged 0 skipped 0 views 0 polls 22 | events drawn/not: assistant_text 0/42, tool_call_started 0/1
+FRAMES drawn 23 unchanged 0 skipped 0 views 0 polls 23 | events drawn/not: assistant_text 0/37, tool_call_completed 0/34, tool_call_started 0/42
+FRAMES drawn 21 unchanged 1 skipped 0 views 0 polls 22 | events drawn/not: tool_call_completed 0/42, tool_call_started 0/37
+FRAMES drawn 23 unchanged 0 skipped 0 views 0 polls 23 | events drawn/not: assistant_text 0/13, tool_call_completed 0/4
+FRAMES drawn 23 unchanged 0 skipped 0 views 0 polls 23 | events drawn/not: assistant_text 0/50, tool_call_completed 0/7, tool_call_started 0/13
+FRAMES drawn 21 unchanged 1 skipped 0 views 0 polls 22 | events drawn/not: assistant_text 0/17, tool_call_completed 0/49, tool_call_started 0/50
+FRAMES drawn 23 unchanged 1 skipped 0 views 0 polls 24 | events drawn/not: tool_call_completed 0/24, tool_call_started 0/17
+FRAMES drawn 25 unchanged 0 skipped 0 views 2 polls 25 | events drawn/not: assistant_text 0/34, boat_alerts 1/0
+FRAMES drawn 14 unchanged 0 skipped 1 views 4 polls 18 | events drawn/not: assistant_text 0/43, tool_call_completed 0/25, tool_call_started 0/34
+FRAMES drawn 0 unchanged 0 skipped 0 views 0 polls 0 | events drawn/not: assistant_text 0/3, tool_call_completed 0/47, tool_call_started 0/43
+FRAMES drawn 0 unchanged 0 skipped 0 views 0 polls 0 | events drawn/not: assistant_text 0/7, tool_call_completed 0/8, tool_call_started 0/3
+FRAMES drawn 0 unchanged 0 skipped 0 views 0 polls 0 | events drawn/not: assistant_text 0/50, tool_call_completed 0/2, tool_call_started 0/7
+FRAMES drawn 0 unchanged 0 skipped 0 views 0 polls 0 | events drawn/not: assistant_text 0/23, tool_call_completed 0/48, tool_call_started 0/50
+FRAMES drawn 0 unchanged 0 skipped 0 views 0 polls 0 | events drawn/not: tool_call_completed 0/30, tool_call_started 0/23
+FRAMES drawn 0 unchanged 0 skipped 0 views 0 polls 0 | events drawn/not: assistant_text 0/26
+FRAMES drawn 0 unchanged 0 skipped 0 views 0 polls 0 | events drawn/not: assistant_text 0/46, tool_call_completed 0/15, tool_call_started 0/26
+FRAMES drawn 0 unchanged 0 skipped 0 views 0 polls 0 | events drawn/not: assistant_text 0/8, tool_call_completed 0/53, tool_call_started 0/47
+FRAMES drawn 0 unchanged 0 skipped 1 views 0 polls 1 | events drawn/not: assistant_text 0/3, tool_call_completed 0/12, tool_call_started 0/7
+FRAMES drawn 0 unchanged 0 skipped 0 views 0 polls 0 | events drawn/not: assistant_text 0/47, tool_call_started 0/3
+FRAMES drawn 0 unchanged 0 skipped 1 views 0 polls 1 | events drawn/not: assistant_text 0/30, tool_call_completed 0/39, tool_call_started 0/47
+FRAMES drawn 0 unchanged 0 skipped 0 views 0 polls 0 | events drawn/not: tool_call_completed 0/39, tool_call_started 0/30
+FRAMES drawn 0 unchanged 0 skipped 0 views 0 polls 0 | events drawn/not: assistant_text 0/17, tool_call_completed 0/2
+FRAMES drawn 0 unchanged 0 skipped 1 views 0 polls 1 | events drawn/not: assistant_text 0/52, tool_call_completed 0/8, tool_call_started 0/17
+FRAMES drawn 0 unchanged 0 skipped 2 views 0 polls 2 | events drawn/not: assistant_text 0/11, tool_call_completed 0/51, tool_call_started 0/52
+FRAMES drawn 0 unchanged 0 skipped 0 views 0 polls 0 | events drawn/not: assistant_text 0/1, tool_call_completed 0/21, tool_call_started 0/11
+FRAMES drawn 1 unchanged 0 skipped 3 views 3 polls 6 | events drawn/not: assistant_text 0/40, tool_call_started 0/1
+FRAMES drawn 9 unchanged 0 skipped 0 views 0 polls 8 | events drawn/not: assistant_text 0/21, tool_call_completed 0/3, tool_call_started 0/9
+FRAMES drawn 0 unchanged 0 skipped 4 views 1 polls 5 | events drawn/not: assistant_text 0/18, tool_call_completed 0/73, tool_call_started 0/68
+FRAMES drawn 0 unchanged 0 skipped 0 views 0 polls 0 | events drawn/not: assistant_text 0/11, tool_call_completed 0/4, tool_call_started 0/2
+FRAMES drawn 0 unchanged 0 skipped 0 views 0 polls 0 | events drawn/not: assistant_text 0/51, tool_call_completed 0/4, tool_call_started 0/12
+FRAMES drawn 0 unchanged 0 skipped 0 views 0 polls 0 | events drawn/not: assistant_text 0/18, tool_call_completed 0/49, tool_call_started 0/50
+FRAMES drawn 0 unchanged 0 skipped 0 views 0 polls 0 | events drawn/not: tool_call_completed 0/27, tool_call_started 0/18
+FRAMES drawn 0 unchanged 0 skipped 0 views 0 polls 0 | events drawn/not: assistant_text 0/29
+FRAMES drawn 0 unchanged 0 skipped 0 views 0 polls 0 | events drawn/not: assistant_text 0/47, tool_call_completed 0/17, tool_call_started 0/30
+FRAMES drawn 0 unchanged 0 skipped 1 views 0 polls 1 | events drawn/not: assistant_text 0/4, tool_call_completed 0/52, tool_call_started 0/46
+FRAMES drawn 0 unchanged 0 skipped 0 views 0 polls 0 | events drawn/not: assistant_text 0/4, tool_call_completed 0/11, tool_call_started 0/4
+FRAMES drawn 0 unchanged 0 skipped 0 views 0 polls 0 | events drawn/not: assistant_text 0/49, tool_call_completed 0/1, tool_call_started 0/4
+FRAMES drawn 0 unchanged 0 skipped 8 views 0 polls 9 | events drawn/not: assistant_text 0/27, tool_call_completed 0/40, tool_call_started 0/49
+FRAMES drawn 0 unchanged 0 skipped 0 views 0 polls 0 | events drawn/not: tool_call_completed 0/37, tool_call_started 0/27
+FRAMES drawn 0 unchanged 0 skipped 0 views 0 polls 0 | events drawn/not: assistant_text 0/19, tool_call_completed 0/2
+FRAMES drawn 0 unchanged 0 skipped 0 views 0 polls 0 | events drawn/not: assistant_text 0/52, tool_call_completed 0/13, tool_call_started 0/19
+FRAMES drawn 0 unchanged 0 skipped 1 views 0 polls 1 | events drawn/not: assistant_text 0/9, tool_call_completed 0/49, tool_call_started 0/53
+FRAMES drawn 0 unchanged 0 skipped 0 views 0 polls 0 | events drawn/not: assistant_text 0/1, tool_call_completed 0/18, tool_call_started 0/8
+FRAMES drawn 0 unchanged 0 skipped 0 views 0 polls 0 | events drawn/not: assistant_text 0/41, tool_call_started 0/1

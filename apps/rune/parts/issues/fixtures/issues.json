@@ -1,0 +1,769 @@
+{
+ "integrations": {
+  "linear": {
+   "linear": {
+    "tracker": "linear",
+    "userId": "u1",
+    "userName": "Ada Byron",
+    "orgName": "Dray"
+   },
+   "github": {
+    "tracker": "github",
+    "userId": "ada-b",
+    "userName": "",
+    "orgName": ""
+   },
+   "gitlab": null,
+   "gitlabReading": false,
+   "off": [],
+   "on": [
+    "github"
+   ],
+   "plugins": [
+    {
+     "id": "jira",
+     "name": "Jira",
+     "icon": null,
+     "listed": null,
+     "maker": null,
+     "account": {
+      "tracker": "jira",
+      "userId": "u2",
+      "userName": "Ada Byron",
+      "orgName": "acme.example"
+     },
+     "fields": [],
+     "scopes": [
+      "assigned",
+      "all"
+     ],
+     "commands": [
+      "create",
+      "comment",
+      "priority"
+     ]
+    }
+   ]
+  },
+  "signedOut": {
+   "linear": null,
+   "github": null,
+   "gitlab": null,
+   "gitlabReading": false,
+   "off": [],
+   "on": [
+    "github"
+   ],
+   "plugins": []
+  },
+  "none": {
+   "linear": null,
+   "github": null,
+   "gitlab": null,
+   "gitlabReading": false,
+   "off": [],
+   "on": [],
+   "plugins": []
+  }
+ },
+ "rows": {
+  "linear": {
+   "open": [
+    {
+     "tracker": "linear",
+     "id": "u-173",
+     "identifier": "DRA-173",
+     "title": "App shortcuts dead after the browser view hides with focus inside it",
+     "url": "https://linear.app/dray/issue/DRA-173",
+     "state": {
+      "id": "s3",
+      "name": "In Progress",
+      "kind": "started",
+      "color": "#f2c94c"
+     },
+     "priority": "urgent",
+     "assignee": {
+      "name": "Ada Byron",
+      "avatar": null
+     },
+     "author": {
+      "name": "Ada Byron",
+      "avatar": null
+     },
+     "labels": [
+      {
+       "name": "bug",
+       "color": "#eb5757"
+      }
+     ],
+     "team": "DRA",
+     "project": null,
+     "createdAt": "2026-01-01T09:00:00Z",
+     "updatedAt": "2026-01-01T09:00:00Z",
+     "pullRequests": [
+      143,
+      144
+     ],
+     "issueType": null
+    },
+    {
+     "tracker": "linear",
+     "id": "u-168",
+     "identifier": "DRA-168",
+     "title": "Port the settings page to the new wire",
+     "url": "https://linear.app/dray/issue/DRA-168",
+     "state": {
+      "id": "s4",
+      "name": "In Review",
+      "kind": "started",
+      "color": "#0f783c"
+     },
+     "priority": "high",
+     "assignee": {
+      "name": "Grace Hopper",
+      "avatar": null
+     },
+     "author": {
+      "name": "Ada Byron",
+      "avatar": null
+     },
+     "labels": [
+      {
+       "name": "feature",
+       "color": "#bb87fc"
+      }
+     ],
+     "team": "DRA",
+     "project": "Rune",
+     "createdAt": "2025-12-31T09:00:00Z",
+     "updatedAt": "2025-12-31T09:00:00Z",
+     "pullRequests": [
+      167
+     ],
+     "issueType": null
+    },
+    {
+     "tracker": "linear",
+     "id": "u-181",
+     "identifier": "DRA-181",
+     "title": "Crash on launch where the home folder is read-only",
+     "url": "https://linear.app/dray/issue/DRA-181",
+     "state": {
+      "id": "s0",
+      "name": "Triage",
+      "kind": "triage",
+      "color": "#fc7840"
+     },
+     "priority": "none",
+     "assignee": null,
+     "author": {
+      "name": "Ada Byron",
+      "avatar": null
+     },
+     "labels": [],
+     "team": "DRA",
+     "project": null,
+     "createdAt": "2026-01-01T08:00:00Z",
+     "updatedAt": "2026-01-01T08:00:00Z",
+     "pullRequests": [],
+     "issueType": null
+    },
+    {
+     "tracker": "linear",
+     "id": "u-80",
+     "identifier": "DRA-80",
+     "title": "Codex as a second harness, over codex app-server, with every approval policy it honours, its plan mode, its own todo list and the way it steers a prompt into a running turn",
+     "url": "https://linear.app/dray/issue/DRA-80",
+     "state": {
+      "id": "s2",
+      "name": "Todo",
+      "kind": "unstarted",
+      "color": "#e2e2e2"
+     },
+     "priority": "high",
+     "assignee": {
+      "name": "Ada Byron",
+      "avatar": null
+     },
+     "author": {
+      "name": "Ada Byron",
+      "avatar": null
+     },
+     "labels": [
+      {
+       "name": "harness",
+       "color": "#26b5ce"
+      }
+     ],
+     "team": "DRA",
+     "project": "Integrations",
+     "createdAt": "2025-12-12T09:00:00Z",
+     "updatedAt": "2025-12-12T09:00:00Z",
+     "pullRequests": [
+      54
+     ],
+     "issueType": null
+    },
+    {
+     "tracker": "linear",
+     "id": "u-92",
+     "identifier": "DRA-92",
+     "title": "Empty states for the issues page",
+     "url": "https://linear.app/dray/issue/DRA-92",
+     "state": {
+      "id": "s2",
+      "name": "Todo",
+      "kind": "unstarted",
+      "color": "#e2e2e2"
+     },
+     "priority": "medium",
+     "assignee": {
+      "name": "Ada Byron",
+      "avatar": null
+     },
+     "author": {
+      "name": "Ada Byron",
+      "avatar": null
+     },
+     "labels": [
+      {
+       "name": "design",
+       "color": "#f2994a"
+      },
+      {
+       "name": "ui",
+       "color": "#4cb782"
+      },
+      {
+       "name": "polish",
+       "color": "#f7c8c1"
+      },
+      {
+       "name": "later",
+       "color": "#95a2b3"
+      }
+     ],
+     "team": "DRA",
+     "project": null,
+     "createdAt": "2025-12-04T09:00:00Z",
+     "updatedAt": "2025-12-04T09:00:00Z",
+     "pullRequests": [],
+     "issueType": null
+    },
+    {
+     "tracker": "linear",
+     "id": "u-101",
+     "identifier": "DRA-101",
+     "title": "Sync drafts between machines",
+     "url": "https://linear.app/dray/issue/DRA-101",
+     "state": {
+      "id": "s1",
+      "name": "Backlog",
+      "kind": "backlog",
+      "color": "#bec2c8"
+     },
+     "priority": "low",
+     "assignee": {
+      "name": "Grace Hopper",
+      "avatar": null
+     },
+     "author": {
+      "name": "Ada Byron",
+      "avatar": null
+     },
+     "labels": [],
+     "team": "DRA",
+     "project": "Remote",
+     "createdAt": "2025-11-28T09:00:00Z",
+     "updatedAt": "2025-11-28T09:00:00Z",
+     "pullRequests": [],
+     "issueType": null
+    },
+    {
+     "tracker": "linear",
+     "id": "u-64",
+     "identifier": "DRA-64",
+     "title": "Say why a session stopped",
+     "url": "https://linear.app/dray/issue/DRA-64",
+     "state": {
+      "id": "s1",
+      "name": "Backlog",
+      "kind": "backlog",
+      "color": "#bec2c8"
+     },
+     "priority": "none",
+     "assignee": {
+      "name": "Ada Byron",
+      "avatar": null
+     },
+     "author": {
+      "name": "Ada Byron",
+      "avatar": null
+     },
+     "labels": [],
+     "team": "DRA",
+     "project": null,
+     "createdAt": "2024-08-29T09:00:00Z",
+     "updatedAt": "2024-08-29T09:00:00Z",
+     "pullRequests": [],
+     "issueType": null
+    }
+   ],
+   "settled": [
+    {
+     "tracker": "linear",
+     "id": "u-150",
+     "identifier": "DRA-150",
+     "title": "Kill the tree under a settled worktree",
+     "url": "https://linear.app/dray/issue/DRA-150",
+     "state": {
+      "id": "s5",
+      "name": "Done",
+      "kind": "completed",
+      "color": "#5e6ad2"
+     },
+     "priority": "medium",
+     "assignee": {
+      "name": "Ada Byron",
+      "avatar": null
+     },
+     "author": {
+      "name": "Ada Byron",
+      "avatar": null
+     },
+     "labels": [],
+     "team": "DRA",
+     "project": null,
+     "createdAt": "2025-12-01T09:00:00Z",
+     "updatedAt": "2025-12-01T09:00:00Z",
+     "pullRequests": [
+      131
+     ],
+     "issueType": null
+    },
+    {
+     "tracker": "linear",
+     "id": "u-149",
+     "identifier": "DRA-149",
+     "title": "Rename a session from the sidebar",
+     "url": "https://linear.app/dray/issue/DRA-149",
+     "state": {
+      "id": "s5",
+      "name": "Done",
+      "kind": "completed",
+      "color": "#5e6ad2"
+     },
+     "priority": "low",
+     "assignee": {
+      "name": "Ada Byron",
+      "avatar": null
+     },
+     "author": {
+      "name": "Ada Byron",
+      "avatar": null
+     },
+     "labels": [],
+     "team": "DRA",
+     "project": null,
+     "createdAt": "2025-11-30T09:00:00Z",
+     "updatedAt": "2025-11-30T09:00:00Z",
+     "pullRequests": [],
+     "issueType": null
+    },
+    {
+     "tracker": "linear",
+     "id": "u-90",
+     "identifier": "DRA-90",
+     "title": "Rebuild the sidebar in canvas",
+     "url": "https://linear.app/dray/issue/DRA-90",
+     "state": {
+      "id": "s6",
+      "name": "Cancelled",
+      "kind": "canceled",
+      "color": "#95a2b3"
+     },
+     "priority": "none",
+     "assignee": {
+      "name": "Ada Byron",
+      "avatar": null
+     },
+     "author": {
+      "name": "Ada Byron",
+      "avatar": null
+     },
+     "labels": [],
+     "team": "DRA",
+     "project": null,
+     "createdAt": "2025-10-01T09:00:00Z",
+     "updatedAt": "2025-10-01T09:00:00Z",
+     "pullRequests": [],
+     "issueType": null
+    }
+   ]
+  },
+  "github": {
+   "open": [
+    {
+     "tracker": "github",
+     "id": "gh-monorepo-labs/dray-248",
+     "identifier": "monorepo-labs/dray#248",
+     "title": "Read GitHub issues beside Linear",
+     "url": "https://github.com/monorepo-labs/dray/issues/248",
+     "state": {
+      "id": "OPEN",
+      "name": "Open",
+      "kind": "unstarted",
+      "color": "#1a7f37"
+     },
+     "priority": "none",
+     "assignee": {
+      "name": "ada-b",
+      "avatar": null
+     },
+     "author": {
+      "name": "ada-b",
+      "avatar": null
+     },
+     "labels": [
+      {
+       "name": "feature",
+       "color": "#a2eeef"
+      },
+      {
+       "name": "good first issue",
+       "color": "#7057ff"
+      }
+     ],
+     "team": "monorepo-labs/dray",
+     "project": null,
+     "createdAt": "2026-01-01T05:32:40Z",
+     "updatedAt": "2026-01-01T05:32:40Z",
+     "pullRequests": [
+      249
+     ],
+     "issueType": {
+      "name": "Feature",
+      "color": "#0969da"
+     }
+    },
+    {
+     "tracker": "github",
+     "id": "gh-monorepo-labs/dray-108",
+     "identifier": "monorepo-labs/dray#108",
+     "title": "Sidebar rows reorder under the cursor while a turn is running and the list is scrolled halfway",
+     "url": "https://github.com/monorepo-labs/dray/issues/108",
+     "state": {
+      "id": "OPEN",
+      "name": "Open",
+      "kind": "unstarted",
+      "color": "#1a7f37"
+     },
+     "priority": "none",
+     "assignee": null,
+     "author": {
+      "name": "grace",
+      "avatar": null
+     },
+     "labels": [
+      {
+       "name": "bug",
+       "color": "#d73a4a"
+      }
+     ],
+     "team": "monorepo-labs/dray",
+     "project": null,
+     "createdAt": "2025-12-31T16:56:52Z",
+     "updatedAt": "2025-12-31T16:56:52Z",
+     "pullRequests": [],
+     "issueType": {
+      "name": "Bug",
+      "color": "#d1242f"
+     }
+    },
+    {
+     "tracker": "github",
+     "id": "gh-ada/site-12",
+     "identifier": "ada/site#12",
+     "title": "New pricing page",
+     "url": "https://github.com/ada/site/issues/12",
+     "state": {
+      "id": "OPEN",
+      "name": "Open",
+      "kind": "unstarted",
+      "color": "#1a7f37"
+     },
+     "priority": "none",
+     "assignee": {
+      "name": "grace",
+      "avatar": null
+     },
+     "author": {
+      "name": "ada-b",
+      "avatar": null
+     },
+     "labels": [
+      {
+       "name": "wontfix",
+       "color": "#ffffff"
+      },
+      {
+       "name": "docs",
+       "color": "#0075ca"
+      },
+      {
+       "name": "design",
+       "color": "#d4c5f9"
+      },
+      {
+       "name": "later",
+       "color": "#ededed"
+      }
+     ],
+     "team": "ada/site",
+     "project": null,
+     "createdAt": "2025-12-24T16:00:00Z",
+     "updatedAt": "2025-12-24T16:00:00Z",
+     "pullRequests": [
+      13,
+      15,
+      18
+     ],
+     "issueType": null
+    },
+    {
+     "tracker": "github",
+     "id": "gh-ada/engine-7",
+     "identifier": "ada/engine#7",
+     "title": "Bernoulli numbers come out wrong past the eighth",
+     "url": "https://github.com/ada/engine/issues/7",
+     "state": {
+      "id": "OPEN",
+      "name": "Open",
+      "kind": "unstarted",
+      "color": "#1a7f37"
+     },
+     "priority": "none",
+     "assignee": null,
+     "author": {
+      "name": "a-very-long-github-handle-indeed",
+      "avatar": null
+     },
+     "labels": [],
+     "team": "ada/engine",
+     "project": null,
+     "createdAt": "2024-12-10T16:00:00Z",
+     "updatedAt": "2024-12-10T16:00:00Z",
+     "pullRequests": [],
+     "issueType": null
+    }
+   ],
+   "settled": [
+    {
+     "tracker": "github",
+     "id": "gh-monorepo-labs/dray-99",
+     "identifier": "monorepo-labs/dray#99",
+     "title": "Icons blur on a 1x display",
+     "url": "https://github.com/monorepo-labs/dray/issues/99",
+     "state": {
+      "id": "CLOSED",
+      "name": "Closed",
+      "kind": "completed",
+      "color": "#8250df"
+     },
+     "priority": "none",
+     "assignee": {
+      "name": "ada-b",
+      "avatar": null
+     },
+     "author": {
+      "name": "ada-b",
+      "avatar": null
+     },
+     "labels": [
+      {
+       "name": "bug",
+       "color": "#d73a4a"
+      }
+     ],
+     "team": "monorepo-labs/dray",
+     "project": null,
+     "createdAt": "2025-12-02T10:00:00Z",
+     "updatedAt": "2025-12-02T10:00:00Z",
+     "pullRequests": [
+      100
+     ],
+     "issueType": {
+      "name": "Bug",
+      "color": "#d1242f"
+     }
+    }
+   ]
+  }
+ },
+ "filters": {
+  "linear": {
+   "teams": [
+    {
+     "id": "t1",
+     "name": "Dray"
+    },
+    {
+     "id": "t2",
+     "name": "Site"
+    }
+   ],
+   "projects": [
+    {
+     "id": "p1",
+     "name": "Rune"
+    },
+    {
+     "id": "p2",
+     "name": "Integrations"
+    },
+    {
+     "id": "p3",
+     "name": "Remote"
+    }
+   ],
+   "labels": [],
+   "issueTypes": [],
+   "teamStates": {
+    "DRA": [
+     {
+      "id": "s0",
+      "name": "Triage",
+      "kind": "triage",
+      "color": "#fc7840"
+     },
+     {
+      "id": "s1",
+      "name": "Backlog",
+      "kind": "backlog",
+      "color": "#bec2c8"
+     },
+     {
+      "id": "s2",
+      "name": "Todo",
+      "kind": "unstarted",
+      "color": "#e2e2e2"
+     },
+     {
+      "id": "s3",
+      "name": "In Progress",
+      "kind": "started",
+      "color": "#f2c94c"
+     },
+     {
+      "id": "s4",
+      "name": "In Review",
+      "kind": "started",
+      "color": "#0f783c"
+     },
+     {
+      "id": "s5",
+      "name": "Done",
+      "kind": "completed",
+      "color": "#5e6ad2"
+     },
+     {
+      "id": "s6",
+      "name": "Cancelled",
+      "kind": "canceled",
+      "color": "#95a2b3"
+     }
+    ]
+   }
+  },
+  "github": {
+   "teams": [
+    {
+     "id": "monorepo-labs/dray",
+     "name": "monorepo-labs/dray"
+    },
+    {
+     "id": "ada/site",
+     "name": "ada/site"
+    },
+    {
+     "id": "ada/engine",
+     "name": "ada/engine"
+    }
+   ],
+   "projects": [],
+   "labels": [
+    {
+     "name": "bug",
+     "color": "#d73a4a"
+    },
+    {
+     "name": "feature",
+     "color": "#a2eeef"
+    },
+    {
+     "name": "wontfix",
+     "color": "#ffffff"
+    }
+   ],
+   "issueTypes": [
+    {
+     "name": "Bug",
+     "color": "#d1242f"
+    },
+    {
+     "name": "Feature",
+     "color": "#0969da"
+    }
+   ],
+   "teamStates": {}
+  },
+  "jira": {
+   "teams": [],
+   "projects": [
+    {
+     "id": "WEB",
+     "name": "Website"
+    },
+    {
+     "id": "APP",
+     "name": "Mobile app"
+    }
+   ],
+   "labels": [
+    {
+     "name": "bug",
+     "color": ""
+    }
+   ],
+   "issueTypes": [
+    {
+     "name": "Bug",
+     "color": "#d1242f"
+    }
+   ],
+   "teamStates": {}
+  }
+ },
+ "links": {
+  "working": [
+   "linear",
+   "u-168",
+   "DRA-168"
+  ],
+  "child": [
+   "linear",
+   "u-173",
+   "DRA-173"
+  ],
+  "done": [
+   "linear",
+   "u-173",
+   "DRA-173"
+  ],
+  "idle": [
+   "github",
+   "gh-monorepo-labs/dray-108",
+   "monorepo-labs/dray#108"
+  ]
+ }
+}

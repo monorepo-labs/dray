@@ -147,7 +147,8 @@ mod report_tests {
     fn only_a_wire_name_leaves_the_machine() {
         assert_eq!(wire_name("unknown_method", "$/cancel_request"), Some(("method", "$/cancel_request")));
         assert_eq!(wire_name("unknown_subtype", "compaction_update"), Some(("subtype", "compaction_update")));
-        assert_eq!(wire_name("unknown_subtype", "unmodeled system subtype"), None);
+        assert_eq!(wire_name("unknown_subtype", "odd name: \"fix my bug\""), None);
+        assert_eq!(wire_name("unknown_subtype", "naïve_subtype"), None);
         assert_eq!(wire_name("map", "missing_field"), None);
         assert_eq!(wire_name("unknown_method", ""), None);
         assert_eq!(wire_name("unknown_method", &"x".repeat(65)), None);

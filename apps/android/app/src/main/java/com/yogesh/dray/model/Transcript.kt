@@ -22,6 +22,8 @@ class Transcript(
     fun copy(events: List<AgentEvent> = this.events, ids: Set<String> = this.ids, olderBefore: Int? = this.olderBefore) =
         Transcript(events, ids, olderBefore)
 
+    val beginsInside: Boolean get() = beginsInside(events, olderBefore)
+
     fun plus(e: AgentEvent): Transcript = if (e.id in ids) this else copy(events = events + e, ids = ids + e.id)
 
     companion object {
@@ -32,6 +34,16 @@ class Transcript(
         }
     }
 }
+
+/** A prompt of the chat's own that began a turn, not one typed into a running turn. */
+private val AgentEvent.opensTurn: Boolean get() = mainThread && (payload as? Payload.UserMessage)?.queued == false
+
+/**
+ * Whether a read begins inside a turn, one too long to come at once (#2788): what the turn did can't
+ * be told until the rest is here. A server from before `part` always opens on a prompt.
+ */
+fun beginsInside(events: List<AgentEvent>, olderBefore: Int?): Boolean =
+    olderBefore != null && events.firstOrNull()?.opensTurn == false
 
 enum class ToolState { Pending, Done, Failed }
 
@@ -75,6 +87,9 @@ sealed interface Item {
     val newestId: String get() = if (this is Group) calls.lastOrNull()?.id ?: id else id
 }
 
+/** What a fold is known by: every event in it, since the rest of a part landing gives its turn a new id and its calls new groups. */
+fun foldIds(items: List<Item>): List<String> = items.flatMap { if (it is Item.Group) it.calls.map(ToolCall::id) else listOf(it.id) }
+
 /** `replyTo`: what it answers, quoted at the top of its bubble. */
 data class TurnPrompt(val text: String, val from: String?, val images: List<ImageRef>, val replyTo: ReplyRef? = null, val lines: Int = PROMPT_LINES)
 
@@ -92,6 +107,8 @@ data class Turn(
     val finalLifted: Boolean = false,
     /** The event `finalText` came from, which a reply quotes and a quote jumps back to. */
     val finalId: String? = null,
+    /** Only the newest part of it is here, so nothing may count its work or read as all of it. */
+    val part: Boolean = false,
 ) {
     val running: Boolean get() = !completed
     /** Rows a collapse would hide: queued prompts and secret lines stay on screen. */
@@ -171,8 +188,8 @@ fun foldedImages(items: List<Item>): List<ImageRef> = items.flatMap {
 
 fun plural(n: Int, word: String) = "$n $word${if (n == 1) "" else "s"}"
 
-/** "3 tool calls · 1 message", the desktop's summary line. */
-fun summaryLabel(items: List<Item>): String {
+/** "3 tool calls · 1 message", the desktop's summary line; "Tool calls · messages" where only some may be here to be `counted`. */
+fun summaryLabel(items: List<Item>, counted: Boolean = true): String {
     var calls = 0
     var messages = 0
     for (item in items) when (item) {
@@ -181,6 +198,8 @@ fun summaryLabel(items: List<Item>): String {
         is Item.Text -> messages++
         else -> {}
     }
+    if (!counted) return listOfNotNull("tool calls".takeIf { calls > 0 }, "messages".takeIf { messages > 0 })
+        .joinToString(" · ").ifEmpty { "steps" }.replaceFirstChar(Char::uppercase)
     val parts = buildList {
         if (calls > 0) add(plural(calls, "tool call"))
         if (messages > 0) add(plural(messages, "message"))
@@ -191,9 +210,10 @@ fun summaryLabel(items: List<Item>): String {
 /**
  * The desktop's `buildTranscript`, cut down to what the phone draws: subagents' own events are
  * skipped, a call joins its result on `callId` and is pending only while the session is busy,
- * and runs of one tool group.
+ * and runs of one tool group. `inside`: the events begin inside a turn, whose first run of calls
+ * is then drawn call by call, since a group would count only the ones here.
  */
-fun buildTurns(events: List<AgentEvent>, busy: Boolean): List<Turn> {
+fun buildTurns(events: List<AgentEvent>, busy: Boolean, inside: Boolean = false): List<Turn> {
     val main = events.filter { it.subagent == null || it.subagent == JsonNull }
     val results = HashMap<String, ToolResult>()
     for (e in main) (e.payload as? Payload.ToolCompleted)?.let { results[it.callId] = it.result }
@@ -216,7 +236,10 @@ fun buildTurns(events: List<AgentEvent>, busy: Boolean): List<Turn> {
 
     fun flushCalls() {
         if (calls.isEmpty()) return
-        if (calls.size >= 2) {
+        val cut = inside && turns.isEmpty() && current?.work.orEmpty().all { it is Item.Secret }
+        if (cut) {
+            calls.forEach { append(Item.Tool(it)) }
+        } else if (calls.size >= 2) {
             val names = calls.map { it.summary ?: "\u0000${it.id}" }
             val distinct = names.toSet()
             val only = if (distinct.size == 1) calls[0].summary else null
@@ -323,6 +346,7 @@ fun buildTurns(events: List<AgentEvent>, busy: Boolean): List<Turn> {
         }
     }
     close()
+    if (inside && turns.isNotEmpty()) turns[0] = turns[0].copy(part = true)
     return turns
 }
 

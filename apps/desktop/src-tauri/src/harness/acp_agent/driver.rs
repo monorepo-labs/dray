@@ -266,7 +266,7 @@ async fn handshake(client: &RpcClient, agent_id: &str) -> Result<AgentCaps> {
                 // all: without it omp's ask tool, confirms and plan approval
                 // answer themselves.
                 "clientCapabilities": {"auth": {"terminal": true}, "elicitation": {"form": {}}},
-                "clientInfo": {"name": "dray", "title": "Dray", "version": env!("CARGO_PKG_VERSION")},
+                "clientInfo": {"name": "dray", "title": "Dray", "version": crate::about::version()},
             }),
         )
         .await?;
@@ -1243,7 +1243,7 @@ pub async fn check_custom(line: &str) -> Result<AcpAgent> {
         Duration::from_secs(20),
         client.request(
             "initialize",
-            json!({"protocolVersion": 1, "clientCapabilities": {}, "clientInfo": {"name": "dray", "title": "Dray", "version": env!("CARGO_PKG_VERSION")}}),
+            json!({"protocolVersion": 1, "clientCapabilities": {}, "clientInfo": {"name": "dray", "title": "Dray", "version": crate::about::version()}}),
         ),
     )
     .await;

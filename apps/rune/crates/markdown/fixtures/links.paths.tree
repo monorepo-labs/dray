@@ -1,0 +1,265 @@
+<p>
+  "See "
+  <span class="dray-file-path" dataline="12" title="/Users/me/app/src/main.rs">
+    "/Users/me/app/src/main.rs:12"
+  " and "
+  <span class="dray-file-path" dataline="4" title="src/lib/a.ts">
+    "src/lib/a.ts#L4-L9"
+  ", then ("
+  <span class="dray-file-path" title="docs/x.md">
+    "docs/x.md"
+  "). Not and/or, 24/7, I/O or /compact."
+=====
+<p>
+  "Open "
+  <code>
+    <span class="dray-file-path dray-file-path-code" dataline="12" title="src/a.ts">
+      "src/a.ts:12"
+  " but "
+  <code>
+    "cat src/a.ts"
+  " stays, and "
+  <strong>
+    <span class="dray-file-path" title="src/b.ts">
+      "src/b.ts"
+  " opens. /Users/me/My "
+  <span class="dray-file-path" title="Project/a.ts">
+    "Project/a.ts"
+  " is cut."
+=====
+<p>
+  <span class="dray-file-path dray-file-path-link" title="/Users/me/app/Footer.js">
+    "Footer.js"
+  " "
+  <span class="dray-file-path dray-file-path-link" dataline="12" title="src/a.ts">
+    "lib"
+  " "
+  <span class="dray-file-path dray-file-path-link" title="/Users/me/My Project/x.ts">
+    "space"
+  " "
+  <span>
+    "bare"
+  " "
+  <span>
+    "guide"
+  " "
+  <span>
+    "dir"
+  " "
+  <span>
+    "head"
+  " "
+  <span>
+    "line"
+  " "
+  <a href="/README.md?x=1#L3">
+    "up"
+=====
+<p>
+  "Shot "
+  <span class="dray-file-path" title="shot.png">
+    "@shot.png"
+  " and "
+  <span class="dray-file-path" title="out/demo.mp4">
+    "@out/demo.mp4"
+  ", "
+  <span class="dray-file-path" title="/home/u/demo.mp4">
+    "@/home/u/demo.mp4"
+  ". @scope/pkg/index.js and @foo."
+=====
+<p>
+  <a href="https://example.com/x">
+    "example.com/x"
+  " and "
+  <a href="http://localhost:3000/a">
+    "localhost:3000/a"
+  ", "
+  <a href="http://127.0.0.1:8080/">
+    "127.0.0.1:8080"
+  " but localhost, README.md, 1.2.3, "
+  <a href="mailto:me@example.com">
+    "me@example.com"
+  ", config.dev.ts, "
+  <a href="https://github.com/org/repo/a.ts">
+    "github.com/org/repo/a.ts"
+  "."
+=====
+<div class="dray-image-row">
+  <span class="dray-local-image" dataalt="one" title="/tmp/a.png">
+  <span class="dray-local-image" dataalt="two" title="shots/b.png">
+  <img alt="three" src="https://x.y/c.png">
+<p>
+  "Words "
+  <span class="dray-local-image" dataalt="in a line" title="/tmp/d.png">
+  " here."
+<p>
+  <span>
+    "home"
+  " "
+  <span>
+    "env"
+  " "
+  <span class="dray-local-image" dataalt="file" title="/tmp/e.png">
+<div class="dray-image-row">
+  <span class="dray-local-image" dataalt="last" title="/tmp/f.png">
+=====
+<ul>
+  <li>
+    "in a list "
+    <span class="dray-file-path" title="/tmp/a/b.ts">
+      "/tmp/a/b.ts"
+    <div class="dray-image-row">
+      <span class="dray-local-image" dataalt="pic" title="a.png">
+<blockquote>
+  <p>
+    <span class="dray-file-path" dataline="5" title="/tmp/q/r.rs">
+      "/tmp/q/r.rs:5"
+<table>
+  <thead>
+    <tr>
+      <th>
+        "path"
+  <tbody>
+    <tr>
+      <td>
+        <span class="dray-file-path" dataline="4" title="src/a/b.ts">
+          "src/a/b.ts:4"
+=====
+<pre>
+  <code>
+    "/tmp/a/b.ts example.com\n"
+<p>
+  "A "
+  <a href="https://x.y/">
+    "link to /tmp/a/b.ts"
+  " and "
+  <code>
+    "a"
+  " and "
+  <a href="https://github.com/a/b/c.ts">
+    "https://github.com/a/b/c.ts"
+  " and \""
+  <span class="dray-file-path" title="src/q.rs">
+    "src/q.rs"
+  "\"."
+=====
+<p>
+  <a href="https://x.y/">
+    <span class="dray-local-image" dataalt="shot" title="/tmp/a.png">
+  " "
+  <span class="dray-file-path dray-file-path-link" title="src/a.ts">
+    <img alt="shot" src="https://x.y/a.png">
+<div class="dray-image-row">
+  <img alt="b" src="/a.png">
+=====
+<p>
+  <a href="https://drayhq.com/">
+    "Drayhq.com"
+  ", "
+  <a href="https://drayhq.com/">
+    "https://drayhq.com"
+  ". See "
+  <a href="https://docs.example.co.uk/a_(b)">
+    "docs.example.co.uk/a_(b)"
+  "! and x.com-old, foo.commerce, "
+  <a href="https://a.io:80/">
+    "a.io:80"
+  "."
+<p>
+  "see ("
+  <a href="http://localhost:3000/">
+    "http://localhost:3000"
+  ") and "
+  <a href="http://foo/">
+    "http://foo"
+  ", x \""
+  <a href="http://localhost:1420/a?b=1&c=2">
+    "http://localhost:1420/a?b=1&c=2"
+  "\" y"
+<p>
+  "[http://localhost:3000] [a] "
+  <a href="http://localhost:3000/x_y_z">
+    "http://localhost:3000/x_y_z"
+  ". "
+  <strong>
+    <a href="http://localhost:3000/">
+      "http://localhost:3000"
+  " ahttp://foo"
+<p>
+  "http://a_b/c http://foo_bar.com "
+  <a href="http://a_b.c.com/x">
+    "http://a_b.c.com/x"
+  " http:// http://-a "
+  <a href="http://api:8080/(x)">
+    "http://api:8080/(x)"
+<p>
+  "mail "
+  <a href="mailto:me@a.b">
+    "me@a.b"
+  " and "
+  <a href="mailto:me@a.b">
+    "mailto:me@a.b"
+  ", "
+  <span>
+    "HTTP://LOCALHOST:3000"
+  "! see:"
+  <a href="http://dev/">
+    "http://dev/"
+  " 1"
+  <a href="http://dev/">
+    "http://dev/"
+=====
+<p>
+  <span class="dray-file-path dray-file-path-link" title="../src/a.ts">
+    "a"
+  " "
+  <span>
+    "b"
+  " "
+  <a href="/b.md#setup">
+    "c"
+  " "
+  <span>
+    "d"
+  " "
+  <span>
+    "e"
+  " "
+  <span>
+    "f"
+  " "
+  <span class="dray-file-path dray-file-path-link" title="/etc/hosts">
+    "g"
+  " "
+  <a href="/">
+    "h"
+<p>
+  <span class="dray-file-path dray-file-path-link" dataline="12" title="../src/a.ts">
+    "i"
+  " "
+  <span class="dray-file-path dray-file-path-link" dataline="12" title="../src/a.ts">
+    "j"
+  " "
+  <span class="dray-file-path dray-file-path-link" dataline="7" title="../src/a.ts">
+    "k"
+  " "
+  <span class="dray-file-path dray-file-path-link" dataline="7" title="../src/a.ts">
+    "l"
+<p>
+  <a href="https://example.com/a#b">
+    "m"
+  " "
+  <a href="mailto:ada@example.com">
+    "n"
+  " "
+  <a href="/x">
+    "o"
+  " "
+  <a href="#setup">
+    "p"
+  " "
+  <span>
+    "q"
+  " "
+  <span>
+    "r"

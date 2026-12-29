@@ -1,0 +1,44 @@
+[
+ {
+  "path": "/usr/share/applications/code.desktop",
+  "name": "VS Code",
+  "kind": "editor",
+  "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHJlY3QgeD0iNCIgeT0iNCIgd2lkdGg9IjU2IiBoZWlnaHQ9IjU2IiByeD0iMTMiIGZpbGw9IiMxZjdmZDEiLz48cGF0aCBkPSJNNDAgMTQgMjAgMzNsMjAgMTcgOC00VjE4eiIgZmlsbD0iI2ZmZiIvPjwvc3ZnPg==",
+  "folders": true
+ },
+ {
+  "path": "/usr/share/applications/cursor.desktop",
+  "name": "Cursor",
+  "kind": "editor",
+  "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHJlY3QgeD0iNCIgeT0iNCIgd2lkdGg9IjU2IiBoZWlnaHQ9IjU2IiByeD0iMTMiIGZpbGw9IiMxNjE2MTYiLz48cGF0aCBkPSJNMzIgMTQgNDggMjN2MThMMzIgNTAgMTYgNDFWMjN6IiBmaWxsPSIjZThlOGU4Ii8+PC9zdmc+",
+  "folders": true
+ },
+ {
+  "path": "/usr/share/applications/org.gnome.TextEditor.desktop",
+  "name": "Text Editor",
+  "kind": "editor",
+  "icon": null,
+  "folders": false
+ },
+ {
+  "path": "/usr/share/applications/com.mitchellh.ghostty.desktop",
+  "name": "Ghostty",
+  "kind": "terminal",
+  "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHJlY3QgeD0iNCIgeT0iNCIgd2lkdGg9IjU2IiBoZWlnaHQ9IjU2IiByeD0iMTMiIGZpbGw9IiMyYjMzNTAiLz48cGF0aCBkPSJNMTcgMjJsMTEgMTAtMTEgMTBNMzIgNDNoMTUiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzlmZTdjMSIgc3Ryb2tlLXdpZHRoPSI1Ii8+PC9zdmc+",
+  "folders": true
+ },
+ {
+  "path": "/usr/bin/xterm",
+  "name": "XTerm",
+  "kind": "terminal",
+  "icon": null,
+  "folders": true
+ },
+ {
+  "path": "/usr/share/applications/org.gnome.Nautilus.desktop",
+  "name": "Files",
+  "kind": "files",
+  "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHJlY3QgeD0iNCIgeT0iNCIgd2lkdGg9IjU2IiBoZWlnaHQ9IjU2IiByeD0iMTMiIGZpbGw9IiM0YWE4ZmYiLz48cGF0aCBkPSJNMTQgMjRoMTRsNCA1aDE4djE5SDE0eiIgZmlsbD0iI2ZmZiIvPjwvc3ZnPg==",
+  "folders": true
+ }
+]

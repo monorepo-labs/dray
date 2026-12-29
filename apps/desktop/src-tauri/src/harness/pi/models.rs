@@ -36,10 +36,16 @@ static CACHE: LazyLock<ProbeCache<Vec<Model>>> = LazyLock::new(|| ProbeCache::ne
 /// empty state, and a reader with no provider configured is in an ordinary
 /// state rather than a broken one.
 pub async fn list() -> Vec<Model> {
-    CACHE.get_or_probe("", probe).await.unwrap_or_else(|err| {
+    try_list().await.unwrap_or_else(|err| {
         eprintln!("[pi models] {err:#}");
         Vec::new()
     })
+}
+
+/// [`list`], with a pi that couldn't be asked told apart from one with nothing
+/// signed in.
+pub async fn try_list() -> Result<Vec<Model>> {
+    CACHE.get_or_probe("", probe).await
 }
 
 /// The model with this id, from whatever pi last reported.
@@ -96,6 +102,7 @@ pub(crate) fn from_id(id: &ModelId, ladder: &[Effort]) -> Option<Model> {
         accepts_images: true,
         secondary: false,
         supports_fast: false,
+        free: None,
     })
 }
 
@@ -242,6 +249,7 @@ fn row_to_model(row: &Value, efforts: Vec<Effort>) -> Option<Model> {
         // no flag, no settings key, and `set_model`/`set_session_name` are the
         // only setters its RPC answers.
         supports_fast: false,
+        free: None,
     })
 }
 

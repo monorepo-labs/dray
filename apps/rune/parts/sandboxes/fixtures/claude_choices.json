@@ -1,0 +1,19 @@
+{
+  "options": [
+    {
+      "id": "login",
+      "label": "Claude account",
+      "needsKey": false,
+      "command": null,
+      "hint": null
+    },
+    {
+      "id": "api_key",
+      "label": "Anthropic API key",
+      "needsKey": true,
+      "command": null,
+      "hint": null
+    }
+  ],
+  "providers": []
+}

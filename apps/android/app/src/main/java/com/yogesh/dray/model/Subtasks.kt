@@ -80,3 +80,40 @@ fun <T> nestTasks(tasks: List<T>, id: (T) -> String, parent: (T) -> String?): Pa
     }
     return top to kids
 }
+
+/** Subtasks a task shows before "Show all N", bot-tasks' `SUBTASKS_SHOWN`. */
+const val SUBTASKS_SHOWN = 3
+
+/** A line of a bot's Tasks list. `guides` says, per level above, whether that ancestor's rail carries on below; `depth` is how many there are. */
+sealed interface TaskLine<out T> {
+    val guides: List<Boolean>
+    val depth: Int get() = guides.size
+
+    /** `opens`: lines of its own follow it. */
+    data class Task<T>(val task: T, override val guides: List<Boolean>, val opens: Boolean) : TaskLine<T>
+
+    /**
+     * Last under a task with more than [SUBTASKS_SHOWN] subtasks: "Show all `total`", or "Show less"
+     * once `open`. `working`: one it hides is, or something under it.
+     */
+    data class Fold(val parent: String, override val guides: List<Boolean>, val total: Int, val open: Boolean, val working: Boolean) : TaskLine<Nothing>
+}
+
+/** `task`, then its subtasks at any depth, each past the first few behind a [TaskLine.Fold]: bot-tasks' `draw`. */
+fun <T> taskLines(task: T, kids: Map<String, List<T>>, id: (T) -> String, open: (String) -> Boolean, working: (T) -> Boolean): List<TaskLine<T>> {
+    val out = mutableListOf<TaskLine<T>>()
+    // `seen` ends a loop of parents, which the server should never send.
+    fun under(t: T, seen: Set<String>) = kids[id(t)].orEmpty().filter { id(it) !in seen }
+    fun works(t: T, seen: Set<String>): Boolean = working(t) || under(t, seen).any { works(it, seen + id(it)) }
+    fun draw(t: T, guides: List<Boolean>, seen: Set<String>) {
+        val under = under(t, seen)
+        out += TaskLine.Task(t, guides, opens = under.isNotEmpty())
+        val rest = under.drop(SUBTASKS_SHOWN)
+        val all = open(id(t))
+        val shown = if (all) under else under.take(SUBTASKS_SHOWN)
+        shown.forEachIndexed { i, kid -> draw(kid, guides + (rest.isNotEmpty() || i < shown.lastIndex), seen + id(kid)) }
+        if (rest.isNotEmpty()) out += TaskLine.Fold(id(t), guides + false, under.size, all, !all && rest.any { works(it, seen + id(it)) })
+    }
+    draw(task, emptyList(), setOf(id(task)))
+    return out
+}

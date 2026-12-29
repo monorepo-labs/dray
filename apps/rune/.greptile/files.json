@@ -1,0 +1,12 @@
+{
+  "files": [
+    {
+      "path": "REVIEW.md",
+      "description": "The review rules for this folder: mistakes made here before, each with why it is one. Check every change against them."
+    },
+    {
+      "path": "AGENTS.md",
+      "description": "How this app is laid out: parts, places, actions, and how they use Rune."
+    }
+  ]
+}

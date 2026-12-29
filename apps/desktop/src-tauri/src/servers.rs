@@ -66,7 +66,7 @@ const MAX_BACKOFF: Duration = Duration::from_secs(10);
 const MAX_RELAYED_BACKOFF: Duration = Duration::from_secs(60);
 
 /// What a relayed machine's row says while its parent can't be reached.
-const PARENT_DOWN: &str = "Its server is not connected.";
+pub const PARENT_DOWN: &str = "Its server is not connected.";
 
 /// A remote socket can die without closing — the Mac sleeps, the network
 /// moves, a tunnel drops it — and then nothing reaches `run`'s retry and a
@@ -2343,6 +2343,12 @@ async fn serve(id: &str, ws: Socket) -> Ended {
             }
             continue;
         };
+        // An app that isn't Tauri's hears its own machine's tasks on a line of its own,
+        // and dropped each of these once read: hundreds a second with a bot at work.
+        #[cfg(not(feature = "desktop"))]
+        if id == LOCAL && text.starts_with(r#"{"event":"agent_event","#) {
+            continue;
+        }
         let Ok(mut frame) = serde_json::from_str::<Value>(&text) else {
             continue;
         };
@@ -2864,9 +2870,15 @@ pub async fn rename_server(id: String, name: String) -> Result<(), String> {
 pub async fn set_server_on(id: String, on: bool) -> Result<(), String> {
     {
         let mut list = conns();
-        let conn = list.iter_mut().find(|c| c.saved.id == id && c.via.is_none()).ok_or("no such server")?;
+        let conn = list.iter_mut().find(|c| c.saved.id == id && (on || c.via.is_none())).ok_or("no such server")?;
         conn.saved.off = !on;
         conn.restart();
+        // Its server's to list and turn off: here it is only tried again.
+        if conn.via.is_some() {
+            drop(list);
+            announce();
+            return Ok(());
+        }
         // Turned back on, it lists its machines again once connected.
         prune(&mut list);
     }
@@ -3901,6 +3913,22 @@ mod tests {
     async fn a_relayed_boat_machine_keeps_its_transcripts() {
         assert!(Conn::relayed("parent", "machine", "boat-bx_1", Some(Provider::Boat)).task_machine());
         assert!(!Conn::relayed("parent", "machine", "vps", None).task_machine());
+    }
+
+    /// Try again on a machine behind another server tries it. Turning it off
+    /// is that server's to do.
+    #[tokio::test]
+    async fn a_relayed_machine_can_be_tried_again_but_not_turned_off() {
+        let mut relayed = Conn::relayed("no-parent", "tried-again", "boat", Some(Provider::Boat));
+        relayed.task.take().unwrap().abort();
+        let id = relayed.saved.id.clone();
+        conns().push(relayed);
+        let trying = || conns().iter().any(|c| c.saved.id == id && c.task.is_some());
+        assert!(set_server_on(id.clone(), false).await.is_err());
+        assert!(!trying());
+        assert!(set_server_on(id.clone(), true).await.is_ok());
+        assert!(trying());
+        conns().retain(|c| c.saved.id != id);
     }
 
     /// A listing parks and wakes rows, but never closes a resume: the waiter on

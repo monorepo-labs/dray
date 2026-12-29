@@ -1,0 +1,26 @@
+[
+  {
+    "id": "r1", "botId": "bot", "name": "PR watch",
+    "prompt": "Check every open pull request in dray.\n\n1. Say which ones are green and waiting on a merge.\n2. Say which ones have a review nobody answered.\n\nStay silent when nothing moved since the last run.",
+    "schedule": { "everyMinutes": 120, "days": [] }, "paused": false,
+    "created": "2025-12-13T10:00:00Z", "nextRun": "2026-01-01T12:34:00Z", "lastResult": null
+  },
+  {
+    "id": "r2", "botId": "bot", "name": "Nightly dependency audit",
+    "prompt": "Run pnpm audit.",
+    "schedule": { "at": "02:00", "days": [] }, "paused": true,
+    "created": "2025-12-13T10:00:00Z", "nextRun": null, "lastResult": null
+  },
+  {
+    "id": "r3", "botId": "bot", "name": "Morning summary of everything that merged, shipped or broke while everyone was asleep",
+    "prompt": "Summarise the night.",
+    "schedule": { "at": "09:00", "days": [0, 1, 2, 3, 4] }, "paused": false,
+    "created": "2025-12-13T10:00:00Z", "nextRun": "2026-01-02T09:00:00Z", "lastResult": null
+  },
+  {
+    "id": "r4", "botId": "bot", "name": "Flaky test sweep",
+    "prompt": "Rerun the flaky ones.",
+    "schedule": { "everyMinutes": 30, "days": [] }, "paused": false,
+    "created": "2025-12-13T10:00:00Z", "nextRun": "2026-01-01T11:59:50Z", "lastResult": null
+  }
+]

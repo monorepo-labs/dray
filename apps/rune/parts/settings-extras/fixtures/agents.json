@@ -1,0 +1,11 @@
+[
+  {
+    "harness": "acp:goose",
+    "available": true,
+    "label": "Goose",
+    "acp": {
+      "icon": "data:image/svg+xml;base64,PHN2ZyB2aWV3Qm94PSIwIDAgMTYgMTYiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+PHBhdGggZD0iTTggMWE3IDcgMCAxIDAgMCAxNEE3IDcgMCAwIDAgOCAxWm0wIDNhNCA0IDAgMSAxIDAgOCA0IDQgMCAwIDEgMC04WiIgZmlsbD0iY3VycmVudENvbG9yIi8+PC9zdmc+",
+      "stances": []
+    }
+  }
+]

@@ -1,0 +1,43 @@
+[
+ {
+  "t": 0.2,
+  "type": "click",
+  "key": "e13"
+ },
+ {
+  "t": 0.3,
+  "type": "click",
+  "key": "e11"
+ },
+ {
+  "t": 0.4,
+  "type": "click",
+  "key": "e9"
+ },
+ {
+  "t": 0.5,
+  "type": "click",
+  "key": "e7"
+ },
+ {
+  "t": 0.6,
+  "type": "click",
+  "key": "e5"
+ },
+ {
+  "t": 0.7,
+  "type": "click",
+  "key": "e3"
+ },
+ {
+  "t": 0.8,
+  "type": "click",
+  "key": "e1"
+ },
+ {
+  "t": 1.0,
+  "type": "move",
+  "x": 5,
+  "y": 5
+ }
+]

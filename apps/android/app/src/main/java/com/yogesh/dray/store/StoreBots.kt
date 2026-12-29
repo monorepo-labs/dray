@@ -1,6 +1,9 @@
 package com.yogesh.dray.store
 
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import com.yogesh.dray.model.Picks
 import com.yogesh.dray.model.ProjectKey
 import com.yogesh.dray.model.SessionKey
@@ -65,6 +68,8 @@ class BotState {
     val routinesRevision = mutableStateMapOf<String, Int>()
     /** Per server, moves on each `library_changed`: an open Library reads again. */
     val libraryRevision = mutableStateMapOf<String, Int>()
+    /** Tasks whose subtasks are all shown in a bot's Tasks list, which closes on every task it opens. */
+    var unfolded by mutableStateOf(emptySet<String>())
     /** What the merge card poster remembers between passes: AutoMerge.kt. */
     internal val mergeCards = MergeCardPoster()
 }

@@ -36,6 +36,14 @@ reads and drives it over the same WebSocket the desktop and iOS use
   browser recordings play in place (Media3, token in `/file`'s query).
   A chat's first read since launch draws "Checking new messages…" at its
   foot; later opens read quietly (`serverRead`).
+- **A turn too long to come at once opens on its newest part** (#2788): that
+  first read says `part` beside `lite`. A part is told by its first event being
+  no prompt while `olderBefore` is set (`beginsInside`), and names its work
+  without a count ("Tool calls · messages"), its first run of calls included,
+  until `get_session_page` has brought the rest, read as its top is reached. A
+  server from before `part` sends the turn whole. Later reads ask for the turn
+  whole, being laid over what is held, and a part never joins a held event: it
+  could sit past a gap.
 - **A socket reading connected is not trusted** (iOS's #1635). One the server
   dropped while the phone slept stays open here and silent, and the app is
   frozen in the background, so no ping runs to find it. Coming back to the
@@ -314,6 +322,10 @@ reads and drives it over the same WebSocket the desktop and iOS use
   Subtasks card in Waiting on you's shape and cap lists its unsettled
   subtasks, the orb on a working one; never in a bot's chat. Read off the
   index's `parentSessionId` and `adoptedBy`.
+- **A task with more than 3 subtasks shows the first 3**, then "Show all 40"
+  (#2817, `taskLines`): the order never changes and a hidden one at work is not
+  pulled out, so the row wears the orb for it. Opened, it reads "Show less",
+  which scrolls the list back by the rows that go, so it stays where it was.
 
 Left for the tasks building on this: New task (Run with), bots and bot chat,
 Changes, the rest of Settings, the PR sheet, the runs sheet behind "N

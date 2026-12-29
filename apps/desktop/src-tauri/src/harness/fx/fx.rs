@@ -783,7 +783,7 @@ async fn initialize(client: &RpcClient) -> Result<Value> {
                 // own tools, and advertising either would invite requests
                 // this build cannot serve.
                 "clientCapabilities": {},
-                "clientInfo": {"name": "dray", "title": "Dray", "version": env!("CARGO_PKG_VERSION")},
+                "clientInfo": {"name": "dray", "title": "Dray", "version": crate::about::version()},
             }),
         )
         .await
@@ -1642,6 +1642,7 @@ mod tests {
             accepts_images: false,
             secondary: false,
             supports_fast: true,
+            free: None,
         }
     }
 

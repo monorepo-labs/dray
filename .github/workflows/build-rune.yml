@@ -1,0 +1,139 @@
+name: Build Rune
+
+# The Rune app for every system, made as it is pushed and signed by nobody, so a
+# tag on the same commit has only to sign it. release-rune.yml takes what is here
+# and checks where it came from; artifacts and not the cache, which is full.
+#
+# A push alone starts it. Never add `workflow_dispatch` or `pull_request`: a
+# release would refuse what those make.
+on:
+  push:
+    branches: [main, rune-0.53.0]
+    # What the app is built from, by cargo's own record of it, and never the site,
+    # the docs, the phones or the React screens. Too few costs a release its head
+    # start and nothing else.
+    paths:
+      - "apps/rune/**"
+      - "apps/cli/**"
+      - "apps/island/**"
+      - "apps/island-linux/**"
+      - "crates/**"
+      - "apps/desktop/src-tauri/**"
+      - "apps/desktop/public/**"
+      - "apps/desktop/src/App.css"
+      - "apps/desktop/src/assets/**"
+      - "apps/desktop/src/components/holiday/*.webp"
+      - "apps/desktop/src/components/holiday/atlas.json"
+      - "apps/desktop/src/lib/botShapes.ts"
+      - "apps/desktop/scripts/cli-sidecar.sh"
+      - "apps/desktop/scripts/cloud-image.sh"
+      # The bundler's version.
+      - "apps/desktop/package.json"
+      # Dray Island's, as apps/island/project.yml lists them.
+      - "apps/ios/Dray/Wire.swift"
+      - "apps/ios/Dray/BotAvatar.swift"
+      - "apps/ios/Dray/BotFace.swift"
+      - "apps/ios/Dray/Connection.swift"
+      - "apps/ios/Dray/Store.swift"
+      - "apps/ios/Dray/Transcript.swift"
+      - "apps/ios/Dray/BotTranscript.swift"
+      - "apps/ios/Dray/Markdown.swift"
+      - "apps/ios/Dray/Images.swift"
+      - "apps/ios/Dray/Tools.swift"
+      - "apps/ios/Dray/Picks.swift"
+      - "apps/ios/Dray/Sidebar.swift"
+      - "apps/ios/Dray/Pr.swift"
+      - "apps/ios/Dray/PrGlyph.swift"
+      - "apps/ios/Dray/Shimmer.swift"
+      - ".github/actions/rune-cache/**"
+      - ".github/workflows/build-rune.yml"
+      - ".github/workflows/rune-compile.yml"
+      - "!apps/rune/bench/**"
+      - "!apps/cli/bench/**"
+      - "!**/examples/**"
+      - "!**/fixtures/**"
+      - "!**/tests/**"
+      - "!**/tests.rs"
+      - "!**/*_tests.rs"
+      - "!**/*.md"
+      # Prompts, which are compiled in.
+      - "apps/desktop/src-tauri/src/**/*.md"
+      - "apps/cli/skill/**"
+
+permissions:
+  contents: read
+
+cache-mode: read
+
+# The newest push alone, so an older one's Macs are free for it.
+concurrency:
+  group: build-rune-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # An app is made for one browser engine, by its sum. One that is not out yet
+  # has none until a release signs it, so that release compiles for itself.
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      engine: ${{ steps.engine.outputs.engine }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - id: engine
+        env:
+          DOWNLOADS_URL: ${{ vars.DOWNLOADS_URL }}
+        run: |
+          set -euo pipefail
+          [ -e apps/rune ] || { echo "::notice::the app is not on this branch yet"; exit 0; }
+          at="${DOWNLOADS_URL%/}/browser-engine/$(apps/rune/crates/pages/engine/version.sh)"
+          said="$(curl -sS --retry 3 -o /dev/null -w '%{http_code}' "$at/index.json")"
+          case "$said" in
+            200) ;;
+            404) echo "::notice::$at is not out, so nothing is built ahead"; exit 0 ;;
+            *) echo "cannot tell whether $at is out: $said" >&2; exit 1 ;;
+          esac
+          mkdir "$RUNNER_TEMP/engine"
+          for f in index.json trust; do curl -fsS --retry 3 -o "$RUNNER_TEMP/engine/$f" "$at/$f"; done
+          echo "engine=$(.github/scripts/rune-release.sh engine "$RUNNER_TEMP/engine/trust" "$at")" | tee -a "$GITHUB_OUTPUT"
+      - if: steps.engine.outputs.engine != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: index
+          path: ${{ runner.temp }}/engine
+          if-no-files-found: error
+          retention-days: 7
+
+  compile:
+    needs: plan
+    if: needs.plan.outputs.engine != ''
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/rune-compile.yml
+    with:
+      engine: ${{ needs.plan.outputs.engine }}
+    secrets:
+      POSTHOG_KEY: ${{ secrets.POSTHOG_KEY }}
+
+  # What a release goes by, as this run also counts a Mac that never came as
+  # failed. Each file is left only once every check of it has passed.
+  whole:
+    needs: compile
+    if: ${{ !cancelled() && needs.compile.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/rune-release.sh whole mac linux windows

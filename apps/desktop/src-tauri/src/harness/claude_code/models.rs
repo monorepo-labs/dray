@@ -130,6 +130,7 @@ pub fn find(id: &ModelId) -> Option<Model> {
             accepts_images: true,
             secondary: true,
             supports_fast: false,
+            free: None,
         })
     })
 }
@@ -259,6 +260,7 @@ fn read(reply: &Value) -> Vec<Model> {
                 secondary: known.map_or(row.value.contains('-'), |m| m.secondary),
                 supports_fast: row.supports_fast_mode
                     && !fast_retired(row.resolved_model.as_deref().unwrap_or(&row.value)),
+                free: None,
             }
         })
         .collect();

@@ -1,0 +1,15 @@
+{"app":"dray-rune","start":{"first":219,"done":569,"frames":136},"chat":{"first":66,"done":83,"frames":38},"key":{"median":53.3,"p95":75.5,"worst":106.6,"n":78}}
+{"app":"dray-rune-ahead1","start":"watched the wrong place: it opens at 120,50","chat":{"first":40,"done":57,"frames":44},"key":{"median":54.1,"p95":78.4,"worst":79.8,"n":78}}
+{"app":"dray-react","start":{"first":370,"done":987,"frames":94},"chat":{"first":79,"done":163,"frames":40},"key":{"median":52,"p95":63.3,"worst":90.6,"n":78}}
+{"app":"dray-rune","start":{"first":217,"done":467,"frames":70},"chat":{"first":57,"done":73,"frames":36},"key":{"median":57.4,"p95":80.2,"worst":83.1,"n":78}}
+{"app":"dray-rune-ahead1","start":{"first":215,"done":465,"frames":86},"chat":{"first":41,"done":57,"frames":44},"key":{"median":54.8,"p95":79.8,"worst":83.7,"n":78}}
+{"app":"dray-react","start":{"first":333,"done":900,"frames":122},"chat":{"first":65,"done":149,"frames":40},"key":{"median":51.8,"p95":62.2,"worst":65.3,"n":78}}
+{"app":"dray-rune","start":{"first":233,"done":483,"frames":65},"chat":{"first":58,"done":75,"frames":36},"key":{"median":55,"p95":75.2,"worst":101.1,"n":78}}
+{"app":"dray-rune-ahead1","start":{"first":223,"done":473,"frames":86},"chat":{"first":51,"done":68,"frames":43},"key":{"median":54.4,"p95":76.2,"worst":83.3,"n":78}}
+{"app":"dray-react","start":{"first":373,"done":940,"frames":88},"chat":{"first":81,"done":147,"frames":44},"key":{"median":53.1,"p95":66.2,"worst":83.2,"n":78}}
+{"app":"dray-rune","start":{"first":216,"done":466,"frames":60},"chat":{"first":51,"done":67,"frames":37},"key":{"median":57.5,"p95":79.3,"worst":82.7,"n":78}}
+{"app":"dray-rune-ahead1","start":{"first":189,"done":439,"frames":89},"chat":{"first":51,"done":67,"frames":44},"key":{"median":54,"p95":78.9,"worst":83.8,"n":78}}
+{"app":"dray-react","start":{"first":367,"done":967,"frames":109},"chat":{"first":63,"done":147,"frames":41},"key":{"median":54.2,"p95":66.1,"worst":83.7,"n":78}}
+{"app":"dray-rune","start":{"first":223,"done":473,"frames":57},"chat":{"first":59,"done":76,"frames":37},"key":{"median":56.3,"p95":80.1,"worst":118.4,"n":78}}
+{"app":"dray-rune-ahead1","start":{"first":271,"done":521,"frames":78},"chat":{"first":42,"done":59,"frames":44},"key":{"median":55.5,"p95":77.4,"worst":83,"n":78}}
+{"app":"dray-react","start":{"first":370,"done":1004,"frames":96},"chat":{"first":56,"done":139,"frames":40},"key":{"median":55.5,"p95":71.9,"worst":82.2,"n":78}}

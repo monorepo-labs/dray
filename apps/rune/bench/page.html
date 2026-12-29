@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <title>Bench page</title>
+  <style>
+    body { font: 16px/1.6 system-ui, sans-serif; max-width: 640px; margin: 48px auto; padding: 0 24px; }
+  </style>
+  <h1>The same page in both apps</h1>
+  <p>It stands still, so what it costs is a browser being open and nothing else.</p>
+  <script>
+    for (let n = 1; n <= 60; n++) {
+      const p = document.createElement("p");
+      p.textContent = `Row ${n}. The order page reads each row from a list that the server keeps, and the total moves when one of them changes.`;
+      document.body.append(p);
+    }
+  </script>
+</html>

@@ -299,8 +299,11 @@ export function Actions({ post, feed, className }: { post: Post; feed: Feed; cla
 export function ReplyBox({ post, feed, always, className }: { post: Post; feed: Feed; always?: boolean; className?: string }) {
   const m = feed.of(post.id);
   const input = useRef<HTMLInputElement>(null);
+  const drawn = useRef(false);
   useEffect(() => {
-    if (m.replying && !m.draft) input.current?.focus({ preventScroll: true });
+    // A frame that starts on written words shows them at rest.
+    if (m.replying && (drawn.current || !m.draft)) input.current?.focus({ preventScroll: true });
+    drawn.current = true;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [m.replying]);
   if (!m.replying && !always) return null;

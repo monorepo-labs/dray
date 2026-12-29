@@ -136,7 +136,7 @@ fun runItems(events: List<AgentEvent>, done: Boolean): List<Item> {
     }
 }
 
-private val AgentEvent.mainThread: Boolean get() = subagent == null || subagent == JsonNull
+internal val AgentEvent.mainThread: Boolean get() = subagent == null || subagent == JsonNull
 
 /** A backgrounded shell's output file, which its spawning call's answer names. */
 fun outputPath(answer: String?): String? = answer?.let { Regex("""/\S+\.output""").find(it)?.value }

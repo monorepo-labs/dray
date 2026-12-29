@@ -419,7 +419,7 @@ impl BridgeState {
             protocol: dray_relay::PROTOCOL,
             key: dray_relay::encode_key(self.identity.public_key().as_ref()),
             signature: dray_relay::encode_key(self.identity.sign(&dray_relay::attach_message(&nonce)).as_ref()),
-            version: env!("CARGO_PKG_VERSION").into(),
+            version: crate::about::version().into(),
         };
         if let Err(e) = ws.send(text(&attach)).await {
             return retry(format!("write: {e}"));

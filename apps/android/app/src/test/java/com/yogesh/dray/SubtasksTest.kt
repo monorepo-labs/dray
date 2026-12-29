@@ -3,11 +3,13 @@ package com.yogesh.dray
 import com.yogesh.dray.model.Entry
 import com.yogesh.dray.model.Kids
 import com.yogesh.dray.model.SessionKey
+import com.yogesh.dray.model.TaskLine
 import com.yogesh.dray.model.kidsByParent
 import com.yogesh.dray.model.nestTasks
 import com.yogesh.dray.model.ownPr
 import com.yogesh.dray.model.ownPrUnder
 import com.yogesh.dray.model.subtasksOf
+import com.yogesh.dray.model.taskLines
 import com.yogesh.dray.wire.PrMark
 import com.yogesh.dray.wire.SessionItem
 import org.junit.Assert.assertEquals
@@ -110,5 +112,58 @@ class SubtasksTest {
         assertEquals(listOf("t", "orphan"), top.map { it.first })
         assertEquals(listOf("a", "b"), kids["t"]?.map { it.first })
         assertEquals(listOf("deep"), kids["a"]?.map { it.first })
+    }
+
+    /** Task "t" with `n` subtasks, s0 up, and whatever hangs under those. */
+    private fun lines(n: Int, open: Set<String> = emptySet(), busy: Set<String> = emptySet(), under: Map<String, List<String>> = emptyMap()) =
+        taskLines("t", mapOf("t" to List(n) { "s$it" }) + under, { it }, { it in open }, { it in busy })
+
+    private fun List<TaskLine<String>>.said() = map {
+        when (it) {
+            is TaskLine.Task -> it.task
+            is TaskLine.Fold -> (if (it.open) "Show less" else "Show all ${it.total}") + if (it.working) " orb" else ""
+        }
+    }
+
+    @Test
+    fun manySubtasksFoldBehindARowThatOpensAndShutsInTheSameOrder() {
+        // One of the hidden at work is not pulled out of them.
+        assertEquals(listOf("t", "s0", "s1", "s2", "Show all 40 orb"), lines(40, busy = setOf("s20")).said())
+        assertEquals(listOf("t") + List(40) { "s$it" } + "Show less", lines(40, open = setOf("t"), busy = setOf("s20")).said())
+        assertEquals(listOf("t", "s0", "s1", "s2", "Show all 4"), lines(4).said())
+    }
+
+    @Test
+    fun noRowFoldsThreeSubtasks() {
+        assertEquals(listOf("t", "s0", "s1", "s2"), lines(3, busy = setOf("s2")).said())
+        assertEquals(listOf("t"), lines(0).said())
+    }
+
+    @Test
+    fun theFoldWearsTheOrbOnlyForWorkItHides() {
+        fun last(busy: String) = lines(5, busy = setOf(busy), under = mapOf("s1" to listOf("shown"), "s4" to listOf("a"), "a" to listOf("deep"))).said().last()
+        assertEquals("Show all 5", last("s1"))
+        assertEquals("Show all 5", last("shown"))
+        assertEquals("Show all 5 orb", last("s3"))
+        assertEquals("Show all 5 orb", last("deep"))
+    }
+
+    @Test
+    fun aSubtasksOwnListFoldsOnItsOwn() {
+        val under = mapOf("s1" to List(4) { "d$it" })
+        assertEquals(listOf("t", "s0", "s1", "d0", "d1", "d2", "Show all 4", "s2", "Show all 5"), lines(5, under = under).said())
+        val open = lines(5, open = setOf("s1"), under = under)
+        assertEquals(listOf("t", "s0", "s1", "d0", "d1", "d2", "d3", "Show less", "s2", "Show all 5"), open.said())
+        // The rail carries on to the fold, the last line under its parent.
+        assertEquals(listOf(true, true), open[3].guides)
+        assertEquals(listOf(true, false), open[7].guides)
+        assertEquals(listOf(true), open[8].guides)
+        assertEquals(listOf(false), open[9].guides)
+    }
+
+    @Test
+    fun aLoopOfParentsEnds() {
+        val kids = mapOf("t" to listOf("a"), "a" to listOf("t", "b"))
+        assertEquals(listOf("t", "a", "b"), taskLines("t", kids, { it }, { false }, { false }).said())
     }
 }

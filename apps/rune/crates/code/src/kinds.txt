@@ -1,0 +1,17 @@
+Keyword #d32a61 #ff678d #d73a49 #f97583 #1e754f #4d9375 #a626a4 #c678dd #39adb5 #89ddff #286983 #3e8fb0 #8839ef #cba6f7 #d32f2f #81a1c1 #994cc3 #c792ea #9d0006 #fb4934 #bb9af7 #859900 #859900
+String #199f43 #5ecc71 #032f62 #9ecbff #b56959 #c98a7d #50a14f #98c379 #91b859 #c3e88d #ea9d34 #f6c177 #40a02b #a6e3a1 #22863a #a3be8c #c96765 #ecc48d #79740e #b8bb26 #9ece6a #2aa198 #2aa198
+Number #1ca1c7 #68cdf2 #005cc5 #79b8ff #2f798a #4c9a91 #986801 #d19a66 #f76d47 #f78c6c #d7827e #ea9a97 #fe640b #fab387 #1976d2 #b48ead #aa0982 #f78c6c #8f3f71 #d3869b #ff9e64 #d33682 #d33682
+Comment #737373 #737373 #6a737d #6a737d #a0ada0 #758575dd #a0a1a7 #7f848e - #676e95 #9893a5 #6e6a86 #7c7f93 #9399b2 #c2c3c5 #616e88 #989fb1 #637777 #928374 #928374 #51597d #93a1a1 #586e75
+Type #a631be #d568ea #6f42c1 #b392f0 #2e8f82 #5da994 #c18401 #e5c07b #e2931d #ffcb6b #56949f #9ccfd8 #df8e1d #f9e2af #6f42c1 - - - #b57614 #fabd2f #c0caf5 #cb4b16 #cb4b16
+Function #693acf #9d6afb #6f42c1 #b392f0 #59873a #80a665 #4078f2 #61afef #6182b8 #82aaff #d7827e #ea9a97 #1e66f5 #89b4fa #6f42c1 #88c0d0 #4876d6 #82aaff #b57614 #fabd2f #7aa2f7 #268bd2 #268bd2
+Property #d47628 #ffa359 - - #b07d48 #bd976a #e45649 #e06c75 - - - - - - - #d8dee9 #0c969b #baebe2 #076678 #83a598 #7dcfff #268bd2 #268bd2
+Punctuation #636363 #636363 - - #999999 #666666 - - #39adb5 #89ddff #797593 #908caa #7c7f93 #9399b2 - #eceff4 - - #7c6f64 #a89984 #89ddff - -
+Inserted #199f43 #5ecc71 #22863a #85e89d #22863a #85e89d #50a14f #98c379 #91b859 #c3e88d #56949f #9ccfd8 #40a02b #a6e3a1 - #a3be8c #4876d6ff #c5e478ff #79740e #b8bb26 #449dab #859900 #859900
+Deleted #d5512f #ff855e #b31d28 #fdaeb7 #b31d28 #fdaeb7 #e45649 #e06c75 #e53935 #f07178 #b4637a #eb6f92 #d20f39 #f38ba8 - #bf616a #ef535090 #ef535090 #d65d0e #d65d0e #914c54 #dc322f #dc322f
+Parameter #636363 #a3a3a3 #e36209 #ffab70 #b07d48 #bd976a - #e06c75 - - #907aa9 #c4a7e7 #e64553 #eba0ac - #d8dee9 - #d7dbe0 #076678 #83a598 #e0af68 - -
+Heading #d5512f #ff855e #005cc5 #79b8ff #1c6b48 #4d9375 #e45649 #e06c75 #39adb5 #89ddff - - - - - #88c0d0 #4876d6 #82b1ff #af3a03 #fe8019 - #268bd2 #268bd2
+Link #d32a61 #ff678d - - #393a3490 #dedcd590 #a626a4 #c678dd - - - - #1e66f5 #89b4fa #22863a - #ff869a #ff869a #8f3f71 #d3869b #73daca - -
+Operator #636363 #636363 #d73a49 #f97583 #ab5959 #cb7676 - - #39adb5 #89ddff #286983 #3e8fb0 #179299 #94e2d5 #d32f2f #81a1c1 #0c969b #7fdbca #427b58 #8ec07c #89ddff #859900 #859900
+Regex #17a5af #64d1db #032f62 #dbedff #ab5e3f #c4704f #0184bc #e06c75 #91b859 #c3e88d #ea9d34 #f6c177 #40a02b #a6e3a1 #22863a #ebcb8b #5ca7e4 #5ca7e4 #af3a03 #fe8019 #b4f9f8 #dc322f #dc322f
+Attribute #18a46c #60d199 #6f42c1 #b392f0 #b07d48 #bd976a #986801 #d19a66 #9c3eda #c792ea #907aa9 #c4a7e7 #df8e1d #f9e2af #6f42c1 #8fbcbb #4876d6 #c5e478 #b57614 #fabd2f #bb9af7 #93a1a1 #93a1a1
+Variable #d47628 #ffa359 - - #b07d48 #bd976a #e45649 #e06c75 - - - - - - - #d8dee9 #4876d6 #c5e478 #076678 #83a598 #c0caf5 #268bd2 #268bd2

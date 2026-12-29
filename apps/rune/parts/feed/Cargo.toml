@@ -1,0 +1,26 @@
+[package]
+name = "part-feed"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+rune.workspace = true
+serde_json.workspace = true
+log.workspace = true
+ui-base.workspace = true
+ui-editor.workspace = true
+ui-markdown.workspace = true
+ui-pictures.workspace = true
+ui-prs.workspace = true
+ui-text.workspace = true
+
+[dev-dependencies]
+base64.workspace = true
+# For snapshots and tests alone: they draw the cards, the microphone and the recordings.
+part-cards.workspace = true
+part-dictation.workspace = true
+part-media.workspace = true
+
+[lints]
+workspace = true

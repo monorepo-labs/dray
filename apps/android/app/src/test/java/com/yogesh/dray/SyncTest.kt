@@ -12,6 +12,7 @@ import com.yogesh.dray.store.mergeTask
 import com.yogesh.dray.store.startOnce
 import com.yogesh.dray.wire.bool
 import com.yogesh.dray.wire.get
+import com.yogesh.dray.wire.int
 import com.yogesh.dray.wire.jsonOf
 import com.yogesh.dray.wire.str
 import kotlinx.serialization.json.JsonObject
@@ -184,6 +185,62 @@ class SyncTest {
         phone.until("the page answers") { chat !in store.olderLoading }
         assertEquals(listOf("e20", "e21"), drawn())
         assertEquals(20, store.transcripts[chat]?.olderBefore)
+    }
+
+    private fun work(id: String) = event(id, "assistant_text")
+    private fun answerPart(call: ScriptedServer.Call, vararg events: JsonObject, olderBefore: Int?) =
+        server.answer(call, row("s1", more = arrayOf("events" to events.toList(), "olderBefore" to olderBefore)))
+
+    @Test fun `a turn too long to come at once opens on its newest part, and reads the rest once`() {
+        store
+        server.held += listOf("get_session_by_id", "get_session_page")
+        val page = phone.screen { store.load(chat) }
+        val read = server.next("get_session_by_id")
+        assertEquals(listOf(true, true), listOf("lite", "part").map { read.args[it].bool })
+        answerPart(read, work("e8"), work("e9"), olderBefore = 40)
+        phone.until("the part") { page.isCompleted }
+        assertEquals(listOf("e8", "e9"), drawn())
+        assertTrue(store.transcripts[chat]!!.beginsInside)
+        server.event("agent_event", work("e10"))
+        phone.until("live") { drawn()?.last() == "e10" }
+        phone.onMain { store.loadOlder(chat) }
+        val rest = server.next("get_session_page")
+        assertEquals(listOf(40, 1), listOf("before", "turns").map { rest.args[it].int })
+        assertNull(rest.args["part"])
+        answerPart(rest, event("p1"), work("e7"), olderBefore = 20)
+        phone.until("the rest") { drawn()?.first() == "p1" }
+        assertEquals(listOf("p1", "e7", "e8", "e9", "e10"), drawn())
+        assertFalse(store.transcripts[chat]!!.beginsInside)
+        // Above a whole turn, a page is older turns again.
+        phone.onMain { store.loadOlder(chat) }
+        assertEquals(16, server.next("get_session_page").args["turns"].int)
+        // A later read is laid over what is held, so it asks for the turn whole.
+        phone.onMain { store.retryLoad(chat) }
+        assertNull(server.next("get_session_by_id").args["part"])
+    }
+
+    @Test fun `an older server sends the turn whole and it is not taken for a part`() {
+        opened("p1", "e2", olderBefore = 4)
+        assertFalse(store.transcripts[chat]!!.beginsInside)
+        assertEquals(4, store.transcripts[chat]?.olderBefore)
+    }
+
+    @Test fun `a part never joins an event that landed past a gap`() {
+        store
+        server.held += "get_session_by_id"
+        val page = phone.screen { store.load(chat) }
+        val first = server.next("get_session_by_id")
+        answerPart(first, event("p1"), work("e1"), olderBefore = null)
+        phone.until("the cache") { page.isCompleted }
+        // As a launch finds it: the cache drawn, a live event after it, and the first read still to come.
+        phone.onMain { store.serverRead = emptySet() }
+        server.event("agent_event", work("e9"))
+        phone.until("live") { drawn()?.last() == "e9" }
+        phone.onMain { store.retryLoad(chat) }
+        answerPart(server.next("get_session_by_id"), work("e9"), work("e10"), olderBefore = 40)
+        phone.until("the part") { drawn()?.last() == "e10" }
+        assertEquals(listOf("e9", "e10"), drawn())
+        assertTrue(store.transcripts[chat]!!.beginsInside)
     }
 
     @Test fun `a queued message that went out before its reply leaves no bubble`() {

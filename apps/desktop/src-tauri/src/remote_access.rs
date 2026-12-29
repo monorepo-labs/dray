@@ -1,6 +1,6 @@
 //! Remote access: this machine as a Dray server, reached through Dray's own
 //! relay at an address that stays the same across restarts ([`crate::relay`]).
-//! On a Mac the server runs a listener of its own for it, apart from the
+//! An app's own server runs a listener of its own for it, apart from the
 //! app's, so a remote Mac is never handed the host calls; `dray-serve` fronts
 //! the listener it already has ([`fronts`]). See TUNNEL-PLAN.md.
 //!
@@ -300,6 +300,19 @@ async fn tailnet(sink: &Sink, port: u16, file: &std::path::Path) {
 /// How often a served tailnet address is looked at again.
 const TAILNET_LOOK: Duration = Duration::from_secs(15);
 
+/// A listener for clients from outside alone. It takes none of them for the app
+/// or the island, whatever their hello says: the island is given other
+/// machines' tokens.
+pub(crate) async fn own_listener(
+    sink: Sink,
+    token: String,
+    file: PathBuf,
+) -> Result<(u16, impl Future<Output = anyhow::Result<()>>), String> {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.map_err(|e| format!("could not listen: {e}"))?;
+    let port = listener.local_addr().map_err(|e| format!("could not listen: {e}"))?.port();
+    Ok((port, serve::listen(listener, serve::HUB.clone(), sink, token.into(), file.into(), false)))
+}
+
 async fn serve_and_tunnel(sink: Sink, tailscale: bool) {
     let prepared = async {
         let file = tunnel_file().await.map_err(|e| format!("{e:#}"))?;
@@ -307,9 +320,7 @@ async fn serve_and_tunnel(sink: Sink, tailscale: bool) {
             return Ok::<_, String>((port, file, None));
         }
         let (token, _) = serve::mint_token().await.map_err(|e| format!("{e:#}"))?;
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.map_err(|e| format!("could not listen: {e}"))?;
-        let port = listener.local_addr().map_err(|e| format!("could not listen: {e}"))?.port();
-        let listening = serve::listen(listener, serve::HUB.clone(), sink.clone(), token.into(), file.clone().into(), false);
+        let (port, listening) = own_listener(sink.clone(), token, file.clone()).await?;
         Ok((port, file, Some(listening)))
     };
     let (port, file, listening) = match prepared.await {

@@ -39,7 +39,7 @@ pub mod recordings;
 pub mod vad;
 
 #[cfg(feature = "desktop")]
-pub use recorder::{answer_host, app, serve_host, stop_on_sleep, HOSTED};
+pub use recorder::{answer_host, app, serve_host, stop_on_sleep};
 
 use std::path::PathBuf;
 use std::sync::LazyLock;
@@ -53,6 +53,17 @@ use crate::sink::Sink;
 use catalog::TranscriptionModel;
 use download::DownloadProgress;
 use engine::Engine;
+
+/// The dictation commands an app's server hands to the app, which holds the
+/// microphone.
+pub const HOSTED: [&str; 6] = [
+    "start_transcription",
+    "stop_transcription",
+    "cut_transcription",
+    "transcription_level",
+    "cancel_transcription",
+    "retry_transcription",
+];
 
 /// An input the reader can pick in settings.
 #[derive(Debug, Clone, Serialize, TS)]

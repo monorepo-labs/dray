@@ -1,0 +1,13 @@
+[
+  { "id": "1", "title": "Add a rename button to the session header", "minutes": 50, "need": "Pick: keep the button or drop it" },
+  { "id": "2", "title": "Move the session index to SQLite", "minutes": 125, "need": "Approve the SQLite migration plan as written" },
+  { "id": "3", "title": "Fix the pricing page copy", "minutes": 40, "pr": { "number": 908 } },
+  { "id": "a", "title": "Show ⌥ hints on sidebar rows", "minutes": 70, "pr": { "number": 924 }, "need": "Try the ⌥ hints in the dev app first" },
+  { "id": "9", "title": "Tighten the docs search ranking", "minutes": 95, "pr": { "number": 921, "mergeStateStatus": "BLOCKED", "reviewDecision": "REVIEW_REQUIRED" }, "need": "Review #921: it reorders search results" },
+  { "id": "0", "title": "Write the release notes", "minutes": 45 },
+  { "id": "6", "title": "Bump the Shiki version", "minutes": 75, "pr": { "number": 919, "checksState": "FAILING", "mergeStateStatus": "UNSTABLE" } },
+  { "id": "7", "title": "Rename the CLI flags", "minutes": 3000, "pr": { "number": 917, "mergeable": "CONFLICTING", "mergeStateStatus": "DIRTY" } },
+  { "id": "8", "title": "Audit the landing page", "minutes": 90, "status": "in_progress" },
+  { "id": "4", "title": "Add dark mode to docs", "minutes": 60, "pr": { "number": 916, "checksState": "RUNNING", "mergeStateStatus": "BLOCKED" } },
+  { "id": "5", "title": "Draft the onboarding email", "minutes": 1 }
+]

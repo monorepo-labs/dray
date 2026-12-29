@@ -1,0 +1,6 @@
+{"label":"idle","app":"dray-react","cpu":5.6,"minstr":41,"mw":4,"mb":437,"processes":4,"browser":false,"windowServer":6,"load":0.2,"others":54,"builds":0,"front":"dray-react","touched":false,"at":"2026-12-24T15:56:16.602Z"}
+{"label":"idle","app":"dray-rune","cpu":1.3,"minstr":13,"mw":1,"mb":98,"processes":1,"browser":false,"windowServer":3.1,"load":0.2,"others":34.4,"builds":0,"front":"dray-rune","touched":false,"at":"2026-12-24T15:56:52.785Z"}
+{"label":"idle","app":"dray-react","cpu":5.6,"minstr":41,"mw":4,"mb":414,"processes":4,"browser":false,"windowServer":6.1,"load":0.2,"others":48.8,"builds":0,"front":"dray-react","touched":false,"at":"2026-12-24T15:57:29.019Z"}
+{"label":"idle","app":"dray-rune","cpu":1.3,"minstr":11,"mw":1,"mb":99,"processes":1,"browser":false,"windowServer":3.9,"load":0.2,"others":53.5,"builds":0,"front":"dray-rune","touched":false,"at":"2026-12-24T15:58:05.196Z"}
+{"label":"idle","app":"dray-react","cpu":5.1,"minstr":47,"mw":7,"mb":454,"processes":4,"browser":false,"windowServer":5.9,"load":0.3,"others":68.1,"builds":0,"front":"dray-react","touched":false,"at":"2026-12-24T15:58:41.473Z"}
+{"label":"idle","app":"dray-rune","cpu":1.2,"minstr":11,"mw":1,"mb":100,"processes":1,"browser":false,"windowServer":4,"load":0.2,"others":60.8,"builds":0,"front":"dray-rune","touched":false,"at":"2026-12-24T15:59:17.699Z"}

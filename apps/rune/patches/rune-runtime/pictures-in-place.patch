@@ -1,0 +1,40 @@
+diff --git a/runtime/frame/idle_paint.rs b/runtime/frame/idle_paint.rs
+index ce8e6d5..d1e322c 100644
+--- a/runtime/frame/idle_paint.rs
++++ b/runtime/frame/idle_paint.rs
+@@ -373,6 +373,11 @@ impl RuntimeCore {
+         } else {
+             hooks::paint::has_dirty_shape_for_mode(self)
+         };
++        let all_images_current = all_images_current
++            || (!headless
++                && dirty_shape
++                && frame_active_shape_candidate
++                && self.refresh_pictures_in_place());
+         let idle_quiet = frame_quiet
+             && all_images_current
+             && matches!(
+@@ -579,12 +584,22 @@ impl RuntimeCore {
+         IdleBuildSkip::Skipped { animating: false }
+     }
+ 
++    /// Takes up what shown pictures of an unchanged size now hold, so one drawn again shares its
++    /// frame with shapes and loops patched in place. False where a picture needs `build()`.
++    fn refresh_pictures_in_place(&mut self) -> bool {
++        let Some(updated) = self.images.try_refresh_shown_in_place() else {
++            return false;
++        };
++        hooks::paint::refresh_keep_images_and_clear_hold(&mut self.paint, &updated);
++        true
++    }
++
+     fn try_skip_quiet_loop_build(&mut self, prev: IdlePaintStamp) -> IdleBuildSkip {
+         let has_dirty_shapes = hooks::paint::has_dirty_shape_for_mode(self);
+         let quiet_ok =
+             hooks::paint::frame_quiet(&self.paint) || self.frame.frame_quiet_track_live_candidate;
+         if !quiet_ok
+-            || !self.images.all_shown_current()
++            || !(self.images.all_shown_current() || self.refresh_pictures_in_place())
+             || !matches!(
+                 self.paint.passive_shape_mode,
+                 crate::el::PassiveShapeMode::Hold | crate::el::PassiveShapeMode::Live

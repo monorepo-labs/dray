@@ -107,6 +107,7 @@ fn row_to_model(row: &Value) -> Option<Model> {
         secondary: false,
         // omp has fast modes (`set_fast_mode`), not yet offered here.
         supports_fast: false,
+        free: None,
     })
 }
 

@@ -1,0 +1,59 @@
+name: Rune cache
+description: >
+  Restores what warm-rune-cache.yml compiled of other people's crates, for one
+  target. It only ever restores: apps/rune/packaging/cache.sh says what is in
+  one and what its key is. Both sides use this, so they meet on the same key.
+
+inputs:
+  target:
+    description: The target triple. A Mac's archs have one each.
+    required: true
+  lookup-only:
+    description: Say whether the exact key is there, and restore nothing.
+    default: "false"
+
+outputs:
+  key:
+    description: The exact key looked for.
+    value: ${{ steps.key.outputs.key }}
+  paths:
+    description: Every path it covers.
+    value: ${{ steps.key.outputs.paths }}
+  hit:
+    description: Whether that exact key is there.
+    value: ${{ steps.cache.outputs.cache-hit }}
+
+runs:
+  using: composite
+  steps:
+    - id: key
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+      run: |
+        set -euo pipefail
+        key="$(apps/rune/packaging/cache.sh key "$TARGET")"
+        echo "key=rune-$TARGET-$key" >> "$GITHUB_OUTPUT"
+        {
+          echo 'paths<<EOF'
+          apps/rune/packaging/cache.sh paths "$TARGET"
+          echo 'EOF'
+        } >> "$GITHUB_OUTPUT"
+
+    # The prefix is for a release tagged before its new crates are warmed: the
+    # last ones still serve for all that did not change.
+    - id: cache
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ${{ steps.key.outputs.paths }}
+        key: ${{ steps.key.outputs.key }}
+        restore-keys: rune-${{ inputs.target }}-
+        lookup-only: ${{ inputs.lookup-only }}
+        # Or an entry saved on Windows is not seen from Linux.
+        enableCrossOsArchive: true
+
+    # Repositories come one commit deep, and only the exact key is sure to have
+    # the commits this build pins.
+    - if: inputs.lookup-only != 'true' && steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: rm -rf ~/.cargo/git
