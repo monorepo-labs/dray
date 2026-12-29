@@ -835,9 +835,14 @@ impl PiCheck {
 /// and, for a provider that is configured but expired, why it will not serve —
 /// which the list cannot say at all.
 async fn pi(cwd: &str) -> anyhow::Result<Vec<Account>> {
-    let (models, unread) = match crate::harness::pi::models::try_list().await {
-        Ok(models) => (models, None),
-        Err(err) => (Vec::new(), Some(err)),
+    // Left to finish on its own when it is given up on: dropped midway it would
+    // leave its pi running, and its answer is kept for the next ask.
+    let asked = tokio::spawn(crate::harness::pi::models::try_list());
+    let (models, unread) = match tokio::time::timeout(PROBE_TIMEOUT, asked).await {
+        Ok(Ok(Ok(models))) => (models, None),
+        Ok(Ok(Err(err))) => (Vec::new(), Some(err)),
+        Ok(Err(err)) => (Vec::new(), Some(err.into())),
+        Err(_) => (Vec::new(), Some(anyhow::anyhow!("pi took too long to answer"))),
     };
     let served: Vec<String> = crate::harness::pi::models::by_provider(&models)
         .into_iter()
