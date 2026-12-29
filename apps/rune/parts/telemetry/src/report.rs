@@ -10,6 +10,8 @@ use crate::Sent;
 /// reported this run: pressing a card again over the same one is one failure.
 pub(crate) fn frame(report: &Report, sent: &mut Sent) -> Option<(&'static str, Value)> {
     Some(match report {
+        // This process sends the Feed's itself.
+        Report::FeedTurned(_) | Report::Feed(_) => return None,
         Report::Feature(name) => ("track_feature", json!({ "feature": name })),
         Report::BrowserOpen(target) => {
             let target = match target {
@@ -122,6 +124,15 @@ mod tests {
                 json!({ "step": "git_install", "outcome": "shown", "detail": null }),
             ]
         );
+    }
+
+    /// A server too old for them would drop them unsaid.
+    #[test]
+    fn the_feeds_never_go_to_the_server() {
+        use dray_core::analytics::{FeedCount, FeedKept};
+        for what in [Report::FeedTurned(Some(FeedKept::Days)), Report::Feed(FeedCount::Liked)] {
+            assert_eq!(frame(&what, &mut Sent::default()), None);
+        }
     }
 
     #[test]

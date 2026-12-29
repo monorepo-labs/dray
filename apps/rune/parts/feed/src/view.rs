@@ -77,6 +77,11 @@ pub fn page(app: &App) -> El {
                 post
             },
         )
+        .on_visible_rows(|app: &mut App, rows| {
+            app.part_mut::<State>().in_view = rows;
+            items::show(app);
+            false
+        })
         .on_hover_change(|app: &mut App, on: bool, tx: &mut Tx| {
             if on || crate::state(app).pushed.is_none() {
                 return tx.live_only();

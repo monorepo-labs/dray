@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use ui_base::rune::Tx;
 use ui_base::store::fixture::{event_json, project, session_json};
 use ui_base::store::time;
 use ui_base::{App, Page, Part, Value, fixture, json};
@@ -113,6 +114,7 @@ pub fn feed(
     app.use_parts(parts);
     fixture::world(app);
     app.store.asks.clear();
+    app.turn_feed(true, &mut Tx::default());
     app.nav.page = Page::Feed;
     app.nav.session = None;
     let repo = "/home/ada/pennant";

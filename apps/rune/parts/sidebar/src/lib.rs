@@ -254,8 +254,9 @@ fn open_draft(app: &App) -> Option<&str> {
 }
 
 fn sidebar(app: &App) -> El {
-    let strip = col().key("ways").px(8.0).pt(12.0).gap(1.0).children([
-        way_in(app, "Feed", &FEED, Some(Shortcut::FeedOpen), Page::Feed),
+    let feed = || way_in(app, "Feed", &FEED, Some(Shortcut::FeedOpen), Page::Feed);
+    let strip = col().key("ways").px(8.0).pt(12.0).gap(1.0);
+    let strip = strip.children(app.feed_on().then(feed)).children([
         way_in(
             app,
             "New Task",

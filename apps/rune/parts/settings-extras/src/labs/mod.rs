@@ -1,5 +1,6 @@
-//! Experiments in the island, each off until turned on. They are the island's
-//! own preferences, written as Island's rows are, and its voice model is fetched
+//! Experiments, each off until turned on: the Feed, which `App::turn_feed` keeps,
+//! and the island's two where there is an island. Those are the island's own
+//! preferences, written as Island's rows are, and its voice model is fetched
 //! from here, since the island never downloads on its own.
 
 mod pictures;
@@ -65,8 +66,10 @@ pub fn arrive(app: &mut App) {
     let my = app.part_mut::<Labs>();
     my.visit += 1;
     my.model = None;
-    island::read(app);
-    read_model(app);
+    if ui_settings_rows::HAS_ISLAND {
+        island::read(app);
+        read_model(app);
+    }
 }
 
 /// The page left. A sample plays on, as it does in React.
@@ -247,6 +250,20 @@ mod tests {
         assert_eq!(size(118e6), "118 MB");
         assert_eq!(size(0.0), "0 MB");
         assert_eq!(size(1.25e9), "1.3 GB");
+    }
+
+    #[test]
+    fn the_feeds_card_turns_it_on_and_off() {
+        let mut app = App::with_parts(&[]);
+        app.nav.settings = Some("labs");
+        app.stage((640.0, 640.0), draw);
+        let mut rt = ui_base::snapshot::runtime(app, (640.0, 640.0));
+        rt.frame(1.0 / 60.0);
+        for on in [true, false] {
+            rt.click("labs/feed");
+            rt.frame(1.0 / 60.0);
+            assert_eq!((rt.state.feed_on(), rt.state.nav.settings), (on, Some("labs")));
+        }
     }
 
     #[test]

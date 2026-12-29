@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use rune::{Key, KeyEvent, Mods, Runtime};
+use rune::{Key, KeyEvent, Mods, Runtime, Tx};
 use ui_base::kit::At;
 use ui_base::{Action, App, Page, View, snapshot};
 
@@ -16,9 +16,10 @@ fn frames(rt: &mut Runtime<App>, n: usize) {
     }
 }
 
-fn window() -> Runtime<App> {
+fn window(feed: bool) -> Runtime<App> {
     let mut app = App::bare();
     world::fill(&mut app);
+    app.turn_feed(feed, &mut Tx::default());
     let mut rt = snapshot::headless(app);
     frames(&mut rt, 90);
     rt
@@ -172,7 +173,7 @@ fn still(moved: Vec<(String, Vec<String>)>) {
 
 #[test]
 fn the_first_frame_of_a_new_place_is_its_last() {
-    let mut rt = window();
+    let mut rt = window(true);
     still(
         STEPS
             .iter()
@@ -183,7 +184,7 @@ fn the_first_frame_of_a_new_place_is_its_last() {
 
 #[test]
 fn a_page_of_settings_comes_up_whole() {
-    let mut rt = window();
+    let mut rt = window(true);
     key(&mut rt, ",");
     frames(&mut rt, 60);
     let pages = pages(&rt);
@@ -201,7 +202,7 @@ fn a_page_of_settings_comes_up_whole() {
 /// The panes beside each other in a group, whose panel is sized by it.
 #[test]
 fn a_split_comes_up_whole() {
-    let mut rt = window();
+    let mut rt = window(true);
     rt.update(|app, _| {
         app.prefs.set(
             ui_base::store::split::GROUPS_KEY,
@@ -242,7 +243,7 @@ fn nothing_is_carried_into_the_next_place() {
     ];
     let mut moved = Vec::new();
     for (name, start) in starts {
-        let mut rt = window();
+        let mut rt = window(true);
         open(&mut rt, "done");
         frames(&mut rt, 60);
         start(&mut rt);
@@ -296,7 +297,7 @@ fn what_the_reader_opens_still_moves() {
         ),
     ];
     for (name, from, at) in steps {
-        let mut rt = window();
+        let mut rt = window(true);
         open(&mut rt, "done");
         frames(&mut rt, 60);
         from(&mut rt);
@@ -323,4 +324,24 @@ fn what_the_reader_opens_still_moves() {
         let stages = stages(&mut rt, &of, |rt| rt.click(&at));
         assert!(stages > 4, "{name} lands at once: {stages}");
     }
+}
+
+/// The whole app with the Feed off is the one from before there was a Feed.
+#[test]
+fn the_feeds_row_and_key_come_and_go_with_its_switch() {
+    let mut rt = window(false);
+    let row = |rt: &Runtime<App>| rt.find("way/Feed").is_some();
+    let page = rt.state.nav.page;
+    key(&mut rt, "j");
+    frames(&mut rt, 2);
+    assert_eq!((row(&rt), rt.state.nav.page), (false, page));
+    rt.update(|app, tx| app.turn_feed(true, tx));
+    frames(&mut rt, 2);
+    assert!(row(&rt));
+    key(&mut rt, "j");
+    frames(&mut rt, 2);
+    assert_eq!(rt.state.nav.page, Page::Feed);
+    rt.update(|app, tx| app.turn_feed(false, tx));
+    frames(&mut rt, 2);
+    assert!(!row(&rt) && rt.state.nav.page != Page::Feed);
 }

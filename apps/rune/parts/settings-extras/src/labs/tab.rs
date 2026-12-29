@@ -3,6 +3,7 @@ use ui_base::kit::{
     At, Button, Dialog, Entry, Item, Look, Menu, Size, Variant, grow, menu_trigger, segmented_radio, switch,
 };
 use ui_base::{App, icons::dray, icons::lucide, radius, type_};
+use ui_settings_rows::HAS_ISLAND;
 
 use super::voices::VOICES;
 use super::{
@@ -15,8 +16,30 @@ use crate::{Os, os};
 
 const VOICES_MENU: &str = "labs/voices";
 
-/// The tab's body: a card for each experiment.
+/// The tab's body: a card for each experiment, the island's where there is one.
 pub fn draw(app: &App) -> El {
+    let look = app.look();
+    let feed = Card {
+        key: "labs/feed",
+        label: "Feed",
+        about: "See what needs you and what has finished in one place. Dray opens on it while it's on",
+        picture: pictures::feed(look),
+        status: None,
+        extra: None,
+        on: app.feed_on(),
+        turn: |app, on, tx| app.turn_feed(on, tx),
+    };
+    col()
+        .w_full()
+        .gap(1.0)
+        .radius(radius::XL)
+        .clip_rounded(radius::XL)
+        .child(feed.draw(look))
+        .children(HAS_ISLAND.then(|| island(app)))
+}
+
+/// Dray Island's two, side by side.
+fn island(app: &App) -> El {
     let look = app.look();
     let mac = os(app) == Os::Mac;
     let blank = Labs::default();
@@ -55,8 +78,6 @@ pub fn draw(app: &App) -> El {
     row()
         .w_full()
         .gap(1.0)
-        .radius(radius::XL)
-        .clip_rounded(radius::XL)
         .grid_columns(&[GridTrack::new(0.0, 1.0); 2])
         .children([voice, bubbles].map(|card| card.draw(look)))
 }

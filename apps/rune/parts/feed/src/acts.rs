@@ -2,13 +2,14 @@
 //! back, with why, where it never landed.
 
 use rune::Tx;
+use ui_base::dray_core::analytics::FeedCount;
 use ui_base::dray_core::events::{AgentEventPayload as P, ReplyRef};
 use ui_base::store::request_of;
 use ui_base::{Action, App, error_text, json};
 
 use crate::gather::Body;
 use crate::items::{self, Item, find};
-use crate::{State, reply, state};
+use crate::{State, count, reply, state};
 
 /// The reaction a like is, as in a bot's chat.
 const LIKE: &str = "👍";
@@ -74,6 +75,7 @@ pub fn like(app: &mut App, key: &str, tx: &mut Tx) {
 
 fn liked(app: &mut App, key: &str, session: &str, landed: Result<(), String>) {
     let Err(why) = landed else {
+        count(app, FeedCount::Liked);
         return read_chat(app, session);
     };
     let Some(item) = find(app, key) else { return };
@@ -89,6 +91,7 @@ pub fn mark_read(app: &mut App, key: &str, tx: &mut Tx) {
     let Some(session) = find(app, key).map(|i| i.session.clone()) else {
         return;
     };
+    count(app, FeedCount::MarkedRead);
     deal(app, key, true);
     items::leave(app, key, tx);
     read_chat(app, &session);
@@ -160,14 +163,22 @@ pub fn say(app: &mut App, key: &str, tx: &mut Tx) {
     item.mine.replying = false;
     item.mine.error = None;
     let (session, card) = (item.session.clone(), matches!(item.body, Body::Ask(_)));
+    let what = match item.asks_words() {
+        true => FeedCount::Answered,
+        false => FeedCount::Replied,
+    };
     if !card {
         deal(app, key, true);
         items::start_timer(app, key);
     }
     let (key, to_chat) = (key.to_string(), chat.clone());
     write(app, &chat, words.clone(), to, tx, move |app, landed, tx| match landed {
-        Ok(()) if card => {}
-        Ok(()) => read_chat(app, &session),
+        Ok(()) => {
+            count(app, what);
+            if !card {
+                read_chat(app, &session);
+            }
+        }
         Err(why) => give_back(app, &key, to_chat, words, why, tx),
     });
     items::sweep(app, tx);

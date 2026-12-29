@@ -5,6 +5,7 @@ use rune::{
     Color, Cursor, El, Icon, Key, KeyEvent, ScrollSpec, Span, TextStyle, Transition, Tx, col, el, icon, row, text,
     text_input,
 };
+use ui_base::dray_core::analytics::FeedCount;
 use ui_base::dray_core::events::{AgentEvent, AgentEventPayload as P, Question, QuestionOption};
 use ui_base::kit::{Button, Look, Size, TRANSITION, Variant, animate_in, kbd};
 use ui_base::store::request_of;
@@ -87,8 +88,12 @@ fn on_form(
         Some(Step::Focus(spot)) => tx.focus(spot_key(request, form.at, spot), ring),
         Some(Step::Send) => {
             let (answers, said) = (form.answers(&questions), form.said(&questions));
+            let how = match answers.is_empty() {
+                true => FeedCount::Skipped,
+                false => FeedCount::Answered,
+            };
             let what = ("answers", answers.into());
-            respond(app, &session, request, "answer_questions", what, said, tx);
+            respond(app, &session, request, "answer_questions", what, said, how, tx);
         }
     }
 }

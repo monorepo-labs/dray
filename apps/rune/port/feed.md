@@ -2,6 +2,8 @@
 
 Not ported: the React app has none. [SPEC.md](../../desktop/frames/feed/SPEC.md) says how it looks and what each press does. This is what it leaves open, and what was picked.
 
+- **It is an experiment**, off until Settings › Labs turns it on. Off, the app is the one from before it: no row, no page, ⌘J free, opening on the first bot. Turned off while it is up, that is where the reader lands, behind Settings.
+- **⌘J stays the reader's** where they bound it to something else while the Feed was off. The Feed's row in Shortcuts then has none.
 - **An older turn nobody read** shows only while the app has been open since it ended. After a restart a chat has one post, its last message.
 - **A failed turn** with nothing said makes no post. The sidebar still marks it.
 - **A bot's own tasks** post their permission prompts and questions, each once. What they report is the bot's to pass on, and so is a question they leave in a message.

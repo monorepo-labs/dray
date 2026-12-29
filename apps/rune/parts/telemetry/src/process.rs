@@ -8,6 +8,7 @@ use std::collections::HashSet;
 use std::panic::PanicHookInfo;
 use std::sync::{Mutex, Once, OnceLock, PoisonError};
 
+use dray_core::analytics::{FeedCount, FeedKept};
 use dray_core::{analytics, crash};
 use serde_json::json;
 use tokio::runtime::{Builder, Runtime};
@@ -75,14 +76,48 @@ fn reporter() -> Option<Hook> {
 
 /// Counts the launch, and reports the crash an earlier run left behind. Once
 /// the window is up: a launch that never opened one is not a crash.
-pub(crate) fn launched() {
+pub(crate) fn launched(feed: bool) {
     let Some(runtime) = RUNTIME.get() else { return };
     runtime.spawn(async {
         analytics::track("app_started", json!({}));
-        // A window that opens frontmost may never report gaining focus.
-        analytics::track_active_day();
         crash::arm("rune").await;
     });
+    runtime.spawn(async move {
+        // The day says whether the Feed is on.
+        analytics::feed_is(feed).await;
+        // A window that opens frontmost may never report gaining focus.
+        analytics::track_active_day();
+        match feed {
+            true => analytics::feed_day().await,
+            false => analytics::flush_feed().await,
+        }
+    });
+}
+
+/// Counts the Feed's switch moving, and keeps where it stands for the days to come.
+pub(crate) fn feed_turned(off: Option<FeedKept>) {
+    let Some(runtime) = RUNTIME.get() else { return };
+    runtime.spawn(async move {
+        analytics::feed_turned(off);
+        analytics::feed_is(off.is_none()).await;
+        if off.is_none() {
+            analytics::feed_day().await;
+        }
+    });
+}
+
+/// Counts something in the Feed's day.
+pub(crate) fn feed_count(what: FeedCount) {
+    if let Some(runtime) = RUNTIME.get() {
+        runtime.spawn(analytics::feed_count(what));
+    }
+}
+
+/// Notes that the app was used today with the Feed on.
+pub(crate) fn feed_day() {
+    if let Some(runtime) = RUNTIME.get() {
+        runtime.spawn(analytics::feed_day());
+    }
 }
 
 /// Marks this run as ended on purpose, or the next would report a crash.

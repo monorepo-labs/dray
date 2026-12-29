@@ -2,6 +2,7 @@
 //! (`NewBotDialog.tsx`, and what `App.tsx` does around it).
 
 mod form;
+mod launch;
 mod pick;
 mod server;
 #[cfg(test)]
@@ -35,6 +36,7 @@ pub struct State {
     deleted: Option<String>,
     /// One that moved server, opened once its chat there is listed.
     moved: Option<Bot>,
+    launch: launch::Launch,
     unsent: unsent::Texts,
     /// Numbers each read of who is signed in, so a late one of another machine
     /// marks nothing.
@@ -76,6 +78,9 @@ impl Part for Bots {
 
     fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
         unsent::heard(app, action);
+        if let Action::FeedTurned(false) = action {
+            launch::again(app);
+        }
         let bot = |id: &str| app.store.bots.iter().find(|b| b.id == id).cloned();
         match action {
             Action::Go(Page::NewBot) => form::open_new(app, tx),
@@ -119,7 +124,7 @@ impl Part for Bots {
         if std::mem::take(&mut app.part_mut::<State>().named) {
             tx.focus_when_shown(view::NAME_TEXT, true);
         }
-        false
+        launch::open_first(app, tx)
     }
 }
 

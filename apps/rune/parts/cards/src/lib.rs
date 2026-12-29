@@ -13,10 +13,11 @@ mod tests;
 use std::collections::{HashMap, HashSet};
 
 use rune::{El, KeyEvent, Tx};
+use ui_base::dray_core::analytics::FeedCount;
 use ui_base::dray_core::events::{AgentEvent, AgentEventPayload as P};
 use ui_base::servers::held::{Card, Closes, answer_card};
 use ui_base::store::request_of;
-use ui_base::{Action, App, Page, Part, Place, Value, error_text};
+use ui_base::{Action, App, Page, Part, Place, Report, Value, error_text};
 
 use form::Form;
 use question::At;
@@ -64,7 +65,9 @@ impl State {
 }
 
 /// Answers a card on the server that asked. While that one is down the card
-/// closes here, and the answer goes once it is back.
+/// closes here, and the answer goes once it is back. `how` is what the Feed's day
+/// counts, for one answered there.
+#[allow(clippy::too_many_arguments)]
 fn respond(
     app: &mut App,
     session: &str,
@@ -72,6 +75,7 @@ fn respond(
     cmd: &'static str,
     what: (&str, Value),
     said: String,
+    how: FeedCount,
     tx: &mut Tx,
 ) {
     if !app.part_mut::<State>().sent.insert(request.into()) {
@@ -99,7 +103,12 @@ fn respond(
         );
     }
     answer_card(app, cmd, args, card, move |app, reply| {
-        let Err(e) = reply else { return };
+        let Err(e) = reply else {
+            if posted {
+                app.report(Report::Feed(how));
+            }
+            return;
+        };
         if !posted {
             return app.store.fail(here, error_text(&e));
         }

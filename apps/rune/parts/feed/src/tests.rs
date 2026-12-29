@@ -6,9 +6,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rune::{El, Key, KeyEvent, Mods, Runtime, Tx};
+use ui_base::dray_core::analytics::FeedCount;
 use ui_base::kit::Tip;
 use ui_base::store::fixture::event_json;
-use ui_base::{Action, App, Page, Part, Place, Value, json, offscreen};
+use ui_base::{Action, App, FeedFacts, Page, Part, Place, Report, Value, json, offscreen};
 
 use crate::items::{self, Item};
 use crate::view::post_key;
@@ -29,6 +30,10 @@ struct Composer;
 #[derive(Default)]
 struct Heard(Vec<(String, String)>);
 
+/// What the day counts.
+#[derive(Default)]
+struct Counted(Vec<FeedCount>);
+
 impl Part for Composer {
     fn id(&self) -> &'static str {
         "composer"
@@ -42,6 +47,10 @@ impl Part for Composer {
     }
 
     fn act(&self, action: &Action, app: &mut App, _: &mut Tx) -> bool {
+        if let Action::Report(Report::Feed(what)) = action {
+            app.part_mut::<Counted>().0.push(*what);
+            return true;
+        }
         let Action::AppendDraft {
             composer: Some(chat),
             text,
@@ -158,6 +167,11 @@ impl Desk {
         *all = rest;
         let these: Vec<(String, Value)> = these;
         these.into_iter().map(|(_, args)| args).collect()
+    }
+
+    /// What was counted since last asked.
+    fn counted(&mut self) -> Vec<FeedCount> {
+        std::mem::take(&mut self.window.state.part_mut::<Counted>().0)
     }
 
     /// Lets the timer of every post run out.
@@ -723,4 +737,137 @@ fn scrolling_the_feed_leaves_nothing_stale() {
     let mut desk = Desk::new(&["migrate", "pricing", "reminders", "signin", "numbers", "footer"]);
     cross(&mut desk);
     assert_eq!(desk.window.live_only_warnings(), [""; 0]);
+}
+
+use FeedCount::*;
+
+#[test]
+fn a_post_is_shown_once_and_what_is_done_to_it_counts_as_it_lands() {
+    let mut desk = Desk::new(&["numbers", "migrate", "pricing"]);
+    assert_eq!(desk.counted(), [Shown, Shown, Shown]);
+    desk.click(LIKE).click(LIKE);
+    assert_eq!(desk.counted(), [Liked]);
+    desk.click("reply").write("Thanks").press(Key::Enter);
+    assert_eq!(desk.counted(), [Replied]);
+    desk.time_up();
+    assert_eq!(desk.keys(), ["ask/migrate", "ask/pricing"]);
+    assert_eq!(
+        desk.counted(),
+        [],
+        "what the reader dealt with here did not leave elsewhere"
+    );
+}
+
+#[test]
+fn a_press_the_server_turns_down_counts_only_once_it_lands() {
+    let mut desk = Desk::new(&["numbers"]);
+    desk.counted();
+    desk.refuses.store(true, Ordering::Relaxed);
+    desk.click(LIKE);
+    assert_eq!(desk.counted(), []);
+    desk.refuses.store(false, Ordering::Relaxed);
+    desk.click(LIKE);
+    assert_eq!(desk.counted(), [Liked]);
+}
+
+#[test]
+fn a_prompt_counts_as_what_was_answered() {
+    let options = |desk: &Desk| {
+        let all = desk.window.elements().into_iter().filter_map(|e| e.key);
+        all.filter(|k| k.starts_with("option:")).collect::<Vec<_>>()
+    };
+    for (at, what) in [(0, Allowed), (usize::MAX, Denied)] {
+        let mut desk = Desk::new(&["migrate"]);
+        desk.counted();
+        let all = options(&desk);
+        desk.click(&all[at.min(all.len() - 1)]);
+        assert_eq!(desk.counted(), [what], "{all:?}");
+    }
+}
+
+#[test]
+fn an_answer_a_skip_and_mark_as_read_each_count() {
+    let mut desk = Desk::new(&["pricing"]);
+    desk.counted();
+    desk.click("pricing:0:choice-0");
+    assert_eq!(desk.counted(), [Answered]);
+    let mut desk = Desk::new(&["pricing"]);
+    desk.counted();
+    desk.click("skip");
+    assert_eq!(desk.counted(), [Skipped]);
+    let mut desk = Desk::new(&["numbers"]);
+    desk.counted();
+    desk.click("read");
+    assert_eq!(desk.counted(), [MarkedRead]);
+}
+
+#[test]
+fn a_shown_post_dealt_with_anywhere_else_counts_as_that() {
+    let mut desk = Desk::new(&["migrate", "numbers"]);
+    desk.counted();
+    let decided = json!({ "type": "permission_decided", "requestId": "migrate", "toolUseId": "t", "behavior": "allow", "label": "Allow once" });
+    desk.event("agent_event", event_json("migrate", "d", 90, decided));
+    assert_eq!(desk.counted(), [AnsweredElsewhere]);
+    desk.window.update(|app, _| app.open(&chat_of("ceo")));
+    desk.wait();
+    assert_eq!(desk.counted(), [ReadElsewhere]);
+}
+
+#[test]
+fn only_the_posts_in_view_are_shown() {
+    let mut desk = Desk::new(&[]);
+    for i in 0..30 {
+        let mut ask = posts::permission("signin", 10, "Run it", "ls", "Always");
+        ask["payload"]["requestId"] = json!(format!("r{i:02}"));
+        desk.window
+            .update(move |app, tx| app.server_event("agent_event", ask, tx));
+    }
+    desk.wait();
+    let first = desk.counted().len();
+    assert!((2..12).contains(&first), "{first}");
+    desk.window.update(|_, tx| tx.scroll_to_y(crate::view::LIST, 0.0));
+    desk.wait();
+    assert_eq!(desk.counted(), []);
+    desk.window.update(|_, tx| tx.scroll_to_y(crate::view::LIST, f32::MAX));
+    desk.wait();
+    assert!((1..12).contains(&desk.counted().len()));
+}
+
+#[test]
+fn going_to_the_feed_counts_and_being_there_does_not() {
+    let mut desk = Desk::new(&["migrate"]);
+    desk.counted();
+    let go = |desk: &mut Desk, page| {
+        desk.window.update(move |app, tx| app.act(Action::Go(page), tx));
+        desk.wait();
+        desk.counted()
+    };
+    assert_eq!(go(&mut desk, Page::Feed), []);
+    assert_eq!(go(&mut desk, Page::Issues), []);
+    assert_eq!(go(&mut desk, Page::Feed), [Opened]);
+}
+
+#[test]
+fn turned_off_it_keeps_nothing_and_does_nothing() {
+    let mut desk = Desk::new(&["numbers", "migrate"]);
+    desk.counted();
+    desk.click("reply").write("Half a thought");
+    desk.window.update(|app, tx| app.turn_feed(false, tx));
+    desk.wait();
+    desk.finishes("ceo", "later", "More.");
+    let app = &mut desk.window.state;
+    assert_eq!(app.nav.page, Page::NewTask);
+    let kept = app.part::<State>().unwrap();
+    assert!(kept.items.is_empty() && kept.basis.is_none());
+    assert_eq!(app.part::<FeedFacts>().unwrap().waiting, 0);
+    let boxed = &app.part::<Heard>().unwrap().0;
+    assert_eq!(boxed[..], [(chat_of("ceo"), "Half a thought".to_string())]);
+    assert_eq!(desk.counted(), []);
+
+    desk.window.update(|app, tx| {
+        app.turn_feed(true, tx);
+        app.act(Action::Go(Page::Feed), tx);
+    });
+    desk.wait();
+    assert_eq!(desk.items().len(), 2, "on again, the posts are worked out again");
 }

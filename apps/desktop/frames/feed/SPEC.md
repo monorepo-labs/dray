@@ -28,7 +28,8 @@ Their parts are in `frames/_feed6`: `size.ts` has the sizes, `post.tsx` the post
 
 An inbox drawn like a social feed. When something needs the reader, it is a post.
 
-- The app always opens on the Feed, empty or not.
+- It ships as an experiment: Settings › Labs has a Feed switch, off until the reader turns it on.
+- While it is on, the app always opens on the Feed, empty or not. Off, nothing of the Feed is in the app, and it opens where it did before.
 - Posts come from bots and from the reader's own tasks in the sidebar. There are no other people.
 - It never shows progress, and nothing shows how long a post has left.
 

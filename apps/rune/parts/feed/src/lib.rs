@@ -1,5 +1,7 @@
-//! The Feed, the page the app opens on: what waits on the reader and what has
-//! finished, as posts by their bots and tasks (`apps/desktop/frames/feed`).
+//! The Feed, the page the app opens on where the reader has it on: what waits on
+//! them and what has finished, as posts by their bots and tasks
+//! (`apps/desktop/frames/feed`). Off, as it is until Settings › Labs turns it on,
+//! nothing here runs.
 //!
 //! `posts` says what makes one. `heard` reads what was said, `gather` puts the
 //! two together, `items` keeps each post and what the reader did to it, `acts`
@@ -19,10 +21,12 @@ mod view;
 mod words;
 
 use std::cell::Cell;
+use std::ops::Range;
 use std::rc::Rc;
 
 use rune::{El, Tx};
-use ui_base::{Action, App, FeedFacts, Page, Part, Place, Value};
+use ui_base::dray_core::analytics::FeedCount;
+use ui_base::{Action, App, FeedFacts, Page, Part, Place, Report, Value};
 use ui_prs::Watch;
 
 use heard::Heard;
@@ -46,6 +50,8 @@ struct State {
     /// The name under the pointer, which is underlined.
     lit: Option<String>,
     scrolled: Rc<Cell<f32>>,
+    /// Which posts the list has in view.
+    in_view: Range<usize>,
     /// New posts went in above the one the reader was on, from the top of the
     /// list: where that left them, once it is known.
     pushed: Option<Option<f32>>,
@@ -60,6 +66,11 @@ fn state(app: &App) -> &State {
 /// Whether the reader can see the posts.
 fn on_screen(app: &App) -> bool {
     app.nav.page == Page::Feed && !app.covered() && !app.out_of_sight()
+}
+
+/// Adds one to the day's numbers.
+fn count(app: &mut App, what: FeedCount) {
+    app.report(Report::Feed(what));
 }
 
 /// Has the pull requests of the posts read while the page is up.
@@ -96,6 +107,20 @@ fn tell(app: &mut App) -> bool {
     news
 }
 
+/// Has nothing of the Feed left once it is off. Words not sent go to their
+/// chat's own box.
+fn put_away(app: &mut App, tx: &mut Tx) {
+    let items = std::mem::take(app.part_mut::<State>()).items;
+    for mut item in items {
+        if let Some(text) = item.take_draft() {
+            let composer = Some(item.who.chat);
+            app.act(Action::AppendDraft { composer, text }, tx);
+        }
+    }
+    *app.part_mut::<FeedFacts>() = FeedFacts::default();
+    ui_prs::watch_as(app, "feed", Watch::default());
+}
+
 impl Part for Feed {
     fn id(&self) -> &'static str {
         "feed"
@@ -111,6 +136,9 @@ impl Part for Feed {
     }
 
     fn event(&self, name: &str, payload: &Value, app: &mut App, _: &mut Tx) {
+        if !app.feed_on() {
+            return;
+        }
         match name {
             "session_status" if payload["status"] == "completed" => {
                 if let Some(id) = payload["sessionId"].as_str() {
@@ -124,12 +152,18 @@ impl Part for Feed {
     }
 
     fn connected(&self, app: &mut App) {
+        if !app.feed_on() {
+            return;
+        }
         app.part_mut::<State>().heard.retry();
     }
 
     fn frame(&self, clock: f64, app: &mut App, tx: &mut Tx) -> bool {
-        let own = app.part_mut::<State>();
-        own.clock = clock;
+        if !app.feed_on() {
+            return false;
+        }
+        app.part_mut::<State>().clock = clock;
+        items::show(app);
         let mut moved = reply::tidy(app, tx);
         // Twice, as a read a snapshot answers at once moves it again.
         for _ in 0..2 {
@@ -149,7 +183,19 @@ impl Part for Feed {
     }
 
     fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
+        if *action == Action::FeedTurned(false) {
+            put_away(app, tx);
+        }
+        if !app.feed_on() {
+            return false;
+        }
         match action {
+            Action::Go(Page::Feed) => {
+                if app.nav.page != Page::Feed || app.nav.settings_open() {
+                    count(app, FeedCount::Opened);
+                }
+                false
+            }
             Action::Answered { request, said } => {
                 acts::answered(app, request, said.clone(), tx);
                 false

@@ -507,12 +507,13 @@ Files: `components/chat/PermissionRequest.tsx` `components/chat/QuestionRequest.
 
 `parts/feed` · needs `cards` `prs` `markdown` `editor` · [cases](port/feed.md) · 0 lines
 
-The Feed, the page the app opens on: what waits on the reader and what has finished, newest first. It is not in the React app: its spec is [frames/feed/SPEC.md](../desktop/frames/feed/SPEC.md), drawn by the frames ending in `-4`.
+The Feed, what waits on the reader and what has finished, newest first. **An experiment, off until Settings › Labs turns it on** (`App::feed_on`, `crates/base/src/feed.rs`). On, it is the page the app opens on. Off, there is no row, page or ⌘J, and this part does nothing: check `feed_on` before adding work to it. It is not in the React app: its spec is [frames/feed/SPEC.md](../desktop/frames/feed/SPEC.md), drawn by the frames ending in `-4`.
 
 - **What makes a post is `posts.rs` alone**, one function with its own tests. `heard` reads the last words of each unread chat, `gather` puts them with the open cards and questions, and `items` keeps each post with what the reader did to it. Nothing is stored: a restart works it all out again.
 - **The cards are `cards`' own**, at `Place::PostAsk` and `Place::PostAnswers`, and say `Action::Answered` once pressed or turned down.
 - **A post in reach keeps its place.** One the pointer is on or the reader writes in stays where it is on screen as others come in above it (`items::merge`), and nothing above the caret leaves. One with its reply box open never does. Holding one from the top of the list needs room under it (`pushed`), given back as posts leave.
 - `FeedFacts` tells the sidebar how many wait, and dictation which box is open.
+- **What it counts** goes out as one `feed_daily` a day (`docs/analytics.md`): `Report::Feed` with a closed word, once the server has taken the press. `items::show` counts a post in view, `items::elsewhere` one dealt with anywhere else.
 - Faces are still, so a page of posts at rest draws nothing.
 - It needs `inView` on `questions_changed`, and `questionsInView` in `live_state`, to know a question is still in its chat's latest message. From an older server that post is an unread one until it is read, and comes back once the question reaches the card.
 
@@ -811,7 +812,7 @@ Files: `components/SettingsPage.tsx` `components/ThemeSwatches.tsx`
 
 `parts/bots` · needs `faces` `pickers` · [cases](port/bots.md) · 535 lines
 
-Making, editing and deleting a bot. **Done.** The plan, the machine, moving a bot and its sign-ins are `ui_cloud`'s.
+Making, editing and deleting a bot, and opening the first one as the app starts (`launch.rs`), or as the Feed is turned off while it is up. **Done.** The plan, the machine, moving a bot and its sign-ins are `ui_cloud`'s.
 
 **Cloud is offered** to a reader signed in to Dray, as in React. Its checkout takes real money, and making a bot there was never tried from this app.
 
@@ -889,7 +890,7 @@ Files: `components/BreakOverlay.tsx` `components/breakScenes.tsx` `lib/breaks.ts
 
 Analytics and error reports. **Works**, and draws nothing. Count something with `App::report` (`crates/base/src/report.rs`), never by calling the server: that would go round `DRAY_NO_ANALYTICS`. It covers `trackFeature`, `trackSignInGate` and `trackOnboarding`; the part that owns the moment asks. Failed calls and a day of use are heard here on their own. `trackRenderError` and the script errors are one panic hook, the core's.
 
-Every event says `app: rune` and this app's own version, which `main` tells the core before anything else (`dray_core::about`). What the window counts goes through its server, so while the installed app's server finishes a turn there, those say that app's.
+Every event says `app: rune` and this app's own version, which `main` tells the core before anything else (`dray_core::about`). The Feed's numbers go from this process, as its launch does. What else the window counts goes through its server, so while the installed app's server finishes a turn there, those say that app's.
 
 A failed call comes with its arguments whole, and `add_server`'s hold a token. Only `cloud_api`'s method and path are read off them; keep it so.
 
@@ -1008,7 +1009,7 @@ Files: `components/settings/ShortcutsSettings.tsx` `components/settings/SpacesSe
 
 `parts/settings-extras` · needs `settings-rows` `markdown` · [cases](port/settings.md) · 801 lines
 
-Import, Changelog, Island, Labs and Breaks. Island, Labs and Breaks live inside `SettingsPage.tsx`. **Built.** Import lists every machine in `app.cloud`. The Shortcut row shows the island's saved key once `island_prefs` answers `island.key`.
+Import, Changelog, Island, Labs and Breaks. Labs holds the Feed's switch on every platform, which React has not, and the island's two experiments where there is an island. Island, Labs and Breaks live inside `SettingsPage.tsx`. **Built.** Import lists every machine in `app.cloud`. The Shortcut row shows the island's saved key once `island_prefs` answers `island.key`.
 
 The Breaks tab draws from `ui_breaks`: `CARDS`, `tile`, `BreakSettings`, `INTERVALS`. Preview is `ui_breaks::set_due(app, true)`.
 

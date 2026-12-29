@@ -1,7 +1,10 @@
 //! May the agent run this (`PermissionRequest.tsx`)?
 
 use rune::{Color, El, Shadow, TextStyle, Tx, col, row, text};
-use ui_base::dray_core::events::{AgentEvent, AgentEventPayload as P, PermissionOption, PermissionOptionKind as Kind};
+use ui_base::dray_core::analytics::FeedCount;
+use ui_base::dray_core::events::{
+    AgentEvent, AgentEventPayload as P, PermissionBehavior, PermissionOption, PermissionOptionKind as Kind,
+};
 use ui_base::dray_core::harness::Harness;
 use ui_base::kit::{Button, Look, Size, Variant, shadows, truncated};
 use ui_base::store::request_of;
@@ -274,7 +277,11 @@ fn presses(button: El, ask: &AgentEvent, request: &str, option: &PermissionOptio
 fn allow(app: &mut App, session: &str, request: &str, option: &PermissionOption, tx: &mut Tx) {
     let what = ("optionId", option.id.as_str().into());
     let said = flowed(&option.label);
-    respond(app, session, request, "respond_permission", what, said, tx);
+    let how = match option.behavior {
+        PermissionBehavior::Deny => FeedCount::Denied,
+        PermissionBehavior::Allow => FeedCount::Allowed,
+    };
+    respond(app, session, request, "respond_permission", what, said, how, tx);
 }
 
 fn paint(look: &Look, option: &PermissionOption) -> (Variant, Color) {

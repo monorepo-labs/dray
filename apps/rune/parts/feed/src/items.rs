@@ -5,12 +5,14 @@ use std::cmp::Reverse;
 use std::time::Duration;
 
 use rune::Tx;
-use ui_base::{Action, App};
+use ui_base::dray_core::analytics::FeedCount;
+use ui_base::store::request_of;
+use ui_base::{Action, App, Page};
 use ui_editor::Editor;
 
 use crate::gather::{About, Body, Fresh, Who};
 use crate::posts::{Post, What, question_key};
-use crate::{State, on_screen, view};
+use crate::{State, count, on_screen, view};
 
 /// How long a post stays once the reader has dealt with it.
 const STAYS: Duration = Duration::from_secs(15);
@@ -27,6 +29,10 @@ pub struct Item {
     pub gone: bool,
     /// The reader liked it, answered it or wrote back, so it no longer waits.
     pub done: bool,
+    /// The reader had it in view.
+    shown: bool,
+    /// Counted as read or answered anywhere but here.
+    dealt: bool,
     /// Its time is up.
     over: bool,
     /// Which timer is the one running.
@@ -64,6 +70,8 @@ impl Item {
             body: fresh.body,
             gone: false,
             done: false,
+            shown: false,
+            dealt: false,
             over: false,
             turn: 0,
             leaving: None,
@@ -156,6 +164,45 @@ fn newer(post: &Post) -> Reverse<(i64, &str)> {
     Reverse((post.at, &post.key))
 }
 
+/// Counts the posts that have come into view, each once.
+pub fn show(app: &mut App) {
+    if !on_screen(app) {
+        // The list tells it again as the page comes back.
+        if app.nav.page != Page::Feed {
+            app.part_mut::<State>().in_view = 0..0;
+        }
+        return;
+    }
+    let state = app.part_mut::<State>();
+    let rows = state.in_view.clone();
+    let mut new = 0;
+    for item in state.items.iter_mut().take(rows.end).skip(rows.start) {
+        new += u32::from(!std::mem::replace(&mut item.shown, true));
+    }
+    (0..new).for_each(|_| count(app, FeedCount::Shown));
+}
+
+/// What the reader did about a post that is gone anywhere but here, if that is
+/// why it is: its machine may be off, or its task settled.
+fn elsewhere(app: &App, item: &Item) -> Option<FeedCount> {
+    let (store, id) = (&app.store, item.session.as_str());
+    let here = store.session(id).is_some_and(|i| !i.archived) && app.may_announce(id);
+    if !here || app.machines.servers.shown_offline(store.server_of(id)) {
+        return None;
+    }
+    match &item.body {
+        Body::Ask(ask) => {
+            let open = store.asks_of(id).any(|a| request_of(a) == request_of(ask));
+            (!open).then_some(FeedCount::AnsweredElsewhere)
+        }
+        Body::Said { questions, .. } if !questions.is_empty() => {
+            let mut open = store.questions.of(id).iter().chain(store.questions.in_view(id));
+            (!open.any(|q| questions.contains(&q.id))).then_some(FeedCount::AnsweredElsewhere)
+        }
+        Body::Said { .. } => (!store.unread(id)).then_some(FeedCount::ReadElsewhere),
+    }
+}
+
 /// Takes in the posts there are now. One the reader is on, or writes in, stays
 /// where it is on screen whatever comes in above it.
 pub fn merge(app: &mut App, fresh: Vec<Fresh>, tx: &mut Tx) {
@@ -190,6 +237,13 @@ pub fn merge(app: &mut App, fresh: Vec<Fresh>, tx: &mut Tx) {
     }
     state.items.extend(came.into_iter().map(Item::new));
     state.items.sort_by(|a, b| newer(&a.post).cmp(&newer(&b.post)));
+    let left = crate::state(app).items.iter();
+    let left = left.filter(|i| i.gone && i.shown && !i.done && !i.dealt);
+    let left = left.filter_map(|i| Some((i.post.key.clone(), elsewhere(app, i)?)));
+    for (key, what) in left.collect::<Vec<_>>() {
+        find(app, &key).expect("just there").dealt = true;
+        count(app, what);
+    }
     sweep(app, tx);
 }
 
