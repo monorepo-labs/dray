@@ -53,7 +53,9 @@ parts='{"mac": ["compiled-mac-arm64", "compiled-mac-x64"], "linux": ["packed-lin
 artifacts() { # <run>
   local all
   for try in 1 2 3 4 5; do
-    all=$(gh api "$actions/runs/$1/artifacts?per_page=100") && break
+    # Without a list it is no answer, whatever its status was.
+    all=$(gh api "$actions/runs/$1/artifacts?per_page=100") &&
+      [ "$(jq -r '.artifacts | type' <<< "$all" 2>/dev/null)" = array ] && break
     [ "$try" -lt 5 ] || return 1
     sleep $((try * 3))
   done
