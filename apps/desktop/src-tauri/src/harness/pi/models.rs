@@ -102,6 +102,7 @@ pub(crate) fn from_id(id: &ModelId, ladder: &[Effort]) -> Option<Model> {
         accepts_images: true,
         secondary: false,
         supports_fast: false,
+        free: None,
     })
 }
 
@@ -248,6 +249,7 @@ fn row_to_model(row: &Value, efforts: Vec<Effort>) -> Option<Model> {
         // no flag, no settings key, and `set_model`/`set_session_name` are the
         // only setters its RPC answers.
         supports_fast: false,
+        free: None,
     })
 }
 

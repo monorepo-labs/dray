@@ -2131,7 +2131,12 @@ secondary: boolean,
  * silently changes nothing — Codex accepts an unknown `serviceTier` with
  * no error at all — so it follows the wire wherever the wire answers.
  */
-supportsFast: boolean, };
+supportsFast: boolean, 
+/**
+ * Whether it costs nothing to run, by its agent's own word: OpenCode runs
+ * such a model with no sign-in. `None` where the agent didn't say.
+ */
+free?: boolean, };
 
 /**
  * What an index entry records for a session's model.
