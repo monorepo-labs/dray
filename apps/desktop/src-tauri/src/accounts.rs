@@ -292,7 +292,7 @@ async fn one(harness: Harness, cwd: &str) -> AgentAccounts {
     // and what Add offers.
     if installed && harness == Harness::OpenCode && binpath::opencode_v2().await {
         let (accounts, providers, error) = match opencode_integrations(cwd).await {
-            Ok(all) => (opencode_rows(&all), opencode_providers(&all), None),
+            Ok(all) => (own_keys(opencode_rows(&all)).await, opencode_providers(&all), None),
             Err(err) => (Vec::new(), Vec::new(), Some(format!("{err:#}"))),
         };
         return AgentAccounts {
@@ -1454,7 +1454,7 @@ async fn opencode() -> anyhow::Result<Vec<Account>> {
         serde_json::from_str(&raw).map_err(|err| anyhow::anyhow!("couldn't read OpenCode's credential file: {err}"))?;
 
     if held.is_empty() {
-        return Ok(vec![Account {
+        return Ok(own_keys(vec![Account {
             provider: None,
             label: "OpenCode".to_string(),
             state: if holds_api_key(std::env::vars_os()) { AccountState::Unknown } else { AccountState::LoggedOut },
@@ -1463,7 +1463,8 @@ async fn opencode() -> anyhow::Result<Vec<Account>> {
             can_sign_out: false,
             can_change_method: false,
             signs_in_elsewhere: false,
-        }]);
+        }])
+        .await);
     }
     let mut rows: Vec<Account> = held
         .into_iter()
@@ -1492,6 +1493,25 @@ async fn opencode() -> anyhow::Result<Vec<Account>> {
 fn holds_api_key(vars: impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)>) -> bool {
     let mut vars = vars;
     vars.any(|(name, value)| !value.is_empty() && name.to_string_lossy().ends_with("_API_KEY"))
+}
+
+/// `rows`, with a login unread rather than signed out where the reader's config
+/// gives a provider its own key: OpenCode runs on that and lists no credential.
+async fn own_keys(rows: Vec<Account>) -> Vec<Account> {
+    if rows.iter().any(|row| row.state != AccountState::LoggedOut) {
+        return rows;
+    }
+    let config = crate::cheap_model::opencode_config().await;
+    unread_where_keyed(rows, &config)
+}
+
+fn unread_where_keyed(mut rows: Vec<Account>, config: &serde_json::Map<String, Value>) -> Vec<Account> {
+    if !crate::cheap_model::keyed_providers(config).is_empty() {
+        for row in rows.iter_mut().filter(|row| row.provider.is_none()) {
+            row.state = AccountState::Unknown;
+        }
+    }
+    rows
 }
 
 /// One provider OpenCode 2 can sign into: how, and what it holds.
@@ -2378,6 +2398,18 @@ mod tests {
         assert!(holds("ANTHROPIC_API_KEY", "k"));
         assert!(!holds("ANTHROPIC_API_KEY", ""));
         assert!(!holds("PATH", "/bin"));
+    }
+
+    #[test]
+    fn a_key_in_opencodes_own_config_leaves_its_login_unread() {
+        let state = |config: serde_json::Value| {
+            let rows = unread_where_keyed(opencode_rows(&[]), config.as_object().unwrap());
+            rows[0].state
+        };
+        let provider = |key: &str| serde_json::json!({ "provider": { "acme": { "options": { "apiKey": key } } } });
+        assert_eq!(state(provider("{env:ACME}")), AccountState::Unknown);
+        assert_eq!(state(provider("")), AccountState::LoggedOut);
+        assert_eq!(state(serde_json::json!({})), AccountState::LoggedOut);
     }
 
     #[test]

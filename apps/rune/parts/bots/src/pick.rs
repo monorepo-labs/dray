@@ -10,31 +10,24 @@ use ui_base::{App, ModelPick};
 
 use crate::server::{CLOUD, call};
 
-/// `controls`, narrowed to what `server` can run, as the composer sends it, and
-/// whether what it was on is free there by its agent's word.
+/// `controls`, narrowed to what `server` can run, as the composer sends it.
 pub fn usable_pick(
     app: &mut App,
     controls: Controls,
     server: &str,
-    then: impl FnOnce(&mut App, ModelPick, bool, &mut Tx) + Send + 'static,
+    then: impl FnOnce(&mut App, ModelPick, &mut Tx) + Send + 'static,
 ) {
     let args = json!({ "harness": controls.harness });
     let at = if server == CLOUD { LOCAL } else { server }.to_string();
     call(app, &at.clone(), "list_models", args, move |app, reply, tx| {
         // One that will not say leaves the pick standing.
-        let list = models_of(reply.ok());
-        let pick = app.store.pick_on(&controls, &at, &list);
-        let free = match controls.model.is_unset() {
-            // Its agent picks one of these for itself.
-            true => !list.is_empty() && list.iter().all(|m| m.free == Some(true)),
-            false => list.iter().any(|m| m.id == controls.model && m.free == Some(true)),
-        };
+        let pick = app.store.pick_on(&controls, &at, &models_of(reply.ok()));
         let on = ModelPick {
             harness: pick.harness,
             model: pick.model,
             effort: pick.effort,
             fast: pick.fast,
         };
-        then(app, on, free, tx);
+        then(app, on, tx);
     });
 }
