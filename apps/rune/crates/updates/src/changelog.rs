@@ -238,6 +238,7 @@ fn announcement(releases: &[Release], running: [&str; 2], seen: &Seen, facts: Re
 /// Only a release the reader is already running counts. `seen` is `None` for an
 /// install with no mark of this line yet, which hears of one release alone: the
 /// newest with a desktop highlight or `notify`, past any quiet one above it.
+/// React stops at the newest, where a quiet patch hides what it patches.
 fn next_in(releases: &[Release], running: &str, seen: Option<&str>, facts: ReaderFacts) -> Next {
     let mut runnable: Vec<_> = releases
         .iter()
