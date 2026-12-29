@@ -17,10 +17,6 @@ const LG: f32 = 1024.0;
 const COLUMN: f32 = 1120.0;
 const GAP: f32 = 16.0;
 
-static UP_RIGHT: Icon = Icon::svg(
-    "whats-new-up-right",
-    r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg>"#,
-);
 static GO: Icon = Icon::svg(
     "whats-new-go",
     r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square"><path d="M5 12h14M13 6l6 6-6 6"/></svg>"#,
@@ -44,6 +40,11 @@ const fn type_of(size: f32, line_height: f32, tracking: f32) -> TextStyle {
 }
 
 const LABEL: TextStyle = type_of(11.0, 14.0, 0.06);
+/// A button's label, which its padding brings to 32px.
+const BUTTON: TextStyle = TextStyle {
+    weight: 500.0,
+    ..type_of(13.0, 16.0, 0.0)
+};
 
 /// Where a highlight's action goes, by the `target` its feed gives.
 #[derive(Clone, Debug, PartialEq)]
@@ -79,7 +80,7 @@ const TABS: [&str; 20] = [
 ];
 
 impl Target {
-    /// `None` for one this build does not know, which then draws no link.
+    /// `None` for one this build does not know, which then draws no button.
     fn read(target: &str) -> Option<Target> {
         match target {
             "new-task" => Some(Target::NewTask),
@@ -216,32 +217,15 @@ fn title(app_text: String, style: TextStyle, room: f32, lines: usize) -> El {
         .max_w(enough.ceil())
 }
 
-/// One feature: its title, any action as a small link, and the picture held to
-/// the card's foot, so a row's pictures line up whatever their titles' lengths.
+/// One feature: its title, any action as a button, and the picture held to the
+/// card's foot, so a row's pictures line up whatever their titles' lengths.
 fn card(app: &App, i: usize, h: &Highlight, width: f32) -> El {
     let style = type_of(20.0, 28.0, -0.01);
-    let mut words = col()
+    let words = col()
         .gap(12.0)
         .padding(24.0)
-        .child(title(h.item.heading(), style, width - 48.0, 2));
-    if let Some((label, target)) = action(h) {
-        let rest = ink().alpha(0.7);
-        let tint = |e: El| e.color(rest).group_color(ink());
-        let link = row()
-            .key(format!("whats-new-page/action/{i}"))
-            .role("button")
-            .label(label.clone())
-            .self_start()
-            .items_center()
-            .gap(6.0)
-            .hover_group()
-            .cursor(Cursor::Pointer)
-            .no_focus_ring()
-            .child(tint(text(label.to_uppercase()).font(LABEL.mono())))
-            .child(tint(icon(&UP_RIGHT, 12.0)))
-            .on_press(move |app: &mut App, tx: &mut Tx| target.go(app, tx));
-        words = words.child(link);
-    }
+        .child(title(h.item.heading(), style, width - 48.0, 2))
+        .children(action(i, h));
     let picture = h.item.media.first().map(|m| art(app, m, width));
     col()
         .role("article")
@@ -252,9 +236,27 @@ fn card(app: &App, i: usize, h: &Highlight, width: f32) -> El {
         .children(picture)
 }
 
-fn action(h: &Highlight) -> Option<(String, Target)> {
+/// What a highlight asks for, as a filled button. `None` without one this build knows.
+fn action(i: usize, h: &Highlight) -> Option<El> {
     let action = h.action()?;
-    Some((action.label.clone(), Target::read(&action.target)?))
+    let target = Target::read(&action.target)?;
+    let button = row()
+        .key(format!("whats-new-page/action/{i}"))
+        .role("button")
+        .label(action.label.clone())
+        .self_start()
+        .items_center()
+        .gap(8.0)
+        .px(12.0)
+        .py(8.0)
+        .fill(ink())
+        .hover_fill(Color::srgb(0x262626))
+        .cursor(Cursor::Pointer)
+        .focus_ring(2.0, 0.0, ink().alpha(0.4))
+        .child(text(action.label.clone()).font(BUTTON).color(Color::WHITE))
+        .child(icon(&GO, 12.0).color(Color::WHITE))
+        .on_press(move |app: &mut App, tx: &mut Tx| target.go(app, tx));
+    Some(button)
 }
 
 /// Something the reader must do: the whole row, a black "Action needed" ahead of
@@ -275,23 +277,7 @@ fn required(app: &App, i: usize, h: &Highlight, width: f32, wide: bool) -> El {
             .padding(24.0)
             .child(tag)
             .child(title(h.item.heading(), style, half - 48.0, 3));
-    if let Some((label, target)) = action(h) {
-        let button = row()
-            .key(format!("whats-new-page/action/{i}"))
-            .role("button")
-            .label(label.clone())
-            .self_start()
-            .items_center()
-            .gap(8.0)
-            .px(12.0)
-            .py(8.0)
-            .fill(ink())
-            .hover_fill(Color::srgb(0x262626))
-            .cursor(Cursor::Pointer)
-            .focus_ring(2.0, 0.0, ink().alpha(0.4))
-            .child(text(label.to_uppercase()).font(LABEL).color(Color::WHITE))
-            .child(icon(&GO, 12.0).color(Color::WHITE))
-            .on_press(move |app: &mut App, tx: &mut Tx| target.go(app, tx));
+    if let Some(button) = action(i, h) {
         // Held to the foot. The gap above the grower is the column's own already.
         words = words.child(el().grow(1.0).mt(-16.0)).child(button);
     }
@@ -384,7 +370,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_target_this_build_does_not_know_draws_no_link() {
+    fn a_target_this_build_does_not_know_draws_no_button() {
         assert_eq!(Target::read("new-task"), Some(Target::NewTask));
         assert_eq!(Target::read("new-bot"), Some(Target::NewBot));
         assert_eq!(Target::read("settings/servers"), Some(Target::Settings("servers")));
@@ -395,5 +381,42 @@ mod tests {
         for odd in ["settings/hats", "settings/", "http://drayhq.com", "servers", ""] {
             assert_eq!(Target::read(odd), None, "{odd}");
         }
+    }
+
+    #[test]
+    fn a_feature_and_a_required_card_draw_the_same_button_with_its_label_as_written() {
+        let card = |required: bool| Highlight {
+            version: "0.54.0".into(),
+            item: serde_json::from_value(serde_json::json!({
+                "title": "Feed: everything that needs you, in one place",
+                "highlight": {
+                    "apps": ["desktop"],
+                    "required": required,
+                    "action": { "label": "Turn it on", "target": "settings/labs" },
+                },
+            }))
+            .unwrap(),
+        };
+        let mut app = App::with_parts(&[&crate::Updates]);
+        app.stage((1200.0, 800.0), |_| el());
+        let (highlights, seen) = (vec![card(true), card(false)], Default::default());
+        crate::announce(
+            &mut app,
+            ui_updates::changelog::Announcement::Highlights { highlights, seen },
+            &mut Tx::default(),
+        );
+        let mut window = ui_base::snapshot::runtime(app, (1200.0, 800.0));
+        window.frame(1.0 / 60.0);
+        let drawn = window.elements();
+        let mut sizes = Vec::new();
+        for i in 0..2 {
+            let key = format!("whats-new-page/action/{i}");
+            let button = drawn.iter().find(|e| e.key.as_ref() == Some(&key)).expect("a button");
+            sizes.push([button.target[2], button.target[3]]);
+        }
+        assert_eq!(sizes[0], sizes[1]);
+        assert_eq!(sizes[0][1], 32.0);
+        let labels = drawn.iter().filter(|e| e.text.as_deref() == Some("Turn it on"));
+        assert_eq!(labels.count(), 2);
     }
 }
