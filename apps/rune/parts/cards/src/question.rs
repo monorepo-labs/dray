@@ -340,7 +340,7 @@ fn pick_row(look: &Look, on: bool) -> El {
 fn number(look: &Look, i: usize, place: At) -> Option<El> {
     let keyed = place != At::Feed && i < 9;
     let cap = || kbd(look, &(i + 1).to_string()).fill(fade(look.c.background, 0.6));
-    keyed.then(|| cap().shrink_by(0.0).a11y_hidden())
+    keyed.then(|| cap().key("number").shrink_by(0.0).a11y_hidden())
 }
 
 #[expect(clippy::too_many_arguments, reason = "one row of one question")]
@@ -375,6 +375,7 @@ fn choice(
         .wrap_anywhere();
     let preview = option.preview.as_ref().filter(|p| !p.is_empty()).map(|preview| {
         let frame = col()
+            .key("preview")
             .w_full()
             .mt(6.0)
             .radius(radius::MD)
@@ -393,7 +394,15 @@ fn choice(
         .focus_ring(3.0, 0.0, fade(c.ring, 0.5))
         .cursor(Cursor::Pointer)
         .children(multiple.then(|| tick(look, on)))
-        .child(col().grow(1.0).shrink().min_w(0.0).child(words).children(preview))
+        .child(
+            col()
+                .key("words")
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .child(words)
+                .children(preview),
+        )
         .children(number(look, i, place))
         .on_press(move |app: &mut App, tx: &mut Tx| {
             let ring = tx.focus_visible();
@@ -404,7 +413,13 @@ fn choice(
 
 fn tick(look: &Look, on: bool) -> El {
     let c = &look.c;
-    let e = row().size(16.0, 16.0).mt(2.0).shrink_by(0.0).center().radius(5.0);
+    let e = row()
+        .key("tick")
+        .size(16.0, 16.0)
+        .mt(2.0)
+        .shrink_by(0.0)
+        .center()
+        .radius(5.0);
     match on {
         true => e
             .fill(c.primary)

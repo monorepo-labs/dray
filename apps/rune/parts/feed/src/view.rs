@@ -124,7 +124,13 @@ fn empty(app: &App) -> El {
     });
     let faces: Vec<El> = faces.collect();
     let faces = (!faces.is_empty()).then(|| {
-        let line = row().max_w(WIDE).flex_wrap().justify_center().gap(6.0).mb(20.0);
+        let line = row()
+            .key("faces")
+            .max_w(WIDE)
+            .flex_wrap()
+            .justify_center()
+            .gap(6.0)
+            .mb(20.0);
         line.children(faces)
     });
     let words = TextStyle {
@@ -138,7 +144,12 @@ fn empty(app: &App) -> El {
         .center()
         .pb(96.0)
         .children(faces)
-        .child(text("Nothing needs you").font(words).color(look.c.foreground))
+        .child(
+            text("Nothing needs you")
+                .key("words")
+                .font(words)
+                .color(look.c.foreground),
+        )
 }
 
 /// A post in its place, or on its way out: it fades, then its room closes.
@@ -215,6 +226,7 @@ fn line(app: &App, item: &Item) -> El {
         ..type_::SM
     };
     let age = text(time::relative(&stamp, app.now))
+        .key("age")
         .font(age)
         .color(fade(c.muted_foreground, 0.7))
         .nowrap()
@@ -255,7 +267,11 @@ fn line(app: &App, item: &Item) -> El {
 fn beside(app: &App, item: &Item, about: &About) -> El {
     let ink = app.look().c.muted_foreground;
     let Some(task) = about.task.clone() else {
-        return truncated(&about.words, 1).font(type_::SM).color(ink).shrink_by(0.0);
+        return truncated(&about.words, 1)
+            .key("about")
+            .font(type_::SM)
+            .color(ink)
+            .shrink_by(0.0);
     };
     let key = format!("{}/task", item.post.key);
     link(app, key, &about.words, ink, move |app, tx| {
@@ -337,7 +353,12 @@ fn pull_request(app: &App, item: &Item) -> Option<El> {
             .gap(6.0)
             .child(icons::PrMark::of(pr).icon(look, 14.0, 1.5))
             .child(number.font(font))
-            .children(changed.map(|l| row().ml(4.0).child(counts(look, l.additions, l.deletions)))),
+            .children(changed.map(|l| {
+                row()
+                    .key("changed")
+                    .ml(4.0)
+                    .child(counts(look, l.additions, l.deletions))
+            })),
     )
 }
 

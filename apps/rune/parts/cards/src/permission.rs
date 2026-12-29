@@ -225,6 +225,7 @@ pub fn post(app: &App, ask: &AgentEvent, request: &str) -> Option<El> {
         };
         let words = text(command).font(font).color(c.foreground).selectable(true);
         let frame = col()
+            .key("command")
             .w_full()
             .radius(radius::LG)
             .fill(fade(c.muted, 0.5))

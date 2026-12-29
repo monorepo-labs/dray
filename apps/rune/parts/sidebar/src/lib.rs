@@ -358,7 +358,8 @@ fn way_in(app: &App, name: &'static str, glyph: &'static rune::Icon, shortcut: O
     let waiting = (page == Page::Feed && waiting > 0).then_some(waiting);
     if app.rail() {
         let dot = || {
-            el().absolute(24.0, 4.0)
+            el().key("waiting")
+                .absolute(24.0, 4.0)
                 .size(6.0, 6.0)
                 .radius(3.0)
                 .fill(look.c.accent_command)
