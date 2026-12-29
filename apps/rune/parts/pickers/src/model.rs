@@ -272,6 +272,7 @@ fn agent_button(app: &App, of: &For, bound: &Binding, agent: Harness) -> El {
     let held = app.store.agents_on(&bound.server).unwrap_or_default();
     // Read as missing only where the server said so: silence marks nothing.
     let missing = held.iter().any(|a| a.harness == agent && !a.available);
+    let signed_out = matches!(of, For::Bot(out) if out.contains(&agent));
     let on = agent == bound.harness;
     let well = look.var("--surface-well");
     let dot = el()
@@ -286,16 +287,18 @@ fn agent_button(app: &App, of: &For, bound: &Binding, agent: Harness) -> El {
     let button = el()
         .key(format!("{}/agent/{}", of.id(), agent.wire_name()))
         .role("radio")
-        .label(match missing {
-            true => format!("{label} (not installed)"),
-            false => label.into(),
+        .label(match (signed_out, missing) {
+            (true, _) => format!("{label} (signed out)"),
+            (_, true) => format!("{label} (not installed)"),
+            _ => label.into(),
         })
         .checked(on)
         .size(24.0, 24.0)
         // The menu keeps the keys: its arrows walk the models, not the marks.
         .focusable(false)
         .hover_group_pointer()
-        .child(fades(face.children(missing.then_some(dot)), on));
+        .child(fades(face.children((missing || signed_out).then_some(dot)), on));
+    let button = if signed_out { button.help("Signed out") } else { button };
     // A move stops the child running the turn, so a busy task's waits.
     if !bound.is_new && bound.busy {
         return button.inert();

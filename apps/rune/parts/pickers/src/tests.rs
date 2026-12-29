@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use rune::{Key, KeyEvent, Mods, Tx, col, el};
+use rune::{El, Key, KeyEvent, Mods, Tx, col, el};
 use ui_base::agents::{set_agent_enabled, set_update_channel};
 use ui_base::cloud::{Server, ServerStatus};
 use ui_base::dray_core::harness::Harness::{self, ClaudeCode, Codex, Fx, Pi};
@@ -28,6 +28,8 @@ struct Heard {
     typed: TextEdit,
     /// The composer a menu is up over, which takes its keys.
     menu: Option<Option<String>>,
+    /// The agent it takes the pick of, as New bot does.
+    takes: Option<Harness>,
 }
 
 impl Part for Around {
@@ -45,6 +47,7 @@ impl Part for Around {
         match action {
             Action::PickStartModel(pick) => heard.start = Some(pick.clone()),
             Action::Picked => heard.picked += 1,
+            Action::PickAgent(harness) => return heard.takes == Some(*harness),
             _ => return false,
         }
         true
@@ -348,7 +351,7 @@ fn fx_switches_go_one_at_a_time_and_end_on_the_last_pressed() {
     assert_eq!(sent, [json!({ "provider": "codex" })], "the second waits for the first");
     assert_eq!(provider::pending(&app, &For::Composer), Some("grok"));
     assert_eq!(
-        provider::pending(&app, &For::Bot),
+        provider::pending(&app, &For::Bot(Vec::new())),
         None,
         "the other picker's isn't moving"
     );
@@ -631,6 +634,44 @@ fn the_arrows_walk_the_models_after_an_agent_is_pressed() {
     assert_eq!(on(&rt.state).0, Codex, "the marks are the mouse's");
     let lit = focus(&rt).expect("a row");
     assert!(lit.starts_with("composer/model/menu/"), "{lit}");
+}
+
+#[test]
+fn only_new_bots_picker_marks_an_agent_signed_out() {
+    fn shown(app: &App, place: Place) -> El {
+        col().w_full().h_full().child(app.draw(place).expect("a picker"))
+    }
+    let bots: fn(&App) -> El = |app| shown(app, Place::ModelPicker(&[Codex, Harness::OpenCode]));
+    let composers: fn(&App) -> El = |app| shown(app, Place::ComposerModel(None));
+    let names = |bot: bool| {
+        let (mut app, _) = app(None, usual);
+        let id = if bot { "bot-form/model" } else { "composer/model" };
+        app.stage((900.0, 600.0), if bot { bots } else { composers });
+        let mut rt = snapshot::headless(app);
+        rt.frame(0.0);
+        click(&mut rt, id);
+        let names = ["claude_code", "codex", "opencode"].map(|agent| {
+            let key = format!("{id}/agent/{agent}");
+            let e = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(&key));
+            e.and_then(|e| e.label).expect("an agent")
+        });
+        names.join(", ")
+    };
+    assert_eq!(names(true), "Claude Code, Codex (signed out), OpenCode (signed out)");
+    assert_eq!(names(false), "Claude Code, Codex, OpenCode (not installed)");
+}
+
+#[test]
+fn an_agent_another_part_takes_stays_where_it_was() {
+    let (mut app, _) = app(None, usual);
+    app.part_mut::<Heard>().takes = Some(Codex);
+    let mut tx = Tx::default();
+    For::Bot(vec![Codex]).set_harness(&mut app, Codex, &mut tx);
+    assert_eq!(on(&app).0, ClaudeCode);
+    assert!(press(&mut app, &letter("a")));
+    assert_eq!(on(&app).0, ClaudeCode, "nor by its chord");
+    For::Bot(vec![Codex]).set_harness(&mut app, Pi, &mut tx);
+    assert_eq!(on(&app).0, Pi);
 }
 
 #[test]

@@ -210,8 +210,9 @@ pub enum Place<'a> {
     /// it: a sign-in's, in a dialog. Its links leave for the system browser.
     Terminal(&'a str, &'a TermTab),
     /// The new-task composer's agent and model picker on its own, bound to the
-    /// same pick: what New bot starts a chat on.
-    ModelPicker,
+    /// same pick: what New bot starts a chat on. With the agents to mark as
+    /// signed out on the machine the bot will run on.
+    ModelPicker(&'a [Harness]),
     /// An open markdown file in the Files view, by its files key and path, as
     /// its draft stands: rendered or in the editor, under what is stale about
     /// it. `None` where it has no draft, and Files draws the text it read.
@@ -565,6 +566,9 @@ pub enum Action {
     /// The comments now ticked in a [`Place::PullBody`], by key.
     PickComments(Vec<String>),
     PickStartModel(ModelPick),
+    /// The composer's agent is about to move to this one. Taken by a part that
+    /// has something to settle first, and then moves it itself.
+    PickAgent(Harness),
     /// The checkout picked in a [`Place::StartMachine`], by its path.
     PickStartMachine(String),
     /// Read again what that tab of the panel shows, for the session on screen or

@@ -37,6 +37,9 @@ pub struct State {
     moved: Option<Bot>,
     launch: launch::Launch,
     unsent: unsent::Texts,
+    /// Numbers each read of who is signed in, so a late one of another machine
+    /// marks nothing.
+    reads: u64,
 }
 
 impl Part for Bots {
@@ -72,6 +75,7 @@ impl Part for Bots {
         let bot = |id: &str| app.store.bots.iter().find(|b| b.id == id).cloned();
         match action {
             Action::Go(Page::NewBot) => form::open_new(app, tx),
+            Action::PickAgent(harness) => return form::pick_agent(app, *harness),
             Action::EditBot(id) => {
                 if let Some(bot) = bot(id) {
                     form::open_edit(app, bot);
@@ -84,6 +88,13 @@ impl Part for Bots {
             _ => return false,
         }
         true
+    }
+
+    // The reader may be back from signing an agent in.
+    fn focus(&self, focused: bool, app: &mut App, _tx: &mut Tx) {
+        if focused {
+            form::read_sign_ins(app);
+        }
     }
 
     fn take_unsent(&self, session: &str, app: &mut App, tx: &mut Tx) -> Option<Unsent> {

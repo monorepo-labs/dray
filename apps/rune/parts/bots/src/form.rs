@@ -8,7 +8,7 @@ use ui_base::dray_core::events::ApprovalPolicy;
 use ui_base::dray_core::session::Harness;
 use ui_base::store::Controls;
 use ui_base::{Action, App, ModelPick, Page, faces};
-use ui_signin::dialog;
+use ui_signin::{accounts, dialog};
 
 use crate::State;
 use crate::pick::usable_pick;
@@ -38,6 +38,8 @@ pub struct Form {
     pub made: Option<Bot>,
     /// The Cloud machine made for this bot, kept for the same reason.
     pub placed: Option<String>,
+    /// The agents known to be signed out where a new bot will run.
+    pub signed_out: Vec<Harness>,
 }
 
 impl Form {
@@ -56,6 +58,7 @@ impl Form {
             busy: false,
             made: None,
             placed: None,
+            signed_out: Vec::new(),
         }
     }
 
@@ -98,6 +101,74 @@ fn open(app: &mut App, form: Form) {
     app.menu = None;
     app.part_mut::<State>().form = Some(form);
     app.cloud.want_bots();
+    read_sign_ins(app);
+}
+
+/// Where a new bot will run. `None` for a Cloud machine not made yet.
+fn runs_on(app: &App, form: &Form) -> Option<String> {
+    if form.server != CLOUD {
+        return Some(form.server.clone());
+    }
+    let shared = || app.cloud.servers().into_iter().find(|s| s.cloud_bot).map(|s| s.id);
+    form.placed.clone().or_else(shared)
+}
+
+/// Asks the machine a new bot will run on which agents are signed out there.
+/// Until it answers, and where it can't, none is.
+pub fn read_sign_ins(app: &mut App) {
+    let state = app.part_mut::<State>();
+    state.reads += 1;
+    let read = state.reads;
+    let Some(form) = form(app).filter(|f| f.editing.is_none()) else {
+        return;
+    };
+    let Some(on) = runs_on(app, form) else { return };
+    accounts::signed_out(app, &on, move |app, out, _| {
+        if app.part_mut::<State>().reads == read {
+            change(app, |f| f.signed_out = out);
+        }
+    });
+}
+
+/// Takes a new bot's pick of an agent that is signed out, and signs it in first.
+pub fn pick_agent(app: &mut App, harness: Harness) -> bool {
+    let Some(form) = form(app).filter(|f| f.editing.is_none()) else {
+        return false;
+    };
+    if dialog::is_open(app, SIGN_IN) {
+        return true;
+    }
+    let out = form.signed_out.contains(&harness);
+    if out {
+        sign_in_to_pick(app, harness);
+    }
+    out
+}
+
+/// Signs `harness` in where the bot will run, then picks it. Closed before
+/// that, the pick stays where it was.
+fn sign_in_to_pick(app: &mut App, harness: Harness) {
+    let on = form(app).and_then(|form| runs_on(app, form));
+    let Some((on, agent)) = on.zip(ui_signin::SignInAgent::of(harness)) else {
+        return;
+    };
+    app.menu = None;
+    dialog::open(app, SIGN_IN, &on, agent, move |app, signed_in, _, tx| {
+        dialog::forget(app, SIGN_IN);
+        if !signed_in {
+            return;
+        }
+        change(app, |f| f.signed_out.retain(|h| *h != harness));
+        app.chats(|store| {
+            if store.controls.harness != harness {
+                store.set_harness(harness);
+            }
+            // Signed out, it may have listed none.
+            store.refresh_models();
+        });
+        app.act(Action::Picked, tx);
+        read_sign_ins(app);
+    });
 }
 
 /// Closes it, unless it is at work: closed and opened again meanwhile, the old
@@ -109,6 +180,7 @@ pub fn close(app: &mut App) {
 }
 
 pub fn shut(app: &mut App) {
+    dialog::forget(app, SIGN_IN);
     app.menu = None;
     let state = app.part_mut::<State>();
     (state.form, state.named) = (None, false);
@@ -193,6 +265,10 @@ pub fn submit(app: &mut App, tx: &mut Tx) {
     let Some(form) = form(app).filter(|f| can_submit(app, f)) else {
         return;
     };
+    let agent = app.store.controls.harness;
+    if form.editing.is_none() && form.signed_out.contains(&agent) {
+        return sign_in_to_pick(app, agent);
+    }
     let editing = form.editing.clone();
     let to = form.move_to.clone().filter(|_| moving(app, form));
     let harness = harness(app, form);
@@ -389,7 +465,6 @@ pub fn sign_in(app: &mut App, server: &str, harness: Harness) {
     };
     dialog::open(app, SIGN_IN, server, agent, |app, _, _, _| {
         // React mounts a fresh one each time.
-        dialog::forget(app, SIGN_IN);
         shut(app);
     });
 }

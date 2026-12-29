@@ -7,6 +7,7 @@ use rune::{Cx, El, Env, Key, KeyEvent, Mods, Runtime, TextEdit, Tx, col, el};
 use serde_json::{Value, json};
 use ui_base::cloud::{Server, ServerStatus, SignInAgent};
 use ui_base::dray_core::events::ApprovalPolicy;
+use ui_base::dray_core::harness::Harness;
 use ui_base::store::LOCAL;
 use ui_base::{Action, App, Page, Part, Typing, fixture};
 
@@ -690,3 +691,140 @@ fn a_launch_waits_for_the_first_bots_own_server() {
     framed(&mut app);
     assert_eq!(app.nav.new_bot.as_deref(), Some("b2"), "heard, and it has no chat yet");
 }
+
+/// What a machine says of its agents: Claude Code as `claude`, Codex signed
+/// out, pi unread and Grok not installed.
+fn agents(claude: &str) -> Value {
+    let agent = |id: &str, installed: bool, state: &str| json!({ "harness": id, "installed": installed, "accounts": [{ "label": id, "state": state }] });
+    json!([
+        agent("claude_code", true, claude),
+        agent("codex", true, "logged_out"),
+        agent("pi", true, "unknown"),
+        agent("grok", false, "logged_out"),
+    ])
+}
+
+/// A server a bot can be made on, whose sign-ins end as `waited` says.
+fn signing(accounts: Value, waited: Value) -> Vec<(&'static str, Value)> {
+    vec![
+        ("agent_accounts", accounts),
+        (
+            "agent_login_start",
+            json!({ "url": "https://example.com", "code": "AB-CD" }),
+        ),
+        ("agent_login_wait", waited),
+        ("agent_login_again", json!("!gone")),
+        ("agent_login_cancel", Value::Null),
+        ("refresh_models", Value::Null),
+        ("list_models", models("opus")),
+        ("create_bot", made()),
+        ("start_bot", chat()),
+    ]
+}
+
+fn signed_out(app: &App) -> &[Harness] {
+    &form::form(app).expect("open").signed_out
+}
+
+fn pick(app: &mut App, harness: Harness) -> bool {
+    app.offer(&Action::PickAgent(harness), &mut Tx::default())
+}
+
+fn signing_in(app: &App) -> bool {
+    ui_signin::dialog::is_open(app, form::SIGN_IN)
+}
+
+#[test]
+fn new_bot_takes_the_pick_of_an_agent_known_to_be_signed_out_alone() {
+    let (mut app, _) = app(&signing(agents("logged_in"), json!("!gone")));
+    assert!(!pick(&mut app, Harness::Codex), "the composer's own pick is as it was");
+    new_bot(&mut app, "Ada");
+    assert_eq!(signed_out(&app), [Harness::Codex]);
+    for other in [Harness::ClaudeCode, Harness::Pi, Harness::Grok] {
+        assert!(!pick(&mut app, other), "{other:?}");
+    }
+    assert!(!signing_in(&app));
+}
+
+#[test]
+fn a_sign_in_closed_early_keeps_the_agent_from_before() {
+    let (mut app, _) = app(&signing(agents("logged_in"), json!("!gone")));
+    new_bot(&mut app, "Ada");
+    assert!(pick(&mut app, Harness::Codex));
+    assert!(signing_in(&app));
+    let (mut rt, key) = window(app);
+    key(&mut rt, Key::Escape, Mods::default());
+    assert!(!signing_in(&rt.state));
+    assert_eq!(rt.state.store.controls.harness, Harness::ClaudeCode);
+    assert_eq!(signed_out(&rt.state), [Harness::Codex]);
+}
+
+#[test]
+fn a_sign_in_that_lands_picks_the_agent_and_takes_its_mark_off() {
+    let (mut app, calls) = app(&signing(agents("logged_in"), json!("!gone")));
+    new_bot(&mut app, "Ada");
+    let codex =
+        json!([{ "harness": "codex", "installed": true, "accounts": [{ "label": "Codex", "state": "logged_in" }] }]);
+    answer(&mut app, &calls, &signing(codex, json!(true)));
+    assert!(pick(&mut app, Harness::Codex));
+    assert!(!signing_in(&app));
+    assert_eq!(app.store.controls.harness, Harness::Codex);
+    assert!(signed_out(&app).is_empty());
+    press(&mut app);
+    assert_eq!(asked(&calls, "start_bot")[0]["harness"], "codex");
+}
+
+#[test]
+fn create_signs_in_an_agent_it_opened_on_signed_out() {
+    let (mut app, calls) = app(&signing(agents("logged_out"), json!("!gone")));
+    new_bot(&mut app, "Ada");
+    press(&mut app);
+    assert!(signing_in(&app));
+    assert!(asked(&calls, "create_bot").is_empty());
+    assert!(form::form(&app).is_some_and(|f| !f.busy));
+}
+
+#[test]
+fn a_state_that_cannot_be_read_marks_and_holds_nothing() {
+    let unread = json!([{ "harness": "claude_code", "installed": true, "accounts": [], "error": "timed out" }]);
+    for accounts in [json!("!not connected"), agents("unknown"), unread] {
+        let (mut app, calls) = app(&signing(accounts, json!("!gone")));
+        new_bot(&mut app, "Ada");
+        assert!(!signed_out(&app).contains(&Harness::ClaudeCode));
+        press(&mut app);
+        assert_eq!(asked(&calls, "create_bot").len(), 1);
+    }
+}
+
+#[test]
+fn the_state_is_the_picked_machines_and_a_late_answer_is_dropped() {
+    let (mut app, _) = app(&signing(agents("logged_out"), json!("!gone")));
+    app.cloud.set_servers(vec![studio()]);
+    new_bot(&mut app, "Ada");
+    let mut heard = Vec::new();
+    app.part_mut::<ui_signin::Machines>().call = |app, server, _, _, land| {
+        app.part_mut::<Late>().0.push((server.into(), land));
+    };
+    form::read_sign_ins(&mut app);
+    change(&mut app, |f| (f.server, f.signed_out) = ("s1".into(), Vec::new()));
+    form::read_sign_ins(&mut app);
+    for (server, land) in std::mem::take(&mut app.part_mut::<Late>().0) {
+        let claude = if server == LOCAL { "logged_out" } else { "logged_in" };
+        heard.push(server);
+        land(&mut app, Ok(agents(claude)), &mut Tx::default());
+        let marked = signed_out(&app).contains(&Harness::ClaudeCode);
+        assert!(!marked, "this machine's own is not the picked one's");
+    }
+    assert_eq!(heard, [LOCAL, "s1"]);
+    assert_eq!(signed_out(&app), [Harness::Codex]);
+    change(&mut app, |f| (f.server, f.signed_out) = (CLOUD.into(), Vec::new()));
+    form::read_sign_ins(&mut app);
+    assert!(
+        app.part_mut::<Late>().0.is_empty(),
+        "a machine not made yet has none to ask"
+    );
+}
+
+/// Calls a test answers itself.
+#[derive(Default)]
+struct Late(Vec<(String, ui_signin::Land)>);

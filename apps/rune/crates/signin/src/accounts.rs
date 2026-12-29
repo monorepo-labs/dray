@@ -13,7 +13,7 @@ use ui_base::{App, error_text, json};
 
 use crate::machines::call;
 use crate::wire::list;
-use crate::{AgentAccounts, AuthOption};
+use crate::{AgentAccounts, AuthOption, SignInAgent};
 
 /// What a reading draws.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -160,6 +160,23 @@ fn load(app: &mut App, id: &str, asked: Asked, then: impl FnOnce(&mut App, &mut 
         }
         then(app, tx);
     });
+}
+
+/// Asks `server` which of the agents a dialog can sign in are signed out there,
+/// drawing on nothing kept. `then` hears none where it can't say.
+pub fn signed_out(app: &mut App, server: &str, then: impl FnOnce(&mut App, Vec<Harness>, &mut Tx) + Send + 'static) {
+    call(
+        app,
+        server,
+        "agent_accounts",
+        json!({ "cwd": "" }),
+        move |app, reply, tx| {
+            let agents = reply.map(list::<AgentAccounts>).unwrap_or_default();
+            let out = agents.iter().filter(|a| a.signed_out()).map(|a| a.harness);
+            let out = out.filter(|h| SignInAgent::of(*h).is_some()).collect();
+            then(app, out, tx);
+        },
+    );
 }
 
 /// Saves a key into the agent's own store, then reads again. `done` hears
