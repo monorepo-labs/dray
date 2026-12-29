@@ -1,6 +1,6 @@
 # Working on the Rune app
 
-Dray's desktop app from 0.53.0 on, drawn natively by [Rune](https://github.com/anomalyco/rune). It was ported from the React app in `apps/desktop`, which stays, and must look and act like it. Work on it goes to `main`. A debug build owns no server: it attaches to a running `dray-serve`, as the phones do. An installed one keeps its own ([packaging](packaging/README.md#the-server)).
+Dray's desktop app from 0.53.0 on, drawn natively by [Rune](https://github.com/anomalyco/rune). This is the app people run, and what it does now is what counts. It was ported from the React app in `apps/desktop/src`, which gets no more work and will be removed; the server it shares, `apps/desktop/src-tauri`, stays. Work on it goes to `main`. A debug build owns no server: it attaches to a running `dray-serve`, as the phones do. An installed one keeps its own ([packaging](packaging/README.md#the-server)).
 
 [PARTS.md](PARTS.md) says which crate holds which screen. Read the section of what you change, its notes in `port/`, then this file.
 
@@ -10,15 +10,15 @@ Dray's desktop app from 0.53.0 on, drawn natively by [Rune](https://github.com/a
 app/        the binary: a list of parts, one line each
 crates/     what parts share. base (the App, places, keys), store, wire, theme, kit, icons…
 parts/      one screen or behaviour each: src/, examples/snap-<part>.rs, fixtures/
-port/       what the React app does, screen by screen
+port/       what the React app did, screen by screen: history, where the app differs the app is right
 patches/    our fixes to Rune, applied as it builds
 ```
 
 - **A part depends on `crates/*`, never on another part.** Two parts meet at a `Place` or an `Action` ([part.rs](crates/base/src/part.rs)).
 - **A part is a unit struct implementing `Part`.** It answers `draw(place, app)` for the places that are its own, and may take events, keys and actions.
 - **What it remembers** is a struct of its own, `Default`, held by `app.part_mut::<Mine>()` and read by `app.part::<Mine>()`.
-- **`draw` does no I/O and changes nothing.** It runs on every redraw. Ask the server from a handler with `app.call(cmd, args, |app, reply, tx| …)` and the same camelCase arguments as React's `invoke`.
-- **Where React calls `trackFeature`, `trackSignInGate` or `trackOnboarding`**, act `Action::Report(…)`.
+- **`draw` does no I/O and changes nothing.** It runs on every redraw. Ask the server from a handler with `app.call(cmd, args, |app, reply, tx| …)` and camelCase arguments.
+- **To count that a feature was used, or a step of sign-in or onboarding**, act `Action::Report(…)`.
 - **What the machine does** goes through three more methods: `window` (menus, focus, close), `frame` (before each frame: a clock, and where to act on what changed) and `answer` (a command the server never sees, as Tauri's own). `desktop` uses all three.
 - **Menus and dialogs** go up with `app.float(…)` while drawing. One menu is open at a time: `app.open_menu(id, at)`.
 
@@ -28,17 +28,17 @@ Every job already has its crate, registered. To add one more: copy a small part'
 
 Stay in your own folder. If you need a change in a shared crate, keep it small and additive, put it in its own commit and say so in the PR: another agent may be in there too. A new `Place` or `Action` is one variant, added at the end of its group.
 
-## Matching the React app
+## Changing how it looks or acts
 
-The React code is the spec, down to the pixel, the word and the millisecond.
+The app as it is now is the starting point. A new screen or a new look follows its design; a fix keeps everything else as it was.
 
-1. **Read the component before drawing it.** Take sizes from its Tailwind classes (1 unit is 4px), colours from the token it names, words from its strings. Don't work from a screenshot alone.
-2. **Colours come from `app.look()`**: `look.c.<token>` or `look.var("--name")`. Never a literal, unless React has one. Check every palette and both modes: `DRAY_UI_THEME=gruvbox DRAY_UI_MODE=light ./snap <part>`.
+1. **Read what is there before drawing.** Start from parts the app already has, and take words, sizes and spacing from the screens beside yours. New parts sit on a 4px grid.
+2. **Colours come from `app.look()`**: `look.c.<token>` or `look.var("--name")`, never a literal. Check every palette and both modes: `DRAY_UI_THEME=gruvbox DRAY_UI_MODE=light ./snap <part>`.
 3. **Type comes from `ui_theme::type_`**, corners from `radius`, controls from `ui_kit`. If a control isn't there, add it to the kit rather than to your part.
-4. **Every state counts**: empty, loading, failed, offline, very long text, one item, hundreds. The notes list them.
+4. **Every state counts**: empty, loading, failed, offline, very long text, one item, hundreds.
 5. **No Rune or OpenCode look.** Their libraries are welcome; their defaults are not.
-6. **Port the tests** beside the React logic you port, case for case.
-7. **Don't invent.** No new feature, shortcut or wording. If React has a bug, copy it and say so.
+6. **Test the logic you add or change**, in the crate it lives in.
+7. **Build what was asked.** A bug that came over from React is a bug: fix it, or open an issue if it isn't yours.
 
 The libraries to use, and those not to, are in PARTS.md under *Libraries*. `apps/desktop/DESIGN.md` and the matching file in `apps/desktop/docs/` hold the rules behind the look.
 
@@ -64,17 +64,11 @@ A scene is a name and a function that puts the app in a state, in `examples/snap
 
 Never point it at `~/.dray`: that is this machine's real server, and maybe the one running you. Stop only what you started, by process id. Agents you start for a test run Claude Code on Haiku at low effort.
 
-**Beside React.** The React app runs in a plain browser on the same scratch server, so both draw the same sessions:
+**Beside main.** For a change to something people already see, take the same scene from `main` and from your branch, and look at both:
 
 ```bash
-./scratch react                # prints the address
-dray browser set viewport 1200 800
-dray browser open "<address>"
-dray browser screenshot        # prints a PNG's path
-./snap-compare out/sidebar/live.png <that path> --crop 240:800:0:0
+./snap-compare out/sidebar/live.png main.png     # yours left, main's right, to out/compare.png
 ```
-
-Look at `out/compare.png`: ours left, React's right. A browser has no Tauri, so app-only things (glass, the browser, dictation) need the real app: `pnpm tauri dev` in `apps/desktop`. For one component in an odd state, `apps/desktop/demo/README.md` lists pages that already mount it.
 
 ## Before you hand over
 
@@ -96,7 +90,7 @@ gh pr create --draft --base main
 
 Greptile reviews every Rune PR, with these rules and Rune's source ([.greptile](.greptile/config.json)).
 
-In the PR, put your snapshots beside React's, and list every case from the notes you did not do.
+In the PR, show what changed in the running app, and list what you did not do or could not check.
 
 ## Rune
 
@@ -104,7 +98,7 @@ In the PR, put your snapshots beside React's, and list every case from the notes
 - **State changes in handlers, never in `draw`.** A handler gets `(&mut App, &mut Tx)`.
 - **A long list** is `virtual_rows` on an element with `.growth(…)`, alone inside a separate `.scroll(…)` parent. No growth, or other children beside the rows, panics; scroll on the same element builds every row.
 - **Costly rows** go behind `rune::memo(key, version, build)`. The version must cover everything the row reads, `look.version()` included.
-- **Nothing moves unless you say so.** Rune eases every change by default; the window lands them all at once, and going to another task, tab, page or project ends what still runs. For something React does animate, say `.animated_changes()` and give it React's own curve, or wrap what moves whole (a menu, a dialog) in `ui_kit::moves`. `app/src/switches.rs` holds every switch to one frame.
+- **Nothing moves unless you say so.** Rune eases every change by default; the window lands them all at once, and going to another task, tab, page or project ends what still runs. For something meant to animate, say `.animated_changes()` and give it a curve the app already uses, or wrap what moves whole (a menu, a dialog) in `ui_kit::moves`. `app/src/switches.rs` holds every switch to one frame.
 - **A size that decides what is drawn** is read with `ui_base::laid_width(key)` as you draw, so the first frame is right. Kept from `on_layout`, it is a frame late. In a list's rows, read it only where it counts: each row that comes in view draws the window again.
 - **Sibling keys must differ**, or Rune renames one and its state moves.
 - **Rune's pins move together**, `rune-markdown`'s included, by one person, in a PR of its own. Never bump one for your job. Our fixes to Rune go with them: [patches/rune-window](patches/rune-window/README.md) and [patches/rune-runtime](patches/rune-runtime/README.md) say how.
