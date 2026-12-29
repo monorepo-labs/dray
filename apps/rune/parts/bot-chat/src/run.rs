@@ -6,10 +6,12 @@ use ui_base::theme::fade;
 
 use crate::State;
 
+/// Whether the reader has the run whose row is `key` open.
 pub fn is_open(app: &App, key: &str) -> bool {
     app.part::<State>().is_some_and(|s| s.opened.contains(key))
 }
 
+/// Opens or folds a run, kept until the chat is left.
 pub fn set_open(app: &mut App, key: &str, open: bool) {
     let opened = &mut app.part_mut::<State>().opened;
     if open {
@@ -19,6 +21,7 @@ pub fn set_open(app: &mut App, key: &str, open: bool) {
     }
 }
 
+/// What a press on a run's line does.
 pub fn toggle(app: &mut App, key: &str) {
     set_open(app, key, !is_open(app, key));
 }
