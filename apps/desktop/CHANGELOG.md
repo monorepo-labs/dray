@@ -38,6 +38,14 @@ reads:
   to a line or two. A release with no highlights for an app gets the small
   card there instead, when it carries `notify`.
 
+## 0.54.1 · 2026-12-29
+
+### Improved
+
+- **Mark as read on every message in the Feed.** One that ends in a question
+  has it too: the question closes, and its bot or task is told nothing.
+- **What's New has real buttons.** They were small grey links.
+
 ## 0.54.0 · 2026-12-29 · notify
 
 ### New
