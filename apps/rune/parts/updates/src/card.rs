@@ -31,11 +31,14 @@ pub fn view(app: &App, release: &Release) -> Option<El> {
     });
     let bullet = |words: String| {
         let dot = el().size(5.0, 5.0).radius(2.5).fill(fade(look.c.muted_foreground, 0.6));
-        row().items_center().gap(8.0).child(dot).child(
+        // As tall as a line, so the dot stays on the first of two.
+        let dot = row().h(type_::UI.line_height).items_center().child(dot);
+        row().items_start().gap(8.0).child(dot).child(
             text(words)
                 .font(type_::UI)
                 .color(look.var("--popover-foreground"))
-                .truncate()
+                .wrap()
+                .max_lines(2)
                 .min_w(0.0)
                 .shrink(),
         )
