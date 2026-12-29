@@ -389,6 +389,7 @@ mod tests {
         assert_eq!(Target::read("new-bot"), Some(Target::NewBot));
         assert_eq!(Target::read("settings/servers"), Some(Target::Settings("servers")));
         assert_eq!(Target::read("settings/mcp"), Some(Target::Settings("mcp")));
+        assert_eq!(Target::read("settings/labs"), Some(Target::Settings("labs")));
         let url = "https://drayhq.com/docs";
         assert_eq!(Target::read(url), Some(Target::Web(url.into())));
         for odd in ["settings/hats", "settings/", "http://drayhq.com", "servers", ""] {

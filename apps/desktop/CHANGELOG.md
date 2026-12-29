@@ -45,7 +45,7 @@ reads:
 - **Feed: everything that needs you, in one place.** Questions, permission
   prompts and finished work from your bots and tasks. Off until you turn it on
   in Settings → Labs.
-  ![A bot's post: name, message, Like and Reply](changelog/feed.png)
+  ![A bot's post, Dark mode is ready, with a picture, liked](changelog/feed.png)
   <!-- highlight: desktop · action: Turn it on → settings/labs -->
 - **New bot shows who is signed out.** Pick a signed-out agent and you sign it
   in there. OpenCode's free models need no sign-in.
@@ -63,7 +63,7 @@ reads:
 ### Fixed
 
 - **Dray Island no longer keeps every picture in memory.** Twenty screenshots
-  left it at 632 MB, and now 82 MB.
+  left it at 632 MB, and now 177 MB.
 - **Phones know your computer runs the app.** Its row names it right and says
   when an update is out.
 - Words typed while a bot's routine saves are kept.

@@ -810,7 +810,7 @@ struct Thumbnails: View {
         ThumbnailRow(spacing: Theme.Space.xs) {
             ForEach(Array(images.enumerated()), id: \.offset) { i, ref in
                 ImageButton(ref: ref) {
-                    RemoteImage(ref: ref, fill: true)
+                    RemoteImage(ref: ref, room: CGSize(width: 72, height: 72), fill: true)
                         .frame(width: 72, height: 72)
                         .clipShape(.rect(cornerRadius: Theme.Radius.md, style: .continuous))
                 }
@@ -829,7 +829,7 @@ struct InlineImage: View {
 
     var body: some View {
         // Clipped before the frame, so the corners are the picture's and not the column's.
-        RemoteImage(ref: ref, fallback: fallback)
+        RemoteImage(ref: ref, room: CGSize(width: 320, height: 320), fallback: fallback)
             .clipShape(.rect(cornerRadius: Theme.Radius.md, style: .continuous))
             .frame(maxWidth: 320, maxHeight: 320, alignment: .leading)
     }

@@ -110,7 +110,8 @@ fun BotChatScreen(opened: SessionKey, bot: Bot, back: () -> Unit, openTask: (Ses
     val complete = store.transcripts[segments[0]]?.olderBefore == null && hidden == null
     // An agent switch draws nothing between them: the reader just picked the agent (#1417).
     val items = segments.flatMap { botItems(store.transcripts[it]?.events.orEmpty()) }
-    val rows = botRows(items)
+    val folds = rememberBotFolds(key, scope)
+    val rows = botRows(items, folds.held).onEach { folds.held += it.id }
 
     // Where unread replies begin, settled once so reading the chat never moves it.
     var openedUnread by remember { mutableStateOf(false) }
@@ -242,7 +243,7 @@ fun BotChatScreen(opened: SessionKey, bot: Bot, back: () -> Unit, openTask: (Ses
                             }
                             queued.reversed().forEach { q -> row(order, "queued-${q.id}") { MaxWidth { BotUserBubble(queuedText(q), queuedPictures(q)) } } }
                             for (i in rows.indices.reversed()) row(order, rows[i].id) {
-                                MaxWidth { BotChatRow(key, rows, i, items, newFrom?.at, openTask, openSession) }
+                                MaxWidth { BotChatRow(key, rows, i, items, newFrom?.at, folds, openTask, openSession) }
                             }
                             if (transcript == null && !store.checking(key)) item("placeholder") {
                                 MaxWidth {

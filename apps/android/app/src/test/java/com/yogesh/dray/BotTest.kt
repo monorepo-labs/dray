@@ -14,6 +14,7 @@ import com.yogesh.dray.model.currentTool
 import com.yogesh.dray.model.inReviewTurn
 import com.yogesh.dray.model.lessonKind
 import com.yogesh.dray.model.previewLine
+import com.yogesh.dray.model.runKind
 import com.yogesh.dray.model.prStatus
 import com.yogesh.dray.model.sentMessages
 import com.yogesh.dray.model.unquoted
@@ -163,7 +164,7 @@ class BotTest {
         ))
         assertEquals(BotItem.Task("c1", id, null, "2026-11-21T10:00:00Z"), items[0])
         val rows = botRows(items)
-        assertEquals(listOf("aaaa1111", "bbbb2222"), (rows[1] as BotRow.Talk).targets)
+        assertEquals(listOf("aaaa1111", "bbbb2222"), (rows[1] as BotRow.Talk).items.map { it.target })
         val sent = (rows[2] as BotRow.One).item as BotItem.BotSent
         assertEquals("Ops", sent.name)
         assertEquals("9d3e5a1c-0000-4000-8000-000000000001", sent.botId)
@@ -194,6 +195,66 @@ class BotTest {
         assertEquals("New skill", lessonKind(Lesson("p", "skill", "added", "")))
         assertEquals("Rule", lessonKind(Lesson("p", "instructions", "changed", "")))
         assertTrue(inReviewTurn(listOf(user("u1", "Review: x", kickoff = true))))
+    }
+
+    private fun learned(id: String, vararg files: String) = ev(id, files.joinToString(",", """{"type":"learned","commit":"c","files":[""", "]}") {
+        """{"path":"$it","kind":"memory","change":"added","summary":"$it"}"""
+    })
+
+    private fun started(id: String) = ev(id, """{"type":"task_started","taskId":"$id","title":"Docs"}""")
+
+    private fun kinds(vararg events: AgentEvent) = botRows(botItems(events.toList())).map { row ->
+        when (row) {
+            is BotRow.One -> row.item::class.simpleName
+            is BotRow.Talk -> "Talk ${row.items.size}"
+            is BotRow.Lessons -> "Lessons ${row.items.size}"
+            is BotRow.Started -> "Started ${row.items.size}"
+        }
+    }
+
+    @Test
+    fun foldsARunOfLessonsAndLeavesOneAlone() {
+        val turnEnd = ev("t", """{"type":"turn_completed","status":"success"}""")
+        assertEquals(listOf("Learned"), kinds(learned("a", "one")))
+        // Over two turns, whose ends draw nothing. One file twice is two.
+        assertEquals(listOf("Lessons 3"), kinds(learned("a", "one"), turnEnd, learned("b", "one", "two")))
+        assertEquals(listOf("Learned", "Assistant", "Learned"), kinds(learned("a", "one"), said("s", "Noted."), learned("b", "two")))
+    }
+
+    @Test
+    fun foldsARunOfStartedTasksAndLeavesOneAlone() {
+        assertEquals(listOf("Task"), kinds(started("t1")))
+        assertEquals(listOf("Started 3"), kinds(started("t1"), started("t2"), started("t3")))
+    }
+
+    @Test
+    fun neverFoldsTwoSortsIntoOne() {
+        val got = kinds(
+            started("t1"), learned("l1", "one"), started("t2"), started("t3"),
+            bash("b", "c", "dray session send aaaa1111 'hi'"), done("d", "c", "sent"), learned("l2", "one", "two"),
+        )
+        assertEquals(listOf("Task", "Learned", "Started 2", "Talk 1", "Lessons 2"), got)
+    }
+
+    @Test
+    fun aRunKeepsItsIdAsItGrowsAtEitherEnd() {
+        val log = listOf(started("t1"), started("t2"), started("t3"))
+        fun id(log: List<AgentEvent>, held: Set<String>) = botRows(botItems(log), held).single().id
+        val alone = id(log.subList(1, 2), emptySet())
+        assertEquals("one landed after it", alone, id(log.subList(1, 3), setOf(alone)))
+        val older = botRows(botItems(log), setOf(alone)).single()
+        assertEquals("an older page landed before it", alone, older.id)
+        assertEquals(listOf("t1", "t2", "t3"), (older as BotRow.Started).items.map { it.id })
+    }
+
+    @Test
+    fun namesARunOfLessonsByTheKindTheyAllAre() {
+        fun of(vararg l: Pair<String, String>) = runKind(l.map { (kind, change) -> Lesson("p", kind, change, "") })
+        assertEquals("Memory", of("memory" to "added", "memory" to "removed", "memory" to "changed"))
+        assertEquals("Rule", of("instructions" to "changed", "instructions" to "changed"))
+        assertEquals("Skill", of("skill" to "added", "skill" to "added"))
+        assertEquals("Lesson", of("later" to "added", "newer" to "changed"))
+        assertEquals("Learned", of("memory" to "added", "instructions" to "changed"))
     }
 
     /** A subagent's hand-back opens a turn with no prompt logged, after the review's turn closed (#2239). */

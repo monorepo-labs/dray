@@ -1,3 +1,4 @@
+import UniformTypeIdentifiers
 import XCTest
 @testable import Dray
 
@@ -42,5 +43,60 @@ final class ImageTests: XCTestCase {
         XCTAssertEqual(messageShots(text).map { $0.ref.path ?? $0.ref.url }, ["/tmp/a.png", "https://x.test/b.png", "/tmp/c.png", "/tmp/d.png"])
         XCTAssertEqual(messageShots(text).first?.target, "one")
         XCTAssertTrue(messageShots("no pictures").isEmpty)
+    }
+
+    /// A picture as a file holds it: `width` by `height` pixels, on its side where `orientation` says.
+    private func file(_ width: Int, _ height: Int, orientation: Int = 1) throws -> Data {
+        let context = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                              space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        let data = NSMutableData()
+        let out = try XCTUnwrap(CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(out, try XCTUnwrap(context.makeImage()), [kCGImagePropertyOrientation: orientation] as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(out))
+        return data as Data
+    }
+
+    /// #2844: a thumbnail costs what it draws, not the screenshot it is of, and is laid out the same.
+    func testPicturesDecodeAtTheirRoom() async throws {
+        let shot = try file(2880, 1800), decoder = ImageDecoder()
+        func decode(_ data: Data, _ side: CGFloat, fill: Bool) async throws -> ImageDecoder.Decoded {
+            let decoded = await decoder.decode(data, ImageRoom(CGSize(width: side, height: side), scale: 3, fill: fill))
+            return try XCTUnwrap(decoded)
+        }
+        let thumb = try await decode(shot, 72, fill: true)
+        XCTAssertEqual(thumb.image.cgImage?.height, 216, "the short side covers 72pt at 3x")
+        XCTAssertLessThan(thumb.cost, 400_000)
+        let inline = try await decode(shot, 320, fill: false)
+        XCTAssertEqual(inline.image.cgImage?.width, 960, "the long side fits 320pt at 3x")
+        for image in [thumb.image, inline.image] {
+            XCTAssertEqual(image.size.width / image.size.height, 1.6, accuracy: 0.01)
+            XCTAssertEqual(image.size.width, 2880, accuracy: 0.5)
+        }
+        // Smaller than its room, a picture is left as it is.
+        let small = try await decode(file(40, 30), 72, fill: true)
+        XCTAssertEqual(small.image.cgImage?.width, 40)
+        // On its side in the file, upright on screen: its room is taken from the turned shape.
+        let turned = try await decode(file(2880, 1800, orientation: 6), 320, fill: false)
+        XCTAssertEqual(turned.image.cgImage?.height, 960)
+        XCTAssertLessThan(turned.image.size.width, turned.image.size.height)
+        let whole = await decoder.decode(shot, nil)
+        XCTAssertEqual(whole?.image.cgImage?.width, 2880, "a viewer gets every pixel")
+    }
+
+    /// A larger decode at hand serves a smaller view, so a viewer's strip reads nothing again.
+    @MainActor func testALargerDecodeServesASmallerRoom() async throws {
+        let ref = ImageRef(path: nil, url: "data:image/png;base64,\(try file(1440, 900).base64EncodedString())", mimeType: nil)
+        let large = ImageRoom(CGSize(width: 320, height: 320), scale: 3, fill: false)
+        let small = ImageRoom(CGSize(width: 72, height: 72), scale: 3, fill: true)
+        XCTAssertNil(ImageLoader.cached(ref, nil, small))
+        let whole = await ImageLoader.load(ref, from: nil)
+        XCTAssertEqual(whole?.cgImage?.width, 1440)
+        XCTAssertNil(ImageLoader.standIn(ref, nil), "a whole picture is the viewer's to hold, never the cache's")
+        let drawn = await ImageLoader.load(ref, from: nil, large)
+        XCTAssertNotNil(drawn)
+        XCTAssertTrue(ImageLoader.cached(ref, nil, small) === drawn)
+        XCTAssertTrue(ImageLoader.standIn(ref, nil) === drawn)
     }
 }
