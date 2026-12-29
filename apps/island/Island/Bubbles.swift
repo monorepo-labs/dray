@@ -15,16 +15,12 @@ import SwiftUI
         let media: ReplyMedia
         /// One group a bot, or a task: a bot's own tasks sit under its face.
         var group: String { "\(key.server)/\(bot?.id ?? key.id)" }
-
-        /// Long enough to read at 200 words a minute, and a few seconds to notice it first.
-        var lasts: Duration {
-            let words = text.split(whereSeparator: \.isWhitespace).count
-            return .seconds(min(max(Double(words) * 0.3 + 4, 6), 60))
-        }
     }
 
     static let perBot = 3
     static let onScreen = 4
+    /// How long one stays up, whatever its length.
+    static let lasts = Duration.seconds(10)
 
     /// One queue a bot, in the order each first spoke.
     private(set) var queues: [[Message]] = []
@@ -224,7 +220,7 @@ struct BubblesView: View {
                                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { bubbles.frames[m.id] = $0 }
                                 // Its clock starts once it is on screen, not while it waited for room.
                                 .task(id: m.id) {
-                                    try? await Task.sleep(for: m.lasts)
+                                    try? await Task.sleep(for: Bubbles.lasts)
                                     // Never gone while it is still being read out.
                                     while speaking(m), !Task.isCancelled { try? await Task.sleep(for: .milliseconds(500)) }
                                     withAnimation(.easeOut(duration: 0.4)) { bubbles.clear(m.id) }

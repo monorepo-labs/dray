@@ -19,6 +19,8 @@ use std::time::{Duration, Instant};
 
 pub const PER_BOT: usize = 3;
 pub const ON_SCREEN: usize = 4;
+/// How long one stays up, whatever its length.
+const LASTS: Duration = Duration::from_secs(10);
 /// The bot's face beside its first bubble, and the room between them.
 const FACE: f32 = 56.;
 const GUTTER: f32 = 8.;
@@ -72,11 +74,6 @@ impl Message {
         self.bot.as_deref().unwrap_or(&self.key)
     }
 
-    /// Long enough to read at 200 words a minute, and a few seconds to notice it first.
-    pub fn lasts(&self) -> Duration {
-        lasts(&self.text)
-    }
-
     fn offset(&self) -> f32 {
         self.ease.map_or(self.offset, |e| e.now().0)
     }
@@ -87,11 +84,6 @@ impl Message {
         let leaving = self.leaving.map_or(1., |at| 1. - (at.elapsed().as_secs_f32() / LEAVE.as_secs_f32()).min(1.));
         swiped * entering * leaving
     }
-}
-
-pub fn lasts(text: &str) -> Duration {
-    let words = text.split_whitespace().count() as f32;
-    Duration::from_secs_f32((words * 0.3 + 4.).clamp(6., 60.))
 }
 
 /// A press on a bubble, followed until the mouse goes up.
@@ -241,7 +233,7 @@ impl Bubbles {
                 } else {
                     moving = true;
                 }
-            } else if at.elapsed() >= m.lasts() && Some(m.id) != pressed && Some(m.id) != swiping && !speaking(m) {
+            } else if at.elapsed() >= LASTS && Some(m.id) != pressed && Some(m.id) != swiping && !speaking(m) {
                 // Never gone while it is still being read out.
                 m.leaving = Some(now);
                 moving = true;
@@ -757,13 +749,6 @@ mod tests {
         let mut b = Bubbles::default();
         add(&mut b, "a", None, "Done.");
         assert!(!b.add("a", None, "Task", "Done."));
-    }
-
-    #[test]
-    fn lasts_its_reading_time() {
-        assert_eq!(lasts("short"), Duration::from_secs(6));
-        assert_eq!(lasts(&"word ".repeat(40)), Duration::from_secs(16));
-        assert_eq!(lasts(&"word ".repeat(1000)), Duration::from_secs(60));
     }
 
     #[test]

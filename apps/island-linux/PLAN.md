@@ -234,9 +234,8 @@ re-reads them without showing the panel.
   quiets it.
 - **Message bubbles** sit top right, across 55–85% of the width from a fifth
   of the way down, grouped beside each bot's face, a task's under its title:
-  three a bot and four on screen, each up for its reading time (0.3s a word
-  plus 4, 6 to 60), held while still read aloud, in the user bubble's blue.
-  A drag or a trackpad swipe throws one away and its voice with it; a click
+  three a bot and four on screen, each up for 10 seconds, held while
+  still read aloud, in the user bubble's blue. A drag or a trackpad swipe throws one away and its voice with it; a click
   opens its chat in Dray. One clear window spans the screen's width and lets
   the mouse through but over a bubble, read off the pointer every 50ms.
   Without a compositor the window is the bubble column alone, opaque.
