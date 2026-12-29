@@ -236,7 +236,9 @@ fn announcement(releases: &[Release], running: [&str; 2], seen: &Seen, facts: Re
 /// small card.
 ///
 /// Only a release the reader is already running counts. `seen` is `None` for an
-/// install from before this feature, which hears of the newest release alone.
+/// install with no mark of this line yet, which hears of one release alone: the
+/// newest with a desktop highlight or `notify`, past any quiet one above it.
+/// React stops at the newest, where a quiet patch hides what it patches.
 fn next_in(releases: &[Release], running: &str, seen: Option<&str>, facts: ReaderFacts) -> Next {
     let mut runnable: Vec<_> = releases
         .iter()
@@ -251,11 +253,13 @@ fn next_in(releases: &[Release], running: &str, seen: Option<&str>, facts: Reade
     };
     let since = seen.unwrap_or("0.0.0");
     runnable.retain(|r| compare_versions(&r.version, since).is_gt());
+    if seen.is_none() {
+        let tells = |r: &&Release| r.notify || !desktop_highlights(r).is_empty();
+        runnable = runnable.into_iter().find(tells).into_iter().collect();
+    }
     let release = runnable.iter().find(|r| r.notify).map(|r| (*r).clone());
-    let told = if seen.is_some() { runnable.len() } else { 1 };
     let mut highlights: Vec<_> = runnable
         .iter()
-        .take(told)
         .flat_map(|r| desktop_highlights(r))
         .map(|h| settle(h, facts))
         .collect();
@@ -589,6 +593,39 @@ mod tests {
     #[test]
     fn an_install_from_before_the_feature_hears_of_the_newest_release_alone() {
         assert_eq!(titles(&next(&highlighted(), "0.30.0", None)), ["Big"]);
+    }
+
+    /// 0.54.1 over 0.54.0's highlight and an older one's.
+    fn patched(notify: bool) -> Vec<Release> {
+        vec![
+            rel("0.54.1", notify),
+            with_items("0.54.0", true, vec![item("The Feed", Some(&["desktop"]))]),
+            with_items("0.53.0", true, vec![item("Older", Some(&["desktop"]))]),
+        ]
+    }
+
+    #[test]
+    fn with_no_mark_a_quiet_patch_does_not_hide_the_highlights_below_it() {
+        let next = next(&patched(false), "0.54.1", None);
+        assert_eq!(titles(&next), ["The Feed"]);
+        assert_eq!(next.release, None);
+        assert_eq!(next.seen.as_deref(), Some("0.54.1"));
+    }
+
+    #[test]
+    fn with_no_mark_a_patch_that_notifies_gets_its_own_card() {
+        let next = next(&patched(true), "0.54.1", None);
+        assert_eq!(next.highlights, []);
+        assert_eq!(version(&next), Some("0.54.1"));
+        assert_eq!(next.seen.as_deref(), Some("0.54.1"));
+    }
+
+    #[test]
+    fn a_quiet_patch_over_a_release_already_seen_shows_nothing() {
+        let next = next(&patched(false), "0.54.1", Some("0.54.0"));
+        assert_eq!(next.highlights, []);
+        assert_eq!(next.release, None);
+        assert_eq!(next.seen.as_deref(), Some("0.54.1"));
     }
 
     #[test]
