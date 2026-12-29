@@ -31,7 +31,7 @@ pub fn draw(app: &App) -> El {
 fn feed(app: &App) -> El {
     let (look, on) = (app.look(), app.feed_on());
     let turn = move |app: &mut App, tx: &mut Tx| app.turn_feed(!on, tx);
-    let about = "See what needs you and what has finished in one place. Dray opens on it while it's on";
+    let about = "See what needs you and what has finished in one place";
     let words = col()
         .w(212.0)
         .shrink_by(0.0)
