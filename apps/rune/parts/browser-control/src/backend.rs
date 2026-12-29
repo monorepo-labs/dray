@@ -38,12 +38,45 @@ pub struct Ui {
     pub post: Box<dyn Fn(Job) + Send + Sync>,
     /// Raises one of React's browser events for the parts that draw it.
     pub emit: Box<dyn Fn(&'static str, Value) + Send + Sync>,
+    /// Runs [`sweep`] on the UI thread, told of the turns that run ([`turns`]).
+    pub sweep: Box<dyn Fn() + Send + Sync>,
+}
+
+/// When a tab was last on screen or driven, and whether an agent ever drove it.
+#[derive(Clone, Copy)]
+struct Used {
+    at: Instant,
+    driven: bool,
+}
+
+/// The browsers whose task has a turn running, and when each other's last one ended.
+#[derive(Default)]
+struct Turns {
+    running: HashSet<String>,
+    ended: HashMap<String, Instant>,
+}
+
+impl Turns {
+    fn now(&mut self, running: HashSet<String>, at: Instant) {
+        let over = self.running.difference(&running).cloned();
+        self.ended.extend(over.map(|session| (session, at)));
+        self.ended
+            .retain(|_, end| at.saturating_duration_since(*end) < *MINUTE * AGENTS_SLEEP);
+        self.running = running;
+    }
+
+    /// Whether the agent has had no turn for long enough to be done with its pages.
+    fn done(&self, session: &str, now: Instant) -> bool {
+        let long = |end: &Instant| now.saturating_duration_since(*end) >= *MINUTE * AGENTS_SLEEP;
+        !self.running.contains(session) && self.ended.get(session).is_none_or(long)
+    }
 }
 
 static UI: RwLock<Option<Arc<Ui>>> = RwLock::new(None);
 static TABS: Mutex<Vec<Tab>> = Mutex::new(Vec::new());
-/// When each tab was last on screen or driven, for [`sweep`].
-static SEEN: LazyLock<Mutex<HashMap<i32, Instant>>> = LazyLock::new(Default::default);
+/// How each tab was last used, for [`sweep`].
+static USED: LazyLock<Mutex<HashMap<i32, Used>>> = LazyLock::new(Default::default);
+static TURNS: LazyLock<Mutex<Turns>> = LazyLock::new(Default::default);
 /// Tabs a verb needs awake to take its input.
 static REVEALED: Mutex<BTreeSet<i32>> = Mutex::new(BTreeSet::new());
 /// Tabs told to stay live, so each is told once.
@@ -66,10 +99,19 @@ static VERBS: LazyLock<Runtime> = LazyLock::new(|| {
 
 /// How long the UI thread may take over one job.
 const ANSWER: Duration = Duration::from_secs(10);
-/// A tab not seen for this long gives its renderer back. Measured in the Tauri
-/// app: one tab on a page failing against a dead server reached 5.7GB in 20h.
-const DISCARD_AFTER: Duration = Duration::from_secs(30 * 60);
-const SWEEP_EVERY: Duration = Duration::from_secs(60);
+/// A minute of the sleeping rule. A debug build takes its seconds from
+/// `DRAY_BROWSER_MINUTE`, to try the rule without the wait.
+static MINUTE: LazyLock<Duration> = LazyLock::new(|| {
+    let asked = std::env::var("DRAY_BROWSER_MINUTE")
+        .ok()
+        .filter(|_| cfg!(debug_assertions));
+    Duration::from_secs(asked.and_then(|s| s.parse().ok()).unwrap_or(60))
+});
+/// How many minutes a tab goes unused before it gives its renderer back. Measured in
+/// the Tauri app: one tab on a page failing against a dead server reached 5.7GB in 20h.
+const READERS_SLEEP: u32 = 15;
+/// The same for one agents alone have used, whose task has had no turn for as long.
+const AGENTS_SLEEP: u32 = 5;
 /// How long a verb waits to see a tab go. Chromium gives a page that never
 /// answers a second before closing it anyway.
 const CLOSES_WITHIN: Duration = Duration::from_secs(3);
@@ -90,8 +132,10 @@ pub fn connect(ui: Ui) {
     if first {
         VERBS.spawn(async {
             loop {
-                tokio::time::sleep(SWEEP_EVERY).await;
-                post(|pages| sweep(pages, Instant::now()));
+                tokio::time::sleep(*MINUTE / 2).await;
+                if let Some(ui) = self::ui() {
+                    (ui.sweep)();
+                }
             }
         });
     }
@@ -135,12 +179,13 @@ pub fn refresh(pages: &dyn Pages) -> bool {
         automation::kept(tab.id);
     }
     {
-        let mut seen = held(&SEEN);
-        seen.retain(|id, _| now.iter().any(|t| t.id == *id));
+        let mut used = held(&USED);
+        used.retain(|id, _| now.iter().any(|t| t.id == *id));
         for tab in &now {
             let fresh = was(tab.id).is_none_or(|b| b.shown || (b.discarded && !tab.discarded));
             if tab.shown || fresh {
-                seen.insert(tab.id, Instant::now());
+                let at = Instant::now();
+                used.entry(tab.id).or_insert(Used { at, driven: false }).at = at;
             }
         }
     }
@@ -198,9 +243,11 @@ fn tab_state(id: i32) -> Option<(String, String, bool)> {
     tab(id).map(|t| (t.url, t.title, t.loading || t.waking))
 }
 
+/// An agent uses the tab.
 fn touch(id: i32) {
-    if let Some(seen) = held(&SEEN).get_mut(&id) {
-        *seen = Instant::now();
+    if let Some(used) = held(&USED).get_mut(&id) {
+        let at = Instant::now();
+        *used = Used { at, driven: true };
     }
 }
 
@@ -487,38 +534,61 @@ async fn ask<R: Send + 'static>(job: impl FnOnce(&mut dyn Pages) -> R + Send + '
     }
 }
 
-/// Discards each tab unseen for [`DISCARD_AFTER`]. Not mid-screenshot, nor one
-/// being recorded or in a session being driven. UI thread, so nothing is shown
-/// between the look and the discard.
-fn sweep(pages: &mut dyn Pages, now: Instant) {
+/// The sessions that have a tab.
+pub fn sessions() -> impl Iterator<Item = String> {
+    let sessions: BTreeSet<String> = held(&TABS).iter().map(|t| t.session.clone()).collect();
+    sessions.into_iter()
+}
+
+/// The sessions whose browser is in use by a turn that runs now.
+pub fn turns(running: HashSet<String>) {
+    held(&TURNS).now(running, Instant::now());
+}
+
+/// Discards each tab gone unused for as long as [`idle`] allows. Not mid-screenshot,
+/// nor one being recorded or in a session being driven. UI thread, so nothing is
+/// shown between the look and the discard. Answers whether the tabs changed.
+pub fn sweep(pages: &mut dyn Pages) -> bool {
+    discard_idle(pages, Instant::now());
+    refresh(pages)
+}
+
+fn discard_idle(pages: &mut dyn Pages, now: Instant) {
     let tabs = pages.tabs();
     for shown in tabs.iter().filter(|t| t.shown) {
-        touch(shown.id);
+        if let Some(used) = held(&USED).get_mut(&shown.id) {
+            used.at = now;
+        }
     }
     if automation::capturing() {
         return;
     }
-    let seen = held(&SEEN).clone();
+    let used = held(&USED).clone();
+    let turns = held(&TURNS);
     let busy = |t: &&Tab| automation::parked(t.id).is_some() || automation::driving(&t.session);
-    for tab in idle(&tabs, &seen, now).filter(|t| !busy(t)) {
+    for tab in idle(&tabs, &used, &turns, now).filter(|t| !busy(t)) {
         log::debug!(
-            "discarding tab {}, unseen for {}m",
+            "discarding tab {}, unused for {}s",
             tab.id,
-            DISCARD_AFTER.as_secs() / 60
+            now.saturating_duration_since(used[&tab.id].at).as_secs()
         );
         pages.discard(tab.id);
     }
 }
 
-/// Tabs due a discard by themselves. A failed load is kept: its page costs
+/// Tabs due a discard by themselves. While its task's turn runs, one an agent uses
+/// is kept as the agent left it, however long that takes. A failed load is kept: its page costs
 /// little and the reader may be waiting on it. So is one whose page asks the
 /// reader something, and either half of a live pop-up pair, which talk through `window.opener`.
-fn idle<'a>(tabs: &'a [Tab], seen: &HashMap<i32, Instant>, now: Instant) -> impl Iterator<Item = &'a Tab> {
+fn idle<'a>(tabs: &'a [Tab], used: &HashMap<i32, Used>, turns: &Turns, now: Instant) -> impl Iterator<Item = &'a Tab> {
     let ids: HashSet<i32> = tabs.iter().map(|t| t.id).collect();
     let openers: HashSet<i32> = tabs.iter().filter_map(|t| t.opener).collect();
     let stale = |t: &Tab| {
-        seen.get(&t.id)
-            .is_some_and(|at| now.saturating_duration_since(*at) >= DISCARD_AFTER)
+        used.get(&t.id).is_some_and(|used| {
+            let sleep = if t.readers { READERS_SLEEP } else { AGENTS_SLEEP };
+            let readers_alone = t.readers && !used.driven;
+            now.saturating_duration_since(used.at) >= *MINUTE * sleep && (readers_alone || turns.done(&t.session, now))
+        })
     };
     let due: HashSet<i32> = tabs.iter().filter(|t| stale(t)).map(|t| t.id).collect();
     tabs.iter()

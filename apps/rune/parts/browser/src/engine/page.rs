@@ -113,6 +113,7 @@ pub fn view(app: &App, session: &str, tab: i64) -> Option<El> {
 impl Engine {
     /// A tab came on screen.
     fn came(&mut self, id: i32) {
+        self.tabs.change(id, |t| t.readers = true);
         if let Err(e) = self.wake(id) {
             log::debug!("browser tab {id}: {e}");
         }

@@ -2,6 +2,7 @@ use std::sync::mpsc::channel;
 
 use ui_base::json;
 use ui_base::pages::{Done, Pages, Size, Tab};
+use ui_base::store::fixture::session_json;
 
 use super::*;
 
@@ -76,4 +77,32 @@ fn a_verb_this_app_does_not_know_is_named() {
     let (kept, said) = asked(&mut app, "request", step);
     let why = said.unwrap().unwrap_err().to_string();
     assert!(kept && why.contains("levitate"), "{why}");
+}
+
+#[test]
+fn a_turn_in_any_of_a_bots_sessions_holds_their_browser() {
+    let row = |id: &str, cwd: &str, status: &str| {
+        let more = json!({ "cwd": cwd, "status": status });
+        session_json(id, id, "2026-01-01T10:00:00Z", more)
+    };
+    let mut app = App::bare();
+    app.store
+        .land_bots(json!([{ "id": "b", "name": "B", "path": "/bots/b", "created": "2026-01-01T10:00:00Z" }]));
+    app.store.land_sessions(json!([
+        row("chat", "/bots/b", "idle"),
+        row("run", "/bots/b", "in_progress"),
+        row("task", "/repo", "in_progress"),
+        row("done", "/repo", "completed"),
+    ]));
+    let held = |app: &App| {
+        let mut held: Vec<String> = working(app).into_iter().collect();
+        held.sort();
+        held
+    };
+    assert_eq!(held(&app), ["chat", "run", "task"]);
+    for id in ["run", "task"] {
+        let over = json!({ "sessionId": id, "status": "completed" });
+        app.store.event("session_status", &over);
+    }
+    assert!(held(&app).is_empty());
 }
