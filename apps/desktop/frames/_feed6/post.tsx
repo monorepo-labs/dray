@@ -1,7 +1,7 @@
 // One post at a given size. A copy, since an edit to A4 Sizes' own markup drops
 // what was changed by hand on its canvas.
-import { useRef, useState } from "react";
-import { Heart, Reply } from "lucide-react";
+import { useContext, useRef, useState } from "react";
+import { Heart } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -15,7 +15,9 @@ import { PullRequest, Words, type Feed } from "../_feed2/feed";
 import Said from "../_feed2/said";
 import type { Begun } from "../_feed3/questions";
 import { questionOf } from "../_feed3/timeline";
+import { Glyphs } from "./glyphs";
 import Questions, { ROW } from "./questions";
+import MarkRead from "./read";
 import type { Size } from "./size";
 
 type Part = { post: Post; feed: Feed; size: Size };
@@ -29,6 +31,7 @@ export default function SizedPost({ post, feed, size, begun, className }: Part &
       <div className="flex items-center gap-4">
         <Byline post={post} className="flex-1" />
         <PullRequest post={post} className="shrink-0" />
+        <MarkRead post={post} feed={feed} place="line" />
       </div>
       <div className={cn("mt-0.5 flex flex-col", size.parts)}>
         <Words post={question ? { ...post, text: question.question } : post} />
@@ -49,6 +52,7 @@ export default function SizedPost({ post, feed, size, begun, className }: Part &
 /// Always one line: a rule carries its own command, so it is what gives way.
 function Permission({ post, feed, size }: Part) {
   const { command, options } = post.permission!;
+  const { Reply } = useContext(Glyphs);
   return (
     <>
       <p className={cn(ROW, size.row, "block overflow-x-auto font-mono text-ui leading-5 whitespace-pre")}>{command}</p>
@@ -101,11 +105,12 @@ function Allow({ option, size, onPick }: { option: PermissionOption; size: Size;
   );
 }
 
-/// Like and Reply side by side at the post's left edge. Like hangs out by its own
+/// Like, Reply and Mark as read side by side at the post's left edge. Like hangs out by its own
 /// padding, so with no fill its heart lines up with the words. Reply opens the box
 /// in its own place and Like folds to its heart. A permission prompt has only the
 /// box, a question nothing.
-function Actions({ post, feed, size }: Part) {
+export function Actions({ post, feed, size }: Part) {
+  const { Reply } = useContext(Glyphs);
   const { liked, replying, draft } = feed.of(post.id);
   const question = !!(post.answers || post.questions);
   if (feed.open(post.id) && (question || !replying)) return null;
@@ -134,6 +139,7 @@ function Actions({ post, feed, size }: Part) {
           Reply
         </Button>
       )}
+      {!replying && <MarkRead post={post} feed={feed} place="row" size={size} />}
     </div>
   );
 }

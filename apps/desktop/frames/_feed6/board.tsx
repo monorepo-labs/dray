@@ -2,6 +2,7 @@
 import { TooltipProvider } from "@/components/ui/tooltip";
 
 import type { Post } from "../_feed/data";
+import { Leaving } from "../_feed/feed";
 import { useFeed, type Start } from "../_feed2/feed";
 import type { Begun } from "../_feed3/questions";
 import SizedPost from "./post";
@@ -17,7 +18,9 @@ export default function Board({ columns, start = {}, begun = {} }: { columns: { 
             {column.map(({ caption, post }) => (
               <section key={post.id} className="flex flex-col gap-4">
                 <h2 className="px-3.5 text-ui text-muted-foreground">{caption}</h2>
-                <SizedPost post={post} feed={feed} size={EVEN} begun={begun[post.id]} />
+                <Leaving on={feed.of(post.id).leaving}>
+                  <SizedPost post={post} feed={feed} size={EVEN} begun={begun[post.id]} />
+                </Leaving>
               </section>
             ))}
           </div>

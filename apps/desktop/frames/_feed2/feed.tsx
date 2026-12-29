@@ -60,7 +60,7 @@ export function useFeed(posts: Post[], start: Start = {}, still = false) {
   const shown = posts.filter((p) => !gone.has(p.id));
   return {
     posts: shown,
-    waiting: shown.filter((p) => (asks(p) ? open(p.id, mine[p.id]) : !mine[p.id].liked && !mine[p.id].said.length)).length,
+    waiting: shown.filter((p) => (asks(p) ? open(p.id, mine[p.id]) : !mine[p.id].liked && !mine[p.id].said.length && !mine[p.id].leaving)).length,
     asking: shown.filter((p) => open(p.id, mine[p.id])).map((p) => p.bot ?? p.id),
     of: (id: string) => mine[id],
     open: (id: string) => open(id, mine[id]),
@@ -72,6 +72,8 @@ export function useFeed(posts: Post[], start: Start = {}, still = false) {
     /// is still stopped on it.
     say: (id: string, text: string) =>
       patch(id, (m) => ({ said: [...m.said, text], draft: "", replying: false, left: open(id, m) ? null : MINUTE })),
+    /// Goes now, and nobody is told.
+    read: (id: string) => patch(id, () => ({ left: 0, leaving: true })),
     reply: (id: string) => patch(id, (m) => ({ replying: !m.replying })),
     write: (id: string, draft: string) => patch(id, (m) => ({ draft, left: m.left === null ? null : MINUTE })),
   };

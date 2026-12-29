@@ -20,8 +20,9 @@ Open them with the Mirror app or `mirror check feed/<name> -o out.png` from `app
 | `reach-row-4` | Rw4Jx | The sidebar row, wide and folded |
 | `question-card-one-4` | Cq4Un | The question card in a chat, one answer |
 | `question-card-several-4` | Cq4Sv | The question card in a chat, several answers |
+| `icons-4` | Ic4Nz | The icons that were compared. Picked: the filled arrow and the open book |
 
-Their parts are in `frames/_feed6`: `size.ts` has the sizes, `post.tsx` the post, `questions.tsx` the rows, `card.tsx` the card in a chat. Older frames without a `-4` are earlier rounds. Don't build from them.
+Their parts are in `frames/_feed6`: `size.ts` has the sizes, `post.tsx` the post, `questions.tsx` the rows, `card.tsx` the card in a chat, `read.tsx` Mark as read, `glyphs.tsx` the icons. Older frames without a `-4`, and `sizes-4` and `read-4`, are earlier rounds. Don't build from them.
 
 ## What it is
 
@@ -43,6 +44,7 @@ One post per update.
 ### A post leaves
 
 - About a minute after a like, a reply or an answer. Until then it stays, so the reader can like it and still write.
+- At once after Mark as read.
 - A permission prompt with a reply stays until it is answered. A reply never answers it.
 - A post nobody has acted on stays.
 
@@ -52,6 +54,7 @@ One post per update.
 |---|---|---|
 | Like | Work done, work to review | Sends a like to that chat, as a reaction to the message. Never merges anything. The heart turns red, the label stays "Like", nothing moves |
 | Reply | Beside Like | Opens the input in its own place. Like folds to its heart |
+| Mark as read | After Reply, on work done and work to review | Clears the post at once. Sends nothing to the bot or task |
 | Reply icon | Right after Deny | Opens and closes the input under the buttons |
 | Send, or Return | The input | Sends a message to that bot or task. Shows as "You: …" and closes the input |
 | Allow once, Always allow, Deny | Permission prompt | Answers it. The buttons go, the command stays, "You: Allow once" shows |
@@ -63,6 +66,7 @@ One post per update.
 | Skip | Every question | Skips it |
 
 - An open question or prompt has no Like. A question has no Reply.
+- Questions and permission prompts have no Mark as read: they are answered or skipped.
 - Work ready to merge has no merge button and no line about merging.
 - There is no dislike. The reader says it in a reply.
 
@@ -86,7 +90,7 @@ One post per update.
 |---|---|---|---|
 | Allow once, Always allow, Deny, Answer | 34 | lg (10) | 12 each side. Answer is at least 80 wide |
 | Reply icon | 34 × 34 | lg | Icon 16 |
-| Like, Reply | 34 | lg | 9 left, 12 right, icon 16, gap 6 |
+| Like, Reply, Mark as read | 34 | lg | 9 left, 12 right, icon 16, gap 6 |
 | Skip | 34 | lg | 14 each side, so its word lines up with the rows' words |
 | Option rows, command box | 36 | lg | 14 each side, 7 above and below. Rows grow when words wrap |
 | Reply input | 36 | lg | 14 left, 3 right |
@@ -99,6 +103,16 @@ One post per update.
 - **With the input open, the heart is 36 × 36** and stays where it was. The input starts 6 after it.
 - **The prompt's buttons stay on one row.** Always allow gives way: its text ends in "…" and the whole of it is in a tooltip, only when cut. A long command scrolls sideways.
 - Rune's `Button` has 32, 28 and 24 today, so 34 is a new size there.
+
+**Icons.** All filled, 16 × 16.
+
+| | Icon |
+|---|---|
+| Like | Lucide's `heart`, filled as well as stroked |
+| Reply, and the icon after Deny | The app's reply arrow, filled. Drawn for this: `ReplyFilled` in [`_feed6/glyphs.tsx`](../_feed6/glyphs.tsx) |
+| Mark as read | Heroicons 16 solid `BookOpenIcon`, from the filled set the app already uses |
+
+Rune has neither the arrow nor the book yet. Its `scripts/icons.mjs` draws `crates/icons/src/generated.rs` from what the React app imports.
 
 **Question card in a chat.** Same rows, buttons and gaps. 448 wide at most. Each row ends in its number, a 20 × 20 keycap.
 
@@ -129,8 +143,8 @@ No literal colours anywhere. That is what makes every palette work.
 | Allow once, Answer | The app's `Default` button: `button-primary`, shadow `--shadow-button` |
 | Always allow | `Outline` |
 | Deny | `Destructive` |
-| Like, Reply, Reply icon, Skip | `Ghost`: no fill, no border until hovered. The Reply icon keeps its fill while the input is open |
-| Heart, reply arrow | `muted-foreground`. Liked: `destructive`. The heart is always filled |
+| Like, Reply, Mark as read, Reply icon, Skip | `Ghost`: no fill, no border until hovered. The Reply icon keeps its fill while the input is open |
+| Heart, arrow, book | `muted-foreground`. A liked heart: `destructive` |
 | Rows, command box | `muted` at 50%, no shadow |
 | Row hovered, picked, or being typed in | `muted` |
 | Tick box | Border `foreground` at 25%. Ticked: `primary`, check `primary-foreground` |
@@ -159,6 +173,7 @@ Nobody asked for these and nobody objected. Keep them unless told otherwise, and
 - **Leaving:** fades out in 180ms. Its room closes in 300ms, starting 120ms in, on `cubic-bezier(.3, .7, .2, 1)`.
 - **A like:** the heart grows in from half its size in 300ms.
 - **Closing the input:** Escape, or leaving it empty. The window losing focus does not close it.
+- **Mark as read** stays after a like or a reply, to clear the post before its minute is up. It is hidden while the input is open.
 - **After an answer:** a question gets Like alone. A permission prompt gets Like and Reply. A skip shows as "You: Skipped".
 - **Return in the chat card** sends a question with several answers.
 - **Name line:** a bot's post has the bot, then the task. A task with no bot has its own title and face, then the project. Name, task and pull request number underline when hovered.
@@ -179,8 +194,8 @@ Nobody asked for these and nobody objected. Keep them unless told otherwise, and
 
 5. In what order are they? A4 Timeline's order was picked to fit every kind on one screen.
 6. What counts as done, and what as work to review, for a task with no bot?
-7. What happens to a post when the reader answers, or reads it, in the chat instead?
-8. Can a post be cleared without a like, a reply or an answer?
+7. What happens to a post when the reader answers it in the chat instead?
+8. Does Mark as read also mark the chat read in the sidebar? And does reading the chat clear the post?
 9. Do posts, and the minute, survive a restart? Are they the same on the phone and on another computer?
 10. What do the name, the task and the pull request number open?
 11. What shows when a server is offline, or an answer fails to send?
@@ -193,7 +208,7 @@ Nobody asked for these and nobody objected. Keep them unless told otherwise, and
 
 **The rest**
 
-15. ⌘J for the Feed is drawn on the row but was never agreed. Nor were keys to move between posts, like or reply.
+15. ⌘J for the Feed is drawn on the row but was never agreed. Nor were keys to move between posts, like, reply or mark as read.
 16. Does the reply take pictures, @bots, /skills or more than one line? It is drawn as one line of text with a mic.
 17. How it looks in a window narrower than 600, or beside an open panel.
 18. How several pictures, or a very tall one, are shown in one post.
