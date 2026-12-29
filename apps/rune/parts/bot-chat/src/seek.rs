@@ -12,6 +12,7 @@ use ui_base::{Action, App};
 use crate::State;
 use crate::chat::{Chat, Cursor, Further, Line, chat, cursor, read_further};
 use crate::items::{Item, Row, task_context};
+use crate::run;
 use crate::scroll;
 use crate::view::row_key;
 
@@ -68,13 +69,7 @@ pub fn stop(app: &mut App) {
 pub fn context(chat: &Chat, task: &str) -> Option<Range<usize>> {
     let keys: HashSet<String> = task_context(&chat.items, task);
     let has = |line: &Line| match line {
-        Line::Row {
-            row: Row::One(item), ..
-        } => keys.contains(item.key()),
-        Line::Row {
-            row: Row::Talk { items, .. },
-            ..
-        } => items.iter().any(|i| keys.contains(i.key())),
+        Line::Row { row, .. } => row.items().iter().any(|i| keys.contains(i.key())),
         _ => false,
     };
     let first = chat.lines.iter().position(has)?;
@@ -129,6 +124,7 @@ pub fn go_on(app: &mut App, session: &str, tx: &mut Tx) -> bool {
             if let Some(lines) = context(&chat, task) {
                 app.part_mut::<State>().seek.hunt = None;
                 scroll::leave_end(app, session, tx);
+                open_runs(app, &chat.lines[lines.clone()]);
                 let gap = if lines.start == 0 { 0.0 } else { crate::view::GAP };
                 tx.scroll_key_to(row_key(app, &chat.lines[lines.start]), JUMP_PAD + BAND[1] - gap);
                 light(app, task);
@@ -153,6 +149,19 @@ pub fn go_on(app: &mut App, session: &str, tx: &mut Tx) -> bool {
         app.act(Action::OpenTask { id, alone: false }, tx);
     }
     true
+}
+
+/// Opens what is folded among `lines`, so what was jumped to is on screen.
+fn open_runs(app: &mut App, lines: &[Line]) {
+    for line in lines {
+        if let Line::Row {
+            row: Row::Learned { key, .. } | Row::Started { key, .. },
+            ..
+        } = line
+        {
+            run::set_open(app, key, true);
+        }
+    }
 }
 
 fn light(app: &mut App, task: &str) {

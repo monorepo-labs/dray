@@ -23,7 +23,8 @@ fn reply(n: u64, at: &str) -> Event {
 
 /// Each line by its kind and the event under it, a tight one with a `^`.
 fn drawn(events: &[Event], new_from: Option<&str>) -> Vec<String> {
-    let of = lines(&items(events, &mut Commands::default()), new_from, |e| e.id.clone());
+    let items = items(events, &mut Commands::default());
+    let of = lines(&items, new_from, &HashSet::new(), |e| e.id.clone());
     let name = |line: &Line| match line {
         Line::New => "new".into(),
         Line::Time { row, .. } => format!("time {row}"),

@@ -926,6 +926,8 @@ The reply being written stands as it will land: its buttons' room beside it, the
 
 It draws `Place::Waiting` after the waiting prompts. `Action::LightTask(task)` jumps to the bot's reply about a task.
 
+Runs of lessons and of started tasks fold as messages to tasks do, which React does not do. `src/run.rs` holds what is open.
+
 Left:
 
 - `transcript` takes replies, quotes and the jump from `ui-talk`, and still draws the reader's bubble itself: `body` and `ui-talk`'s `said` are nearly one, as are the two scrollers.
