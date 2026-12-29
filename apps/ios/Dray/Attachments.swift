@@ -668,7 +668,8 @@ struct AttachTile: View {
                 if let thumb = item.thumb {
                     Image(uiImage: thumb).resizable().scaledToFill()
                 } else if let path = item.remote, item.kind == .picture {
-                    RemoteImage(ref: ImageRef(path: path, url: nil, mimeType: nil), fill: true)
+                    RemoteImage(ref: ImageRef(path: path, url: nil, mimeType: nil),
+                                room: CGSize(width: Self.height, height: Self.height), fill: true)
                 } else {
                     Theme.raised
                 }

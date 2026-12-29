@@ -134,7 +134,7 @@ struct BotAttachments: View {
             HStack(spacing: 10) {
                 Group {
                     if let ref = item.image {
-                        RemoteImage(ref: ref, fill: true)
+                        RemoteImage(ref: ref, room: CGSize(width: 36, height: 36), fill: true)
                     } else {
                         Theme.raised.overlay { Image(systemName: "play.fill").font(.system(size: 12)).foregroundStyle(Theme.secondary) }
                     }

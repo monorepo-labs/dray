@@ -58,7 +58,10 @@ struct ImageViewer: View {
     let close: () -> Void
     @State private var shots: [Shot]
     @State private var page: Int
-    @State private var images: [ImageRef: UIImage]
+    /// Whole pictures, held for as long as the viewer is up.
+    @State private var images: [ImageRef: UIImage] = [:]
+    /// What the transcript already drew, on the first frame and until the whole one is in.
+    @State private var standIns: [ImageRef: UIImage]
     @State private var failed: Set<ImageRef> = []
     @State private var zoomed = false
     /// Decided on a drag's first move: sideways pages, up or down is a dismiss.
@@ -77,9 +80,8 @@ struct ImageViewer: View {
         self.remove = remove
         self.close = close
         _page = State(initialValue: start)
-        // Whatever the transcript already drew, on the first frame.
-        _images = State(initialValue: Dictionary(shots.compactMap { shot in
-            ImageLoader.cached(shot.ref, server).map { (shot.ref, $0) }
+        _standIns = State(initialValue: Dictionary(shots.compactMap { shot in
+            ImageLoader.standIn(shot.ref, server).map { (shot.ref, $0) }
         }) { a, _ in a })
     }
 
@@ -103,11 +105,16 @@ struct ImageViewer: View {
         .statusBarHidden(!chrome)
         .animation(Theme.motion, value: chrome)
         .onAppear { withAnimation(Theme.motion) { shown = true } }
-        // Each page on its own, so a slow link never holds up the rest.
+        // Each page on its own, so a slow link never holds up the rest. Only the one opened on
+        // during the fade: decoding them all then drops frames.
         .task {
+            let start = page
             await withTaskGroup(of: Void.self) { group in
-                for shot in shots where images[shot.ref] == nil {
-                    group.addTask { await load(shot.ref) }
+                for i in shots.indices {
+                    group.addTask { [ref = shots[i].ref] in
+                        if i != start { try? await Task.sleep(for: .milliseconds(300)) }
+                        await load(ref)
+                    }
                 }
             }
         }
@@ -134,9 +141,11 @@ struct ImageViewer: View {
         .accessibilityIdentifier("image-pager")
     }
 
+    private func picture(_ ref: ImageRef) -> UIImage? { images[ref] ?? standIns[ref] }
+
     @ViewBuilder
     private func pageView(_ i: Int, current: Bool, dragging: Bool) -> some View {
-        if let image = images[shots[i].ref] {
+        if let image = picture(shots[i].ref) {
             ZoomingImage(image: image, rounded: current && dragging,
                          zoomed: current ? $zoomed : .constant(false))
                 .shadow(color: current && dragging ? Theme.Viewer.shadow : .clear,
@@ -212,9 +221,11 @@ struct ImageViewer: View {
                 .buttonStyle(GlassCircleStyle())
                 .accessibilityLabel("Share")
             } else {
+                // Only the whole picture is worth sharing. Not dimmed for the moment it takes.
+                let coming = standIns[shots[current].ref] != nil && !failed.contains(shots[current].ref)
                 Button {} label: { Image(systemName: "square.and.arrow.up") }
                     .buttonStyle(GlassCircleStyle())
-                    .disabled(true)
+                    .disabled(!coming)
                     .accessibilityLabel("Share")
             }
         }
@@ -270,7 +281,7 @@ struct ImageViewer: View {
     private func thumb(_ i: Int, current: Bool) -> some View {
         let radius = Theme.Radius.sm, gap = Theme.Viewer.ringGap, ring = Theme.Viewer.ring
         return Group {
-            if let image = images[shots[i].ref] {
+            if let image = picture(shots[i].ref) {
                 Image(uiImage: image).resizable().scaledToFill()
             } else {
                 Theme.card.overlay {
@@ -379,9 +390,13 @@ private struct ZoomingImage: UIViewRepresentable {
         let binding = $zoomed
         view.onZoom = { if binding.wrappedValue != $0 { binding.wrappedValue = $0 } }
         if view.imageView.image !== image {
+            // The whole picture taking its stand-in's place, which may already be zoomed.
+            let same = view.imageView.image.map { abs($0.size.width / $0.size.height - image.size.width / image.size.height) < 0.02 } ?? false
             view.imageView.image = image
-            view.setZoomScale(1, animated: false)
-            view.setNeedsLayout()
+            if !same {
+                view.setZoomScale(1, animated: false)
+                view.setNeedsLayout()
+            }
         }
         view.imageView.layer.cornerRadius = rounded ? Theme.Radius.lg : 0
     }

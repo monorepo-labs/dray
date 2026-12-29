@@ -271,7 +271,7 @@ private struct Bubble: View {
                 // One picture, the rest a stack of cards peeking out under it: Dray's chat holds them all.
                 let behind = min(reply.images.count - 1, 2)
                 // Clipped before the frame, so the corners are the picture's and not the bubble's.
-                RemoteImage(ref: first)
+                RemoteImage(ref: first, room: CGSize(width: CGFloat.infinity, height: 220))
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .background {
                         ForEach((0..<behind).reversed(), id: \.self) { i in

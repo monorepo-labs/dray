@@ -292,7 +292,7 @@ private struct Thumbnails: View {
         ThumbnailRow(spacing: 4) {
             ForEach(Array(images.enumerated()), id: \.offset) { i, ref in
                 Button { view(images, i) } label: {
-                    RemoteImage(ref: ref, fill: true)
+                    RemoteImage(ref: ref, room: CGSize(width: 44, height: 44), fill: true)
                         .frame(width: 44, height: 44)
                         .clipShape(RoundedRectangle(cornerRadius: 8))
                         .contentShape(Rectangle())
@@ -345,7 +345,7 @@ private struct MessageText: View {
                     let ref = ImageRef(path: nil, url: url, mimeType: nil)
                     // Clipped before the frame, so the corners are the picture's and not the column's.
                     Button { view([ref], 0) } label: {
-                        RemoteImage(ref: ref)
+                        RemoteImage(ref: ref, room: CGSize(width: 200, height: 120))
                             .clipShape(RoundedRectangle(cornerRadius: 8))
                             .frame(maxWidth: 200, maxHeight: 120, alignment: .leading)
                     }
