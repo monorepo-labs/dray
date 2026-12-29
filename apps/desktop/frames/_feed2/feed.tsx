@@ -41,7 +41,7 @@ export function useFeed(posts: Post[], start: Start = {}, still = false) {
       setMine((all) => {
         const next = { ...all };
         for (const [id, m] of Object.entries(all)) {
-          if (m.left === null || m.leaving || m.draft) continue;
+          if (m.left === null || m.leaving || m.draft.trim()) continue;
           next[id] = m.left <= 1 ? { ...m, left: 0, leaving: true } : { ...m, left: m.left - 1 };
         }
         return next;

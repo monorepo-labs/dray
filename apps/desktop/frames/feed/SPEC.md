@@ -43,11 +43,12 @@ One post per update, newest first. A finished post is the chat's unread last mes
 
 ### A post leaves
 
-- About a minute after a like, a reply or an answer. Until then it stays, so the reader can like it and still write.
+- 15 seconds after a response: a like, a reply, an answer, a skip, an allow or a deny. Until then it stays, so the reader can like it and still write.
+- Opening the reply input stops that post's timer, before anything is typed. Sending the reply starts 15 seconds again, and so does closing the input without sending. Words left in it then go to the chat's own box as the post leaves.
 - At once after Mark as read.
 - When the reader reads the chat of a finished post.
 - When a question or prompt is answered in the chat instead.
-- A question or prompt stays until it is answered, in the Feed or in the chat. A reply never answers it.
+- A question or prompt stays until it is answered, in the Feed or in the chat. A reply never answers a card. A question a bot asks in a message has no Skip and nothing to dismiss it with: a reply is its answer.
 - Any other post stays.
 
 ## What each button does
@@ -68,7 +69,7 @@ One post per update, newest first. A finished post is the chat's unread last mes
 | Skip | Every question | Skips it |
 
 - A like is the same 👍 as in the chat, with all it means there: to a bot with Auto merge on, it is the go-ahead to merge.
-- A question or prompt has no Like, before or after its answer. A question has no Reply.
+- A question or prompt has no Like, before or after its answer. A question card has no Reply; a question in a bot's message has only that.
 - Once answered, only the answer shows: no Like, no Reply. A prompt keeps its command.
 - Questions and permission prompts have no Mark as read: they are answered or skipped.
 - Work ready to merge has no merge button and no line about merging.
@@ -99,7 +100,7 @@ One post per update, newest first. A finished post is the chat's unread last mes
 | Skip | 34 | lg | 14 each side, so its word lines up with the rows' words |
 | Option rows, command box | 36 | lg | 14 each side, 7 above and below. Rows grow when words wrap |
 | Reply input | 36 | lg | 14 left, 3 right |
-| Mic, Send | 28 × 28 | sm (6) | Icon 16, 4 apart, 4 from the edge |
+| Mic, Send | 28 × 28 | Full: circles, as in the chat composer | Icon 16, 4 apart, 4 from the edge all round. The frames draw them square, and this wins |
 | Answer, small | 24 | md (8) | 8 each side |
 | Tick box | 16 | 5 | Check 12. Gap 10 to the words |
 | Picture, video | 520 wide | 2xl (18) | Hairline drawn over its edge |
@@ -174,7 +175,6 @@ No literal colours anywhere. That is what makes every palette work.
 
 Nobody asked for these and nobody objected. Keep them unless told otherwise, and say so in the PR.
 
-- **The minute:** counted from the last thing the reader did. It waits while there is unsent text.
 - **Leaving:** fades out in 180ms. Its room closes in 300ms, starting 120ms in, on `cubic-bezier(.3, .7, .2, 1)`.
 - **A like:** the heart grows in from half its size in 300ms.
 - **Closing the input:** Escape, or leaving it empty. The window losing focus does not close it.
@@ -190,12 +190,12 @@ Nobody asked for these and nobody objected. Keep them unless told otherwise, and
 
 **Like**
 
-1. Does a second click take the like back, and does the post then stay? The frames say yes to both. The app can replace a reaction, not remove one, and a message can't be unsent.
+1. Settled: a like can't be taken back. A second click does nothing, and the heart stays red.
 
 **Posts**
 
 2. When is a finished post work to review? The only difference drawn is the pull request number.
-3. Does the minute survive a restart? Are posts the same on the phone and on another computer?
+3. Do the 15 seconds survive a restart? Are posts the same on the phone and on another computer?
 4. What do the name, the task and the pull request number open?
 5. What shows when a server is offline, or an answer fails to send?
 6. What happens to a half-written reply when its prompt is answered? The frames drop it.
