@@ -25,7 +25,7 @@ Rune's API is new. Look a call up at the commit `Cargo.toml` pins before saying 
 11. **A long list not in `virtual_rows`, or with `.scroll(…)` on that same element and not on a parent**: every row is built on every redraw. Without `.growth(…)` on it, or with other children beside the rows, it panics.
 12. **Two siblings with one key, or a child that comes and goes among others without keys**: Rune tells siblings apart by key, else by place, so focus, scroll and hover move to the wrong one.
 13. **`app.float`, or a menu that calls it, from inside a `virtual_rows` row**: rows are built after the window has gathered what floats, so it never shows. Float it from outside the list.
-14. **`.animated_changes()` or `.transition(…)` on something React doesn't animate**: the window lands every change in one frame on purpose, and going to another place must take one.
+14. **`.animated_changes()` or `.transition(…)` on something nobody asked to animate**: the window lands every change in one frame on purpose, and going to another place must take one.
 15. **`on_quit` or `on_window_pointer` set in `Part::window`**: Rune keeps one of each, so one set there takes another's away, or is never called. Use `Part::quit` and `Part::pointer`.
 16. **Opening something from `on_hover_change` alone**: it also fires when a page appears under a pointer that lies still. Wait for `on_pointer_move`, as the kit's tooltip does.
 17. **`scroll_to…` used to hold the reader's place while content changes**: it stops a scroll under way. `tx.keep_on_screen(key)` doesn't.
@@ -42,4 +42,4 @@ Rune's API is new. Look a call up at the commit `Cargo.toml` pins before saying 
 ## Ours to keep
 
 24. **One of the `rune` or OpenCode `rev`s moved alone, or as part of other work**: all of them move together, in a PR of their own, or Rune is built twice and the two don't fit.
-25. **A colour written as a literal where React uses a token**: it is wrong in the other palettes. Take it from `app.look()`.
+25. **A colour written as a literal where the theme has a token**: it is wrong in the other palettes. Take it from `app.look()`.
