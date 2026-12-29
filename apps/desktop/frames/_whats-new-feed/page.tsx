@@ -6,7 +6,7 @@ import "./page.css";
 
 export const LINE = "Everything that needs you, in one place.";
 
-export default function Page({ picture, title = "Feed" }: { picture: string; title?: string }) {
+export default function Page({ picture, title = "Feed", action }: { picture: string; title?: string; action?: string }) {
   return (
     <TooltipProvider>
       <div className="h-[900px] w-[1440px]" />
@@ -18,11 +18,11 @@ export default function Page({ picture, title = "Feed" }: { picture: string; tit
               title,
               body: LINE,
               media: [{ kind: "image", url: picture, alt: LINE }],
-              highlight: { apps: ["desktop"], action: null },
+              highlight: { apps: ["desktop"], action: action ? { label: action, target: "settings/labs" } : null },
             },
           },
         ]}
-        actionFor={() => null}
+        actionFor={() => () => {}}
         onClose={() => {}}
       />
     </TooltipProvider>

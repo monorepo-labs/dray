@@ -4,7 +4,7 @@ import ReactDOM from "react-dom/client";
 import WhatsNewPage from "@/components/WhatsNewPage";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { NEXT_RELEASE } from "@/demo/whatsNewData";
-import { isSettingsTab } from "@/lib/settingsTabs";
+import { ALL_SETTINGS_TABS } from "@/lib/settingsTabs";
 import "../App.css";
 
 /// The real What's New page on the next release's highlights (`NEXT_RELEASE`),
@@ -23,10 +23,11 @@ function Demo() {
   return <WhatsNewPage highlights={NEXT_RELEASE} actionFor={actionFor} onClose={() => setOpen(false)} />;
 }
 
-/// A settings tab this build lacks draws no link in the app, so none here.
+/// A settings tab no build has draws no link. Asked of every tab, not of this
+/// browser's own: Labs is the app's alone.
 function actionFor(target: string): (() => void) | null {
   const tab = /^settings\/(.+)$/.exec(target)?.[1];
-  return tab && !isSettingsTab(tab) ? null : () => {};
+  return tab && !ALL_SETTINGS_TABS.some((t) => t === tab) ? null : () => {};
 }
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
