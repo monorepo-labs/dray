@@ -24,7 +24,7 @@ for t in tear/*/Cargo.toml; do cargo update --workspace --manifest-path "$t"; do
 
 **Manifests only ever move forward** (`promote` in [release.yml](../../../.github/workflows/release.yml)). The beta line run *ahead* of stable for its whole life, so an unconditional `cp` let a stable hotfix overwrite `beta.json` with an older version. The guard is the same semver comparison the plugin makes, prerelease rules included, in inline node — **not `sort -V`**, which put `0.9.4-beta.2` *above* `0.9.4`. Equal versions rewrite; a missing manifest is written, never an error; a release moving nothing skip the commit.
 
-**From the first `rune-v*` tag on, `beta.json` belong to the Rune app** (`apps/rune/packaging/README.md`, on that app's own branch until `main` has it). It hold a `1.0.0-beta.N`, above every version here, so `promote` leave it alone: a `v*` release, beta or stable, reach no Beta reader any more.
+**From the first `rune-v*` tag on, `beta.json` belong to the Rune app** ([its packaging README](../../rune/packaging/README.md)). It hold a `1.0.0-beta.N`, above every version here, so `promote` leave it alone: a `v*` release, beta or stable, reach no Beta reader any more.
 
 **The Rune app's first stable version is 0.53.0, and its betas before that are `1.0.0-beta.1` to `.4`.** So `beta.json` stay at beta.4 for good. This app and beta.1 to beta.3 read it, and beta.4 take them on: it and all after it read Beta from `rune-beta.json`, and sort `1.0.0-beta.N` right below 0.53.0 (`place` in [releases.rs](../src-tauri/src/releases.rs), which a server's own check go by too). **No CLI release with that check before beta.4 is out**: `rune-beta.json` come with it, and until then every hourly check would fall back to GitHub's API.
 

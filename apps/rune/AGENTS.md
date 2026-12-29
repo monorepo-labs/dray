@@ -1,8 +1,8 @@
 # Working on the Rune app
 
-Dray's desktop app, drawn natively by [Rune](https://github.com/anomalyco/rune). It must look and act exactly like the React app in `apps/desktop`. A debug build owns no server: it attaches to a running `dray-serve`, as the phones do. An installed one keeps its own ([packaging](packaging/README.md#the-server)).
+Dray's desktop app from 0.53.0 on, drawn natively by [Rune](https://github.com/anomalyco/rune). It was ported from the React app in `apps/desktop`, which stays, and must look and act like it. Work on it goes to `main`. A debug build owns no server: it attaches to a running `dray-serve`, as the phones do. An installed one keeps its own ([packaging](packaging/README.md#the-server)).
 
-You were given one job from [PARTS.md](PARTS.md). Read that section, its notes in `port/`, then this file.
+[PARTS.md](PARTS.md) says which crate holds which screen. Read the section of what you change, its notes in `port/`, then this file.
 
 ## Layout
 
@@ -86,18 +86,12 @@ node scripts/parts.mjs             # if you moved a file between jobs
 cargo build --workspace            # the whole app still builds
 ```
 
-Then search the other Rune PRs' "Needs" for your job's name, and cover what they ask of you. Needs for a job already merged go to the integrators.
-
-```bash
-gh pr list --base worktree-ivory-topaz-lagoon --state all --limit 300 --json number,title,body
-```
-
 Check your diff against the review rules, @REVIEW.md: each is a mistake made here before.
 
 Update your section of PARTS.md, then open the PR:
 
 ```bash
-gh pr create --draft --base worktree-ivory-topaz-lagoon
+gh pr create --draft --base main
 ```
 
 Greptile reviews every Rune PR, with these rules and Rune's source ([.greptile](.greptile/config.json)).
