@@ -336,7 +336,7 @@ impl Engine {
     }
 }
 
-/// One run over a whole recording, pauses trimmed. Blocking.
+/// One run over a whole recording, pauses trimmed where the model wants that. Blocking.
 ///
 /// Shared by [`Engine::transcribe`] and the live decoder's fallback, so a
 /// stream that could not answer reads the audio exactly as the batch run does.
@@ -350,7 +350,7 @@ pub(super) fn run_whole(session: &mut Session, audio: Vec<f32>) -> Result<String
     if audio.len() < super::vad::TARGET_RATE as usize / 4 {
         return Ok(String::new());
     }
-    let audio = super::vad::trim_silence(audio);
+    let audio = if session.hears_pauses() { audio } else { super::vad::trim_silence(audio) };
     let runs = if session.takes_long_audio() {
         vec![0..audio.len()]
     } else {

@@ -115,7 +115,7 @@ fn decode(
     choice: Choice,
 ) -> (Session, Option<(oneshot::Sender<Heard>, Heard)>) {
     loop {
-        let mut stretch = Stretch::new(tap);
+        let mut stretch = Stretch::new(tap, session.hears_pauses());
         let mut stream = session.stream();
 
         let ask = loop {
@@ -183,21 +183,22 @@ fn feed(stream: &mut Option<Stream<'_>>, speech: &[f32]) {
     }
 }
 
-/// One stretch of a recording on its way to 16kHz mono speech.
+/// One stretch of a recording on its way to 16kHz mono, its pauses cut unless
+/// the model hears them itself.
 struct Stretch {
     channels: u16,
     resampler: Resampler,
-    gate: Gate,
+    gate: Option<Gate>,
     /// Everything heard, at 16kHz, for the batch run if the stream fails.
     heard: Vec<f32>,
 }
 
 impl Stretch {
-    fn new(tap: &Tap) -> Self {
+    fn new(tap: &Tap, hears_pauses: bool) -> Self {
         Self {
             channels: tap.channels,
             resampler: Resampler::new(tap.rate),
-            gate: Gate::default(),
+            gate: (!hears_pauses).then(Gate::default),
             heard: Vec::new(),
         }
     }
@@ -206,7 +207,14 @@ impl Stretch {
     fn push(&mut self, raw: &[f32]) -> Vec<f32> {
         let audio = self.resampler.push(&to_mono(raw, self.channels));
         self.heard.extend_from_slice(&audio);
-        self.gate.push(&audio)
+        self.gated(audio)
+    }
+
+    fn gated(&mut self, audio: Vec<f32>) -> Vec<f32> {
+        match &mut self.gate {
+            Some(gate) => gate.push(&audio),
+            None => audio,
+        }
     }
 
     /// The speech in the last raw samples, and whatever the filters held back.
@@ -214,8 +222,33 @@ impl Stretch {
         let mut speech = self.push(raw);
         let tail = self.resampler.finish();
         self.heard.extend_from_slice(&tail);
-        speech.extend(self.gate.push(&tail));
-        speech.extend(self.gate.finish());
+        speech.extend(self.gated(tail));
+        if let Some(gate) = &mut self.gate {
+            speech.extend(gate.finish());
+        }
         speech
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A model that ends sentences on silence is fed all of it; the rest, speech alone.
+    #[test]
+    fn pauses_reach_only_a_model_that_hears_them() {
+        let audio = super::super::recordings::decode(include_bytes!("fixtures/pause.wav")).unwrap();
+        let tap = Tap::new(1, super::super::vad::TARGET_RATE);
+
+        let mut whole = Stretch::new(&tap, true);
+        let mut fed = whole.push(&audio);
+        fed.extend(whole.close(&[]));
+        assert_eq!(fed, whole.heard);
+
+        let mut cut = Stretch::new(&tap, false);
+        let mut speech = cut.push(&audio);
+        speech.extend(cut.close(&[]));
+        assert_eq!(cut.heard, whole.heard);
+        assert!(speech.len() < fed.len());
     }
 }

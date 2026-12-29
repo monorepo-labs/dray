@@ -57,6 +57,13 @@ impl Session {
         }
     }
 
+    /// Whether it wants the pauses left in. TinyASR skips silence itself, and
+    /// ends a sentence on it: trimmed, a long pause never reads as one, and the
+    /// first word after it could go missing.
+    pub fn hears_pauses(&self) -> bool {
+        matches!(self, Session::Tiny(_))
+    }
+
     /// One run over 16kHz mono audio. Blocking.
     pub fn run(&mut self, audio: &[f32]) -> Result<String> {
         match self {
