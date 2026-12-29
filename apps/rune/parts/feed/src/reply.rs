@@ -21,6 +21,7 @@ pub fn composer(key: &str) -> String {
     format!("feed/{key}")
 }
 
+/// The key of a post's reply box.
 pub fn field_key(key: &str) -> String {
     format!("feed/reply/{key}")
 }
@@ -39,6 +40,7 @@ pub fn editor() -> Editor {
     Editor::new(Rc::new(|text| vec![Segment::new(Kind::Text, text)]))
 }
 
+/// Opens a post's reply box, or shuts it.
 pub fn toggle(app: &mut App, key: &str, tx: &mut Tx) {
     let Some(item) = find(app, key) else { return };
     if item.mine.replying {
@@ -87,7 +89,11 @@ pub fn tidy(app: &mut App, tx: &mut Tx) -> bool {
     if moved {
         // What waited above the box the caret was in may go.
         state.writing = writing;
+        let nothing_held = state.writing.is_none() && state.hovered.is_none();
         items::sweep(app);
+        if nothing_held {
+            items::let_go(app, tx);
+        }
     }
     moved || !left.is_empty()
 }
@@ -97,6 +103,7 @@ fn named<'a>(app: &'a mut App, composer: Option<&str>) -> Option<&'a mut Item> {
     find(app, composer?.strip_prefix("feed/")?)
 }
 
+/// Adds dictated or handed-over words to a post's box. False where it has none.
 pub fn append(app: &mut App, composer: Option<&str>, words: &str, tx: &mut Tx) -> bool {
     let Some(item) = named(app, composer) else {
         return false;
@@ -113,6 +120,7 @@ pub fn append(app: &mut App, composer: Option<&str>, words: &str, tx: &mut Tx) -
     true
 }
 
+/// Puts `new` in place of `old` in a post's box, or adds it where `old` is gone.
 pub fn replace(app: &mut App, composer: Option<&str>, old: &str, new: &str, tx: &mut Tx) -> bool {
     let editor = named(app, composer).and_then(|i| i.mine.editor.as_mut());
     let Some(editor) = editor else { return false };
@@ -177,6 +185,7 @@ fn typed(app: &mut App, key: &str, event: &KeyEvent, tx: &mut Tx) -> bool {
     }
 }
 
+/// A post's reply box, while it is open.
 pub fn draw(app: &App, item: &Item) -> Option<El> {
     let editor = item.mine.editor.as_ref().filter(|_| item.mine.replying)?;
     let look = app.look();

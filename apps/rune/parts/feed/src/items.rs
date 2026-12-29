@@ -8,7 +8,7 @@ use ui_base::App;
 use ui_editor::Editor;
 
 use crate::gather::{About, Body, Fresh, Who};
-use crate::posts::Post;
+use crate::posts::{Post, What, question_key};
 use crate::{State, on_screen, state, view};
 
 /// How long a post stays once the reader has dealt with it.
@@ -119,6 +119,7 @@ impl Item {
     }
 }
 
+/// The post with this key.
 pub fn find<'a>(app: &'a mut App, key: &str) -> Option<&'a mut Item> {
     let items = &mut app.part_mut::<State>().items;
     items.iter_mut().find(|i| i.post.key == key)
@@ -141,14 +142,29 @@ pub fn shown(state: &State) -> usize {
     state.opened.max(STEP).max(least).min(state.items.len())
 }
 
+/// A question left before its message was known goes by its own key, and keeps it
+/// once the message is: a new one would take the reader's words with the old.
+fn settle_key(items: &[Item], post: &mut Post) {
+    let here = |key: &str| items.iter().any(|i| i.post.key == key);
+    if let What::Said { questions, .. } = &post.what
+        && !here(&post.key)
+        && let Some(key) = questions.iter().map(|q| question_key(q)).find(|k| here(k))
+    {
+        post.key = key;
+    }
+}
+
 /// Takes in the posts there are now. One the reader is on, or writes in, stays
 /// where it is on screen whatever comes in above it.
 pub fn merge(app: &mut App, fresh: Vec<Fresh>, tx: &mut Tx) {
     let shown = on_screen(app);
     let state = app.part_mut::<State>();
-    state.items.iter_mut().for_each(|i| i.gone = true);
     let mut came = Vec::new();
-    for fresh in fresh {
+    for item in &mut state.items {
+        item.gone = true;
+    }
+    for mut fresh in fresh {
+        settle_key(&state.items, &mut fresh.post);
         let Some(item) = state.items.iter_mut().find(|i| i.post.key == fresh.post.key) else {
             came.push(fresh);
             continue;
@@ -256,7 +272,9 @@ pub fn leave(app: &mut App, key: &str) {
             item.mine.replying = false;
         }
     } else {
-        app.part_mut::<State>().items.retain(|i| i.post.key != key);
+        let state = app.part_mut::<State>();
+        state.items.retain(|i| i.post.key != key);
+        state.pushed = None;
     }
 }
 
@@ -273,9 +291,14 @@ pub fn tick(app: &mut App, tx: &mut Tx) -> bool {
             *leaving = Leaving::Since(clock);
         }
     }
+    let before = state.items.len();
     state
         .items
         .retain(|i| !i.is_leaving() || (shown && i.left(clock) < 1.0));
+    if state.items.len() < before && state.writing.is_none() {
+        // The room under a post held in place, or the rest end up above the page.
+        state.pushed = None;
+    }
     if state.items.iter().any(Item::is_leaving) {
         tx.wake_after(Duration::ZERO);
     }

@@ -50,6 +50,11 @@ pub enum What {
     },
 }
 
+/// The key of a question whose message is not known.
+pub fn question_key(id: &str) -> String {
+    format!("question/{id}")
+}
+
 /// Every post there is, newest first.
 ///
 /// A card or a question is one until it is answered. A turn's last message is
@@ -79,7 +84,7 @@ pub fn posts(chats: &[Chat]) -> Vec<Post> {
                 // Its agent has not said it yet.
                 None if question.in_view => {}
                 None => all.push(Post {
-                    key: format!("question/{}", question.id),
+                    key: question_key(question.id),
                     chat,
                     at,
                     what: What::Said {

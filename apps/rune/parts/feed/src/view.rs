@@ -34,6 +34,7 @@ pub fn post_key(key: &str) -> String {
     format!("feed/post/{key}")
 }
 
+/// The Feed: its posts, or that there are none.
 pub fn page(app: &App) -> El {
     let state = state(app);
     let page = col().key("feed").w_full().h_full().min_h(0.0);

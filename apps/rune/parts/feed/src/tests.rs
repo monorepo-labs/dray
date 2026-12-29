@@ -285,8 +285,14 @@ fn an_empty_box_shuts_and_a_written_one_keeps_its_post() {
     let mut desk = Desk::new(&["numbers"]);
     desk.click("reply").press(Key::Escape);
     assert!(desk.has("reply"));
-    desk.click(LIKE).click("reply").write("Wait").minute();
+    desk.click(LIKE)
+        .click("reply")
+        .write("Wait")
+        .press(Key::Escape)
+        .minute();
     assert_eq!(desk.keys(), [numbers()]);
+    desk.click("reply");
+    assert_eq!(desk.items()[0].mine.editor.as_ref().expect("open").value(), "Wait");
     desk.press(Key::Enter).minute();
     assert!(desk.keys().is_empty());
 }
@@ -460,6 +466,46 @@ fn a_post_coming_in_leaves_the_one_written_in_where_it_was() {
             .update(|app, tx| crate::reply::toggle(app, "ask/reminders", tx));
         desk.wait();
     }
+}
+
+#[test]
+fn what_is_left_is_in_sight_once_those_above_it_have_gone() {
+    let mut desk = Desk::new(&["numbers"]);
+    desk.click("reply").write("Wait");
+    for id in ["a", "b", "c", "d", "e"] {
+        desk.finishes("marketer", id, "The launch post is up.\n\nIt went out at nine.");
+    }
+    desk.press(Key::Escape);
+    let keys: Vec<String> = desk.keys().iter().map(|k| k.to_string()).collect();
+    desk.window.update(move |app, _| {
+        let others = keys.iter().filter(|k| **k != numbers());
+        others.for_each(|key| items::leave(app, key));
+    });
+    desk.wait();
+    desk.wait();
+    assert_eq!(desk.keys(), [numbers()]);
+    let at = desk.top(&numbers());
+    assert!((0.0..200.0).contains(&at), "at {at}");
+}
+
+#[test]
+fn a_question_whose_message_comes_later_keeps_the_words_under_it() {
+    let mut desk = Desk::new(&[]);
+    let left = |event: Value| {
+        let chat = chat_of("ceo");
+        let question = json!([{
+            "id": "q1", "sessionId": chat, "text": "Raise prices in January?", "context": null, "source": "filed",
+            "askedAt": posts::ago(60), "eventId": event,
+        }]);
+        json!({ "sessionId": chat, "questions": question, "inView": [] })
+    };
+    desk.event("questions_changed", left(Value::Null));
+    assert_eq!(desk.keys(), ["question/q1"]);
+    desk.click("reply").write("Yes, bu");
+    desk.event("questions_changed", left(json!("later")));
+    assert_eq!(desk.keys(), ["question/q1"]);
+    desk.write("t in March").press(Key::Enter);
+    assert!(desk.shows("You: Yes, but in March"));
 }
 
 #[test]
