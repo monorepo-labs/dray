@@ -4,7 +4,7 @@
 //! sends it. Whether anything leaves the machine is the server's to decide, so
 //! asking is always safe and never answers.
 
-use dray_core::analytics::{GateReason, GhFound, OnboardingFailure, OnboardingStep};
+use dray_core::analytics::{FeedCount, FeedKept, GateReason, GhFound, OnboardingFailure, OnboardingStep};
 use dray_core::harness::Harness;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -17,6 +17,10 @@ pub enum Report {
     GateShown(GateReason),
     GateSkipped(GateReason),
     Onboarding(OnboardingStep, Outcome, Detail),
+    /// The Feed went on, or off after this long.
+    FeedTurned(Option<FeedKept>),
+    /// One more of something in the Feed's day.
+    Feed(FeedCount),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

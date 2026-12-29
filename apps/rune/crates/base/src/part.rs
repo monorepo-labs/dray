@@ -21,7 +21,7 @@ use crate::{App, DigitRow, HostCall, Notice, NoticeKind, Report, Sound, Tab, Tab
 /// What the main column shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Page {
-    /// The new-task composer.
+    /// The new-task composer, and what the app opens on without the Feed.
     #[default]
     NewTask,
     /// The selected session.
@@ -30,7 +30,8 @@ pub enum Page {
     Pulls,
     NewBot,
     Settings,
-    /// What waits on the reader and what has finished, and what the app opens on.
+    /// What waits on the reader and what has finished, and what the app opens on
+    /// where the reader has it on ([`App::feed_on`]).
     Feed,
 }
 
@@ -633,6 +634,8 @@ pub enum Action {
         request: String,
         said: Result<String, String>,
     },
+    /// The Feed was turned on or off. Said before the page moves off it.
+    FeedTurned(bool),
 }
 
 /// A call the server refused, or that never reached it.

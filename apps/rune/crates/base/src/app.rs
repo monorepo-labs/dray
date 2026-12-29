@@ -341,7 +341,9 @@ impl App {
             now: time::now_millis(),
             ..App::saved(parts, prefs)
         };
-        app.nav.page = Page::Feed;
+        if app.feed_on() {
+            app.nav.page = Page::Feed;
+        }
         // What lies behind a window is only ever seen through on a Mac.
         app.looks = Looks::new(app.look().palette, cfg!(target_os = "macos"));
         app.restore_picks();
@@ -710,7 +712,7 @@ impl App {
                     None => log::debug!("no bot {id}"),
                 }
             }
-            Action::Typed(_) | Action::Sent { .. } | Action::Answered { .. } => {}
+            Action::Typed(_) | Action::Sent { .. } | Action::Answered { .. } | Action::FeedTurned(_) => {}
             action => log::debug!("nobody took {action:?}"),
         }
     }

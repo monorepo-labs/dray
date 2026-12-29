@@ -448,27 +448,37 @@ type Overrides = BTreeMap<Shortcut, Option<Chord>>;
 
 /// The reader's chords over the defaults, held as read so a keystroke parses nothing.
 #[derive(Default)]
-pub(crate) struct Bound(Overrides);
+pub(crate) struct Bound {
+    held: Overrides,
+    /// The Feed is on, so its chord is taken.
+    feed: bool,
+}
 
 impl Bound {
     /// Off the preferences, with any row a new default pushed off its chord put right.
     pub(crate) fn load(prefs: &mut crate::Prefs) -> Bound {
         let read = coerce(prefs.get(STORED));
-        let settled = yield_moved_defaults(&read);
+        let feed = crate::feed::on(prefs);
+        let settled = yield_moved_defaults(&read, feed);
         if settled != read {
             prefs.set(STORED, write(&settled));
         }
-        Bound(settled)
+        Bound { held: settled, feed }
     }
 
     fn chord(&self, s: Shortcut) -> Option<Chord> {
-        resolve(&self.0, s)
+        resolve(&self.held, s, self.feed)
     }
 }
 
-fn resolve(held: &Overrides, s: Shortcut) -> Option<Chord> {
+/// Whether there is such a row at all: the Feed's is only there while it is on.
+fn offers(s: Shortcut, feed: bool) -> bool {
+    s.offered() && (feed || s != Shortcut::FeedOpen)
+}
+
+fn resolve(held: &Overrides, s: Shortcut, feed: bool) -> Option<Chord> {
     let chord = held.get(&s).cloned().unwrap_or_else(|| Some(s.default_chord()));
-    chord.filter(|_| s.offered())
+    chord.filter(|_| offers(s, feed))
 }
 
 /// A row that will not read is dropped, never the rest with it.
@@ -496,9 +506,9 @@ fn write(held: &Overrides) -> Value {
 
 /// Puts a row whose default moved back where it was, wherever the reader holds
 /// the new chord already, and unbinds it where the old one is taken too.
-fn yield_moved_defaults(held: &Overrides) -> Overrides {
+fn yield_moved_defaults(held: &Overrides, feed: bool) -> Overrides {
     let mut out = held.clone();
-    for &s in Shortcut::ALL {
+    for &s in Shortcut::ALL.iter().filter(|s| offers(**s, feed)) {
         let Some(previous) = previous_default(s).filter(|_| !held.contains_key(&s)) else {
             continue;
         };
@@ -506,7 +516,7 @@ fn yield_moved_defaults(held: &Overrides) -> Overrides {
         // land on one that was never rebound.
         let clashes = |chord: &Chord| {
             let mut others = Shortcut::ALL.iter().filter(|o| **o != s && !s.may_share(**o));
-            others.any(|o| resolve(&out, *o).is_some_and(|c| c.same(chord)))
+            others.any(|o| resolve(&out, *o, feed).is_some_and(|c| c.same(chord)))
         };
         if clashes(&s.default_chord()) {
             let back = previous.filter(|p| !clashes(p));
@@ -519,7 +529,17 @@ fn yield_moved_defaults(held: &Overrides) -> Overrides {
 impl App {
     fn commit(&mut self, next: Overrides) {
         self.prefs.set(STORED, write(&next));
-        self.bound = Bound(next);
+        self.bound.held = next;
+    }
+
+    /// Reads the chords again, as the Feed's comes or goes.
+    pub(crate) fn rebind(&mut self) {
+        self.bound = Bound::load(&mut self.prefs);
+    }
+
+    /// Whether Settings lists this shortcut here.
+    pub fn offers(&self, s: Shortcut) -> bool {
+        offers(s, self.bound.feed)
     }
 
     /// Which other shortcut holds `chord`, if any.
@@ -532,7 +552,7 @@ impl App {
 
     /// Rebinds a shortcut, or forgets the rebinding where `chord` is the default again.
     pub fn set_chord(&mut self, s: Shortcut, chord: Chord) {
-        let mut next = self.bound.0.clone();
+        let mut next = self.bound.held.clone();
         if chord.same(&s.default_chord()) {
             next.remove(&s);
         } else {
@@ -546,7 +566,7 @@ impl App {
     pub fn reset_chord(&mut self, s: Shortcut) -> Option<Shortcut> {
         let by = self.holder_of(&s.default_chord(), Some(s));
         if by.is_none() {
-            let mut next = self.bound.0.clone();
+            let mut next = self.bound.held.clone();
             next.remove(&s);
             self.commit(next);
         }
@@ -555,7 +575,7 @@ impl App {
 
     /// Leaves the action with no chord at all.
     pub fn clear_chord(&mut self, s: Shortcut) {
-        let mut next = self.bound.0.clone();
+        let mut next = self.bound.held.clone();
         next.insert(s, None);
         self.commit(next);
     }
@@ -567,7 +587,7 @@ impl App {
 
     /// Whether the reader has changed `s`, for Settings' reset button.
     pub fn rebound(&self, s: Shortcut) -> bool {
-        self.bound.0.contains_key(&s)
+        self.bound.held.contains_key(&s)
     }
 
     /// Whether any shortcut is this key, whoever would take it.

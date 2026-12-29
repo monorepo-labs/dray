@@ -27,7 +27,7 @@ pub use instead::{empty_row, signed_out, unread};
 pub use org::org_badge;
 pub use reorder::{Moved, RowReorder, Writing};
 pub use setting::SettingRow;
-pub use tabs::{ALL_SETTINGS_TABS, SETTINGS_TABS, is_settings_tab};
+pub use tabs::{ALL_SETTINGS_TABS, HAS_ISLAND, SETTINGS_TABS, is_settings_tab};
 pub use tile::{IconTile, Mark, Status};
 pub use toggle::{IconToggle, ToggleChip};
 

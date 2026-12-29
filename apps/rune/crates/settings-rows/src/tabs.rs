@@ -3,7 +3,7 @@
 /// Dictation and Dray Island run on a Mac, Linux and Windows. Elsewhere their
 /// tabs would be a page of controls for nothing.
 const HAS_DICTATION: bool = cfg!(any(target_os = "macos", target_os = "linux", target_os = "windows"));
-const HAS_ISLAND: bool = HAS_DICTATION;
+pub const HAS_ISLAND: bool = HAS_DICTATION;
 
 /// Remote MCP's UI. `dray_proto::REMOTE_MCP` is the server's half; flip both together.
 const REMOTE_MCP: bool = true;
@@ -32,11 +32,11 @@ pub const ALL_SETTINGS_TABS: [&str; 20] = [
     "about",
 ];
 
-/// The ones this platform has. Labs is the island's experiments, and this is
-/// always the app itself, never the browser client React also asks about.
+/// The ones this platform has. This is always the app itself, never the browser
+/// client React also asks about.
 pub static SETTINGS_TABS: std::sync::LazyLock<Vec<&'static str>> = std::sync::LazyLock::new(|| {
     let here = |id: &&str| match *id {
-        "island" | "labs" => HAS_ISLAND,
+        "island" => HAS_ISLAND,
         "transcription" => HAS_DICTATION,
         "mcp" => REMOTE_MCP,
         _ => true,
