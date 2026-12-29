@@ -1,0 +1,199 @@
+# Feed: spec for the builder
+
+The final design is **A4**. It will be built in `apps/rune`. Sizes are px, colours are the app's tokens (`App.css`, which Rune reads as `look.c.<token>`).
+
+Three kinds of statement here. Plain text is **decided**. [Drawn, never discussed](#drawn-never-discussed) is what the frames show because something had to be drawn. [Open](#open) is what nobody has decided: ask before building it.
+
+## Frames
+
+Open them with the Mirror app or `mirror check feed/<name> -o out.png` from `apps/desktop`.
+
+| Frame | ID | Shows |
+|---|---|---|
+| `timeline-4` | KrBtR | **The Feed, whole.** The one to match |
+| `kinds-4` | Vn4Kd | Every kind of post |
+| `questions-4` | Qs4Rt | Questions: at rest, typed, picked, long options |
+| `reply-4` | Rp4Wc | Reply: at rest, open, writing, sent, on work and on a prompt |
+| `acted-4` | Ac4Ym | After a like, a reply, an answer, a skip, an allow, a deny |
+| `leaving-4` | Lv4Hb | A post halfway through leaving |
+| `empty-4` | Em4Pz | The empty Feed |
+| `reach-row-4` | Rw4Jx | The sidebar row, wide and folded |
+| `question-card-one-4` | Cq4Un | The question card in a chat, one answer |
+| `question-card-several-4` | Cq4Sv | The question card in a chat, several answers |
+
+Their parts are in `frames/_feed6`: `size.ts` has the sizes, `post.tsx` the post, `questions.tsx` the rows, `card.tsx` the card in a chat. Older frames without a `-4` are earlier rounds. Don't build from them.
+
+## What it is
+
+An inbox drawn like a social feed. When something needs the reader, it is a post.
+
+- The app always opens on the Feed, empty or not.
+- Posts come from bots and from the reader's own tasks in the sidebar. There are no other people.
+- It never shows progress, and nothing shows how long a post has left.
+
+### A post appears for
+
+1. A question with options.
+2. A permission prompt.
+3. Work that is done.
+4. Work to review.
+
+One post per update.
+
+### A post leaves
+
+- About a minute after a like, a reply or an answer. Until then it stays, so the reader can like it and still write.
+- A permission prompt with a reply stays until it is answered. A reply never answers it.
+- A post nobody has acted on stays.
+
+## What each button does
+
+| Button | Where | Does |
+|---|---|---|
+| Like | Work done, work to review | Sends a like to that chat, as a reaction to the message. Never merges anything. The heart turns red, the label stays "Like", nothing moves |
+| Reply | Beside Like | Opens the input in its own place. Like folds to its heart |
+| Reply icon | Right after Deny | Opens and closes the input under the buttons |
+| Send, or Return | The input | Sends a message to that bot or task. Shows as "You: …" and closes the input |
+| Allow once, Always allow, Deny | Permission prompt | Answers it. The buttons go, the command stays, "You: Allow once" shows |
+| An option | Question, one answer | Answers at once |
+| An option | Question, several answers | Ticks or unticks |
+| Something else… | Last in every question | Typing here is an answer, not a reply |
+| Answer | Several answers | Sends what is ticked and typed. Off until there is something to send |
+| Answer, small | Inside "Something else…", one answer | Sends what is typed. There once something is typed |
+| Skip | Every question | Skips it |
+
+- An open question or prompt has no Like. A question has no Reply.
+- Work ready to merge has no merge button and no line about merging.
+- There is no dislike. The reader says it in a reply.
+
+## Sizes
+
+**Post.** 600 wide at most, centred. The face is 40, 14 from the left and 2 from the top. Everything else starts at 66 and is 520 wide.
+
+| | |
+|---|---|
+| Between posts | 48. No line between them |
+| Above the first, under the last | 12, 40 |
+| Name line to words | 2 |
+| Between words, rows, picture, buttons, input, "You:" | 10 |
+| Between a question's rows | 6 |
+| Between buttons | 6 |
+| Between two "You:" lines | 8 |
+
+**Parts.** Heights include the 1px border every button and row has, drawn or not.
+
+| | Height | Corners | Inside |
+|---|---|---|---|
+| Allow once, Always allow, Deny, Answer | 34 | lg (10) | 12 each side. Answer is at least 80 wide |
+| Reply icon | 34 × 34 | lg | Icon 16 |
+| Like, Reply | 34 | lg | 9 left, 12 right, icon 16, gap 6 |
+| Skip | 34 | lg | 14 each side, so its word lines up with the rows' words |
+| Option rows, command box | 36 | lg | 14 each side, 7 above and below. Rows grow when words wrap |
+| Reply input | 36 | lg | 14 left, 3 right |
+| Mic, Send | 28 × 28 | sm (6) | Icon 16, 4 apart, 4 from the edge |
+| Answer, small | 24 | md (8) | 8 each side |
+| Tick box | 16 | 5 | Check 12. Gap 10 to the words |
+| Picture, video | 520 wide | 2xl (18) | Hairline drawn over its edge |
+
+- **Like hangs out 10 to the left**, so its heart lines up with the words. The hover fill starts left of them.
+- **With the input open, the heart is 36 × 36** and stays where it was. The input starts 6 after it.
+- **The prompt's buttons stay on one row.** Always allow gives way: its text ends in "…" and the whole of it is in a tooltip, only when cut. A long command scrolls sideways.
+- Rune's `Button` has 32, 28 and 24 today, so 34 is a new size there.
+
+**Question card in a chat.** Same rows, buttons and gaps. 448 wide at most. Each row ends in its number, a 20 × 20 keycap.
+
+## Text
+
+| | Size / line | Weight | Colour |
+|---|---|---|---|
+| Name | 14 / 20 (`SM`) | 400 | `foreground` |
+| Task, or project | 14 / 20 | 400 | `muted-foreground` |
+| Age | 14 / 20, even digits | 400 | `muted-foreground` at 70% |
+| Words, "You: …" | 16 / 24 (`BASE`) | 400 | `foreground`. "You:" is `muted-foreground` |
+| Buttons | 14 / 20 | 500 | By variant, below |
+| Skip | 14 / 20 | 400 | `muted-foreground` |
+| Option | 14 / 20 | 500 | `foreground` |
+| Its description, "Something else…" | 14 / 20 | 400 | `muted-foreground` |
+| Command | 13 / 20, mono | 400 | `foreground` |
+| Reply input | 14 / 20 | 400 | `foreground`, "Reply to CEO" in `muted-foreground` |
+| Pull request number | 13 (`UI`) | 400 | `muted-foreground` |
+| Added, removed | 13 (`UI`), mono | 400 | `accent-add`, `destructive` |
+| Question in the chat card | 15 / 24.75 (`CHAT`) | 500 | `foreground` |
+
+## Colours
+
+No literal colours anywhere. That is what makes every palette work.
+
+| Part | Token |
+|---|---|
+| Allow once, Answer | The app's `Default` button: `button-primary`, shadow `--shadow-button` |
+| Always allow | `Outline` |
+| Deny | `Destructive` |
+| Like, Reply, Reply icon, Skip | `Ghost`: no fill, no border until hovered. The Reply icon keeps its fill while the input is open |
+| Heart, reply arrow | `muted-foreground`. Liked: `destructive`. The heart is always filled |
+| Rows, command box | `muted` at 50%, no shadow |
+| Row hovered, picked, or being typed in | `muted` |
+| Tick box | Border `foreground` at 25%. Ticked: `primary`, check `primary-foreground` |
+| Reply input | `composer`, border `edge-surface`, shadow `--shadow-composer`, or `--shadow-surface` where that has none |
+| Send | `primary`. With nothing typed: `muted`, arrow `muted-foreground` |
+| Picture's edge | `hairline-strong` |
+| Number keycap | `background` at 60%, `muted-foreground` |
+| Open pull request | `accent-add` |
+| Count and dot on the sidebar row | `accent-command` |
+
+**Light mode** has the same sizes and tokens. In the Default palette, Allow once and Answer are near black while Send and a ticked box are blue, since those two use `primary`. That is right. Checked in Default, dark and light, and in Gruvbox dark.
+
+## Keyboard
+
+- **In the Feed, numbers do nothing** and are not shown.
+- **In the chat card, numbers pick**, with one answer too. The last number goes to "Something else…".
+- **Reply input:** opening it puts the caret in it.
+- **"Something else…":** Return answers, Shift+Return is a new line.
+- Focus rings are the button's own.
+
+## Drawn, never discussed
+
+Nobody asked for these and nobody objected. Keep them unless told otherwise, and say so in the PR.
+
+- **The minute:** counted from the last thing the reader did. It waits while there is unsent text.
+- **Leaving:** fades out in 180ms. Its room closes in 300ms, starting 120ms in, on `cubic-bezier(.3, .7, .2, 1)`.
+- **A like:** the heart grows in from half its size in 300ms.
+- **Closing the input:** Escape, or leaving it empty. The window losing focus does not close it.
+- **After an answer:** a question gets Like alone. A permission prompt gets Like and Reply. A skip shows as "You: Skipped".
+- **Return in the chat card** sends a question with several answers.
+- **Name line:** a bot's post has the bot, then the task. A task with no bot has its own title and face, then the project. Name, task and pull request number underline when hovered.
+- **Faces:** a post that asks moves at pace 0.5, any other at 0, as the app does for a chat waiting on the reader and an unread one.
+- **Empty Feed:** the reader's bots' faces, "Nothing needs you", "Your bots and tasks post here when they do."
+- **Sidebar row:** first in the strip, with its own icon. The count is posts still waiting on the reader. It takes the place of the keys. Folded, it is a dot.
+
+## Open
+
+**Like**
+
+1. Which reaction is it? The button is a heart, and the app has both ❤️ and 👍. A 👍 to a bot with Auto merge on tells it that it may merge (`bots/react.rs`), and a like must never merge.
+2. How does a like reach a task with no bot? Today `react_to_message` refuses it: "only a bot's chat takes reactions".
+3. What does a like send on an answered question or prompt? Today only the agent's own words take a reaction.
+4. Does a second click take the like back, and does the post then stay? The frames say yes to both. The app can replace a reaction, not remove one.
+
+**Posts**
+
+5. In what order are they? A4 Timeline's order was picked to fit every kind on one screen.
+6. What counts as done, and what as work to review, for a task with no bot?
+7. What happens to a post when the reader answers, or reads it, in the chat instead?
+8. Can a post be cleared without a like, a reply or an answer?
+9. Do posts, and the minute, survive a restart? Are they the same on the phone and on another computer?
+10. What do the name, the task and the pull request number open?
+11. What shows when a server is offline, or an answer fails to send?
+
+**Questions and prompts**
+
+12. In the chat card, does a number on a one-answer question send it at once? The frame does. Today it selects, and Return sends.
+13. One request can hold several questions. The app's card steps through them with Previous and Next. Neither the Feed nor the new card has been drawn with more than one.
+14. Options with a preview, prompts with more than three choices, a plan to approve, and a prompt with no command are not drawn.
+
+**The rest**
+
+15. ⌘J for the Feed is drawn on the row but was never agreed. Nor were keys to move between posts, like or reply.
+16. Does the reply take pictures, @bots, /skills or more than one line? It is drawn as one line of text with a mic.
+17. How it looks in a window narrower than 600, or beside an open panel.
+18. How several pictures, or a very tall one, are shown in one post.
