@@ -5,4 +5,30 @@ import type { Highlight } from "@/lib/changelog";
 /// ([whatsNewIllustrations.tsx](whatsNewIllustrations.tsx)), white whatever
 /// the theme, and captured at 2560×1440 straight into
 /// apps/web/public/changelog/.
-export const NEXT_RELEASE: Highlight[] = [];
+export const NEXT_RELEASE: Highlight[] = [
+  {
+    version: "0.53.0",
+    item: {
+      title: "Less memory, more speed (Rewritten in Rune)",
+      body: "",
+      media: [
+        {
+          kind: "image",
+          url: new URL("../../../web/public/changelog/less-memory.png", import.meta.url).href,
+          alt: "Memory 785 to 157 MB, Open remote task 226 to 91 ms, Open app 1.06 to 0.5 s, Open long task 169 to 92 ms",
+        },
+      ],
+      highlight: { apps: ["desktop"], action: null },
+    },
+  },
+];
+
+/// What less-memory.png draws, its words and its bars both read off these:
+/// 0.52 and 0.53.0 side by side on one Mac, ten tasks running. Change one, then
+/// capture `?art=less-memory` again.
+export const BEFORE_AND_NOW = [
+  { label: "Memory", unit: "MB", before: 785, now: 157 },
+  { label: "Open remote task", unit: "ms", before: 226, now: 91 },
+  { label: "Open app", unit: "s", before: 1.06, now: 0.5 },
+  { label: "Open long task", unit: "ms", before: 169, now: 92 },
+];

@@ -931,6 +931,7 @@ pub async fn call_once(saved: &Saved, cmd: &str, args: Value) -> Result<Value, L
 
 /// [`call`] as one of every machine asked at once, in [`SWEEP`] in all. A
 /// machine that lately let a whole wait run out gets [`QUICK`] to connect in.
+/// A stopped sandbox is named as stopped and never woken.
 pub async fn swept(saved: &Saved, cmd: &str, args: Value) -> Result<Value, String> {
     let started = Instant::now();
     let until = tokio::time::Instant::now() + SWEEP;
@@ -939,10 +940,24 @@ pub async fn swept(saved: &Saved, cmd: &str, args: Value) -> Result<Value, Strin
         note_met::<Line>(&saved.id, started, &late());
         late()
     });
-    let line = opened.map_err(|e| format!("{}: {e}", saved.name))?;
+    let line = match opened {
+        Ok(line) => line,
+        Err(e) => {
+            let stopped = tokio::time::timeout_at(until, stopped(saved)).await.unwrap_or(false);
+            return Err(format!("{}: {}", saved.name, if stopped { "its sandbox is stopped" } else { &e }));
+        }
+    };
     tokio::time::timeout_at(until, line.ask(saved, cmd, args))
         .await
         .map_or_else(|_| Err(format!("{} did not answer in time", saved.name)), |answer| answer.map_err(|lost| lost.why))
+}
+
+/// Whether `saved` is a task machine its provider says is stopped.
+async fn stopped(saved: &Saved) -> bool {
+    match &saved.byo {
+        Some(mark) => crate::byo_boat::stopped(mark).await == Some(true),
+        None => false,
+    }
 }
 
 /// Asks every machine turned on at once, answering each as it comes with its
@@ -1064,7 +1079,8 @@ pub async fn on(name: &str) -> Result<Saved, String> {
 /// A machine as `dray machine` answers it.
 pub struct Row {
     pub saved: Saved,
-    /// `connected`, `disconnected` or `off`, the app's own words.
+    /// `connected`, `disconnected` or `off`, the app's own words, or `stopped`
+    /// for a sandbox at rest.
     pub status: &'static str,
     pub error: Option<String>,
 }
@@ -1083,6 +1099,9 @@ async fn probe(saved: Saved, sweeping: bool) -> Row {
         Ok(mut ws) => {
             ws.close(None).await.ok();
             Row { saved, status: "connected", error: None }
+        }
+        Err(_) if sweeping && tokio::time::timeout(ADMIT, stopped(&saved)).await.unwrap_or(false) => {
+            Row { saved, status: "stopped", error: None }
         }
         Err(e) => Row { saved, status: "disconnected", error: Some(e) },
     }

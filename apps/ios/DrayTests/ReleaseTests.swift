@@ -10,4 +10,11 @@ final class ReleaseTests: XCTestCase {
         XCTAssertTrue(Releases.behind("0.12.0-beta.10", "0.12.0"), "a beta sorts below its own release")
         XCTAssertFalse(Releases.behind("0.13.0-beta.1", "0.12.0"))
     }
+
+    func testTheFirstBetasComeBefore053() {
+        XCTAssertTrue(Releases.behind("1.0.0-beta.4", "0.53.0"))
+        XCTAssertTrue(Releases.behind("1.0.0-beta.4", "0.53.1"))
+        XCTAssertFalse(Releases.behind("1.0.0-beta.4", "0.52.3"))
+        XCTAssertFalse(Releases.behind("1.0.0", "0.53.0"))
+    }
 }
