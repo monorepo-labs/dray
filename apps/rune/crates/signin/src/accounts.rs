@@ -13,7 +13,7 @@ use ui_base::{App, error_text, json};
 
 use crate::machines::call;
 use crate::wire::list;
-use crate::{AgentAccounts, AuthOption, SignInAgent};
+use crate::{AgentAccounts, AuthOption};
 
 /// What a reading draws.
 #[derive(Clone, Debug, Default, PartialEq)]
