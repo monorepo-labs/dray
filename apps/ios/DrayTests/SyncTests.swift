@@ -79,6 +79,79 @@ final class SyncTests: XCTestCase {
         XCTAssertNil(store.loadErrors[id])
     }
 
+    // MARK: What is working (#2885)
+
+    /// Leaves "one" cached mid-turn, as a launch finds it.
+    private func cacheWorking() async throws {
+        server.status["one"] = "in_progress"
+        await store.refresh()
+        XCTAssertTrue(store.working(key("one")))
+        try await until("the cache") { (try? String(contentsOf: Cache.list(self.id), encoding: .utf8))?.contains("in_progress") == true }
+    }
+
+    private func stage(_ key: SessionKey, in store: Store) -> Stage? {
+        store.runs(project: nil).first { $0.rows.contains { $0.key == key } }?.stage
+    }
+
+    func testACachedWorkingTaskOnAServerThatStaysDownIsNotWorking() async throws {
+        try await cacheWorking()
+        server.stop()
+        let next = Store()
+        for _ in 0..<20 {
+            XCTAssertEqual(next.items[key("one")]?.status, "in_progress", "the cache was not drawn")
+            XCTAssertFalse(next.working(key("one")), "a server that never answered says it is working")
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        next.setServerOn(id, false)
+    }
+
+    func testACachedWorkingTaskWorksAgainOnceItsServerSaysSo() async throws {
+        try await cacheWorking()
+        server.hold = ["list_session_index_items"]
+        let next = Store()
+        try await until("the list read") { self.server.held.contains { $0.cmd == "list_session_index_items" } }
+        XCTAssertFalse(next.working(key("one")), "working on the cache's word alone")
+        server.release()
+        try await until("the task") { next.working(self.key("one")) }
+        next.setServerOn(id, false)
+    }
+
+    /// A quick drop leaves the orb; a server lost takes it, and coming back to the app does not bring it back.
+    func testAWorkingTaskStopsOnceItsServerIsLost() async throws {
+        server.live = #"{"asks":[],"tasks":[{"id":"t","sessionId":"two","payload":{"type":"background_tasks_changed","tasks":[{"taskId":"b","taskType":"local_bash"}]}}],"queued":[]}"#
+        server.status["one"] = "in_progress"
+        server.drop()
+        try await until("the reconnect") { self.store.working(self.key("one")) && self.store.inBackground(self.key("two")) }
+        server.stop()
+        try await until("the drop") { self.store.serverState[self.id] != .connected }
+        XCTAssertTrue(store.working(key("one")), "the orb blinks on every short drop")
+        for _ in 0..<150 where !store.lost.contains(id) { try await Task.sleep(for: .milliseconds(100)) }
+        XCTAssertFalse(store.working(key("one")))
+        XCTAssertFalse(store.inBackground(key("two")))
+        store.resume()
+        XCTAssertFalse(store.lost.contains(id))
+        XCTAssertFalse(store.working(key("one")), "each return to the app says it works again")
+    }
+
+    func testATaskSetAsideElsewhereFilesAsSetAside() async throws {
+        try await cacheWorking()
+        server.stop()
+        let bots = try await ScriptedServer()
+        bots.flags = #"[{"machine":"m","sessionId":"one","aside":true,"pinned":false,"at":"2026-12-24T00:00:00Z"}]"#
+        let next = Store()
+        next.addServer(name: "Bots", url: "ws://127.0.0.1:\(bots.port)", token: String(repeating: "d", count: 64))
+        try await until("the flag") { next.task(self.key("one"))?.aside == true }
+        XCTAssertFalse(next.working(key("one")))
+        XCTAssertEqual(stage(key("one"), in: next), .aside)
+        // Brought back elsewhere: its three days start again from then.
+        bots.event("held_flags_changed", #"{"held":[{"machine":"m","sessionId":"one","aside":false,"at":"2126-12-24T00:00:00Z"}],"landed":[]}"#)
+        try await until("the way back") { next.task(self.key("one"))?.aside == false }
+        XCTAssertEqual(next.task(key("one"))?.modified, "2126-12-24T00:00:00Z")
+        XCTAssertNotEqual(stage(key("one"), in: next), .aside)
+        for s in next.servers { next.removeServer(s) }
+        bots.stop()
+    }
+
     // MARK: A chat
 
     func testMessagesDuringAChatsFirstReadStay() async throws {
@@ -458,6 +531,8 @@ private final class ScriptedServer {
     var window = 100
     var live = #"{"asks":[],"tasks":[],"queued":[]}"#
     var sends = 0
+    /// `held_session_flags`' answer.
+    var flags = "[]"
     var drafts: Set<String> = []
     /// `send_msg`'s own answer; nil from it says nothing.
     var onSend: (() -> String?)?
@@ -567,6 +642,7 @@ private final class ScriptedServer {
             drafts.insert((args["draft"] as! [String: Any])["id"] as! String)
             return "null"
         case "mark_session_read": return "null"
+        case "held_session_flags": return flags
         case "list_projects": return #"[{"path":"/p","name":"p","lastSelected":"2026-12-23T00:00:00Z"}]"#
         case "agent_availability": return #"[{"harness":"claude_code","available":true,"label":"Claude Code","reason":""}]"#
         case "list_models": return #"[{"id":"haiku","label":"Haiku","efforts":[],"supportsFast":false}]"#

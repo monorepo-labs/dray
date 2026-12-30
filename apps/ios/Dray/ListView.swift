@@ -679,7 +679,7 @@ struct SessionRow: View {
         RowLine(title: item.title.isEmpty ? "Untitled" : item.title, time: parseDate(item.modified),
                 rail: store.isAsking(key) ? Theme.accent : item.status == "completed" ? Theme.add : nil,
                 lines: lines, pr: pr,
-                checks: pr?.state == "OPEN" && pr?.checksState == "RUNNING", working: item.busy,
+                checks: pr?.state == "OPEN" && pr?.checksState == "RUNNING", working: store.working(key),
                 offline: store.lost.contains(key.server),
                 // Hidden subtasks alone, since the list nests the rest under this row.
                 subtasks: item.archived != true && store.subtaskWorking(key.id, hiddenOnly: true))

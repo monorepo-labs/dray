@@ -49,7 +49,7 @@ struct BotListRow: View {
         let unread = item?.status == "completed"
         let preview = chat.flatMap { store.previews[$0] }
         HStack(spacing: Theme.Space.m) {
-            let look = FaceState.of(busy: item?.busy == true, asking: asking, unread: unread)
+            let look = FaceState.of(busy: chat.map(store.working) ?? false, asking: asking, unread: unread)
             BotFace(bot: bot, size: 48, state: look.state, pace: look.pace)
                 .overlay(alignment: .bottomTrailing) { badge(asking: asking, unread: unread, replies: preview?.replies ?? 0) }
             VStack(alignment: .leading, spacing: 2) {
@@ -606,7 +606,7 @@ struct MergeCardView: View {
         let title = task.flatMap { store.items[$0]?.title }.flatMap { $0.isEmpty ? nil : $0 } ?? card.title
         let verdict = pr.map(verdictOf)
         // Said, never enforced: merging over it is the reader's call.
-        let tasks = pr?.state == "MERGED" ? [] : task.flatMap { store.tasks[$0] } ?? []
+        let tasks = pr?.state == "MERGED" ? [] : task.map(store.running) ?? []
         let work = runningLabel(tasks)
         Group {
             if compact || pr?.state == "MERGED" || (read && pr == nil) {
@@ -957,7 +957,9 @@ extension Store {
         // A task's subtask waits on that task, which holds its report: never on the reader.
         let ids = Set((among ?? tasks).map(\.id))
         return tasks.compactMap { key -> Stall? in
-            guard let item = task(key), !(item.parentSessionId.map(ids.contains) ?? false), !item.busy, !isAsking(key), !inBackground(key), item.aside != true,
+            // `busy` and `self.tasks` as last heard, not `working`: a machine going down is no news that its task waits on the reader.
+            guard let item = task(key), !(item.parentSessionId.map(ids.contains) ?? false), !item.busy, !isAsking(key),
+                  (self.tasks[key] ?? []).isEmpty || !(serving[key] ?? []).isEmpty, item.aside != true,
                   let touched = parseDate(item.modified), now.timeIntervalSince(touched) >= stallAfter else { return nil }
             let pr = prMark(key, item)
             // A draft's red check is stale by design, so it waits on the reader like any draft.
@@ -1529,7 +1531,7 @@ struct BotTasksSheet: View {
             if verdictOf(pr) == .ready { return .ready }
             if ["checksRunning", "needsReview", "unknown"].contains(prStatus(pr)) { return .soon }
         }
-        if item.busy || store.inBackground(key) { return .busy }
+        if store.working(key) || store.inBackground(key) { return .busy }
         return .idle
     }
 
@@ -1558,7 +1560,8 @@ struct BotTasksSheet: View {
         let sub = !lines.isEmpty
         let asking = store.isAsking(key) && !sub
         let pr = ownPr(key, item)
-        let faced = !sub || item.busy && !store.isAsking(key)
+        let working = store.working(key)
+        let faced = !sub || working && !store.isAsking(key)
         let height: CGFloat = sub ? 40 : 48
         return Button {
             dismiss()
@@ -1571,7 +1574,7 @@ struct BotTasksSheet: View {
                 HStack(spacing: 10) {
                     if faced {
                         Group {
-                            if item.busy && !asking { Orb(.working) }
+                            if working && !asking { Orb(.working) }
                             else if store.inBackground(key) && !asking { Orb(.background) }
                             else { BotFace(task: key.id, size: 22, FaceState.of(asking: asking, unread: item.status == "completed")) }
                         }

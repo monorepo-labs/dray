@@ -166,6 +166,9 @@ final class Store {
     /// Servers down long enough to say so (`lostAfter`), or refused outright.
     /// A quick drop — the app back from the background, a blip — says nothing.
     private(set) var lost: Set<UUID> = []
+    /// Servers whose word on what is running still stands: their list was read this launch and they
+    /// are not `lost` since. A cached or dropped row can say `in_progress` for good (#2885).
+    private(set) var vouched: Set<UUID> = []
     /// Direct servers whose shared copy is on screen in their place, its twin being down:
     /// what they still hold from before is left out of the list, or it draws twice (#1466).
     private(set) var covered: Set<UUID> = []
@@ -455,6 +458,7 @@ final class Store {
         bots[id] = nil
         loadErrors[id] = nil
         listed.remove(id)
+        vouched.remove(id)
         botsRead.remove(id)
         cached.remove(id)
         awaitingShares.remove(id)
@@ -542,6 +546,7 @@ final class Store {
     /// Down long enough to say so: a chat opened on it with nothing held says so too.
     private func losing(_ id: UUID) {
         lost.insert(id)
+        vouched.remove(id)
         for key in waiting where key.server == id { unheld(key) }
         reshare()
     }
@@ -928,11 +933,19 @@ final class Store {
         item.aside = h.aside ?? item.aside
         item.pinned = h.pinned ?? item.pinned
         item.archived = h.archived ?? item.archived
+        // Bringing one back restarts its three-day clock, which its server does once the flag lands.
+        if h.aside == false, let at = h.at, let held = parseDate(at), parseDate(item.modified).map({ held > $0 }) ?? true { item.modified = at }
         return item
     }
 
     /// The row a bot's Tasks list draws for `key`, held flags over it.
     func task(_ key: SessionKey) -> SessionItem? { items[key].map(overlaid) }
+
+    /// Whether to draw a session as working: mid-turn, by a server whose word still stands.
+    func working(_ key: SessionKey) -> Bool { vouched.contains(key.server) && items[key]?.busy == true }
+
+    /// What a session left running past its turn, by the same rule.
+    func running(_ key: SessionKey) -> [BackgroundTask] { vouched.contains(key.server) ? tasks[key] ?? [] : [] }
 
     func loadBots(_ server: UUID) async {
         // A server from before bots answers `unknown command`, and holds none.
@@ -1042,7 +1055,7 @@ final class Store {
     /// `working`). `hiddenOnly` for the list, which nests the rest under their parent itself.
     func subtaskWorking(_ id: String, hiddenOnly: Bool = false) -> Bool {
         items.contains { key, item in
-            item.busy && (item.parentSessionId == id || item.adoptedBy == id) && item.parentSessionId != item.sessionId
+            working(key) && (item.parentSessionId == id || item.adoptedBy == id) && item.parentSessionId != item.sessionId
                 && item.routineRun == nil && (!hiddenOnly || item.hidden == true) && overlaid(item).archived != true && !isAsking(key)
         }
     }
@@ -1188,6 +1201,7 @@ final class Store {
             items = next
             loadErrors[server] = nil
             listed.insert(server)
+            vouched.insert(server)
             for (key, cards) in unlisted.removeValue(forKey: server) ?? [:] where items[key]?.busy == false { drop(cards, key) }
         } catch {
             // The rows already listed stay; the list says this read failed beside them.
@@ -1242,7 +1256,9 @@ final class Store {
     func runs(project: String?, settled: Bool = false) -> [(stage: Stage, rows: [ListRow])] {
         // A bot's chat is its row in the Bots section, never a task row.
         let chats = Dictionary(uniqueKeysWithValues: bots.map { ($0.key, $0.value.map(\.path)) })
-        let list = items.filter { key, item in
+        // A row on a machine that is down files as its flag held elsewhere says, the desktop's `draw_held`.
+        let shown = held.isEmpty ? items : items.mapValues(overlaid)
+        let list = shown.filter { key, item in
             item.hidden != true && (item.archived == true) == settled
                 && (project.map { $0 == item.project } ?? true)
                 && !(settled == false && (chats[key.server] ?? []).contains { samePath($0, item.cwd) })
@@ -1292,7 +1308,7 @@ final class Store {
     /// Background work the agent waits on: tasks, unless they are only a
     /// server left up for the reader, which waits on the reader instead.
     func inBackground(_ key: SessionKey) -> Bool {
-        !(tasks[key] ?? []).isEmpty && (serving[key] ?? []).isEmpty
+        !running(key).isEmpty && (serving[key] ?? []).isEmpty
     }
 
     func open(_ key: SessionKey) async {

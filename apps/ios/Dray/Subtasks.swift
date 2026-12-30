@@ -113,7 +113,7 @@ struct SubtasksCard: View {
             HStack(spacing: Theme.Space.m) {
                 // A subtask waits on its task, so idle it shows nothing in the orb's place.
                 ZStack {
-                    if item?.busy == true && !asking { Orb(.working, size: 24, label: "Working") }
+                    if store.working(key) && !asking { Orb(.working, size: 24, label: "Working") }
                 }
                 .frame(width: 24, height: 24)
                 Text(item.map { $0.title.isEmpty ? "Untitled" : $0.title } ?? "Untitled")

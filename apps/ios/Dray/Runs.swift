@@ -233,7 +233,7 @@ struct RunsSections: View {
     /// a shell started before the loaded tail, or any task on a server without `list_subagents`.
     private func runs() -> [Run] {
         let held = keys.flatMap { key in
-            buildRuns(store.transcripts[key]?.events ?? [], session: key, live: live(key), busy: store.items[key]?.busy ?? false)
+            buildRuns(store.transcripts[key]?.events ?? [], session: key, live: live(key), busy: store.working(key))
         }
         let ids = Set(held.map(\.id))
         let logged = older.filter { !ids.contains($0.id) }.map { s in
@@ -244,7 +244,7 @@ struct RunsSections: View {
         }
         let known = Set((held + logged).flatMap { [$0.id, $0.taskId ?? ""] })
         let orphans = keys.flatMap { key in
-            (store.tasks[key] ?? []).filter { !known.contains($0.taskId) }.map {
+            store.running(key).filter { !known.contains($0.taskId) }.map {
                 Run(id: $0.taskId, session: key, taskId: $0.taskId, label: $0.taskType, description: $0.description,
                     logOnly: true)
             }
@@ -252,12 +252,12 @@ struct RunsSections: View {
         return held + logged + orphans
     }
 
-    private func live(_ key: SessionKey) -> Set<String> { Set((store.tasks[key] ?? []).map(\.taskId)) }
+    private func live(_ key: SessionKey) -> Set<String> { Set(store.running(key).map(\.taskId)) }
 
     /// Only a task the child holds can be stopped; `stop_task` answers success for any other.
     private func stoppable(_ run: Run) -> Bool {
         guard !run.done, let task = run.taskId else { return false }
-        return live(run.session).contains(task) || store.items[run.session]?.busy == true
+        return live(run.session).contains(task) || store.working(run.session)
     }
 
     private func stop(_ run: Run) {
@@ -538,8 +538,8 @@ struct SubagentChat: View {
 
     var body: some View {
         let key = route.session
-        let live = Set((store.tasks[key] ?? []).map(\.taskId))
-        let run = buildRuns(store.transcripts[key]?.events ?? [], session: key, live: live, busy: store.items[key]?.busy ?? false)
+        let live = Set(store.running(key).map(\.taskId))
+        let run = buildRuns(store.transcripts[key]?.events ?? [], session: key, live: live, busy: store.working(key))
             .first { $0.id == route.id }
         // OpenCode streams nothing of the child's own, so its report, the spawning call's answer,
         // is drawn as the child's reply once it lands.

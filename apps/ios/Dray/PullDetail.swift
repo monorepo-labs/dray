@@ -215,7 +215,7 @@ struct PullDetailView: View {
             VStack(spacing: 0) {
                 ForEach(Array(tasks.enumerated()), id: \.element) { i, key in
                     if i > 0 { PickDivider() }
-                    if let item = store.items[key] {
+                    if let item = store.task(key) {
                         let bot = store.botOf(key)
                         Button { opening = key } label: {
                             HStack(spacing: Theme.Space.s) {
@@ -225,7 +225,7 @@ struct PullDetailView: View {
                                     .lineLimit(1)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                 if item.archived == true { Text("Settled").foregroundStyle(Theme.tertiary) }
-                                else if item.busy { Orb(.working) }
+                                else if store.working(key) { Orb(.working) }
                                 Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.tertiary)
                             }
                             .font(Theme.Font.body)

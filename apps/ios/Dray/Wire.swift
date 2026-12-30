@@ -484,6 +484,8 @@ struct HeldFlag: Decodable, Equatable {
     let pinned: Bool?
     /// Set on a held settle alone.
     let archived: Bool?
+    /// When it was held.
+    let at: String?
 }
 
 struct HeldChanged: Decodable {

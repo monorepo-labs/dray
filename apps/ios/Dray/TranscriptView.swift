@@ -35,7 +35,7 @@ struct TranscriptView: View {
     @State private var lit: String?
 
     private var item: SessionItem? { store.items[key] }
-    private var busy: Bool { item?.busy ?? false }
+    private var busy: Bool { store.working(key) }
 
     var body: some View {
         let transcript = store.transcripts[key]
@@ -44,7 +44,7 @@ struct TranscriptView: View {
         let turns = bot == nil ? buildTurns(transcript?.events ?? [], busy: busy) : []
         let botTasks = bot.map { store.botTasks(store.botChat(key.server, $0)) } ?? []
         // Set-aside tasks are listed but not counted, as on the Tasks sheet and the desktop.
-        let taskCount = botTasks.filter { store.items[$0]?.aside != true }.count
+        let taskCount = botTasks.filter { store.task($0)?.aside != true }.count
         let asks = store.cards(key)
         let taskAsks = store.hiddenAsks(bot == nil ? store.botTasks([key]) : botTasks)
         let segments = segments(bot)
@@ -99,7 +99,7 @@ struct TranscriptView: View {
                         }
                     } else if busy {
                         WorkingLine()
-                    } else if let n = store.tasks[key]?.count, n > 0 {
+                    } else if case let n = store.running(key).count, n > 0 {
                         // A bot's runs list under its tasks, as on desktop.
                         Button {
                             if bot != nil { showingTasks = true } else { runFocus = nil; showingRuns = true }
@@ -238,7 +238,7 @@ struct TranscriptView: View {
         }
         // A subagent row opens its chat where it has one, else the sheet on it, as on desktop.
         .environment(\.openRun) { id in
-            let live = Set((store.tasks[key] ?? []).map(\.taskId))
+            let live = Set(store.running(key).map(\.taskId))
             guard let run = buildRuns(transcript?.events ?? [], session: key, live: live, busy: busy).first(where: { $0.id == id })
             else { return false }
             if run.chat && !run.locked {

@@ -413,6 +413,9 @@ list, and the other held ones after both (`readsFirst`, #2417). **A socket readi
 silent, failing no ping, so coming back to the front pings it and reconnects
 where no pong comes in 5s, and the 25s ping reconnects past 15s with neither a
 pong nor a frame. `StaleSocketTests` runs it behind `scripts/freeze_proxy.py`.
+**Nothing is drawn as working on a cached row's word** (#2885): `Store.working` wants
+the server's list read this launch and the server not `lost` since (10s down), or a
+stopped sandbox's tasks work for good. Background tasks go by the same rule (`running`).
 A chat's first read since launch draws "Checking new messages…" at its foot;
 later opens read quietly (`serverRead`).
 

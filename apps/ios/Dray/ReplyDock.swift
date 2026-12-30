@@ -32,7 +32,7 @@ struct ReplyDock: View {
     @State private var failed: String?
 
     private var item: SessionItem? { store.items[key] }
-    private var busy: Bool { item?.busy ?? false }
+    private var busy: Bool { store.working(key) }
     private var dictation: Dictation { Dictations.shared.state(key) }
     private var text: String { (store.drafts[key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
     /// The agent's guess at the next message, while there are no words of the reader's own.
