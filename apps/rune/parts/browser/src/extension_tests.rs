@@ -250,6 +250,65 @@ fn a_pin_puts_the_icon_in_the_bar_and_the_menu_stays() {
     assert!(window.state.menu(&menu).is_some());
 }
 
+fn says(window: &Runtime<App>, words: &str) -> bool {
+    window.elements().iter().any(|e| e.text.as_deref() == Some(words))
+}
+
+#[test]
+fn with_none_installed_the_menu_opens_the_store() {
+    for page in [
+        json!([{ "id": 1, "url": "https://a.test/", "active": true }]),
+        json!([]),
+    ] {
+        let mut window = browser();
+        let _calls = answered(&mut window, json!([]), &[]);
+        tabs(&mut window, ID, page);
+        let opened = Calls::default();
+        let kept = opened.clone();
+        window.state.answer_with(&["browser_open"], move |cmd, args| {
+            kept.lock().unwrap().push((cmd.into(), args.clone()));
+            Reply::Ok(Value::Null)
+        });
+        let menu = format!("browser/{ID}/extensions");
+        click(&mut window, &menu);
+        assert!(says(&window, "No extensions installed"));
+        assert!(has(&window, &format!("{menu}/manage")));
+        click(&mut window, &format!("{menu}/store"));
+        let store = json!({ "sessionId": ID, "url": super::STORE, "newTab": true });
+        assert_eq!(asked(&opened), [("browser_open".into(), store)]);
+        assert!(window.state.menu(&menu).is_none());
+    }
+}
+
+#[test]
+fn with_all_off_the_menu_opens_settings() {
+    let mut window = browser();
+    let mut off = one(VAULT, "A vault", true);
+    off["on"] = json!(false);
+    let _calls = answered(&mut window, json!([off]), &[]);
+    tabs(&mut window, ID, json!([]));
+    let menu = format!("browser/{ID}/extensions");
+    click(&mut window, &menu);
+    assert!(says(&window, "All extensions are off"));
+    assert!(!has(&window, &format!("{menu}/store")));
+    click(&mut window, &format!("{menu}/manage"));
+    assert_eq!(window.state.nav.settings, Some("browser"));
+    assert!(window.state.menu(&menu).is_none());
+}
+
+#[test]
+fn with_one_on_the_menu_lists_it_and_wants_a_page() {
+    let mut window = browser();
+    let _calls = answered(&mut window, json!([one(VAULT, "A vault", false)]), &[]);
+    let menu = format!("browser/{ID}/extensions");
+    click(&mut window, &menu);
+    assert!(says(&window, "A vault") && !has(&window, &format!("{menu}/manage")));
+    window.update(|app, _| app.menu = None);
+    tabs(&mut window, ID, json!([]));
+    click(&mut window, &menu);
+    assert!(window.state.menu(&menu).is_none());
+}
+
 #[test]
 fn a_pinned_icon_opens_its_own() {
     let mut window = browser();

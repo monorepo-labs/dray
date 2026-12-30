@@ -445,8 +445,17 @@ fn main() {
         ("extensions-menu", |app| {
             page(app, json!({}));
             extensions(app);
-            let menu = format!("browser/{ID}/extensions");
-            app.open_menu(&menu, At::Key(menu.clone(), Side::Bottom));
+            extensions_menu(app);
+        }),
+        ("extensions-none", |app| {
+            start(app);
+            extensions_menu(app);
+        }),
+        ("extensions-all-off", |app| {
+            page(app, json!({}));
+            extensions(app);
+            web(app).extensions.iter_mut().for_each(|e| e.on = false);
+            extensions_menu(app);
         }),
     ]);
 }
@@ -465,6 +474,11 @@ fn review() -> Review {
         works: true,
         ..Review::default()
     }
+}
+
+fn extensions_menu(app: &mut App) {
+    let menu = format!("browser/{ID}/extensions");
+    app.open_menu(&menu, At::Key(menu.clone(), Side::Bottom));
 }
 
 fn extensions(app: &mut App) {

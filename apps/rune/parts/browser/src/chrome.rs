@@ -109,7 +109,7 @@ pub fn chrome(app: &App, pane: &Pane, tab: Option<&Tab>) -> El {
         bar = bar
             .children(crate::extensions::offer(app, look, w, &pane.session, tab))
             .children(crate::extensions::pinned(app, look, w, &pane.session, tab))
-            .children(crate::extensions::menu(app, look, w, &pane.session, tab))
+            .child(crate::extensions::menu(app, look, w, &pane.session, tab))
             .children(profile_menu(app, look, w, &pane.session))
             .child(device_menu(app, look, w, &pane.session, tab.is_none()));
     }
