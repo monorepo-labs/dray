@@ -16,16 +16,16 @@ mod full;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, Instant};
 
-use dray_proto::{BrowserRequest, Response};
+use dray_proto::{BrowserAction, BrowserRequest, Response};
 use serde_json::{Value, json};
 use tokio::runtime::Runtime;
 use tokio::sync::oneshot;
 
-use ui_base::pages::{Pages, Reply, Size, Tab, asking};
+use ui_base::pages::{FILLED, Pages, Reply, Size, Tab, asking};
 
 /// Work for the UI thread, handed the browser there. Answers whether the tabs
 /// changed, which is all that needs a redraw: a recording asks 30 times a second.
@@ -88,6 +88,9 @@ static LAID: LazyLock<Mutex<HashMap<i32, Size>>> = LazyLock::new(Default::defaul
 /// The tab each open shot holds a frame of.
 static HELD: LazyLock<Mutex<HashMap<u64, i32>>> = LazyLock::new(Default::default);
 
+/// The sessions whose recording ended because the reader's password manager filled its page.
+static CUT: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
 static VERBS: LazyLock<Runtime> = LazyLock::new(|| {
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -96,6 +99,8 @@ static VERBS: LazyLock<Runtime> = LazyLock::new(|| {
         .build()
         .expect("could not start the browser verbs' runtime")
 });
+
+const CUT_SHORT: &str = "The recording ended and was thrown away: the user's password manager filled its page.";
 
 /// How long the UI thread may take over one job.
 const ANSWER: Duration = Duration::from_secs(10);
@@ -146,9 +151,61 @@ pub fn spawn(task: impl Future<Output = ()> + Send + 'static) {
     VERBS.spawn(task);
 }
 
+/// The step a call belongs to.
+#[derive(Default)]
+struct Step {
+    /// `eval`, whose script is the agent's own.
+    script: bool,
+    /// It met a page that is kept from agents. A verb that keeps asking, as `wait` does, would only
+    /// say what it didn't find.
+    kept_out: AtomicBool,
+}
+
+tokio::task_local! {
+    static STEP: Step;
+}
+
+/// Refuses a page an extension of the reader's filled.
+fn unfilled(tab: &Tab) -> Result<(), String> {
+    if !tab.filled {
+        return Ok(());
+    }
+    let _ = STEP.try_with(|step| step.kept_out.store(true, Ordering::Relaxed));
+    Err(FILLED.into())
+}
+
+/// Ends the recording of a page that was just filled: no more of it may be taken, and the reader has
+/// to see it to send the form.
+fn give_back(tab: &Tab) {
+    if automation::parked(tab.id).is_none() {
+        return;
+    }
+    automation::drop_recording(&tab.session);
+    held(&CUT).insert(tab.session.clone());
+    held(&LAID).remove(&tab.id);
+    let id = tab.id;
+    post(move |pages| pages.lay_out(id, None));
+}
+
 /// One `dray browser` step, answered as the CLI reads it.
 pub async fn run(step: BrowserRequest) -> Response {
-    let answer = automation::run(&step.session_id, step.action).await;
+    match step.action {
+        BrowserAction::RecordStop { .. } if held(&CUT).remove(&step.session_id) => {
+            return Response::error(CUT_SHORT);
+        }
+        BrowserAction::RecordStart => drop(held(&CUT).remove(&step.session_id)),
+        _ => (),
+    }
+    let of = Step {
+        script: matches!(step.action, BrowserAction::Eval { .. }),
+        ..Step::default()
+    };
+    let answer = STEP.scope(of, async {
+        let answer = automation::run(&step.session_id, step.action).await;
+        let kept_out = STEP.with(|step| step.kept_out.load(Ordering::Relaxed));
+        answer.map_err(|e| if kept_out { FILLED.into() } else { e })
+    });
+    let answer = answer.await;
     // Again now its session is no longer being driven: see `relayout`.
     let _ = relayout();
     match answer {
@@ -172,6 +229,9 @@ pub fn refresh(pages: &dyn Pages) -> bool {
         .filter(|t| !t.discarded && !now.iter().any(|n| n.id == t.id && !n.discarded))
     {
         automation::forget(gone.id);
+    }
+    for tab in now.iter().filter(|t| t.filled && was(t.id).is_some_and(|b| !b.filled)) {
+        give_back(tab);
     }
     // Cancel: the page asked, and its tab is no longer on its way out.
     let stays = |t: &&Tab| now.iter().any(|n| n.id == t.id && !n.closing);
@@ -259,6 +319,7 @@ fn asleep(id: i32) -> bool {
 async fn awake(id: i32) -> Result<(), String> {
     let closed = || format!("tab {id} closed");
     let found = tab(id).ok_or_else(closed)?;
+    unfilled(&found)?;
     if !found.discarded && !found.waking {
         return Ok(());
     }
@@ -273,11 +334,12 @@ async fn awake(id: i32) -> Result<(), String> {
     automation::wait_loaded(id).await
 }
 
-/// Refuses to move a page on from under the question it has up.
+/// Refuses to move a page on from under the question it has up, or what was filled in.
 fn unasked(id: i32) -> Result<(), String> {
     match tab(id) {
         Some(t) if t.asks => Err(asking(id)),
-        _ => Ok(()),
+        Some(t) => unfilled(&t),
+        None => Ok(()),
     }
 }
 
@@ -295,9 +357,10 @@ async fn nav(id: i32, verb: &str) -> Result<(), String> {
 
 /// Waited on, since the page may ask the reader first and keep the tab.
 async fn close_tab(session: &str, id: i32) -> Result<(), String> {
-    if tab(id).is_none_or(|t| t.session != session) {
+    let Some(found) = tab(id).filter(|t| t.session == session) else {
         return Ok(());
-    }
+    };
+    unfilled(&found)?;
     ask(move |pages| pages.close(id)).await?;
     let start = Instant::now();
     while start.elapsed() < CLOSES_WITHIN {
@@ -417,11 +480,15 @@ fn browser_dir() -> PathBuf {
 /// One DevTools call. Sizing the page is not one here: the engine refuses
 /// `Emulation`, and a page with no window can simply be laid out at the size.
 fn send_cdp(id: i32, call: i32, mut message: Value) -> Result<(), String> {
-    if tab(id).is_none_or(|t| t.discarded) {
+    let Some(found) = tab(id).filter(|t| !t.discarded) else {
         return Err("that tab is gone".into());
-    }
+    };
     let method = message["method"].as_str().unwrap_or_default().to_string();
     let params = message["params"].take();
+    // The pane's own size is put back after a screenshot whatever became of the page meanwhile.
+    if method != "Emulation.clearDeviceMetricsOverride" {
+        unfilled(&found)?;
+    }
     let waiting = Waiting(id, call);
     let done = move |reply: Reply| waiting.answer(reply);
     match method.as_str() {
@@ -430,6 +497,9 @@ fn send_cdp(id: i32, call: i32, mut message: Value) -> Result<(), String> {
         "Page.captureScreenshot" if params["captureBeyondViewport"] == true => {
             let shot = full::begin(id);
             VERBS.spawn(async move { done(full::capture(shot).await) });
+        }
+        "Runtime.evaluate" if STEP.try_with(|step| step.script).unwrap_or_default() => {
+            post(move |pages| pages.script(id, params, Box::new(done)))
         }
         _ => post(move |pages| pages.cdp(id, &method, params, Box::new(done))),
     }

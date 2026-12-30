@@ -27,8 +27,25 @@ The program that runs Chromium for `ui-pages`. It is OpenCode's `apps/browser-en
 | On a Mac, Chromium asks to show notifications of its own as it starts, in the engine and in its Alerts helper | macOS is never asked. The app turns down a page that wants to show one, as nobody would see it |
 | OpenCode's names and ids on the Mac, and a helper app for each of Chromium's jobs | "Dray Browser" and one "Dray Browser Helper", `com.yogesh.dray.browser-engine`, our team, and a Keychain item of our own |
 | `Emulation.*`, clipboard keys, and `Runtime.evaluate` without a frame are refused | Five calls pass: set and clear a page's size, a key press, `Runtime.evaluate` on the page itself, and `Page.close`, which lets a page ask before it leaves |
+| Extensions run in one profile, OpenCode's own | They run in every profile of ours that is open, each with its own copy of what it saves (`src/extensions/profiles.rs`). A tab waits for its profile's extensions, so an ad blocker has the first page too |
+| Adding an extension starts the engine again, and turning one off deletes what it saved | Any of it happens while the pages stay up (`Profiles::want`), and one that is off keeps all it saved (`src/extensions/switch.rs`) |
+| Chromium runs the extensions it was started with alone | It runs any it is given, and `--disable-default-apps` keeps out those other programs left on the machine |
+| An extension that is removed says goodbye on a page in a Chromium window | It doesn't (`setUninstallURL` in `extensions/shim.js`) |
+| Each start is an extension's first, as Chromium forgets the copy the last one loaded | It is told it was updated, so its welcome page opens once in a profile (`dray-extensions` there) |
+| An extension finds the tabs opened after it | It finds those that were open before it too |
+| An extension that starts itself again, as Bitwarden does when it locks, is off from then on | A profile is in Chromium's developer mode, which lets it (`allow_reloads`) |
+| A picture is taken of a page whatever extension shows something on it | It is refused while one does: a password manager's menu lists sign-ins |
+| Agents may use a page whatever an extension wrote into it | A page an extension filled a password into is closed to agents until its document is gone (`src/fills.rs`, `src/fills.js`) |
+| The Chrome Web Store's pages get Chromium's own calls to add, switch and remove extensions | They get none, and agents get nothing from those pages: only the app changes extensions (`src/store.rs`) |
+| With an extension on, a page that opened a pop-up stands still, waiting for a debugger | It is told to go on (`stuck_openers` in `src/dray.rs`) |
 
-The client is unchanged, so ours are carried in fields it already sends: a profile and a pop-up's opener in `ContextKind::Preview`, our calls in the params of `Page.getLayoutMetrics`, our rows of a page's menu as an extension's. `src/dray.rs` and `../src/pages.rs` are the two ends (`page_menu.rs` in `parts/browser`, for the menu). `hello` tells our engine from theirs; raise `VERSION` when a call changes shape.
+**A change to the extensions loads no page again.** The app sends which are on and which are off (`"op": "extensions"`), and each open profile goes there by itself. DevTools can add one and remove one, but not turn one off: a tiny extension of ours, there for that moment alone, asks `chrome.management` to. As in Chrome, one that is turned off stops blocking and closes its own tabs at once, and what it put into a page stays until that page is loaded again; one that is new reaches an open page when that is loaded again, unless it puts itself there. With the first extension that watches requests, or the last, Chromium hands the page a new way out to the network, and a request sent in that very instant may be lost. Streams already running carry on. The files are checked first either way, and a change that fails is logged and comes right at the next start.
+
+What agents are kept from is in one place, `agent_may` in `src/engine/dray.rs`: an extension's pages, its frames in a page, the worlds of its scripts, and the Chrome Web Store. A call says `"by": "reader"` for a key the reader pressed, and that alone gets past it.
+
+**A filled page is closed to agents.** `src/fills.js` goes into every extension's copy ahead of its own scripts, and into an open page ahead of any script one puts there (`executeScript` in `extensions/shim.js`). It runs in the world they do, and tells the engine before a password lands in a field. From then on `src/fills.rs` refuses every call an agent makes on that tab, and drops the answer to one already on its way: reading, a picture, a script, a click, moving on. A picture is handed over only once every frame has spoken since it was taken, and none is taken for a second after the page goes, as its pixels may still be up. It ends once the tab has another document and the filled one can't come back by Back. A form sent without a new page stays closed until the page is left. `Dray.filled` tells the app. An extension's fill is refused in a page an agent ran a script of its own in (`"by": "script"`), or a pop-up of such a page, until that page is loaded again.
+
+The client is unchanged, so ours are carried in fields it already sends: a profile and a pop-up's opener in `ContextKind::Preview`, an extension's page and its request there too, our calls in the params of `Page.getLayoutMetrics`, our rows of a page's menu as an extension's. `src/dray.rs` and `../src/pages.rs` are the two ends (`page_menu.rs` in `parts/browser`, for the menu). `hello` tells our engine from theirs; raise `VERSION` when a call changes shape.
 
 ## Build and run
 
@@ -39,6 +56,8 @@ export OPENCODE_BROWSER_ENGINE_SOURCE=file://$HOME/dray-engine/index.json
 export OPENCODE_BROWSER_ENGINE_TRUST=local
 cargo run -p ui-pages --example page -- https://example.com
 cargo test -p ui-pages --test engine -- --ignored
+cargo test -p ui-pages --test extensions -- --ignored   # wants the internet
+cargo test -p ui-pages --test fills -- --ignored
 cargo test -p ui-pages --test quiet -- --ignored
 cargo test -p ui-pages --test links -- --ignored
 cargo test -p ui-pages --test last -- --ignored

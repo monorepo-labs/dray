@@ -39,6 +39,7 @@ rune-update = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b1
 # OpenCode's crates (MIT). A part adds the one it wires to its own Cargo.toml,
 # so nobody else's build pays for it.
 browser-pane = { git = "https://github.com/anomalyco/opencode", rev = "e60e25eddc5211befda972dda6383bf2f15bcddc" }
+browser-extensions = { git = "https://github.com/anomalyco/opencode", rev = "e60e25eddc5211befda972dda6383bf2f15bcddc" }
 browser-policy = { git = "https://github.com/anomalyco/opencode", rev = "e60e25eddc5211befda972dda6383bf2f15bcddc" }
 leveldb-ro = { git = "https://github.com/anomalyco/opencode", rev = "e60e25eddc5211befda972dda6383bf2f15bcddc" }
 opencode-code-view = { git = "https://github.com/anomalyco/opencode", rev = "e60e25eddc5211befda972dda6383bf2f15bcddc" }

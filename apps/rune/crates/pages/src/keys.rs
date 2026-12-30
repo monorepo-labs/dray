@@ -83,8 +83,10 @@ pub fn browser_key(ev: &KeyEvent) -> Option<BrowserKey> {
 }
 
 /// Keys the page's element passes up, to its own handler for the browser's and on for the app's.
-pub(crate) fn leaves_page(ev: &KeyEvent, _: &Tx) -> bool {
-    matches!(owner(ev, MAC), Owner::App | Owner::Browser(_)) || edit(ev).is_some()
+pub(crate) fn leaves_page(ev: &KeyEvent, tx: &Tx) -> bool {
+    // An extension's popup has nothing above it to send its edits, so the client does.
+    let popup = tx.focused() == Some(crate::pages::POPUP_KEY);
+    matches!(owner(ev, MAC), Owner::App | Owner::Browser(_)) || !popup && edit(ev).is_some()
 }
 
 /// [`leaves_page`] where the client carries the clipboard between Wayland and Chromium itself.

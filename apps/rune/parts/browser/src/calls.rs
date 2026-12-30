@@ -18,7 +18,7 @@ use ui_base::store::crew::{self, Heard};
 use ui_base::store::place::attach_remote;
 use ui_base::store::time::{millis, now_millis};
 use ui_base::store::{LOCAL, Store};
-use ui_base::{Action, App, Engine, NEW_TASK_ROW, NewTaskBrowser, Page, Report, View, error_text};
+use ui_base::{Action, App, Engine, NEW_TASK_ROW, NewTaskBrowser, Page, Report, TermAct, View, error_text};
 
 use crate::address::{self, Visit};
 use crate::web::{Ask, Device, Pane, ParkedPage, Servers, Stopped, Tab, Viewport, Web, tabs_from};
@@ -367,6 +367,22 @@ pub fn open_link(app: &mut App, url: &str, tx: &mut Tx) {
     reach(app, Some(&owner), url, land, tx);
 }
 
+/// Leaves Settings for the browser under it, the New task page's where no task is, and answers
+/// whose it is. It shows once the page opened there has come: with none, the row goes back to
+/// the chat.
+pub fn from_settings(app: &mut App, tx: &mut Tx) -> String {
+    let row = row(app).map(str::to_string).filter(|_| app.nav.page == Page::Task);
+    app.nav.settings = None;
+    if row.is_none() {
+        app.act(Action::Go(Page::NewTask), tx);
+    }
+    let row = row.unwrap_or_else(|| NEW_TASK_ROW.into());
+    let browser = browser_of(app, &row);
+    web(app).wanted = Some(row);
+    show_wanted(app, tx);
+    browser
+}
+
 fn on_task(app: &App, session: &str) -> bool {
     app.nav.page == Page::Task && app.nav.session.as_deref() == Some(session)
 }
@@ -377,7 +393,8 @@ pub fn show_wanted(app: &mut App, tx: &mut Tx) {
     let Some(session) = web(app).wanted.clone() else {
         return;
     };
-    if !on_task(app, &session) {
+    let there = on_task(app, &session) || (session == NEW_TASK_ROW && on_new_task(app));
+    if !there {
         web(app).wanted = None;
         return;
     }
@@ -385,6 +402,9 @@ pub fn show_wanted(app: &mut App, tx: &mut Tx) {
     if web(app).active(&browser).is_some() {
         web(app).wanted = None;
         app.act(Action::Show(View::Browser), tx);
+        if session == NEW_TASK_ROW {
+            app.act(Action::Terminal(TermAct::Unlight(session)), tx);
+        }
     }
 }
 

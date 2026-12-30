@@ -1,6 +1,6 @@
 //! Dray's browser tabs, over one [`BrowserHost`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
@@ -10,8 +10,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use browser_pane::protocol::HostMsg;
 use browser_pane::{
-    BrowserHost, BrowserTab, ContextKind, EngineStatus, Fault, RestoredTab, installer, set_page_reload_resolver,
-    set_page_zoom_resolver,
+    BrowserHost, BrowserTab, ContextKind, EngineStatus, ExtensionLifecycleEvent, Fault, PopupPlacement, RestoredTab,
+    StartupExtensionSpec, installer, set_page_reload_resolver, set_page_zoom_resolver,
 };
 use rune::dirs::AppDirs;
 use rune::{El, KeyEvent, Mods, Tx, Waker, el};
@@ -21,16 +21,19 @@ use uds_windows::UnixStream;
 use ui_base::Chromium;
 
 use crate::chromium::{broken, from_engine};
+use crate::extensions::Extensions;
 use crate::keys::{self, BrowserKey};
 
 /// The profile every task shares unless it says otherwise.
 pub const SHARED_PROFILE: &str = "default";
 
 /// `ContextKind::Preview { workspace, grant }` as our engine reads them (`engine/src/dray.rs`): a
-/// profile's folder, and whether the tab is for a pop-up.
+/// profile's folder, and whether the tab is for a pop-up or for an extension.
 const PROFILE: &str = "dray-profile:";
 const PLAIN: &str = "dray";
 const POPUP: &str = "dray-popup:";
+/// Then the request of the extension's it answers, or 0, and the address.
+const EXTENSION: &str = "dray-ext:";
 
 /// Page calls OpenCode refuses and our engine takes in an envelope instead.
 const PASSED: [&str; 5] = [
@@ -40,6 +43,9 @@ const PASSED: [&str; 5] = [
     "Page.close",
     "Runtime.evaluate",
 ];
+
+/// What the engine says as an extension fills a page, and as that page has moved on.
+const FILLED: &str = "Dray.filled";
 
 /// How long a page has to answer, as today's automation gives it.
 const ANSWER_WAIT: Duration = Duration::from_secs(30);
@@ -57,6 +63,9 @@ const DELETE_AGAIN: Duration = Duration::from_millis(500);
 /// The client's zoom steps either side of 100%, which Ctrl+wheel and a pinch still go by.
 const PRESETS_UP: [f64; 9] = [1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0];
 const PRESETS_DOWN: [f64; 7] = [0.9, 0.8, 0.75, 0.67, 0.5, 0.33, 0.25];
+
+/// The key of the element that shows an extension's popup.
+pub const POPUP_KEY: &str = "extension-popup";
 
 const NO_TAB: &str = "that tab isn't open";
 const ASLEEP: &str = "that tab's page isn't loaded";
@@ -77,6 +86,29 @@ pub enum Event {
     Answered { call: u64, reply: Result<Value, String> },
     /// What a page said of itself: Chromium's own `Page` and `Runtime` events.
     Said { tab: u64, method: String, params: Value },
+    /// An extension asks for a tab, on one profile. [`Pages::open_for`] or [`Pages::refuse`] it.
+    Wanted {
+        request: u64,
+        profile: String,
+        url: String,
+        active: bool,
+    },
+    /// An extension brings one of its profile's tabs to the front.
+    Raised { tab: u64 },
+    /// An extension would have filled a field, in a page that runs a script of an agent's.
+    Unfilled { tab: u64 },
+    /// An extension's files are not the ones that were installed.
+    Broken { extension: String },
+}
+
+/// What a tab is opened for.
+#[derive(Clone, Copy)]
+enum For<'a> {
+    Reader,
+    /// The page that opened it.
+    Page(u64),
+    /// An extension's request, or 0, and the address.
+    Extension(u64, &'a str),
 }
 
 struct Tab {
@@ -86,6 +118,8 @@ struct Tab {
     up: bool,
     /// Asked to say what it does. A page is told once, and a new engine's again.
     listened: bool,
+    /// An extension filled its page, which is kept from agents since.
+    filled: bool,
 }
 
 struct Call {
@@ -106,6 +140,8 @@ pub struct Pages {
     calls: HashMap<u64, Call>,
     /// Zoom and DevTools asked of tabs whose first page isn't up yet.
     early: Vec<(u64, Value)>,
+    /// The extension clicked for a page not up yet, and the page.
+    clicked: Option<(String, u64)>,
     /// The question whether the engine is ours: its call, its tab, and when.
     hello: Option<(u64, u64, Instant)>,
     /// Whether the engine is our build, once it said.
@@ -119,6 +155,11 @@ pub struct Pages {
     /// The modifiers held, as last told.
     held: Mods,
     paints: Paints,
+    extensions: Extensions,
+    /// The extensions the engine refused, since they last changed.
+    broken: HashSet<String>,
+    /// The extensions the engine hasn't been told of, until a page is up to tell it through.
+    untold: Option<Value>,
 }
 
 /// Whether pictures of the pages come one after another.
@@ -194,10 +235,14 @@ fn is_folder(name: &str) -> bool {
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-fn context(folder: &str, opener: Option<u64>) -> ContextKind {
+fn context(folder: &str, why: For) -> ContextKind {
     ContextKind::Preview {
         workspace: format!("{PROFILE}{folder}"),
-        grant: opener.map_or_else(|| PLAIN.to_string(), |id| format!("{POPUP}{id}")),
+        grant: match why {
+            For::Reader => PLAIN.to_string(),
+            For::Page(opener) => format!("{POPUP}{opener}"),
+            For::Extension(request, url) => format!("{EXTENSION}{request}:{url}"),
+        },
     }
 }
 
@@ -216,12 +261,17 @@ impl Pages {
             follow(&profiles);
         }
         sweep(&profiles);
+        let extensions = Extensions::new(root, &profiles);
+        host.set_startup_extensions(extensions.specs(), false);
+        let left = extensions.clone();
+        std::thread::spawn(move || left.tidy());
         let mut pages = Pages {
             host,
             profiles,
             open: HashMap::new(),
             calls: HashMap::new(),
             early: Vec::new(),
+            clicked: None,
             hello: None,
             ours: None,
             chromium: Chromium::Absent,
@@ -231,6 +281,9 @@ impl Pages {
             changed: false,
             held: Mods::default(),
             paints: Paints::default(),
+            extensions,
+            broken: HashSet::new(),
+            untold: None,
         };
         pages.read_status();
         pages
@@ -342,11 +395,33 @@ impl Pages {
         if !is_folder(folder) {
             return Err(format!("\"{folder}\" can't name a profile"));
         }
-        Ok(self.open_in(folder.to_string(), url, None))
+        Ok(self.open_in(folder.to_string(), url, For::Reader))
     }
 
-    fn open_in(&mut self, profile: String, url: &str, opener: Option<u64>) -> u64 {
-        let context = context(&profile, opener);
+    /// Opens a tab for an extension: a page of its own, or what `request` asks for ([`Event::Wanted`],
+    /// 0 for none).
+    pub fn open_for(&mut self, folder: &str, url: &str, request: u64) -> Result<u64, String> {
+        self.check()?;
+        if !is_folder(folder) {
+            return Err(format!("\"{folder}\" can't name a profile"));
+        }
+        Ok(self.open_in(folder.to_string(), url, For::Extension(request, url)))
+    }
+
+    /// Turns down a tab an extension asked for.
+    pub fn refuse(&mut self, request: u64) {
+        self.host.cancel_extension_open_tab(request);
+    }
+
+    fn open_in(&mut self, profile: String, url: &str, why: For) -> u64 {
+        let context = context(&profile, why);
+        // The client opens no extension's page on a profile. Our engine takes the address off the
+        // context instead.
+        let (url, opener) = match why {
+            For::Reader => (url, None),
+            For::Page(opener) => (url, Some(opener)),
+            For::Extension(..) => ("about:blank", None),
+        };
         let tab = self.host.open_tab_with_context(url, Vec::new(), context, false, false);
         self.open.insert(
             tab,
@@ -355,6 +430,7 @@ impl Pages {
                 opener,
                 up: false,
                 listened: false,
+                filled: false,
             },
         );
         tab
@@ -366,7 +442,7 @@ impl Pages {
             return Err(format!("\"{folder}\" can't name a profile"));
         }
         let tab = self.host.alloc_restored_tab_id();
-        let context = context(folder, None);
+        let context = context(folder, For::Reader);
         let saved = RestoredTab {
             url: url.into(),
             title: title.into(),
@@ -383,6 +459,7 @@ impl Pages {
                 opener: None,
                 up: false,
                 listened: false,
+                filled: false,
             },
         );
         Ok(tab)
@@ -497,6 +574,10 @@ impl Pages {
     /// Sends a DevTools call to a page: one `browser-policy` allows, or one of [`PASSED`]. The reply
     /// is an [`Event::Answered`] under the id returned, an error where the page went or took 30s.
     pub fn cdp(&mut self, tab: u64, method: &str, params: Value) -> Result<u64, String> {
+        // The way in is for the reader alone: an agent's calls come here too.
+        if params.get("dray").is_some() {
+            return Err("That isn't one of the page's calls".into());
+        }
         self.check()?;
         self.live(tab)?;
         let call = if PASSED.contains(&method) {
@@ -506,6 +587,33 @@ impl Pages {
         };
         self.expect(call, tab, true);
         Ok(call)
+    }
+
+    /// Runs a script of an agent's in the page. It may stay there, so no extension fills a field of
+    /// that page from then on.
+    pub fn run_script(&mut self, tab: u64, params: Value) -> Result<u64, String> {
+        self.evaluate(tab, "script", params)
+    }
+
+    /// Runs a script of the app's own in the page, which may be the extension store's. Never one an
+    /// agent has a say in.
+    pub fn run_own(&mut self, tab: u64, script: &str) -> Result<u64, String> {
+        self.evaluate(tab, "app", json!({ "expression": script }))
+    }
+
+    fn evaluate(&mut self, tab: u64, by: &str, params: Value) -> Result<u64, String> {
+        self.check()?;
+        self.live(tab)?;
+        let call = json!({ "op": "cdp", "by": by, "method": "Runtime.evaluate", "params": params });
+        let call = self.dray(tab, call)?;
+        self.expect(call, tab, true);
+        Ok(call)
+    }
+
+    /// Whether an extension filled the tab's page, as a password manager does. The engine answers no
+    /// agent about it until the page has moved on.
+    pub fn filled(&self, tab: u64) -> bool {
+        self.open.get(&tab).is_some_and(|t| t.filled)
     }
 
     /// Gives up on a call's reply.
@@ -612,6 +720,14 @@ impl Pages {
         let mut events = Vec::new();
         // First: a reply waits behind the events before it.
         while let Some(said) = self.host.pop_cdp_event() {
+            if said.method == FILLED {
+                if said.params["refused"] == true {
+                    events.push(Event::Unfilled { tab: said.tab_id });
+                } else if let Some(tab) = self.open.get_mut(&said.tab_id) {
+                    tab.filled = said.params["on"] == true;
+                }
+                continue;
+            }
             events.push(Event::Said {
                 tab: said.tab_id,
                 method: said.method,
@@ -625,7 +741,7 @@ impl Pages {
             let Some(profile) = self.open.get(&opener).map(|t| t.profile.clone()) else {
                 continue;
             };
-            let tab = self.open_in(profile, &popup.url, Some(opener));
+            let tab = self.open_in(profile, &popup.url, For::Page(opener));
             // A link opened behind has nobody to talk to, as in any browser.
             if popup.background {
                 self.open.get_mut(&tab).unwrap().opener = None;
@@ -642,9 +758,12 @@ impl Pages {
                 events.push(Event::Closed { tab });
             }
         }
+        self.hear_extensions(&mut events);
         // An engine that outlived the app's last run, past `end_last`, may still hold that run's tabs.
+        let popup = self.host.popup_tab_id();
         let strays: Vec<u64> = self.host.tabs().iter().map(|t| t.id).collect();
-        for tab in strays.into_iter().filter(|id| !self.open.contains_key(id)) {
+        let kept = |id: &u64| self.open.contains_key(id) || popup == Some(*id);
+        for tab in strays.into_iter().filter(|id| !kept(id)) {
             self.host.close_tab(tab);
         }
         self.greet(&mut events);
@@ -657,8 +776,117 @@ impl Pages {
         for (tab, call) in std::mem::take(&mut self.early) {
             self.quietly(tab, call);
         }
+        self.pass_click();
+        self.tell_extensions();
         self.answers(&mut events);
         events
+    }
+
+    /// The extensions installed.
+    pub fn extensions(&self) -> &Extensions {
+        &self.extensions
+    }
+
+    /// The extensions the engine refused, since they last changed.
+    pub fn broken(&self) -> &HashSet<String> {
+        &self.broken
+    }
+
+    /// Runs these extensions and no others ([`Extensions::specs`]). Those that are `off` keep what
+    /// they saved. The pages that are open stay as they are, as in Chrome.
+    pub fn run_extensions(&mut self, on: Vec<StartupExtensionSpec>, off: &[String]) {
+        // Never `disable_extension_live`: Chromium uninstalls one to turn it off, and deletes all
+        // it saved.
+        let specs: Vec<String> = on.iter().map(|s| s.cli_arg().replacen("--extension=", "", 1)).collect();
+        self.broken.clear();
+        // For the next start, whatever comes of this one.
+        self.host.set_startup_extensions(on, false);
+        if self.host.tabs().is_empty() {
+            self.untold = None;
+            self.host.restart_engine_for_extensions();
+        } else {
+            self.untold = Some(json!({ "op": "extensions", "on": specs, "off": off }));
+            self.tell_extensions();
+        }
+    }
+
+    fn tell_extensions(&mut self) {
+        let up = self
+            .open
+            .iter()
+            .find(|(id, t)| t.up && self.host.tab(**id).is_some_and(|t| t.has_engine_tab()));
+        let Some(tab) = up.map(|(id, _)| *id) else { return };
+        if let Some(call) = self.untold.take() {
+            self.quietly(tab, call);
+        }
+    }
+
+    /// Clicks an extension's button for the page in `tab`: its popup comes up
+    /// ([`Pages::popup`]), or it does what it does.
+    pub fn click_extension(&mut self, id: &str, tab: u64) {
+        // First: the click goes to the profile in front.
+        self.quietly(tab, json!({ "op": "front" }));
+        self.clicked = Some((id.into(), tab));
+        self.pass_click();
+    }
+
+    /// Passes the click on once its page is up, as that page's profile is not in front before.
+    fn pass_click(&mut self) {
+        let up = |(_, tab): &mut (String, u64)| self.open.get(tab).is_none_or(|t| t.up);
+        let Some((id, tab)) = self.clicked.take_if(up) else {
+            return;
+        };
+        if self.open.contains_key(&tab) {
+            self.host.click_extension(&id, PopupPlacement::default(), Some(tab));
+        }
+    }
+
+    /// The popup that is up, and its size.
+    pub fn popup(&self) -> Option<(u64, (u32, u32))> {
+        self.host.extension_popup().map(|p| (p.tab_id, p.size))
+    }
+
+    /// Takes the popup down.
+    pub fn close_popup(&mut self) {
+        self.clicked = None;
+        self.host.close_extension_popup();
+    }
+
+    /// The popup's element, which takes the keyboard under [`POPUP_KEY`].
+    pub fn popup_view<S: 'static>(&self, scale: f32, zoom: f32, host: fn(&mut S) -> &mut BrowserHost) -> Option<El> {
+        let (tab, _) = self.popup()?;
+        self.host.popup_surface_el(POPUP_KEY, tab, scale, zoom, host)
+    }
+
+    fn hear_extensions(&mut self, events: &mut Vec<Event>) {
+        for asked in self.host.drain_extension_open_requests().collect::<Vec<_>>() {
+            // Our engine adds the profile to the id.
+            let Some((_, profile)) = asked.ext_id.split_once('@').filter(|(_, p)| is_folder(p)) else {
+                self.refuse(asked.request_id);
+                continue;
+            };
+            events.push(Event::Wanted {
+                request: asked.request_id,
+                profile: profile.into(),
+                url: asked.url,
+                active: asked.active,
+            });
+        }
+        let raised: Vec<_> = self.host.drain_extension_focus_tabs().collect();
+        events.extend(raised.into_iter().map(|tab| Event::Raised { tab }));
+        for extension in self.host.drain_extension_integrity_failures().collect::<Vec<_>>() {
+            self.broken.insert(extension.clone());
+            events.push(Event::Broken { extension });
+        }
+        for done in self.host.drain_extension_lifecycle_events().collect::<Vec<_>>() {
+            match done {
+                ExtensionLifecycleEvent::Uninstalled { ok: true, .. }
+                | ExtensionLifecycleEvent::Reloaded { ok: true, .. } => {}
+                // It comes right when the engine next starts. The pages aren't lost for it.
+                failed => log::warn!("browser: an extension didn't change: {failed:?}"),
+            }
+        }
+        self.host.drain_extension_notification_ops().for_each(drop);
     }
 
     /// Whether a poll since the last ask moved something drawn outside the page's own
@@ -685,7 +913,7 @@ impl Pages {
         if self.live(tab).is_ok() && !asks {
             self.quietly(
                 tab,
-                json!({ "op": "cdp", "method": "Input.dispatchKeyEvent", "params": params }),
+                json!({ "op": "cdp", "by": "reader", "method": "Input.dispatchKeyEvent", "params": params }),
             );
         }
     }
@@ -701,6 +929,7 @@ impl Pages {
                 new.push(*id);
             }
             tab.listened = live;
+            tab.filled &= live;
         }
         for (tab, domain) in new
             .into_iter()
@@ -1035,7 +1264,7 @@ fn set_aside(dir: &Path) -> std::io::Result<PathBuf> {
     Ok(gone)
 }
 
-fn dir_size(dir: &Path) -> u64 {
+pub(crate) fn dir_size(dir: &Path) -> u64 {
     let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
     let size = |e: std::fs::DirEntry| match e.metadata() {
         Ok(m) if m.is_dir() => dir_size(&e.path()),
@@ -1091,7 +1320,7 @@ mod tests {
 
     #[test]
     fn a_popups_tab_shares_its_openers_profile() {
-        let ContextKind::Preview { workspace, grant } = context("profile-default", Some(7)) else {
+        let ContextKind::Preview { workspace, grant } = context("profile-default", For::Page(7)) else {
             panic!()
         };
         assert_eq!(

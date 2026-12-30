@@ -82,7 +82,7 @@ pub fn view(app: &App, session: &str, tab: i64) -> Option<El> {
             *e.shown.entry(id).or_default() += 1;
             e.came(id);
             // Saved on an address nothing here opens, it has no page to say so.
-            let asleep = e.tabs.get(id).filter(|t| t.page.is_none());
+            let asleep = e.tabs.get(id).filter(|t| t.page.is_none() && !t.of_extension());
             if let Some(why) = asleep.and_then(|t| refused(&t.url).err()) {
                 web(app).errors.insert(session.clone(), why);
             }

@@ -14,7 +14,7 @@ use crate::calls::{self, web};
 use crate::settings::Naming;
 use crate::web::{Pane, Viewport, Web};
 
-const ID: &str = "working";
+pub const ID: &str = "working";
 static PARTS: &[&dyn Part] = &[&Browser, &Row];
 
 /// Says what a new tab may become, as the titlebar's row does.
@@ -48,7 +48,7 @@ fn on_page(app: &App) -> bool {
     app.view_of(NEW_TASK_ROW) == View::Browser
 }
 
-fn window(view: fn(&App) -> El) -> Runtime<App> {
+pub fn window(view: fn(&App) -> El) -> Runtime<App> {
     let mut app = App::with_parts(PARTS);
     fixture::world(&mut app);
     app.answers(&[
@@ -81,7 +81,7 @@ fn ready() -> serde_json::Value {
     json!({ "state": "ready", "version": "151.3.24", "sizeBytes": 327_000_000 })
 }
 
-fn browser() -> Runtime<App> {
+pub fn browser() -> Runtime<App> {
     window(|app| {
         let of = app.nav.session.clone().unwrap_or_default();
         let page = app.draw(Place::View(View::Browser, &of)).expect("it draws");
@@ -98,19 +98,19 @@ fn tabs_now(app: &mut App, tabs: serde_json::Value) {
     Browser.event("browser_tabs", &payload, app, &mut Tx::default());
 }
 
-fn tabs(window: &mut Runtime<App>, session: &str, tabs: serde_json::Value) {
+pub fn tabs(window: &mut Runtime<App>, session: &str, tabs: serde_json::Value) {
     let payload = json!({ "sessionId": session, "tabs": tabs });
     window.update(move |app, tx| Browser.event("browser_tabs", &payload, app, tx));
     settle(window);
 }
 
-fn settle(window: &mut Runtime<App>) {
+pub fn settle(window: &mut Runtime<App>) {
     for _ in 0..4 {
         window.frame(1.0 / 60.0);
     }
 }
 
-fn press(window: &mut Runtime<App>, key: Key) {
+pub fn press(window: &mut Runtime<App>, key: Key) {
     let mods = Mods::default();
     window.key(KeyEvent { key, mods });
     settle(window);
@@ -131,7 +131,7 @@ fn draft(window: &mut Runtime<App>) -> Option<String> {
     web(&mut window.state).draft(&main()).map(String::from)
 }
 
-fn focused(window: &Runtime<App>) -> Option<String> {
+pub fn focused(window: &Runtime<App>) -> Option<String> {
     window.elements().into_iter().find(|e| e.focused).and_then(|e| e.key)
 }
 

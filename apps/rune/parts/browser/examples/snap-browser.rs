@@ -1,6 +1,7 @@
 //! `./snap browser`
 
 use part_browser::Browser;
+use part_browser::extensions::{Adding, Extension, Review};
 use part_browser::prompts::{Ask, Asked, DialogKind, Form, Open, PermissionKind};
 use part_browser::settings::{COPY_FROM, Naming};
 use part_browser::web::{Field, Pane, Viewport, Web};
@@ -11,6 +12,8 @@ use ui_base::{
 };
 
 const ID: &str = "working";
+const BITWARDEN: &str = "nngceckbapebfimnlniiiahkandclblb";
+const STORE_PAGE: &str = "https://chromewebstore.google.com/detail/1password/aeblfdkhhhdcdjpifhhbdiojplfjncoa";
 
 /// Stands where the engine's page goes.
 struct FakePage;
@@ -360,7 +363,111 @@ fn main() {
             n.edit = TextEdit::new("Work");
             n.confirming = Some("p-7f3a".into());
         }),
+        ("settings-extensions", |app| {
+            settings(app);
+            extensions(app);
+            app.part_mut::<Adding>().removing = Some(BITWARDEN.into());
+        }),
+        ("settings-extension-asks", |app| {
+            settings(app);
+            extensions(app);
+            let adding = app.part_mut::<Adding>();
+            (adding.pasting, adding.review) = (true, Some(review()));
+        }),
+        ("settings-extension-link", |app| {
+            settings(app);
+            extensions(app);
+            app.part_mut::<Adding>().pasting = true;
+        }),
+        ("settings-extension-more", |app| {
+            settings(app);
+            extensions(app);
+            let more = format!("extensions/{BITWARDEN}/more");
+            app.open_menu(&more, At::Key(more.clone(), Side::Bottom));
+        }),
+        ("settings-extension-details", |app| {
+            settings(app);
+            extensions(app);
+            app.part_mut::<Adding>().details = Some(BITWARDEN.into());
+        }),
+        ("settings-extension-details-remove", |app| {
+            settings(app);
+            extensions(app);
+            let adding = app.part_mut::<Adding>();
+            (adding.details, adding.removing) = (Some(BITWARDEN.into()), Some(BITWARDEN.into()));
+        }),
+        ("store-page", |app| {
+            page(app, json!({ "url": STORE_PAGE }));
+            extensions(app);
+            web(app).extensions.pop();
+        }),
+        ("store-page-asks", |app| {
+            page(app, json!({ "url": STORE_PAGE }));
+            extensions(app);
+            web(app).extensions.pop();
+            let adding = app.part_mut::<Adding>();
+            (adding.review, adding.at) = (Some(review()), Some(ID.into()));
+        }),
+        ("extensions-menu", |app| {
+            page(app, json!({}));
+            extensions(app);
+            let menu = format!("browser/{ID}/extensions");
+            app.open_menu(&menu, At::Key(menu.clone(), Side::Bottom));
+        }),
     ]);
+}
+
+fn review() -> Review {
+    Review {
+        name: "1Password – Password Manager".into(),
+        version: "8.12.51.2".into(),
+        icon: data()["extensionIcons"]["aeblfdkhhhdcdjpifhhbdiojplfjncoa"]
+            .as_str()
+            .map(String::from),
+        access: vec![
+            "Read and change all your data on all websites".into(),
+            "Talk to apps on this computer".into(),
+        ],
+        works: true,
+        ..Review::default()
+    }
+}
+
+fn extensions(app: &mut App) {
+    let one = |id: &str, name: &str, version: &str, on: bool| {
+        let options = Some(format!("chrome-extension://{id}/options.html"));
+        let icon = data()["extensionIcons"][id].as_str().map(String::from);
+        Extension {
+            id: id.into(),
+            name: name.into(),
+            version: version.into(),
+            icon,
+            on,
+            options,
+            access: vec![
+                "Read and change all your data on all websites".into(),
+                "Talk to apps on this computer".into(),
+            ],
+            size: 34_700_000,
+            pinned: id.starts_with("nng"),
+            ..Extension::default()
+        }
+    };
+    web(app).extensions = vec![
+        one(
+            "ddkjiahejlhfcafbddmgiahcphecmpfh",
+            "uBlock Origin Lite",
+            "2026.1228.1533",
+            true,
+        ),
+        one(BITWARDEN, "Bitwarden Password Manager", "2026.11.3", true),
+        one(
+            "aeblfdkhhhdcdjpifhhbdiojplfjncoa",
+            "1Password – Password Manager",
+            "8.12.51.2",
+            false,
+        ),
+    ];
 }
 
 /// The page with a question of its own.
@@ -391,7 +498,7 @@ fn password(again: bool) -> Ask {
 
 fn settings(app: &mut App) {
     world(app);
-    app.stage((640.0, 360.0), |app| {
+    app.stage((640.0, 640.0), |app| {
         let tab = app.draw(Place::SettingsTab("browser")).unwrap_or_else(el);
         col().w_full().padding(24.0).fill(app.look().sheet()).child(tab)
     });

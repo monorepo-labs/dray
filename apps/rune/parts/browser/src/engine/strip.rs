@@ -6,6 +6,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use serde::Serialize;
+use ui_pages::browser_pane::policy::extension_origin;
 
 use super::history::{SavedTab, Strip};
 
@@ -91,6 +92,13 @@ impl Tab {
         ended
     }
 
+    /// Whether it shows an extension's own page, or is on its way to one. Those are the reader's
+    /// alone: an agent never hears of the tab.
+    pub fn of_extension(&self) -> bool {
+        let asked = self.asked.iter().flat_map(|(to, was)| [to, was]);
+        asked.chain([&self.url]).any(|url| extension_origin(url))
+    }
+
     /// The main frame has a new document.
     pub fn commit(&mut self) {
         self.committed = true;
@@ -106,6 +114,12 @@ impl Tab {
         self.error = None;
         self.held_error = None;
         self.committed = false;
+    }
+
+    /// [`Tab::ask`] on a page that is still blank, as an extension's opens.
+    pub fn opens(&mut self, url: &str) {
+        self.url = "about:blank".into();
+        self.ask(url);
     }
 
     /// Its page is being made again.
@@ -319,6 +333,31 @@ fn move_among<T>(v: &mut Vec<T>, from: usize, to: usize, mine: impl Fn(&T) -> bo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_extensions_tab_is_known_before_its_page_is_there() {
+        const PAGE: &str = "chrome-extension://nngceckbapebfimnlniiiahkandclblb/popup/index.html";
+        let seen = |url: &str| Seen {
+            url: url.into(),
+            loading: true,
+            ..Seen::default()
+        };
+        let mut tab = Tab {
+            url: "about:blank".into(),
+            ..Tab::default()
+        };
+        assert!(!tab.of_extension());
+        tab.opens(PAGE);
+        tab.read(seen("about:blank"));
+        assert!(tab.of_extension(), "the page has not moved yet");
+        tab.read(seen(PAGE));
+        tab.commit();
+        assert!(tab.of_extension());
+        tab.slept();
+        assert!(tab.of_extension(), "asleep");
+        tab.read(seen("https://acme.dev/"));
+        assert!(!tab.of_extension());
+    }
 
     #[test]
     fn moves_within_one_session_only() {

@@ -1,112 +1,15 @@
 //! Against a real engine, which no CI has: `engine/README.md` says how to build and run it.
 
-use std::io::{BufRead, BufReader, Write};
-use std::net::TcpListener;
+mod rig;
+
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use ui_pages::browser_pane::prompts::{DialogGate, TabPromptState};
-use ui_pages::{Chromium, Event, Pages};
+use ui_pages::{Chromium, Event};
 
-struct Rig {
-    pages: Pages,
-    events: Vec<Event>,
-    site: String,
-}
-
-impl Rig {
-    fn new(root: &Path, site: &str) -> Rig {
-        Rig {
-            pages: Pages::new(root),
-            events: Vec::new(),
-            site: site.into(),
-        }
-    }
-
-    fn until<T>(&mut self, what: &str, mut ready: impl FnMut(&mut Rig) -> Option<T>) -> T {
-        let start = Instant::now();
-        while start.elapsed() < Duration::from_secs(12) {
-            let events = self.pages.poll();
-            self.events.extend(events);
-            if let Some(found) = ready(self) {
-                return found;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let tabs: Vec<_> = self
-            .pages
-            .host()
-            .tabs()
-            .iter()
-            .map(|t| (t.id, &t.url, t.loading, &t.load_error, &t.refusal, t.residency()))
-            .collect();
-        panic!(
-            "no {what}; {:?}, {:?}, {tabs:?}",
-            self.pages.chromium(),
-            self.pages.trouble()
-        );
-    }
-
-    fn wait(&mut self, ms: u64) {
-        let start = Instant::now();
-        while start.elapsed() < Duration::from_millis(ms) {
-            let events = self.pages.poll();
-            self.events.extend(events);
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    }
-
-    fn open(&mut self, folder: &str, path: &str) -> u64 {
-        let url = format!("{}{path}", self.site);
-        let tab = self.pages.open(folder, &url).unwrap();
-        self.pages.show(&[tab]);
-        self.pages.host_mut().embed_resize(tab, 800.0, 600.0, 1.0);
-        self.loaded(tab);
-        tab
-    }
-
-    fn loaded(&mut self, tab: u64) {
-        self.until("loaded page", |r| {
-            r.pages
-                .tab(tab)
-                .filter(|t| t.engine_confirmed() && !t.loading)
-                .map(|_| ())
-        });
-    }
-
-    fn call(&mut self, tab: u64, method: &str, params: Value) -> Result<Value, String> {
-        let id = self.pages.cdp(tab, method, params)?;
-        self.until(method, |r| {
-            r.events.iter().find_map(|e| match e {
-                Event::Answered { call, reply } if *call == id => Some(reply.clone()),
-                _ => None,
-            })
-        })
-    }
-
-    fn eval(&mut self, tab: u64, js: &str) -> Value {
-        let params = json!({ "expression": js, "returnByValue": true, "awaitPromise": true, "userGesture": true });
-        self.call(tab, "Runtime.evaluate", params).unwrap()["result"]["value"].clone()
-    }
-
-    fn popup_of(&mut self, tab: u64) -> u64 {
-        let found = self.until("pop-up", |r| {
-            r.events
-                .iter()
-                .position(|e| matches!(e, Event::Opened { opener, .. } if *opener == tab))
-        });
-        let Event::Opened { tab, .. } = self.events.remove(found) else {
-            unreachable!()
-        };
-        self.loaded(tab);
-        tab
-    }
-
-    fn closed(&mut self, tab: u64) {
-        self.until("close", |r| r.events.contains(&Event::Closed { tab }).then_some(()));
-    }
-}
+use rig::{Rig, site};
 
 const DIES_IN: &str = "UI_PAGES_DIES_IN";
 const DIES_ON: &str = "UI_PAGES_DIES_ON";
@@ -126,33 +29,6 @@ fn an_app_dies_with_a_question_up() {
         r.pages.tab(tab).is_some_and(|t| asks(&t.prompts)).then_some(())
     });
     std::process::abort();
-}
-
-fn site() -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let origin = format!("http://{}", listener.local_addr().unwrap());
-    std::thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            std::thread::spawn(move || {
-                let mut stream = stream;
-                let mut line = String::new();
-                let mut reader = BufReader::new(stream.try_clone().unwrap());
-                reader.read_line(&mut line).unwrap();
-                let path = line.split(' ').nth(1).unwrap_or("/").to_string();
-                let mut header = String::new();
-                while reader.read_line(&mut header).is_ok_and(|n| n > 2) {
-                    header.clear();
-                }
-                let body = format!("<!doctype html><title>{path}</title><body style='background:#36c'>{path}");
-                let _ = write!(
-                    stream,
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-            });
-        }
-    });
-    origin
 }
 
 /// The engine's own process, found by the profile folder it was given.

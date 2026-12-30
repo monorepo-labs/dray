@@ -18,5 +18,10 @@
     "profiles": [{ "id": "default", "name": "Shared" }, { "id": "work", "name": "Work" }, { "id": "p-7f3a", "name": "Client demo" }],
     "sessions": {},
     "spaces": {}
+  },
+  "extensionIcons": {
+    "ddkjiahejlhfcafbddmgiahcphecmpfh": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAgUlEQVR42u2XXQ7AIAiDe/TdfDvA4k8dhbpI4qPpB4nYAmRdwN07UNRIVAazKhwCEiW+BBEtTkGoxKcg1OJdiCzxJkQpQLb4C4K92Co5wGxRABGdf5lEePf0FA7AAdgGQPYMyxfRVqv4Vz+inyEpt2QWptTCllsEE4toZhFOM+L5AxXd86xbyiMYAAAAAElFTkSuQmCC",
+    "nngceckbapebfimnlniiiahkandclblb": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAOUlEQVR42u3WsQ0AMAgDML7odXzOL/QEkDp0caRsGTwmTlb/bAAAAABsRi8BAAAAAAAAcEgAAACmXtvataRT0r3/AAAAAElFTkSuQmCC",
+    "aeblfdkhhhdcdjpifhhbdiojplfjncoa": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAi0lEQVR42u2XQQ6AIAwE+whPHnwJT/TPmHgV0DbddjGQ9EhmIKFsRZRrP2sdlSDWGxQmYwW7iHjBTRLecJUECv5JAg0fSkTBuxKpAtHwh4R243aUZsEFemCriPr03gK3hDdcfQtLYAlMIwB7humNaKpW/KsfkS+QpEcyilBKEcspBhOK0YxiOI0Yzy/O18n22N1sLgAAAABJRU5ErkJggg=="
   }
 }

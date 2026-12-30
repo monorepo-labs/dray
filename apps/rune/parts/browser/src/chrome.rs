@@ -107,6 +107,9 @@ pub fn chrome(app: &App, pane: &Pane, tab: Option<&Tab>) -> El {
         .child(address(app, look, w, pane, tab.is_some()));
     if pane.tab.is_none() {
         bar = bar
+            .children(crate::extensions::offer(app, look, w, &pane.session, tab))
+            .children(crate::extensions::pinned(app, look, w, &pane.session, tab))
+            .children(crate::extensions::menu(app, look, w, &pane.session, tab))
             .children(profile_menu(app, look, w, &pane.session))
             .child(device_menu(app, look, w, &pane.session, tab.is_none()));
     }
@@ -392,9 +395,17 @@ fn suggestions(app: &App, look: &Theme, pane: &Pane, list: &[Visit], lit: Option
 }
 
 /// A menu's trigger in the row: lit while its pick is off the usual one.
-fn picker(look: &Theme, key: &str, name: &str, tip: String, on: bool, disabled: bool, mark: El) -> El {
+pub fn picker(look: &Theme, key: &str, name: &str, tip: String, on: bool, disabled: bool, mark: El) -> El {
+    let id = key.to_string();
+    mark_button(look, key, name, tip, on, disabled, mark)
+        .press_on_down()
+        .on_press(move |app: &mut App| app.open_menu(&id, At::Key(id.clone(), Side::Bottom)))
+}
+
+/// One of the row's buttons whose mark has colours of its own.
+pub fn mark_button(look: &Theme, key: &str, name: &str, tip: String, on: bool, disabled: bool, mark: El) -> El {
     let wash = fade(look.c.foreground, 0.1);
-    let mut e = row()
+    let e = row()
         .key(key)
         .role("button")
         .label(name)
@@ -406,15 +417,11 @@ fn picker(look: &Theme, key: &str, name: &str, tip: String, on: bool, disabled: 
         .child(mark)
         .help(tip)
         .help_side(Side::Top);
-    if disabled {
-        e = e.disabled(true).dim(0.5);
-    }
-    let id = key.to_string();
-    e.press_on_down()
-        .on_press(move |app: &mut App| app.open_menu(&id, At::Key(id.clone(), Side::Bottom)))
+    if disabled { e.disabled(true).dim(0.5) } else { e }
 }
 
-fn float_menu(app: &App, id: &str, entries: impl FnOnce() -> Vec<Entry<App>>) {
+/// Puts up the menu `id` names, while it is the one open.
+pub fn float_menu(app: &App, id: &str, entries: impl FnOnce() -> Vec<Entry<App>>) {
     let Some(open) = app.menu(id) else { return };
     let menu = Menu::new(id, open.at.clone(), entries()).ui_text().auto_width();
     app.float(|layer| menu.build(app.look(), layer, |app: &mut App, _| app.menu = None));

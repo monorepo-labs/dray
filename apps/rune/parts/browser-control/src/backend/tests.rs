@@ -257,6 +257,11 @@ impl Pages for Fake {
         });
     }
 
+    fn script(&mut self, id: i32, params: Value, done: Done) {
+        self.say(id, "the agent's script");
+        self.cdp(id, "Runtime.evaluate", params, done);
+    }
+
     /// The page only says so later, as a real one does.
     fn lay_out(&mut self, id: i32, size: Option<Size>) {
         self.size.entry(id).or_insert_with(|| "pane".into());
@@ -850,4 +855,124 @@ fn a_page_is_laid_out_once_it_says_so() {
     assert!(lay(phone) < Duration::from_millis(100));
     lay(None);
     assert_eq!(says(), "pane");
+}
+
+#[test]
+fn a_page_that_was_filled_in_is_closed_to_every_verb() {
+    use dray_proto::{Get, Is};
+    let s = session();
+    let id = WORLD.tab(&s, |_| {});
+    // The agent was on it before the reader filled it in.
+    step(&s, BrowserAction::Reload).unwrap();
+    WORLD.with(move |fake| {
+        fake.tabs.iter_mut().find(|t| t.id == id).unwrap().filled = true;
+        fake.said.retain(|said| said.0 != id);
+    });
+    let at = || target("input");
+    let text = || String::from("a");
+    let verbs = [
+        BrowserAction::Open {
+            url: "https://b.test/".into(),
+        },
+        BrowserAction::Back,
+        BrowserAction::Forward,
+        BrowserAction::Reload,
+        BrowserAction::Close,
+        BrowserAction::TabClose { id: Some(id) },
+        BrowserAction::Snapshot {
+            interactive: true,
+            compact: false,
+            selector: None,
+        },
+        BrowserAction::Click { at: at() },
+        BrowserAction::DblClick { at: at() },
+        BrowserAction::Focus { at: at() },
+        BrowserAction::Hover { at: at() },
+        BrowserAction::Type { at: at(), text: text() },
+        BrowserAction::Fill { at: at(), text: text() },
+        BrowserAction::Press { key: text() },
+        BrowserAction::Check { at: at() },
+        BrowserAction::Uncheck { at: at() },
+        BrowserAction::Select {
+            at: at(),
+            value: text(),
+        },
+        BrowserAction::Scroll {
+            direction: "down".into(),
+            amount: 10.0,
+        },
+        BrowserAction::ScrollIntoView { at: at() },
+        BrowserAction::Get {
+            what: Get::Value,
+            at: Some(at()),
+        },
+        BrowserAction::Get {
+            what: Get::Text,
+            at: None,
+        },
+        BrowserAction::Is {
+            what: Is::Visible,
+            at: at(),
+        },
+        BrowserAction::Wait {
+            selector: Some("input".into()),
+            ms: None,
+            url: None,
+            text: None,
+            load: None,
+        },
+        BrowserAction::Screenshot {
+            path: None,
+            full: false,
+        },
+        BrowserAction::Screenshot { path: None, full: true },
+        BrowserAction::Eval { js: "1".into() },
+    ];
+    for verb in verbs {
+        let named = format!("{verb:?}");
+        assert_eq!(step(&s, verb), Err(FILLED.into()), "{named}");
+    }
+    let quiet = |said: &String| said.starts_with("live") || said.starts_with("hold") || said.starts_with("size");
+    let reached: Vec<_> = WORLD.said(id).into_iter().filter(|said| !quiet(said)).collect();
+    assert!(reached.is_empty(), "{reached:?}");
+    assert_eq!(tabs_of(&s).len(), 1);
+}
+
+#[test]
+fn a_filled_page_leaves_the_other_tabs_to_agents() {
+    let s = session();
+    let filled = WORLD.tab(&s, |t| t.filled = true);
+    let url = Some("https://b.test/".to_string());
+    step(&s, BrowserAction::TabNew { url }).unwrap();
+    assert_eq!(step(&s, BrowserAction::Eval { js: "1".into() }), Ok("true".into()));
+    WORLD.with(move |fake| fake.tabs.iter_mut().find(|t| t.id == filled).unwrap().filled = false);
+    step(&s, BrowserAction::TabSwitch { id: filled }).unwrap();
+    assert_eq!(step(&s, BrowserAction::Eval { js: "1".into() }), Ok("true".into()));
+}
+
+/// The reader sees the page again, at the pane's size, to send the form.
+#[test]
+fn a_recording_ends_when_its_page_is_filled_in() {
+    let s = session();
+    let id = WORLD.tab(&s, |_| {});
+    step(&s, BrowserAction::RecordStart).unwrap();
+    assert_eq!(WORLD.events("browser_recording", &s).last().unwrap()["tab"], id);
+    WORLD.with(move |fake| fake.tabs.iter_mut().find(|t| t.id == id).unwrap().filled = true);
+    assert!(WORLD.events("browser_recording", &s).last().unwrap()["tab"].is_null());
+    let said = WORLD.said(id);
+    assert!(said.iter().any(|said| said == "size of the pane"), "{said:?}");
+    step(&s, BrowserAction::Reload).unwrap_err();
+    let stop = || step(&s, BrowserAction::RecordStop { name: None });
+    assert_eq!(stop(), Err(CUT_SHORT.into()));
+    assert_eq!(stop(), Err(FILLED.into()));
+}
+
+#[test]
+fn only_the_agents_own_script_is_said_to_be_one() {
+    let s = session();
+    let id = WORLD.tab(&s, |_| {});
+    step(&s, BrowserAction::Click { at: target("a") }).unwrap();
+    assert!(!WORLD.said(id).iter().any(|said| said == "the agent's script"));
+    step(&s, BrowserAction::Eval { js: "1".into() }).unwrap();
+    assert!(WORLD.said(id).iter().any(|said| said == "the agent's script"));
 }

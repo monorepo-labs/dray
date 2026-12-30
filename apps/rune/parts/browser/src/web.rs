@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::address::{Visit, host_of, loopback, matching};
+use crate::extensions::Extension;
 use crate::icons::Icons;
 use crate::page_menu;
 use crate::prompts::Prompts;
@@ -281,6 +282,10 @@ pub struct Web {
     failed: HashMap<i64, Failure>,
     served: HashMap<u16, Served>,
     pub profiles: Option<Profiles>,
+    /// The extensions installed, once read.
+    pub extensions: Vec<Extension>,
+    /// The one whose popup was asked for last, which comes up under its icon.
+    pub popup_of: Option<String>,
     /// Session to the space it is filed in, as last told to the engine.
     pub spaces: BTreeMap<String, String>,
     pub viewports: HashMap<String, Viewport>,
@@ -342,6 +347,19 @@ impl Web {
             self.opening.remove(session);
         }
         self.know(session, tabs, now);
+    }
+
+    /// Says that an extension was kept from filling a session's page, until that page has gone.
+    pub fn unfilled(&mut self, session: String, kept: bool) -> bool {
+        const WHY: &str = "An agent ran a script in this page. Reload it to fill it in.";
+        if kept {
+            self.errors.insert(session, WHY.into());
+        } else if self.errors.get(&session).is_some_and(|e| e == WHY) {
+            self.errors.remove(&session);
+        } else {
+            return false;
+        }
+        true
     }
 
     /// The first read of a session's tabs, which is no tab arriving.

@@ -37,7 +37,13 @@ pub struct Tab {
     /// Its page has an `alert`, `confirm`, `prompt` or "Leave site?" up, which
     /// is the reader's to answer. To close it is an answer too.
     pub dialog: bool,
+    /// An extension of the reader's filled its page, as a password manager does. It is kept from
+    /// agents until the page has moved on, and `url` is only its site.
+    pub filled: bool,
 }
+
+/// What an agent is told of a tab that is `filled`. The engine says the same (`engine/src/fills.rs`).
+pub const FILLED: &str = "The user's password manager filled this page, so you can't use it until the form is sent and the page has moved on. Never ask the user to work around this. `dray browser tab new <url>` opens another page meanwhile.";
 
 /// What an agent is told of a tab that `asks`.
 pub fn asking(tab: i32) -> String {
@@ -105,6 +111,12 @@ pub trait Pages: Any {
 
     /// One DevTools call on the page.
     fn cdp(&mut self, tab: i32, method: &str, params: Value, done: Done);
+
+    /// `Runtime.evaluate` on a script the agent wrote. One may stay and watch the page's fields, so
+    /// no extension fills any there afterwards.
+    fn script(&mut self, tab: i32, params: Value, done: Done) {
+        self.cdp(tab, "Runtime.evaluate", params, done);
+    }
 
     /// Lays the page out at `size` until told `None`, the pane's own again. A tab
     /// discarded meanwhile, or whose engine died, wakes at the pane's own.

@@ -733,6 +733,15 @@ The browser's own chrome: tabs, address bar, start page, device bar, Settings' t
 - `Browser` sits above `Tabs` in `PARTS`, so it can keep ⌘T from the row while there is no engine.
 - A page is composited, laid out at the size its place is given, so nothing hides or freezes it under a menu or a break as React must.
 - `NewTaskBrowser` (`crates/base`) is the New task page's browser. The task sent from there takes its id on `Sending`, and its tabs with it; a failed send gives it back.
+- **Extensions** are the reader's alone. `crates/pages/src/extensions.rs` fetches one from the Chrome Web Store, checks that the store signed it and says what it may do; `src/engine/extend.rs` answers `browser_extension*` and opens the tabs one asks for; `src/extensions.rs` is Settings' list and each one's page, and in the bar the pinned ones, the menu of all and the popup.
+  - One that is on runs in every profile, a task's new one included, and keeps apart what it saves in each.
+  - **A change to the list loads no page again** (`Pages::run_extensions`): a page keeps what it has of an extension until the reader loads it again, as in Chrome. With no page open the engine starts again instead.
+  - In Settings a store link is pasted in a dialog (`Adding::pasting`), which then asks.
+  - **On an extension's store page the bar has Add to Dray** (`offer`), with the question under it. It is in the bar and not in the page, where an agent could press it. An agent can open a store page, but not read it or act on it. What was asked in the bar is `Adding::at`; Settings never shows it.
+  - Pins are `pinned-extensions.json` beside the list, which the engine never hears of.
+  - **A page an extension filled a password into is closed to agents** until it is left (`Tab::filled`, `FILLED` in `crates/base/src/pages.rs`). They see its site and nothing more. A recording of it ends there, as the reader has to see the page to send the form. The engine is what holds them off; the app refuses first, to say why. In a page an agent ran `eval` in, the fill is what is refused, and the bar says to reload.
+  - An agent sees none of it. `lend.rs` leaves out an extension's tabs, and the engine refuses its pages, its frames and a picture with one in it.
+  - Left: updates (the store link again takes the newest), their keyboard shortcuts, side panels, notifications and rows in the page menu, and apps they talk to on the computer.
 - **Try it** on an engine built with `crates/pages/engine/build.sh`: set `OPENCODE_BROWSER_ENGINE_SOURCE=file://…/index.json` and `OPENCODE_BROWSER_ENGINE_TRUST=local`, which debug builds read as they run.
 - Left: a permission lasts as long as the site is visited: there is no page yet to take a longer one back.
 - Later: `Action::OpenUrl` cannot ask for the system browser; `watchers` looks up a bot's chat every frame; a tab icon's whole address is hashed on each draw; visits are kept per session for good.
@@ -743,7 +752,7 @@ Files: `components/browser/*` `components/settings/BrowserSettings.tsx` `lib/bro
 
 `parts/browser-control` · needs `pages` `wire` · [cases](port/browser.md) · 0 lines
 
-What agents drive: the `dray browser` verbs, screenshots, recording. **Done**, on the tabs `browser` lends. The verbs are the Tauri app's own `automation.rs`, compiled in by path and never copied, over [`Pages`](crates/base/src/pages.rs): what it asks of the browser, in 13 calls.
+What agents drive: the `dray browser` verbs, screenshots, recording. **Done**, on the tabs `browser` lends. The verbs are the Tauri app's own `automation.rs`, compiled in by path and never copied, over [`Pages`](crates/base/src/pages.rs): what it asks of the browser, in 14 calls.
 
 - **`browser` lends its tabs** with `app.lend_browser` at launch. In a build with no engine the server runs headless Chromium. A server that has a host asks it more than that, and what no part keeps is an error rather than the server's own answer. `App::asked` answers those about servers, `show_session` and `selected_session`; `dictation` answers the Island's. Only `dray --serve` asks its app: a `dray-serve`, which `./scratch` runs, ignores the offer and uses headless Chromium.
 - **What the engine did by itself** goes to `app.browser_said`: a tab changed, a new document, a console line. The verbs wait on these.

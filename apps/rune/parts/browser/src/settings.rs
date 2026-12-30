@@ -10,8 +10,8 @@ use ui_base::theme::Theme;
 use ui_base::{App, error_text, type_};
 use ui_settings_rows::{ConfirmOrKeep, IconTile, Section, SettingRow, card};
 
-use crate::marks;
 use crate::web::{Profile, Profiles, SHARED, Web};
+use crate::{extensions, marks};
 
 /// The menu a new profile picks what it copies from.
 pub const COPY_FROM: &str = "profiles/copy-from";
@@ -143,11 +143,15 @@ pub fn tab(app: &App) -> El {
     let visit =
         crate::start::unseen("profiles/visit").on_unmount(|app: &mut App, _: &mut Tx| *naming(app) = Naming::default());
     // Settings lays a tab out with its own gap between sections.
-    col()
-        .gap(16.0)
-        .child(card(look, [per_task]))
-        .child(profiles.build(look))
-        .child(visit)
+    let page = col().gap(16.0);
+    let page = match extensions::details(app) {
+        Some(details) => page.child(details),
+        None => page
+            .child(card(look, [per_task]))
+            .child(profiles.build(look))
+            .child(extensions::section(app)),
+    };
+    page.child(extensions::watch()).child(visit)
 }
 
 fn name(look: &Theme, words: &str) -> El {

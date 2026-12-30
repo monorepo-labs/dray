@@ -6643,10 +6643,14 @@ dependencies = [
 name = "ui-pages"
 version = "0.1.0"
 dependencies = [
+ "base64",
+ "browser-extensions",
  "browser-pane",
  "env_logger",
  "log",
+ "png",
  "rune",
+ "serde",
  "serde_json",
  "uds_windows",
  "ui-base",

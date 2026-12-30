@@ -10,6 +10,7 @@
 //! Chromium is ready are told so, as in the Tauri app.
 
 mod answer;
+mod extend;
 mod files;
 #[allow(dead_code, clippy::all)]
 #[rustfmt::skip]
@@ -48,6 +49,7 @@ use crate::{page_menu, prompts};
 use strip::{Seen, Tab, TabInfo, Tabs};
 
 pub use answer::{answer, close_session};
+pub use extend::{close_popup, popup, popup_view};
 pub use page::{has_keys, hold, view};
 pub use purge::sweep;
 pub use settled::{look as look_for_settled, look_at_all as look_for_all_settled};
@@ -118,6 +120,9 @@ pub struct Engine {
     profiles_moved: bool,
     waiting: HashMap<u64, Done>,
     said: Vec<Said>,
+    /// The sessions where an extension was kept from filling a page, not told yet, and with false
+    /// those whose page has gone since.
+    unfilled: HashMap<String, bool>,
     /// The address each tab was last counted as visiting.
     visited: HashMap<i32, String>,
     /// How many elements show each tab: a split pane may hold a second.
@@ -134,6 +139,8 @@ pub struct Engine {
     /// When the timer for the next question to come alive runs out.
     prompt: Option<Instant>,
     purges: purge::Purges,
+    /// The tab an extension's popup is up for.
+    popup: Option<i32>,
     /// The sessions with a folder here at launch, until the lists say whose are gone.
     unswept: Vec<String>,
     active: settled::Active,
@@ -206,6 +213,7 @@ pub fn start(app: &mut App) {
         profiles_moved: false,
         waiting: HashMap::new(),
         said: Vec::new(),
+        unfilled: HashMap::new(),
         visited: HashMap::new(),
         shown: HashMap::new(),
         rooms: HashMap::new(),
@@ -217,6 +225,7 @@ pub fn start(app: &mut App) {
         focus: None,
         prompt: None,
         purges: purge::Purges::default(),
+        popup: None,
         unswept,
         active: settled::Active::default(),
     };
@@ -270,6 +279,7 @@ pub fn frame(app: &mut App, tx: &mut Tx) {
         if seen && engine.pages.painting() {
             tx.wake_after(Duration::ZERO);
         }
+        engine.leave_popup();
     }
 }
 
@@ -299,6 +309,7 @@ fn look(app: &mut App, tx: &mut Tx) -> bool {
         }
     }
     let said = std::mem::take(&mut engine.said);
+    let unfilled = std::mem::take(&mut engine.unfilled);
     let status = engine.status();
     let chromium = (engine.chromium.as_ref() != Some(&status)).then(|| json!(status));
     let ready = matches!(status, Chromium::Ready { .. });
@@ -311,9 +322,11 @@ fn look(app: &mut App, tx: &mut Tx) -> bool {
     let asked = engine.asked();
     engine.pages.host().sync_hovered_cursor(tx, covered, |page| {
         let tab = engine.tabs.of_page(page);
-        tab.is_some_and(|id| engine.shown.contains_key(&id) && !asked.contains_key(&id.into()))
+        engine.pages.popup().is_some_and(|(popup, _)| popup == page)
+            || tab.is_some_and(|id| engine.shown.contains_key(&id) && !asked.contains_key(&id.into()))
     });
     let menu = engine.menu();
+    engine.popups_keyboard(tx);
     let focus = engine.focus.take();
     engine.copies(tx);
     if came {
@@ -335,6 +348,9 @@ fn look(app: &mut App, tx: &mut Tx) -> bool {
     if let Some((asked, at)) = menu {
         page_menu::open(app, asked, at);
         moved = true;
+    }
+    for (session, kept) in unfilled {
+        moved |= web(app).unfilled(session, kept);
     }
     lend(app, tx);
     said.into_iter().for_each(|said| app.browser_said(said, tx));
@@ -506,6 +522,21 @@ impl Engine {
                         done(reply);
                     }
                 }
+                Event::Wanted {
+                    request,
+                    profile,
+                    url,
+                    active,
+                } => self.wanted(request, &profile, &url, active),
+                Event::Raised { tab } => self.raised(tab),
+                Event::Unfilled { tab } => {
+                    let tab = self.tabs.of_page(tab).and_then(|id| self.tabs.get(id));
+                    self.unfilled.extend(tab.map(|t| (t.session.clone(), true)));
+                }
+                Event::Broken { extension } => {
+                    log::warn!("browser: the files of extension {extension} changed on the disk");
+                    self.leaving.push(("browser_extensions_moved", Value::Null));
+                }
                 Event::Said { tab, method, params } => {
                     if let Some(id) = self.tabs.of_page(tab) {
                         self.hear(id, tab, &method, &params);
@@ -579,11 +610,8 @@ impl Engine {
             let dir = profiles::dir_of(&tab.session);
             history::describe(&dir, &tab.url, Some(&tab.title), Some(&tab.favicon));
         }
-        if ended {
-            let js = json!({ "expression": BG_JS });
-            if let Err(e) = self.pages.cdp(page, "Runtime.evaluate", js) {
-                log::debug!("browser tab {id}: {e}");
-            }
+        if ended && let Err(e) = self.pages.run_own(page, BG_JS) {
+            log::debug!("browser tab {id}: {e}");
         }
     }
 
@@ -599,6 +627,8 @@ impl Engine {
         match method {
             "Page.frameNavigated" if params["frame"]["parentId"].is_null() => {
                 self.tabs.change(id, Tab::commit);
+                let tab = self.tabs.get(id).filter(|t| self.tabs.active(&t.session) == Some(id));
+                self.unfilled.extend(tab.map(|t| (t.session.clone(), false)));
                 let failed = params["frame"]["unreachableUrl"].as_str().filter(|u| !u.is_empty());
                 let url = failed.or(params["frame"]["url"].as_str()).unwrap_or_default();
                 let moved = params["frame"]["urlFragment"].as_str().unwrap_or_default();
@@ -763,7 +793,11 @@ impl Engine {
             return Ok(());
         };
         let (session, url) = (tab.session.clone(), tab.url.clone());
-        let made = self.make(&session, if url.is_empty() { "about:blank" } else { &url });
+        let of_extension = tab.of_extension();
+        let made = match of_extension {
+            true => self.pages.open_for(&profiles::dir_of(&session), &url, 0),
+            false => self.make(&session, if url.is_empty() { "about:blank" } else { &url }),
+        };
         self.soon();
         let page = match made {
             Ok(page) => page,
@@ -773,7 +807,12 @@ impl Engine {
             }
         };
         self.spare(&session);
-        self.tabs.change(id, |t| t.woke(page));
+        self.tabs.change(id, |t| {
+            t.woke(page);
+            if of_extension {
+                t.opens(&url);
+            }
+        });
         self.fit(id);
         self.show();
         Ok(())

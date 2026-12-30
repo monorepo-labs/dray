@@ -7,6 +7,7 @@ mod calls;
 mod chrome;
 mod device;
 mod engine;
+pub mod extensions;
 mod icons;
 mod marks;
 mod page_menu;
@@ -132,6 +133,7 @@ impl Part for Browser {
                 web(app).profiles = read;
             }
         });
+        extensions::read(app);
         if let Some(browser) = calls::row_browser(app) {
             calls::fetch_tabs(app, &browser);
         }
@@ -168,6 +170,7 @@ impl Part for Browser {
                 web(app).heard += 1;
                 web(app).profiles = Deserialize::deserialize(payload).ok();
             }
+            "browser_extensions_moved" => extensions::read(app),
             "chromium_status" => {
                 // Rune lands what no input caused, and the download's bar slides.
                 tx.animated();

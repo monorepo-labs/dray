@@ -6,10 +6,11 @@
 //! DevTools, and pop-ups that keep their opener.
 
 mod chromium;
+pub mod extensions;
 mod keys;
 mod pages;
 
 pub use browser_pane;
 pub use keys::{BrowserKey, browser_key, goes_to_app};
-pub use pages::{Event, Pages, SHARED_PROFILE, has_source, profile_folder};
+pub use pages::{Event, POPUP_KEY, Pages, SHARED_PROFILE, has_source, profile_folder};
 pub use ui_base::Chromium;

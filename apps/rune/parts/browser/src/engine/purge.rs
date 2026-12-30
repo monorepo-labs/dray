@@ -15,7 +15,7 @@ use super::{Engine, browser_dir, files, find_mut};
 
 /// How long after a profile's last page closed its folder can go: Chromium
 /// writes into it as they close.
-const AFTER: Duration = Duration::from_secs(5);
+pub(super) const AFTER: Duration = Duration::from_secs(5);
 /// How long until one that could not go, such as a filmed tab's, is tried again.
 const AGAIN: Duration = Duration::from_secs(30);
 
