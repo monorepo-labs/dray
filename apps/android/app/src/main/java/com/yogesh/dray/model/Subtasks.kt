@@ -30,13 +30,13 @@ private fun children(list: Collection<Entry>): List<Pair<Entry, String>> {
 /**
  * Each session's unsettled children, keyed by the id they hang under. `only` narrows which count:
  * the list counts hidden ones alone, since it draws the rest nested under their parent already.
- * A child asking is not working: it stands still on the reader.
+ * `still` names a child not working whatever its status says: it asks, or its server is down.
  */
-fun kidsByParent(list: Collection<Entry>, asking: (SessionKey) -> Boolean, only: (SessionItem) -> Boolean = { true }): Map<String, Kids> {
+fun kidsByParent(list: Collection<Entry>, still: (SessionKey) -> Boolean, only: (SessionItem) -> Boolean = { true }): Map<String, Kids> {
     val out = mutableMapOf<String, Kids>()
     for ((e, parent) in children(list)) {
         if (!only(e.item)) continue
-        val working = e.item.busy && !asking(e.key)
+        val working = e.item.busy && !still(e.key)
         val at = out[parent] ?: Kids(0, false)
         out[parent] = Kids(at.count + 1, at.working || working)
     }

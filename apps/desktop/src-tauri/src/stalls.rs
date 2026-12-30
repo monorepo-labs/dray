@@ -136,6 +136,35 @@ pub struct BotStalls {
     /// Every task of the bot's this server judged. One it could not — on a
     /// machine too old to send its facts — is left to the client to judge.
     pub judged: Vec<String>,
+    /// Every task of the bot's on a machine that is down, as it last answered.
+    /// Absent where there is none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<LastKnown>>")]
+    pub last_known: Vec<LastKnown>,
+}
+
+/// A task's flags as its machine, down now, last told the bot's server. For a
+/// client that missed them and only while it has no fresh list from that machine
+/// itself. Never in `held_session_flags`, whose readers draw a flag over a live
+/// row too, taking it for a change on its way there.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct LastKnown {
+    pub session_id: String,
+    pub archived: bool,
+    /// This and the two below are absent on a task last heard of as settled,
+    /// whose row the bot's server no longer holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub aside: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pinned: Option<bool>,
+    /// The row's `modified` then: a client whose own copy is later knows better.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub modified: Option<String>,
 }
 
 /// What a task's server knows about it: what the judge reads. A machine
@@ -651,6 +680,9 @@ struct State {
     /// By machine id: what it last answered for its tasks whose bot is here.
     remote: HashMap<String, RemoteFacts>,
     remote_loaded: bool,
+    /// Machines that failed their last poll, those with settled tasks alone
+    /// included, which `remote` holds nothing of.
+    down: HashSet<String>,
     /// When each unsent nudge was last tried.
     tried: HashMap<String, i64>,
     cards: HashMap<String, BotStalls>,
@@ -722,9 +754,13 @@ async fn save_remote(state: &State) {
 pub async fn remote_answered(id: &str, name: &str, facts: Option<Vec<Value>>) {
     let mut state = STATE.lock().await;
     load_remote(&mut state).await;
+    let was_down = state.down.remove(id);
     let Some(facts) = facts else {
         if state.remote.remove(id).is_some() {
             save_remote(&state).await;
+        }
+        if was_down {
+            POKE.notify_one();
         }
         return;
     };
@@ -813,12 +849,15 @@ fn names_pr(mark: &PrMark, slug: &str, number: u64) -> bool {
 pub async fn remote_down(id: &str) {
     let mut state = STATE.lock().await;
     load_remote(&mut state).await;
-    let Some(machine) = state.remote.get_mut(id).and_then(|r| r.machine.as_mut()) else { return };
-    if machine.offline {
+    let mut moved = state.down.insert(id.to_string());
+    if let Some(machine) = state.remote.get_mut(id).and_then(|r| r.machine.as_mut()).filter(|m| !m.offline) {
+        machine.offline = true;
+        save_remote(&state).await;
+        moved = true;
+    }
+    if !moved {
         return;
     }
-    machine.offline = true;
-    save_remote(&state).await;
     drop(state);
     POKE.notify_one();
 }
@@ -850,6 +889,54 @@ async fn drop_untracked(state: &mut State) {
     if state.remote.len() != before {
         save_remote(state).await;
     }
+}
+
+/// A settled task on another machine, as `remote-tasks.json` keeps it.
+pub struct SettledTask {
+    pub machine: String,
+    pub task: String,
+    pub parent: String,
+}
+
+/// [`BotStalls::last_known`] for the bot whose chat and tasks are `ids`. A
+/// settled task is in no machine's facts, so those come from `settled`.
+fn last_known_of(
+    remote: &HashMap<String, RemoteFacts>,
+    down: &HashSet<String>,
+    settled: &[SettledTask],
+    ids: &HashSet<&str>,
+) -> Vec<LastKnown> {
+    let offline = |id: &str, r: &RemoteFacts| down.contains(id) || r.machine.as_ref().is_some_and(|m| m.offline);
+    let ours = |i: &SessionIndexItem| {
+        ids.contains(i.session_id.as_str()) || (i.archived && i.parent_session_id.as_deref().is_some_and(|p| ids.contains(p)))
+    };
+    let mut out: Vec<LastKnown> = remote
+        .iter()
+        .flat_map(|(id, r)| {
+            let all = offline(id, r);
+            r.facts.iter().filter(move |f| all || f.offline)
+        })
+        .filter(|f| ours(&f.item))
+        .map(|f| LastKnown {
+            session_id: f.item.session_id.clone(),
+            archived: f.item.archived,
+            aside: Some(f.item.aside),
+            pinned: Some(f.item.pinned),
+            modified: Some(f.item.modified.clone()),
+        })
+        .collect();
+    let known: HashSet<String> = out.iter().map(|k| k.session_id.clone()).collect();
+    out.extend(
+        settled
+            .iter()
+            .filter(|t| !known.contains(&t.task) && ids.contains(t.parent.as_str()))
+            .filter(|t| down.contains(&t.machine) || remote.get(&t.machine).is_some_and(|r| offline(&t.machine, r)))
+            .map(|t| LastKnown { session_id: t.task.clone(), archived: true, aside: None, pinned: None, modified: None }),
+    );
+    // One order whatever the map's, or an unmoved card reads as changed.
+    out.sort_by(|a, b| a.session_id.cmp(&b.session_id));
+    out.dedup_by(|a, b| a.session_id == b.session_id);
+    out
 }
 
 // ── facts ─────────────────────────────────────────────────────────────────────
@@ -1039,6 +1126,7 @@ async fn pass(sink: &Sink) {
     // always will, so the card and its nudges read the held flag over them.
     let held: HashMap<String, crate::held_flags::Held> =
         crate::held_flags::shown().await.into_iter().map(|h| (h.session_id.clone(), h)).collect();
+    let settled = crate::remote_reports::settled_tasks().await;
     let mut state = STATE.lock().await;
     for item in &ours {
         let moved = state.moved_at.get(&item.session_id).is_none_or(|(m, _)| m != &item.modified);
@@ -1147,7 +1235,9 @@ async fn pass(sink: &Sink) {
         let rows: Vec<StallRow> = stalls.into_iter().filter(on_card).map(|s| s.row).collect();
         let count = tasks.iter().filter(|t| !t.aside).count() as u32;
         let judged = judged.iter().map(|j| j.facts.item.session_id.clone()).collect();
-        cards.push(BotStalls { bot_id: bot.id.clone(), chat_id: chat_id.clone(), rows, tasks: count, fixes: Vec::new(), judged });
+        let ids: HashSet<&str> = roots.iter().copied().chain(tasks.iter().map(|t| t.session_id.as_str())).collect();
+        let last_known = last_known_of(&state.remote, &state.down, &settled, &ids);
+        cards.push(BotStalls { bot_id: bot.id.clone(), chat_id: chat_id.clone(), rows, tasks: count, fixes: Vec::new(), judged, last_known });
     }
     let live_keys: HashSet<String> = state.ready_since.keys().filter(|k| by_id.contains_key(k.split(':').next().unwrap_or_default())).cloned().collect();
     state.ready_since.retain(|k, _| live_keys.contains(k));
@@ -1173,6 +1263,7 @@ async fn pass(sink: &Sink) {
             card.rows.clear();
             card.fixes.clear();
             card.tasks = 0;
+            card.last_known.clear();
             changed.push(card);
         }
     }
@@ -1328,6 +1419,75 @@ mod tests {
     fn judge(tasks: &[TaskFacts], since: &mut HashMap<String, i64>, now: i64) -> Vec<Stall> {
         let judged: Vec<Judged> = tasks.iter().map(|f| Judged { facts: f, machine: None }).collect();
         stalled(&judged, since, now)
+    }
+
+    fn machine_of_tasks(offline: bool, tasks: Vec<TaskFacts>) -> RemoteFacts {
+        let machine = Remote { id: "box".into(), name: "Box".into(), offline };
+        RemoteFacts { machine: Some(machine), facts: tasks, said: HashMap::new() }
+    }
+
+    fn flags(id: &str, aside: bool, pinned: bool, modified: &str) -> LastKnown {
+        let (aside, pinned, modified) = (Some(aside), Some(pinned), Some(modified.into()));
+        LastKnown { session_id: id.into(), archived: false, aside, pinned, modified }
+    }
+
+    #[test]
+    fn a_down_machines_tasks_carry_their_last_flags() {
+        let mut aside = item("a", T0);
+        aside.aside = true;
+        let mut pinned = item("p", T0);
+        pinned.pinned = true;
+        let mut other = item("other", T0);
+        other.parent_session_id = Some("another bot's".into());
+        let tasks = || [&aside, &pinned, &other].map(|i| facts(i.clone(), None)).to_vec();
+        let settled = [
+            SettledTask { machine: "box".into(), task: "s".into(), parent: "chat".into() },
+            SettledTask { machine: "box".into(), task: "theirs".into(), parent: "another bot's".into() },
+            SettledTask { machine: "up".into(), task: "elsewhere".into(), parent: "chat".into() },
+        ];
+        let ids = HashSet::from(["chat", "a", "p"]);
+        let gone = LastKnown { session_id: "s".into(), archived: true, aside: None, pinned: None, modified: None };
+
+        let remote = HashMap::from([("box".to_string(), machine_of_tasks(true, tasks()))]);
+        let known = last_known_of(&remote, &HashSet::new(), &settled, &ids);
+        assert_eq!(known, [flags("a", true, false, T0), flags("p", false, true, T0), gone.clone()]);
+
+        // Every task there settled: the server keeps no facts of it at all.
+        let down = HashSet::from(["box".to_string()]);
+        assert_eq!(last_known_of(&HashMap::new(), &down, &settled, &ids), [gone]);
+    }
+
+    #[test]
+    fn a_machine_back_up_speaks_for_itself() {
+        let mut back = item("a", "2026-01-01T01:00:00Z");
+        back.aside = false;
+        let remote = HashMap::from([("box".to_string(), machine_of_tasks(false, vec![facts(back.clone(), None)]))]);
+        let settled = [SettledTask { machine: "box".into(), task: "s".into(), parent: "chat".into() }];
+        let ids = HashSet::from(["chat", "a"]);
+        assert!(last_known_of(&remote, &HashSet::new(), &settled, &ids).is_empty());
+        // Down again, it is the later word that is passed on.
+        let remote = HashMap::from([("box".to_string(), machine_of_tasks(true, vec![facts(back, None)]))]);
+        assert_eq!(last_known_of(&remote, &HashSet::new(), &[], &ids), [flags("a", false, false, "2026-01-01T01:00:00Z")]);
+    }
+
+    #[test]
+    fn a_settle_sent_from_here_is_known_before_the_next_poll() {
+        let mut done = item("a", T0);
+        done.archived = true;
+        let remote = HashMap::from([("box".to_string(), machine_of_tasks(true, vec![facts(done, None)]))]);
+        let known = last_known_of(&remote, &HashSet::new(), &[], &HashSet::from(["chat"]));
+        assert_eq!(known.iter().map(|k| (k.session_id.as_str(), k.archived)).collect::<Vec<_>>(), [("a", true)]);
+    }
+
+    #[test]
+    fn a_card_with_nothing_down_says_nothing_of_it() {
+        let card = BotStalls {
+            bot_id: "b".into(), chat_id: "chat".into(), rows: Vec::new(), tasks: 0,
+            fixes: Vec::new(), judged: Vec::new(), last_known: Vec::new(),
+        };
+        let wire = serde_json::to_value(&card).unwrap();
+        assert!(wire.get("lastKnown").is_none());
+        assert!(serde_json::from_value::<BotStalls>(wire).unwrap().last_known.is_empty());
     }
 
     #[test]

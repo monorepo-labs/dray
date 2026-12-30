@@ -1415,7 +1415,9 @@ impl Live {
             ("boat_alerts", _) => self.boat = payload["alerts"].clone(),
             ("bot_stalls_changed", _) => {
                 let bot = payload["botId"].as_str().unwrap_or_default().to_string();
-                if payload["rows"].as_array().is_some_and(|r| r.is_empty()) && payload["tasks"] == 0 {
+                // `tasks` leaves set-aside ones out, which `lastKnown` may still name.
+                let bare = payload["rows"].as_array().is_some_and(|r| r.is_empty()) && payload["tasks"] == 0;
+                if bare && payload["lastKnown"].is_null() {
                     self.stalls.remove(&bot);
                 } else {
                     self.stalls.insert(bot, payload.clone());
@@ -3768,6 +3770,16 @@ mod tests {
         assert_eq!(live.payload()["queued"][0]["queued"].as_array().unwrap().len(), 2);
         live.note("queue_changed", &json!({ "sessionId": "s", "queued": [] }));
         assert!(live.queued.is_empty());
+    }
+
+    #[test]
+    fn live_state_holds_a_card_whose_only_task_is_set_aside_on_a_down_machine() {
+        let mut live = Live::default();
+        let known = json!([{ "sessionId": "t", "archived": false, "aside": true }]);
+        live.note("bot_stalls_changed", &json!({ "botId": "b", "rows": [], "tasks": 0, "lastKnown": known }));
+        assert_eq!(live.payload()["stalls"][0]["lastKnown"], known);
+        live.note("bot_stalls_changed", &json!({ "botId": "b", "rows": [], "tasks": 0 }));
+        assert!(live.stalls.is_empty());
     }
 
     #[test]

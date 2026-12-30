@@ -78,6 +78,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.yogesh.dray.store.overlaidItems
 import com.yogesh.dray.model.BotItem
 import com.yogesh.dray.model.PROMPT_LINES
 import com.yogesh.dray.model.BotRow
@@ -187,7 +188,7 @@ fun BotListRow(server: String, bot: Bot, chat: SessionKey?, onClick: () -> Unit)
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Box {
-                BotFace(bot, 48.dp, look = BotFaces.faceOf(busy = item?.busy == true, asking = asking, unread = isUnread))
+                BotFace(bot, 48.dp, look = BotFaces.faceOf(busy = chat != null && store.working(chat), asking = asking, unread = isUnread))
                 Box(Modifier.align(Alignment.BottomEnd)) { Badge(asking, isUnread, preview?.replies ?: 0) }
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -558,7 +559,7 @@ private fun MergeCardBody(server: String, card: MergeCard, compact: Boolean, ope
     val title = task?.let { store.items[it]?.title }?.ifEmpty { null } ?: card.title
     val verdict = pr?.let { verdictOf(it) }
     // Said, never enforced: merging over it is the reader's call.
-    val work = if (pr?.state == "MERGED") null else task?.let { store.tasks[it] }?.let { runningLabel(it) }
+    val work = if (pr?.state == "MERGED") null else task?.let { runningLabel(store.running(it)) }
     LaunchedEffect(card.prPath) { store.ensureMarks(server, card.prPath) }
 
     if (compact || pr?.state == "MERGED" || (read && pr == null)) {
@@ -990,7 +991,7 @@ private fun StallRowView(chat: SessionKey, s: Stall, reading: Boolean, reply: ((
     ) {
         BotFace(
             s.task.id, size = 32.dp,
-            look = BotFaces.faceOf(busy = s.item.busy, asking = LocalStore.current.isAsking(s.task), unread = s.item.status == "completed"),
+            look = BotFaces.faceOf(busy = LocalStore.current.working(s.task), asking = LocalStore.current.isAsking(s.task), unread = s.item.status == "completed"),
         )
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1096,11 +1097,11 @@ fun BotTasksSheet(
             if (verdictOf(pr) == BotVerdict.Ready) return TaskState.Ready
             if (prStatus(pr) in setOf("checksRunning", "needsReview", "unknown")) return TaskState.Soon
         }
-        if (item.busy || store.inBackground(key)) return TaskState.Busy
+        if (store.working(key) || store.inBackground(key)) return TaskState.Busy
         return TaskState.Idle
     }
 
-    val live = store.items.values.filter { it.archived != true }.map { it.sessionId }.toSet()
+    val live = store.overlaidItems().values.filter { it.archived != true }.map { it.sessionId }.toSet()
     val held = tasks.mapNotNull { k -> store.task(k)?.let { k to it } }
     // Each listed task's subtasks sit under it rather than filing on their own.
     val nested = nestTasks(held, { it.first.id }, { treeParent(it.second, live) })
@@ -1160,7 +1161,7 @@ fun BotTasksSheet(
             )
             val unfolded = store.botState.unfolded
             fun lines(k: SessionKey, unfolded: Set<String>) =
-                taskLines(k, nested.second, { it.id }, { it in unfolded }, { store.task(it)?.busy == true && !store.isAsking(it) })
+                taskLines(k, nested.second, { it.id }, { it in unfolded }, { store.working(it) && !store.isAsking(it) })
             // A subtask follows its parent wherever the parent files, one step in, on rails.
             @Composable
             fun draw(k: SessionKey) {
@@ -1237,7 +1238,7 @@ private fun TaskRow(
     // A subtask waits on its parent, not the reader: it never draws as asking.
     val asking = !sub && store.isAsking(key)
     val pr = store.taskPr(key, item)
-    val working = item.busy && !store.isAsking(key)
+    val working = store.working(key) && !store.isAsking(key)
     val background = store.inBackground(key) && !asking
     // A subtask says only whether it is working, and keeps no room for the orb while it is not.
     val faced = !sub || working

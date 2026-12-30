@@ -1,6 +1,7 @@
 package com.yogesh.dray.ui
 
 import androidx.compose.material.icons.outlined.Circle
+import com.yogesh.dray.store.overlaidItems
 import com.yogesh.dray.wire.decodeList
 import com.yogesh.dray.store.DraftItem
 import androidx.compose.animation.core.LinearEasing
@@ -123,7 +124,7 @@ fun ListScreen(
     val runs = if (drafts) emptyList() else store.runs(filter, settled)
     // Hidden subtasks alone, which have no row: the list draws the rest nested under their parent.
     val hiddenKids = if (settled || drafts) emptyMap() else store.kids { it.hidden == true }
-    val hasSettled = store.items.values.any { it.archived == true && it.hidden != true }
+    val hasSettled = store.overlaidItems().values.any { it.archived == true && it.hidden != true }
     val connected = store.live.count { store.serverState[it.id] == ConnState.Connected }
 
     var newBot by remember { mutableStateOf(false) }
@@ -366,7 +367,7 @@ private fun SessionRow(rows: List<ListRow>, i: Int, kidsWorking: Boolean, longPr
             when {
                 row.key.server in store.lost -> Icon(Icons.Outlined.WifiOff, "Server offline", Modifier.size(15.dp), tint = Dray.tertiary)
                 mark?.state == "OPEN" && mark.checksState == "RUNNING" -> ChecksSpinner()
-                item.busy -> Orb(OrbKind.Working, label = "Working")
+                store.working(row.key) -> Orb(OrbKind.Working, label = "Working")
                 else -> parseDate(item.modified)?.let { Text(shortAge(it), style = Dray.Font.footnote.copy(color = Dray.tertiary)) }
             }
         }

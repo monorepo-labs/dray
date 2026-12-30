@@ -83,7 +83,7 @@ fun BotChatScreen(opened: SessionKey, bot: Bot, back: () -> Unit, openTask: (Ses
     val chat = store.botChat(opened.server, bot)
     val key = chat.lastOrNull() ?: opened
     val item = store.items[key]
-    val busy = item?.busy == true
+    val busy = store.working(key)
     val transcript = store.transcripts[key]
     val tasks = store.botTasks(chat)
     // Set-aside tasks are listed but not counted, as on the Tasks sheet and the desktop.
@@ -91,7 +91,7 @@ fun BotChatScreen(opened: SessionKey, bot: Bot, back: () -> Unit, openTask: (Ses
     val asks = store.asks[key].orEmpty()
     val taskAsks = store.hiddenAsks(tasks)
     val queued = store.queued[key].orEmpty()
-    val running = store.tasks[key].orEmpty()
+    val running = store.running(key)
     var showingTasks by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf(false) }
     var gallery by remember { mutableStateOf<Pair<List<Shot>, Int>?>(null) }

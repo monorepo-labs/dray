@@ -191,7 +191,7 @@ fun PrButton(key: SessionKey) {
     val store = LocalStore.current
     val model = remember(key) { PrModel(key) }
     var showing by remember { mutableStateOf(false) }
-    val busy = store.items[key]?.busy == true
+    val busy = store.working(key)
     val connected = store.serverState[key.server] == ConnState.Connected
     LaunchedEffect(key, busy, connected) { if (connected) model.load(store) }
     if (!model.visible) return

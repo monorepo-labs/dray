@@ -3,8 +3,11 @@ package com.yogesh.dray
 import com.yogesh.dray.model.SessionKey
 import com.yogesh.dray.store.TaskState
 import com.yogesh.dray.store.overlayHeld
+import com.yogesh.dray.store.overlayLastKnown
 import com.yogesh.dray.store.taskGroups
+import com.yogesh.dray.wire.BotStalls
 import com.yogesh.dray.wire.HeldFlag
+import com.yogesh.dray.wire.LastKnown
 import com.yogesh.dray.wire.SessionItem
 import com.yogesh.dray.wire.decodeList
 import com.yogesh.dray.wire.get
@@ -48,6 +51,38 @@ class HeldTasksTest {
         assertEquals(false, back.aside)
         // Older than the row: the row's own time stands.
         assertEquals("2026-12-01T10:00:00Z", overlayHeld(item("a"), HeldFlag("a", aside = false, at = "2026-11-01T10:00:00Z")).modified)
+    }
+
+    @Test fun aCardSaysWhatDownMachinesLastSaidOfItsTasks() {
+        val card = BotStalls.decode(wireJson.parseToJsonElement(
+            """{"botId":"b","chatId":"c","rows":[],"tasks":0,"fixes":[],"judged":["a"],"lastKnown":[
+               {"sessionId":"a","archived":false,"aside":true,"pinned":false,"modified":"2026-12-01T10:00:00Z"},
+               {"sessionId":"s","archived":true}]}""",
+        ))!!
+        assertEquals(
+            listOf(LastKnown("a", aside = true, pinned = false, modified = "2026-12-01T10:00:00Z"), LastKnown("s", archived = true)),
+            card.lastKnown,
+        )
+        // From a server too old to say, or with nothing down.
+        assertEquals(emptyList<LastKnown>(), BotStalls.decode(wireJson.parseToJsonElement("""{"botId":"b"}"""))!!.lastKnown)
+    }
+
+    @Test fun whatAMachineLastSaidGoesOverAnOlderCopyAlone() {
+        fun known(aside: Boolean, modified: String, pinned: Boolean = false) = LastKnown("a", aside = aside, pinned = pinned, modified = modified)
+        val cached = item("a", pinned = true)
+        val aside = overlayLastKnown(cached, known(true, cached.modified))
+        assertEquals(true, aside.aside)
+        assertEquals(false, aside.pinned)
+        assertEquals(true, overlayLastKnown(cached, LastKnown("a", archived = true)).archived)
+        // Brought back since this copy: the later `modified` says so, and restarts the clock.
+        val back = overlayLastKnown(item("a", aside = true), known(false, "2026-12-05T10:00:00Z"))
+        assertEquals(false, back.aside)
+        assertEquals("2026-12-05T10:00:00Z", back.modified)
+        // This copy moved since, or was set aside after that machine was last asked.
+        assertSame(cached, overlayLastKnown(cached, known(true, "2026-11-30T10:00:00Z")))
+        val later = item("a", aside = true)
+        assertSame(later, overlayLastKnown(later, known(false, later.modified, pinned = true)))
+        assertSame(cached, overlayLastKnown(cached, null))
     }
 
     @Test fun everyStateTakesItsOwnLabelledGroupEvenAlone() {

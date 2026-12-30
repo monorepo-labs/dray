@@ -62,6 +62,7 @@ import com.yogesh.dray.model.trackerColor
 import com.yogesh.dray.net.ConnState
 import com.yogesh.dray.store.Store
 import com.yogesh.dray.store.botOf
+import com.yogesh.dray.store.task
 import com.yogesh.dray.wire.ImageRef
 import com.yogesh.dray.wire.PrListing
 import com.yogesh.dray.wire.PrMark
@@ -360,7 +361,7 @@ internal fun TaskList(tasks: List<SessionKey>, open: (SessionKey) -> Unit) {
         Text(if (tasks.size == 1) "Task" else "Tasks", Modifier.padding(horizontal = Dray.Space.xs), style = Dray.Font.footnote.copy(color = Dray.tertiary))
         Column(Modifier.prGroup(0.dp)) {
             tasks.forEachIndexed { i, key ->
-                val item = store.items[key] ?: return@forEachIndexed
+                val item = store.task(key) ?: return@forEachIndexed
                 if (i > 0) PickDivider()
                 val bot = store.botOf(key)
                 Row(
@@ -374,7 +375,7 @@ internal fun TaskList(tasks: List<SessionKey>, open: (SessionKey) -> Unit) {
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                     if (item.archived == true) Text("Settled", style = Dray.Font.subhead.copy(color = Dray.tertiary))
-                    else if (item.busy) Orb(OrbKind.Working)
+                    else if (store.working(key)) Orb(OrbKind.Working)
                     Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(20.dp), tint = Dray.tertiary)
                 }
             }
