@@ -12,6 +12,8 @@ use ui_base::{
 };
 
 const ID: &str = "working";
+const BITWARDEN: &str = "nngceckbapebfimnlniiiahkandclblb";
+const STORE_PAGE: &str = "https://chromewebstore.google.com/detail/1password/aeblfdkhhhdcdjpifhhbdiojplfjncoa";
 
 /// Stands where the engine's page goes.
 struct FakePage;
@@ -364,21 +366,41 @@ fn main() {
         ("settings-extensions", |app| {
             settings(app);
             extensions(app);
-            app.part_mut::<Adding>().removing = Some("nngceckbapebfimnlniiiahkandclblb".into());
+            app.part_mut::<Adding>().removing = Some(BITWARDEN.into());
         }),
         ("settings-extension-asks", |app| {
             settings(app);
             extensions(app);
-            app.part_mut::<Adding>().review = Some(Review {
-                name: "1Password – Password Manager".into(),
-                version: "8.12.51.2".into(),
-                access: vec![
-                    "Read and change all your data on all websites".into(),
-                    "Talk to apps on this computer".into(),
-                ],
-                works: true,
-                ..Review::default()
-            });
+            app.part_mut::<Adding>().review = Some(review());
+        }),
+        ("settings-extension-more", |app| {
+            settings(app);
+            extensions(app);
+            let more = format!("extensions/{BITWARDEN}/more");
+            app.open_menu(&more, At::Key(more.clone(), Side::Bottom));
+        }),
+        ("settings-extension-details", |app| {
+            settings(app);
+            extensions(app);
+            app.part_mut::<Adding>().details = Some(BITWARDEN.into());
+        }),
+        ("settings-extension-details-remove", |app| {
+            settings(app);
+            extensions(app);
+            let adding = app.part_mut::<Adding>();
+            (adding.details, adding.removing) = (Some(BITWARDEN.into()), Some(BITWARDEN.into()));
+        }),
+        ("store-page", |app| {
+            page(app, json!({ "url": STORE_PAGE }));
+            extensions(app);
+            web(app).extensions.pop();
+        }),
+        ("store-page-asks", |app| {
+            page(app, json!({ "url": STORE_PAGE }));
+            extensions(app);
+            web(app).extensions.pop();
+            let adding = app.part_mut::<Adding>();
+            (adding.review, adding.at) = (Some(review()), Some(ID.into()));
         }),
         ("extensions-menu", |app| {
             page(app, json!({}));
@@ -389,16 +411,39 @@ fn main() {
     ]);
 }
 
+fn review() -> Review {
+    Review {
+        name: "1Password – Password Manager".into(),
+        version: "8.12.51.2".into(),
+        icon: data()["extensionIcons"]["aeblfdkhhhdcdjpifhhbdiojplfjncoa"]
+            .as_str()
+            .map(String::from),
+        access: vec![
+            "Read and change all your data on all websites".into(),
+            "Talk to apps on this computer".into(),
+        ],
+        works: true,
+        ..Review::default()
+    }
+}
+
 fn extensions(app: &mut App) {
     let one = |id: &str, name: &str, version: &str, on: bool| {
         let options = Some(format!("chrome-extension://{id}/options.html"));
-        let (id, name, version) = (id.into(), name.into(), version.into());
+        let icon = data()["extensionIcons"][id].as_str().map(String::from);
         Extension {
-            id,
-            name,
-            version,
+            id: id.into(),
+            name: name.into(),
+            version: version.into(),
+            icon,
             on,
             options,
+            access: vec![
+                "Read and change all your data on all websites".into(),
+                "Talk to apps on this computer".into(),
+            ],
+            size: 34_700_000,
+            pinned: id.starts_with("nng"),
             ..Extension::default()
         }
     };
@@ -409,12 +454,7 @@ fn extensions(app: &mut App) {
             "2026.1228.1533",
             true,
         ),
-        one(
-            "nngceckbapebfimnlniiiahkandclblb",
-            "Bitwarden Password Manager",
-            "2026.11.3",
-            true,
-        ),
+        one(BITWARDEN, "Bitwarden Password Manager", "2026.11.3", true),
         one(
             "aeblfdkhhhdcdjpifhhbdiojplfjncoa",
             "1Password – Password Manager",

@@ -284,6 +284,8 @@ pub struct Web {
     pub profiles: Option<Profiles>,
     /// The extensions installed, once read.
     pub extensions: Vec<Extension>,
+    /// The one whose popup was asked for last, which comes up under its icon.
+    pub popup_of: Option<String>,
     /// Session to the space it is filed in, as last told to the engine.
     pub spaces: BTreeMap<String, String>,
     pub viewports: HashMap<String, Viewport>,

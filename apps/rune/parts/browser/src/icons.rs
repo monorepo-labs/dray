@@ -21,7 +21,13 @@ static MARK: Glyph = Glyph::svg(
     r##"<svg viewBox="0 0 200 200" fill="currentColor"><path d="M122.004 0C125.603 0 128.52 2.92624 128.52 6.53595V18.3007C128.52 36.3492 143.108 50.9804 161.102 50.9804H173.484C177.083 50.9804 180 53.9066 180 57.5163V142.484C180 146.093 177.083 149.02 173.484 149.02H161.102C143.108 149.02 128.52 163.651 128.52 181.699V193.464C128.52 197.074 125.603 200 122.004 200H21.3258C21.1459 200 21 199.854 21 199.673V134.967C21 134.787 21.1459 134.641 21.3258 134.641H82.2541C100.249 134.641 114.836 120.009 114.836 101.961V98.0392C114.836 79.9907 100.249 65.3595 82.2541 65.3595H21.3258C21.1459 65.3595 21 65.2132 21 65.0327V0.326797C21 0.146312 21.1459 0 21.3258 0H122.004Z"/></svg>"##,
 );
 
-/// An icon is drawn at 14 points; three device pixels to each is plenty.
+/// What stands for an extension, and for all of them: lucide's, which React draws none of.
+pub static PUZZLE: Glyph = Glyph::svg(
+    "lucide-puzzle",
+    r##"<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15.39 4.39a1 1 0 0 0 1.68-.474 2.5 2.5 0 1 1 3.014 3.015 1 1 0 0 0-.474 1.68l1.683 1.682a2.414 2.414 0 0 1 0 3.414L19.61 15.39a1 1 0 0 1-1.68-.474 2.5 2.5 0 1 0-3.014 3.015 1 1 0 0 1 .474 1.68l-1.683 1.682a2.414 2.414 0 0 1-3.414 0L8.61 19.61a1 1 0 0 0-1.68.474 2.5 2.5 0 1 1-3.014-3.015 1 1 0 0 0 .474-1.68l-1.683-1.682a2.414 2.414 0 0 1 0-3.414L4.39 8.61a1 1 0 0 1 1.68.474 2.5 2.5 0 1 0 3.014-3.015 1 1 0 0 1-.474-1.68l1.683-1.682a2.414 2.414 0 0 1 3.414 0z"/></svg>"##,
+);
+
+/// An icon is drawn at 14 points, an extension's at 20 in Settings; three device pixels to each is plenty.
 const ICON_PX: u32 = 64;
 /// Past any real icon, and a page can name whatever it likes as one.
 const ICON_BYTES: usize = 1 << 20;
@@ -152,22 +158,29 @@ pub fn of_tab(app: &App, tab: &Tab, ink: Color) -> El {
     }
     let icons = app.part::<Web>().map(|w| &w.icons);
     let before = icons.and_then(|i| i.ready(i.before.get(&tab.id)?));
-    drawn(app, &tab.favicon, before, ink)
+    drawn(app, &tab.favicon, before, 14.0, || mark(ink))
 }
 
 /// A page's icon, or Dray's mark until one arrives or where the site has none.
 /// It is asked for as it comes on screen, and never before.
 pub fn favicon(app: &App, url: &str, ink: Color) -> El {
-    drawn(app, url, None, ink)
+    drawn(app, url, None, 14.0, || mark(ink))
+}
+
+/// An extension's own icon, or a puzzle piece where it has none.
+pub fn extension(app: &App, url: Option<&str>, size: f32, ink: Color) -> El {
+    drawn(app, url.unwrap_or_default(), None, size, || {
+        icon(&PUZZLE, size).color(ink)
+    })
 }
 
 fn mark(ink: Color) -> El {
     icon(&MARK, 14.0).color(ink).opacity(0.6)
 }
 
-fn drawn(app: &App, url: &str, before: Option<&Pixels>, ink: Color) -> El {
+fn drawn(app: &App, url: &str, before: Option<&Pixels>, size: f32, none: impl FnOnce() -> El) -> El {
     if !drawable(url) {
-        return mark(ink);
+        return none();
     }
     let held = app.part::<Web>().and_then(|w| w.icons.held.get(&id(url)));
     let pixels = match held.map(|h| &h.icon) {
@@ -176,12 +189,12 @@ fn drawn(app: &App, url: &str, before: Option<&Pixels>, ink: Color) -> El {
         Some(Icon::Loading) | None => before,
     };
     let face = match pixels {
-        Some(pixels) => el().size(14.0, 14.0).radius(2.0).pixels(pixels),
-        None => mark(ink),
+        Some(pixels) => el().size(size, size).radius(2.0).pixels(pixels),
+        None => none(),
     };
     let (shown, gone) = (url.to_string(), url.to_string());
     el().key(format!("icon/{:x}", id(url)))
-        .size(14.0, 14.0)
+        .size(size, size)
         .child(face)
         .on_mount(move |app: &mut App, _| show(app, &shown))
         .on_unmount(move |app: &mut App, _| web(app).icons.hide(&gone))

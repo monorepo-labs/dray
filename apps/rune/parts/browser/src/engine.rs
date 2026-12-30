@@ -60,6 +60,8 @@ const BG_PREFIX: &str = "__dray_bg__";
 
 /// What a page is laid out at before any pane has measured itself.
 const ROOM: Room = (900.0, 640.0, 1.0);
+/// Said in the bar where an extension was kept from filling a page.
+const UNFILLED: &str = "An agent ran a script in this page. Reload it to fill it in.";
 /// How often to look again while something is on its way.
 const LOOK: Duration = Duration::from_secs(1);
 
@@ -120,6 +122,8 @@ pub struct Engine {
     profiles_moved: bool,
     waiting: HashMap<u64, Done>,
     said: Vec<Said>,
+    /// The sessions where an extension was kept from filling a page, not told yet.
+    unfilled: Vec<String>,
     /// The address each tab was last counted as visiting.
     visited: HashMap<i32, String>,
     /// How many elements show each tab: a split pane may hold a second.
@@ -210,6 +214,7 @@ pub fn start(app: &mut App) {
         profiles_moved: false,
         waiting: HashMap::new(),
         said: Vec::new(),
+        unfilled: Vec::new(),
         visited: HashMap::new(),
         shown: HashMap::new(),
         rooms: HashMap::new(),
@@ -305,6 +310,7 @@ fn look(app: &mut App, tx: &mut Tx) -> bool {
         }
     }
     let said = std::mem::take(&mut engine.said);
+    let unfilled = std::mem::take(&mut engine.unfilled);
     let status = engine.status();
     let chromium = (engine.chromium.as_ref() != Some(&status)).then(|| json!(status));
     let ready = matches!(status, Chromium::Ready { .. });
@@ -342,6 +348,10 @@ fn look(app: &mut App, tx: &mut Tx) -> bool {
     moved |= prompts::told(app, asked, tx);
     if let Some((asked, at)) = menu {
         page_menu::open(app, asked, at);
+        moved = true;
+    }
+    for session in unfilled {
+        web(app).errors.insert(session, UNFILLED.into());
         moved = true;
     }
     lend(app, tx);
@@ -521,6 +531,10 @@ impl Engine {
                     active,
                 } => self.wanted(request, &profile, &url, active),
                 Event::Raised { tab } => self.raised(tab),
+                Event::Unfilled { tab } => {
+                    let tab = self.tabs.of_page(tab).and_then(|id| self.tabs.get(id));
+                    self.unfilled.extend(tab.map(|t| t.session.clone()));
+                }
                 Event::Broken { extension } => {
                     log::warn!("browser: the files of extension {extension} changed on the disk");
                     self.leaving.push(("browser_extensions_moved", Value::Null));

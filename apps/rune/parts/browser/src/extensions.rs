@@ -1,19 +1,26 @@
-//! The extensions installed: Settings' list of them, with a field for a store link, and the browser
-//! bar's menu, whose popup comes up under it. A plain stand-in until it is designed.
+//! The extensions installed: Settings' list of them, with a field for a store link, and a page for
+//! each; and in the browser bar the pinned ones, the menu of all and, on an extension's page in the
+//! store, the button that adds it. A popup comes up under its extension's icon.
 
-use rune::{Align, El, Side, TextEdit, Tx, col, icon, row};
+use rune::{Align, El, Side, TextEdit, Tx, col, icon, row, text};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use ui_base::format::format_bytes;
 use ui_base::icons::{dray, lucide};
-use ui_base::kit::{Button, Entry, Item, SHADOW_MD, Size, Variant, input, popover_surface, shadows, switch};
+use ui_base::kit::{
+    At, Button, Entry, Item, Menu, SHADOW_MD, Size, Variant, input, menu_trigger, popover_surface, shadows, switch,
+};
 use ui_base::theme::Theme;
 use ui_base::{App, Reply, error_text, radius, type_};
-use ui_settings_rows::{CancelOrConfirm, CardRow, ConfirmOrKeep, IconTile, Section, card};
+use ui_pages::extensions::{STORE, page_in_store, store_page};
+use ui_settings_rows::{
+    CancelOrConfirm, CardRow, ConfirmOrKeep, IconTile, LinkRow, Section, SettingRow, card, header_lead,
+};
 
-use crate::calls::web;
-use crate::chrome::{float_menu, picker};
+use crate::calls::{self, web};
+use crate::chrome::{mark_button, picker};
 use crate::engine;
-use crate::icons::favicon;
+use crate::icons::{self, PUZZLE};
 use crate::web::{Tab, Web};
 
 const FIELD: &str = "extensions/link";
@@ -29,6 +36,9 @@ pub struct Extension {
     pub on: bool,
     pub options: Option<String>,
     pub broken: bool,
+    pub access: Vec<String>,
+    pub size: u64,
+    pub pinned: bool,
 }
 
 /// One downloaded, and what it asks for.
@@ -53,6 +63,10 @@ pub struct Adding {
     pub busy: bool,
     pub error: Option<String>,
     pub removing: Option<String>,
+    /// The session whose browser bar adds it, or `None` for Settings.
+    pub at: Option<String>,
+    /// The one whose page Settings shows.
+    pub details: Option<String>,
 }
 
 fn adding(app: &mut App) -> &mut Adding {
@@ -79,45 +93,91 @@ fn change(app: &mut App, cmd: &'static str, args: Value) {
     app.call(cmd, args, |app, reply, _| {
         let adding = adding(app);
         adding.busy = false;
-        match reply {
-            Ok(_) => land(app, reply),
-            Err(e) => adding.error = Some(error_text(&e)),
+        match (adding.at.take(), reply) {
+            (_, Ok(list)) => land(app, Ok(list)),
+            (None, Err(e)) => adding.error = Some(error_text(&e)),
+            (Some(session), Err(e)) => drop(web(app).errors.insert(session, error_text(&e))),
         }
     });
 }
 
-fn fetch(app: &mut App) {
-    let link = adding(app).link.text.trim().to_string();
+/// Downloads the one `link` names, and asks about it in `at`.
+fn fetch(app: &mut App, link: String, at: Option<String>) {
     if link.is_empty() || std::mem::replace(&mut adding(app).busy, true) {
         return;
     }
-    adding(app).error = None;
+    let now = adding(app);
+    (now.error, now.review, now.at) = (None, None, at.clone());
+    if let Some(session) = &at {
+        web(app).errors.remove(session);
+    }
     app.call(
         "browser_extension_fetch",
         json!({ "link": link }),
         move |app, reply, _| {
-            let adding = adding(app);
-            adding.busy = false;
+            let now = adding(app);
+            now.busy = false;
             // Another was typed since, or the page was left.
-            if adding.link.text.trim() != link {
+            if now.at != at || at.is_none() && now.link.text.trim() != link {
                 return leave(app);
             }
-            match reply.map(|review| Review::deserialize(&review).ok()) {
-                Ok(review) => adding.review = review,
-                Err(e) => adding.error = Some(error_text(&e)),
+            match (reply.map(|review| Review::deserialize(&review).ok()), at) {
+                (Ok(review), _) => now.review = review,
+                (Err(e), None) => now.error = Some(error_text(&e)),
+                (Err(e), Some(session)) => drop(web(app).errors.insert(session, error_text(&e))),
             }
         },
     );
 }
 
+fn fetch_typed(app: &mut App) {
+    let link = adding(app).link.text.trim().to_string();
+    fetch(app, link, None);
+}
+
+/// Forgets what was being added, and the download that waited on a yes.
 fn leave(app: &mut App) {
-    *adding(app) = Adding::default();
+    let details = adding(app).details.take();
+    *adding(app) = Adding {
+        details,
+        ..Adding::default()
+    };
     app.call("browser_extension_leave", json!({}), |_, _, _| {});
 }
 
-fn tile(app: &App, look: &Theme, url: Option<&String>) -> El {
-    let mark = favicon(app, url.map_or("", String::as_str), look.c.foreground);
-    IconTile::new(mark).build(look)
+/// Settings goes: what was typed or asked there goes with it.
+fn left_settings(app: &mut App) {
+    adding(app).details = None;
+    if adding(app).at.is_none() {
+        leave(app);
+    }
+}
+
+fn tile(app: &App, look: &Theme, url: Option<&str>) -> El {
+    IconTile::new(icons::extension(app, url, 20.0, look.c.foreground)).build(look)
+}
+
+fn quietly(app: &mut App, cmd: &'static str, args: Value) {
+    app.call(cmd, args, move |_, reply, _| {
+        if let Err(e) = reply {
+            log::warn!("{cmd}: {}", error_text(&e));
+        }
+    });
+}
+
+/// Opens a page in Dray's browser, off Settings.
+fn visit(app: &mut App, url: &str, tx: &mut Tx) {
+    let session = calls::from_settings(app, tx);
+    calls::visit(app, &crate::main(&session), url, true, None);
+}
+
+/// A row that opens one of an extension's pages, or the store's.
+fn link_to(key: String, icon: El, title: &str, open: impl Fn(&mut App, &mut Tx) + 'static, look: &Theme) -> El {
+    LinkRow::new(key, icon, title).build(look).on_press(open)
+}
+
+fn glyph_tile(look: &Theme, glyph: &'static rune::Icon) -> El {
+    IconTile::new(glyph).build(look)
 }
 
 /// Settings' list.
@@ -127,15 +187,149 @@ pub fn section(app: &App) -> El {
     let adding_ = app.part::<Adding>().unwrap_or(&none);
     let w = app.part::<Web>().unwrap_or(&unread);
     let top = match &adding_.review {
-        Some(review) => asks(app, look, review, adding_.busy),
-        None => link(look, adding_),
+        Some(review) if adding_.at.is_none() => asks(app, look, review, adding_.busy),
+        _ => link(look, adding_),
     };
+    let store = link_to(
+        "extensions/store".into(),
+        glyph_tile(look, &dray::GLOBE),
+        "Chrome Web Store",
+        |app, tx| visit(app, STORE, tx),
+        look,
+    );
     let rows = w.extensions.iter().map(|e| installed(app, look, e, adding_));
-    let visit = crate::start::unseen("extensions/visit").on_unmount(|app: &mut App, _: &mut Tx| leave(app));
-    let list = card(look, std::iter::once(top).chain(rows));
-    col()
-        .child(Section::new("Extensions").child(list).build(look))
-        .child(visit)
+    let list = card(look, [top, store].into_iter().chain(rows));
+    Section::new("Extensions").child(list).build(look)
+}
+
+/// Told as Settings' tab goes, whichever of its pages was up.
+pub fn watch() -> El {
+    crate::start::unseen("extensions/visit").on_unmount(|app: &mut App, _: &mut Tx| left_settings(app))
+}
+
+/// The page of the extension picked, in the tab's place.
+pub fn details(app: &App) -> Option<El> {
+    let look = app.look();
+    let now = app.part::<Adding>()?;
+    let id = now.details.as_ref()?;
+    let e = app.part::<Web>()?.extensions.iter().find(|e| e.id == *id)?;
+    let key = |what: &str| format!("extensions/{id}/{what}");
+    header_lead(
+        Button::new("extensions/back")
+            .name("Back")
+            .icon(&lucide::ARROW_LEFT)
+            .icon_size(14.0)
+            .variant(Variant::Ghost)
+            .size(Size::IconSm)
+            .build(look)
+            .on_press(|app: &mut App| {
+                let now = adding(app);
+                (now.details, now.removing) = (None, None);
+            }),
+    );
+    let top = CardRow::new(e.name.clone()).icon(tile(app, look, e.icon.as_deref()));
+    let top = if e.broken { top.detail(CHANGED) } else { top };
+    let top = top.child(on_switch(look, e, &key("on"))).build(look);
+    let said = |what: &str, words: String| {
+        let words = text(words).font(type_::UI).color(look.c.muted_foreground);
+        SettingRow::new(key(what), what).child(words.pr(4.0)).build(look)
+    };
+    let pin = SettingRow::new(key("Pin"), "Pin to browser bar")
+        .on_label({
+            let (id, on) = (id.clone(), !e.pinned);
+            move |app, _| pin(app, &id, on)
+        })
+        .child(switch(look, &key("pinned"), "Pin to browser bar", e.pinned).on_press({
+            let (id, on) = (id.clone(), !e.pinned);
+            move |app: &mut App| pin(app, &id, on)
+        }))
+        .build(look);
+    let version = (!e.version.is_empty()).then(|| said("Version", e.version.clone()));
+    let about = [Some(top), version, Some(said("Size", format_bytes(e.size))), Some(pin)];
+    let access = e
+        .access
+        .iter()
+        .map(|may| CardRow::new(may.clone()).wrap_title().build(look));
+    let options = e.options.clone().filter(|_| e.on && !e.broken).map(|url| {
+        let open = move |app: &mut App, tx: &mut Tx| {
+            let session = calls::from_settings(app, tx);
+            quietly(
+                app,
+                "browser_extension_options",
+                json!({ "sessionId": session, "url": url }),
+            );
+        };
+        link_to(
+            key("options"),
+            glyph_tile(look, &lucide::SLIDERS_HORIZONTAL),
+            "Options",
+            open,
+            look,
+        )
+    });
+    let page = page_in_store(id);
+    let store = link_to(
+        key("store"),
+        glyph_tile(look, &dray::GLOBE),
+        "Chrome Web Store",
+        move |app, tx| visit(app, &page, tx),
+        look,
+    );
+    let gone = id.clone();
+    let remove = SettingRow::new(key("Remove"), "Remove extension");
+    let remove = if now.removing.as_ref() == Some(id) {
+        remove.child(CancelOrConfirm::new(key("ask"), "Remove").build(
+            look,
+            move |app, _| remove_now(app, &gone),
+            |app, _| adding(app).removing = None,
+        ))
+    } else {
+        let button = Button::new(key("remove"))
+            .label("Remove")
+            .variant(Variant::Outline)
+            .size(Size::Sm)
+            .build(look)
+            .on_press(move |app: &mut App, tx: &mut Tx| {
+                CancelOrConfirm::focus(tx, &format!("extensions/{gone}/ask"));
+                adding(app).removing = Some(gone.clone());
+            });
+        remove.child(button)
+    };
+    let access = (!e.access.is_empty()).then(|| Section::new("Access").child(card(look, access)).build(look));
+    Some(
+        col()
+            .gap(16.0)
+            .child(card(look, about.into_iter().flatten()))
+            .children(access)
+            .child(card(look, options.into_iter().chain([store, remove.build(look)])))
+            .children(now.error.as_ref().map(|why| wrong(look, why))),
+    )
+}
+
+const CHANGED: &str = "Its files changed on the disk";
+
+fn wrong(look: &Theme, why: &str) -> El {
+    let words = text(why.to_string()).font(type_::XS).color(look.c.destructive);
+    row().px(4.0).child(words.wrap().shrink())
+}
+
+fn pin(app: &mut App, id: &str, on: bool) {
+    app.call(
+        "browser_extension_pin",
+        json!({ "id": id, "on": on }),
+        |app, reply, _| land(app, reply),
+    );
+}
+
+fn remove_now(app: &mut App, id: &str) {
+    adding(app).removing = None;
+    change(app, "browser_extension_remove", json!({ "id": id }));
+}
+
+fn on_switch(look: &Theme, e: &Extension, key: &str) -> El {
+    let (id, on) = (e.id.clone(), !e.on);
+    switch(look, key, &format!("Turn on {}", e.name), e.on)
+        .on_press(move |app: &mut App| change(app, "browser_extension_set", json!({ "id": id, "on": on })))
 }
 
 fn link(look: &Theme, adding_: &Adding) -> El {
@@ -144,14 +338,14 @@ fn link(look: &Theme, adding_: &Adding) -> El {
             .label("Chrome Web Store link")
             .font(type_::UI)
             .on_edit(|app: &mut App| &mut adding(app).link)
-            .on_submit(|app: &mut App, _| fetch(app))
+            .on_submit(|app: &mut App, _| fetch_typed(app))
     });
     let add = Button::new("extensions/fetch")
         .label(if adding_.busy { "Adding…" } else { "Add" })
         .font(type_::medium(type_::UI))
         .disabled(adding_.busy || adding_.link.text.trim().is_empty())
         .build(look)
-        .on_press(|app: &mut App| fetch(app));
+        .on_press(|app: &mut App| fetch_typed(app));
     let line = row()
         .gap(8.0)
         .items_center()
@@ -162,17 +356,14 @@ fn link(look: &Theme, adding_: &Adding) -> El {
         .padding(8.0)
         .gap(4.0)
         .child(line)
-        .children(adding_.error.as_ref().map(|why| {
-            let words = rune::text(why.clone()).font(type_::XS).color(look.c.destructive);
-            row().px(4.0).child(words.wrap().shrink())
-        }))
+        .children(adding_.error.as_ref().map(|why| wrong(look, why)))
 }
 
 /// What the extension may do, and yes or no to it.
 fn asks(app: &App, look: &Theme, review: &Review, busy: bool) -> El {
     let title = format!("{} {}", review.name, review.version);
     let row = CardRow::new(title)
-        .icon(tile(app, look, review.icon.as_ref()))
+        .icon(tile(app, look, review.icon.as_deref()))
         .wrap_title();
     let row = review.access.iter().fold(row, |row, access| row.detail(access.clone()));
     let verb = if review.replaces { "Update" } else { "Install" };
@@ -186,7 +377,8 @@ fn asks(app: &App, look: &Theme, review: &Review, busy: bool) -> El {
     }
     let token = review.token.clone();
     let yes = move |app: &mut App, _: &mut Tx| {
-        *adding(app) = Adding::default();
+        let now = adding(app);
+        (now.review, now.link, now.busy) = (None, TextEdit::default(), false);
         change(app, "browser_extension_add", json!({ "token": token }));
     };
     let ask = CancelOrConfirm::new("extensions/ask", verb).harmless().busy(busy);
@@ -198,74 +390,128 @@ fn asks(app: &App, look: &Theme, review: &Review, busy: bool) -> El {
 fn installed(app: &App, look: &Theme, e: &Extension, adding_: &Adding) -> El {
     let key = |what: &str| format!("extensions/{}/{what}", e.id);
     let row = CardRow::new(e.name.clone())
-        .icon(tile(app, look, e.icon.as_ref()))
-        .detail(if e.broken {
-            "Its files changed on the disk".into()
-        } else {
-            e.version.clone()
-        });
+        .icon(tile(app, look, e.icon.as_deref()))
+        .detail(if e.broken { CHANGED.into() } else { e.version.clone() });
     let id = e.id.clone();
     if adding_.removing.as_ref() == Some(&e.id) {
-        let yes = move |app: &mut App, _: &mut Tx| {
-            adding(app).removing = None;
-            change(app, "browser_extension_remove", json!({ "id": id }));
-        };
         let ask = ConfirmOrKeep::new(key("ask"), format!("Remove {}", e.name), format!("Keep {}", e.name));
+        let yes = move |app: &mut App, _: &mut Tx| remove_now(app, &id);
         return row
             .child(ask.build(look, yes, |app, _| adding(app).removing = None))
             .build(look);
     }
-    let (on, of) = (e.on, id.clone());
-    let flip = move |app: &mut App| change(app, "browser_extension_set", json!({ "id": of, "on": !on }));
-    let remove = Button::new(key("remove"))
-        .name(format!("Remove {}", e.name))
-        .icon(&lucide::TRASH2)
-        .icon_size(14.0)
+    let menu = key("more");
+    let anchor = menu.clone();
+    let more = Button::new(menu.clone())
+        .name(format!("More for {}", e.name))
+        .icon(&lucide::ELLIPSIS)
         .variant(Variant::Ghost)
         .size(Size::IconSm)
-        .muted()
-        .build(look)
-        .on_press(move |app: &mut App| adding(app).removing = Some(id.clone()));
-    let name = format!("Turn on {}", e.name);
-    row.child(switch(look, &key("on"), &name, on).on_press(flip))
-        .child(remove)
-        .build(look)
+        .menu_open(app.menu(&menu).is_some())
+        .build(look);
+    let more = menu_trigger(more, move |app: &mut App, _| {
+        app.open_menu(anchor.clone(), At::Key(anchor.clone(), Side::Bottom))
+    });
+    if let Some(open) = app.menu(&menu) {
+        let gone = id.clone();
+        let details = Item::new("Details").on_select(move |app: &mut App, _: &mut Tx| {
+            adding(app).details = Some(id.clone());
+        });
+        let remove = Item::new("Remove").on_select(move |app: &mut App, _: &mut Tx| {
+            adding(app).removing = Some(gone.clone());
+        });
+        let menu = Menu::new(menu, open.at.clone(), vec![details.into(), remove.into()])
+            .width(128.0)
+            .align_end()
+            .ui_text();
+        app.float(|layer| menu.build(look, layer, |app: &mut App, _| app.menu = None));
+    }
+    row.child(on_switch(look, e, &key("on"))).child(more).build(look)
 }
 
-/// The bar's button: every extension that is on, and the options of those that have some. The
-/// popup of the one picked comes up under it.
-pub fn menu(app: &App, look: &Theme, w: &Web, session: &str, tab: Option<&Tab>) -> Option<El> {
-    let on: Vec<&Extension> = w.extensions.iter().filter(|e| e.on && !e.broken).collect();
-    if on.is_empty() {
-        return None;
-    }
-    let id = format!("browser/{session}/extensions");
-    let pick = |label: String, cmd: &'static str, args: Value| {
-        Item::new(label).on_select(move |app: &mut App, _: &mut Tx| {
-            app.call(cmd, args.clone(), move |_, reply, _| {
-                if let Err(e) = reply {
-                    log::warn!("{cmd}: {}", error_text(&e));
-                }
-            });
-        })
+fn running(w: &Web) -> impl Iterator<Item = &Extension> {
+    w.extensions.iter().filter(|e| e.on && !e.broken)
+}
+
+fn menu_key(session: &str) -> String {
+    format!("browser/{session}/extensions")
+}
+
+fn pin_key(session: &str, id: &str) -> String {
+    format!("browser/{session}/extension/{id}")
+}
+
+/// Runs what a press on the extension's icon does, which is to put its popup up for most.
+fn click(app: &mut App, session: &str, id: &str) {
+    web(app).popup_of = Some(id.into());
+    quietly(
+        app,
+        "browser_extension_click",
+        json!({ "sessionId": session, "id": id }),
+    );
+}
+
+/// The pinned ones' icons, each a button of its own.
+pub fn pinned(app: &App, look: &Theme, w: &Web, session: &str, tab: Option<&Tab>) -> Vec<El> {
+    let button = |e: &Extension| {
+        let mark = icons::extension(app, e.icon.as_deref(), 16.0, look.c.foreground);
+        let (session, id) = (session.to_string(), e.id.clone());
+        let key = pin_key(&session, &id);
+        mark_button(look, &key, &e.name, e.name.clone(), false, tab.is_none(), mark)
+            .on_press(move |app: &mut App| click(app, &session, &id))
     };
-    float_menu(app, &id, || {
-        let clicks = on.iter().map(|e| {
-            let args = json!({ "sessionId": session, "id": e.id });
-            pick(e.name.clone(), "browser_extension_click", args)
-                .lead(favicon(app, e.icon.as_deref().unwrap_or_default(), look.c.foreground))
+    running(w).filter(|e| e.pinned).map(button).collect()
+}
+
+/// The bar's button: every extension that is on, with its pin, and the options of those that have
+/// some.
+pub fn menu(app: &App, look: &Theme, w: &Web, session: &str, tab: Option<&Tab>) -> Option<El> {
+    running(w).next()?;
+    let id = menu_key(session);
+    if let Some(open) = app.menu(&id) {
+        let clicks = running(w).map(|e| {
+            let (of, picked) = (session.to_string(), e.id.clone());
+            let (name, glyph) = if e.pinned {
+                (format!("Unpin {}", e.name), &lucide::PIN_OFF)
+            } else {
+                (format!("Pin {}", e.name), &lucide::PIN)
+            };
+            let (id, on) = (e.id.clone(), !e.pinned);
+            let pin = Button::new(format!("{}/pin", pin_key(session, &e.id)))
+                .name(name)
+                .icon(glyph)
+                .variant(Variant::Ghost)
+                .size(Size::IconXs)
+                .build(look)
+                .on_press(move |app: &mut App| pin(app, &id, on));
+            Item::new(e.name.clone())
+                .lead(icons::extension(app, e.icon.as_deref(), 14.0, look.c.foreground))
+                .truncate()
+                .trail(pin)
+                .on_select(move |app: &mut App, _: &mut Tx| click(app, &of, &picked))
                 .into()
         });
-        let options = on.iter().filter_map(|e| {
+        let options = running(w).filter_map(|e| {
             let args = json!({ "sessionId": session, "url": e.options.as_ref()? });
-            Some(pick(format!("{} options", e.name), "browser_extension_options", args).into())
+            let open = move |app: &mut App, _: &mut Tx| quietly(app, "browser_extension_options", args.clone());
+            Some(
+                Item::new(format!("{} options", e.name))
+                    .truncate()
+                    .on_select(open)
+                    .into(),
+            )
         });
         let options: Vec<Entry<App>> = options.collect();
         let line = (!options.is_empty()).then_some(Entry::Separator);
-        clicks.chain(line).chain(options).collect()
-    });
-    popup(app, session, &id);
-    let glyph = icon(&dray::PLUGIN, 14.0).color(look.c.foreground);
+        let menu = Menu::new(&id, open.at.clone(), clicks.chain(line).chain(options).collect())
+            .ui_text()
+            .align_end()
+            .auto_width()
+            .max_width(256.0);
+        app.float(|layer| menu.build(app.look(), layer, |app: &mut App, _| app.menu = None));
+    }
+    popup(app, w, session);
+    let glyph = icon(&PUZZLE, 14.0).color(look.c.foreground);
     Some(picker(
         look,
         &id,
@@ -277,14 +523,16 @@ pub fn menu(app: &App, look: &Theme, w: &Web, session: &str, tab: Option<&Tab>) 
     ))
 }
 
-/// The popup, under the button at `anchor`.
-fn popup(app: &App, session: &str, anchor: &str) {
+/// The popup, under the icon it is of, or the menu where that isn't pinned.
+fn popup(app: &App, w: &Web, session: &str) {
     let Some(page) = engine::popup(app)
         .filter(|on| *on == session)
         .and_then(|_| engine::popup_view(app))
     else {
         return;
     };
+    let of = running(w).find(|e| e.pinned && w.popup_of.as_ref() == Some(&e.id));
+    let anchor = of.map_or_else(|| menu_key(session), |e| pin_key(session, &e.id));
     let frame = popover_surface(app.look(), shadows(col(), SHADOW_MD))
         .key("extension-popup/frame")
         .clip_rounded(radius::LG)
@@ -292,4 +540,42 @@ fn popup(app: &App, session: &str, anchor: &str) {
         .modal_tx(true, |app: &mut App, _: &mut Tx| engine::close_popup(app))
         .anchored_fit(anchor, Side::Bottom, Align::End, 4.0);
     app.float(|layer| layer.push(frame));
+}
+
+/// On an extension's page in the store, the button that adds it, and under it what it asks for. In
+/// the bar and not in the page, where an agent could press it.
+pub fn offer(app: &App, look: &Theme, w: &Web, session: &str, tab: Option<&Tab>) -> Option<El> {
+    let url = &tab?.url;
+    let id = store_page(url)?;
+    if w.extensions.iter().any(|e| e.id == id) {
+        return None;
+    }
+    let none = Adding::default();
+    let now = app.part::<Adding>().unwrap_or(&none);
+    let here = now.at.as_deref() == Some(session);
+    let key = format!("browser/{session}/add-extension");
+    if let Some(review) = now.review.as_ref().filter(|_| here) {
+        let frame = popover_surface(app.look(), shadows(col(), SHADOW_MD))
+            .key("extension-add/frame")
+            .w(440.0)
+            .radius(radius::LG)
+            .child(asks(app, app.look(), review, now.busy))
+            .modal_tx(true, |app: &mut App, _: &mut Tx| leave(app))
+            // The page moved on under the question.
+            .on_unmount(|app: &mut App, _: &mut Tx| {
+                if adding(app).review.is_some() {
+                    leave(app);
+                }
+            })
+            .anchored_fit(key.clone(), Side::Bottom, Align::End, 4.0);
+        app.float(|layer| layer.push(frame));
+    }
+    let (of, link) = (session.to_string(), page_in_store(&id));
+    let add = Button::new(key)
+        .label(if here && now.busy { "Adding…" } else { "Add to Dray" })
+        .size(Size::Xs)
+        .disabled(now.busy)
+        .build(look)
+        .on_press(move |app: &mut App| fetch(app, link.clone(), Some(of.clone())));
+    Some(row().px(4.0).child(add))
 }

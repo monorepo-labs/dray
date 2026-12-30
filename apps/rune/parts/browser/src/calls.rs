@@ -366,6 +366,20 @@ pub fn open_link(app: &mut App, url: &str, tx: &mut Tx) {
     reach(app, Some(&owner), url, land, tx);
 }
 
+/// Leaves Settings for the browser under it, the New task page's where no task is, and answers
+/// whose it is.
+pub fn from_settings(app: &mut App, tx: &mut Tx) -> String {
+    let row = row(app).map(str::to_string).filter(|_| app.nav.page == Page::Task);
+    app.nav.settings = None;
+    if let Some(row) = row {
+        app.act(Action::Show(View::Browser), tx);
+        return browser_of(app, &row);
+    }
+    app.act(Action::Go(Page::NewTask), tx);
+    app.set_view(NEW_TASK_ROW, View::Browser);
+    browser_of(app, NEW_TASK_ROW)
+}
+
 fn on_task(app: &App, session: &str) -> bool {
     app.nav.page == Page::Task && app.nav.session.as_deref() == Some(session)
 }

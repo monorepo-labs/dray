@@ -169,6 +169,9 @@ impl EngineManager {
                 if !readers && let Err(why) = agent_may(t, method, &params) {
                     return reply(false, json!({ "message": why }));
                 }
+                if !readers && !self.may_ask(tab_id, request_id, call["by"] == "script") {
+                    return;
+                }
                 let post = crate::frame_authority::Post::None;
                 crate::cdp_ledger::send_dray_cdp(tab_id, request_id, t, &self.next_cdp_id, &self.out_tx, method, params, post);
             }
@@ -197,8 +200,30 @@ impl EngineManager {
                 let _ = self.out_tx.send(EngineMsg::TabClosed { tab_id });
                 Err(())
             }
-            popup => Ok(popup),
+            popup => {
+                if popup.is_some() {
+                    crate::fills::opened(tab_id, opener);
+                }
+                Ok(popup)
+            }
         }
+    }
+
+    /// Whether an agent may ask something of a tab an extension may have filled. Answers it if not.
+    pub(super) fn may_ask(&self, tab_id: u64, request_id: u64, script: bool) -> bool {
+        let first = match crate::fills::may_ask(tab_id, script) {
+            Ok(first) => first,
+            Err(why) => {
+                crate::cdp_ledger::send_cdp_reply(&self.out_tx, tab_id, request_id, false, json!({ "message": why }));
+                return false;
+            }
+        };
+        for (tab, msg) in first {
+            if let Some(t) = self.tabs.get(&tab) {
+                t.host.send_dev_tools_message(Some(msg.as_bytes()));
+            }
+        }
+        true
     }
 
     /// What a tab opened for an extension shows: the page a grant names, with the request of the

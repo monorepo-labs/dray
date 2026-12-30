@@ -111,6 +111,11 @@ impl Rig {
 
 /// A server whose every page is its own path.
 pub fn site() -> String {
+    site_of(|path| path.into())
+}
+
+/// A server that answers each path with what `body` makes of it.
+pub fn site_of(body: fn(&str) -> String) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     std::thread::spawn(move || {
@@ -125,7 +130,10 @@ pub fn site() -> String {
                 while reader.read_line(&mut header).is_ok_and(|n| n > 2) {
                     header.clear();
                 }
-                let body = format!("<!doctype html><title>{path}</title><body style='background:#36c'>{path}");
+                let body = format!(
+                    "<!doctype html><title>{path}</title><body style='background:#36c'>{}",
+                    body(&path)
+                );
                 let _ = write!(
                     stream,
                     "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",

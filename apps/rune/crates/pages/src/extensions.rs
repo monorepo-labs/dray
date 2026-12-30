@@ -10,15 +10,19 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use browser_extensions::crx::{download_crx, extension_id, is_valid_ext_id, store_target};
 use browser_extensions::manager::{ExtensionManager, StagedInstall};
+use browser_extensions::manifest::read_manifest;
+use browser_extensions::review::review_access;
 use browser_extensions::{CompatibilityLevel, ExtensionAccess, InstallFailure, StoreKind, StoredExtension};
 use browser_pane::StartupExtensionSpec;
 use serde::Serialize;
 
 use crate::has_source;
+use crate::pages::dir_size;
 
 /// The key the Chrome Web Store signs with, written as an extension's id is: `kPublisherKeyHash` in
 /// Chromium's `components/crx_file/crx_verifier.cc`, its first half.
 const STORES_KEY: &str = "gbphpckglpmphemnalmbpocejhmmjlae";
+pub const STORE: &str = "https://chromewebstore.google.com/";
 /// What the store is told where the engine's own version isn't known.
 const CHROME: &str = "158.0.0.0";
 
@@ -42,6 +46,12 @@ pub struct Extension {
     pub on: bool,
     /// Its settings page.
     pub options: Option<String>,
+    /// What it may do, as [`Review::access`] said it.
+    pub access: Vec<String>,
+    /// What its files take on the disk, in bytes.
+    pub size: u64,
+    /// The reader keeps its icon in the bar.
+    pub pinned: bool,
     /// Its files are not the ones that were installed, so it isn't loaded.
     pub broken: bool,
 }
@@ -67,6 +77,8 @@ pub struct Review {
 pub struct Extensions {
     manager: ExtensionManager,
     list: PathBuf,
+    /// The ids of the pinned ones, beside the list: its shape is the client's.
+    pins: PathBuf,
     profiles: PathBuf,
     /// The download that waits on the reader's yes.
     staged: Arc<Mutex<Option<StagedInstall>>>,
@@ -92,6 +104,7 @@ impl Extensions {
         Extensions {
             manager,
             list: root.join("extensions.json"),
+            pins: root.join("pinned-extensions.json"),
             profiles: profiles.into(),
             staged: Arc::default(),
             writing: Arc::default(),
@@ -109,12 +122,14 @@ impl Extensions {
     }
 
     fn write(&self, list: &[StoredExtension]) -> Result<(), String> {
-        let next = self.list.with_extension("json.new");
-        serde_json::to_vec_pretty(list)
-            .map_err(std::io::Error::from)
-            .and_then(|json| std::fs::write(&next, json))
-            .and_then(|()| std::fs::rename(&next, &self.list))
-            .map_err(|e| format!("The extensions could not be saved: {e}"))
+        save(&self.list, list)
+    }
+
+    fn pinned(&self) -> Vec<String> {
+        let saved = std::fs::read(&self.pins).ok();
+        saved
+            .and_then(|json| serde_json::from_slice(&json).ok())
+            .unwrap_or_default()
     }
 
     /// Changes one that is installed.
@@ -141,13 +156,20 @@ impl Extensions {
 
     /// What is installed, in the order it was. `broken` are the ones the engine refused.
     pub fn list(&self, broken: &HashSet<String>) -> Vec<Extension> {
+        let pinned = self.pinned();
         let described = |e: StoredExtension| {
             let now = self
                 .manager
                 .describe(&e, broken.contains(&e.id), None)
                 .or_else(|| self.manager.describe(&e, true, None))?;
+            let dir = self.manager.root().join(&e.id);
+            let asked = read_manifest(&dir).map(|asked| review_access(&asked, None));
+            let access = asked.map(|a| words(&a.grants.access, &a.sites, &a.grants.permissions));
             Some(Extension {
                 on: e.enabled,
+                access: access.unwrap_or_default(),
+                size: dir_size(&dir),
+                pinned: pinned.contains(&e.id),
                 id: now.id,
                 name: now.name,
                 version: now.version,
@@ -234,9 +256,21 @@ impl Extensions {
         self.change(id, |list, at| list[at].enabled = on)
     }
 
+    /// Puts one's icon in the bar, or takes it out.
+    pub fn pin(&self, id: &str, on: bool) -> Result<(), String> {
+        let _one = held(&self.writing);
+        let mut pins = self.pinned();
+        pins.retain(|pin| pin != id);
+        if on && self.read().iter().any(|e| e.id == id) {
+            pins.push(id.into());
+        }
+        save(&self.pins, &pins)
+    }
+
     /// Takes one off the list. Its files go with [`Extensions::sweep`], once no engine runs it.
     pub fn remove(&self, id: &str) -> Result<(), String> {
-        self.change(id, |list, at| drop(list.remove(at)))
+        self.change(id, |list, at| drop(list.remove(at)))?;
+        self.pin(id, false)
     }
 
     /// Deletes what is left of the extensions no longer listed: their files, and what they saved in
@@ -267,6 +301,15 @@ impl Extensions {
         self.manager.sweep_staging();
         self.sweep();
     }
+}
+
+fn save<T: Serialize>(file: &Path, what: &[T]) -> Result<(), String> {
+    let next = file.with_extension("json.new");
+    serde_json::to_vec_pretty(what)
+        .map_err(std::io::Error::from)
+        .and_then(|json| std::fs::write(&next, json))
+        .and_then(|()| std::fs::rename(&next, file))
+        .map_err(|e| format!("The extensions could not be saved: {e}"))
 }
 
 fn is_empty_list(list: &Path) -> bool {
@@ -379,6 +422,24 @@ fn quiet(permission: &str) -> bool {
         || ["declarativeNetRequest", "webRequest"]
             .iter()
             .any(|p| permission.starts_with(p))
+}
+
+/// The extension a page of the Chrome Web Store is about.
+pub fn store_page(url: &str) -> Option<String> {
+    let of = url
+        .strip_prefix(STORE)?
+        .strip_prefix("detail/")?
+        .split(['?', '#'])
+        .next()?;
+    of.split('/')
+        .take(2)
+        .find(|part| is_valid_ext_id(part))
+        .map(str::to_string)
+}
+
+/// Its page there.
+pub fn page_in_store(id: &str) -> String {
+    format!("{STORE}detail/{id}")
 }
 
 /// What an extension may do, as Chrome words it.
@@ -518,6 +579,53 @@ mod tests {
         shelf.sweep();
         assert!(!saved(&gone).exists() && !shelf.manager.root().join(&gone).exists());
         assert!(saved(&kept).exists() && shelf.manager.root().join(&kept).exists());
+    }
+
+    #[test]
+    fn a_store_page_is_about_the_extension_it_names() {
+        let id = "nngceckbapebfimnlniiiahkandclblb";
+        assert_eq!(store_page(&page_in_store(id)).as_deref(), Some(id));
+        for url in [
+            format!("{STORE}detail/bitwarden-password-manage/{id}?hl=en"),
+            format!("{STORE}detail/bitwarden/{id}/reviews"),
+        ] {
+            assert_eq!(store_page(&url).as_deref(), Some(id), "{url}");
+        }
+        for url in [
+            STORE.to_string(),
+            format!("{STORE}category/extensions?x=detail/{id}"),
+            format!("https://chromewebstore.google.com.example.com/detail/{id}"),
+            format!("https://example.com/#{STORE}detail/{id}"),
+            id.into(),
+        ] {
+            assert_eq!(store_page(&url), None, "{url}");
+        }
+    }
+
+    #[test]
+    fn a_pin_stays_until_it_is_taken_out_or_its_extension_goes() {
+        let root = Folder::new("pins");
+        let (one, two) = ("a".repeat(32), "b".repeat(32));
+        let shelf = || Extensions::new(&root.0, &root.0);
+        let listed = |id: &String| serde_json::json!({ "id": id, "directory": "", "enabled": true, "source": "store" });
+        std::fs::write(
+            shelf().list,
+            serde_json::json!([listed(&one), listed(&two)]).to_string(),
+        )
+        .unwrap();
+        for id in [&two, &one, &two, &"c".repeat(32)] {
+            shelf().pin(id, true).unwrap();
+        }
+        assert_eq!(
+            shelf().pinned(),
+            [one.clone(), two.clone()],
+            "read again, as after a restart"
+        );
+        shelf().pin(&one, false).unwrap();
+        shelf().remove(&two).unwrap();
+        assert!(shelf().pinned().is_empty());
+        std::fs::write(shelf().pins, "{").unwrap();
+        assert!(shelf().pinned().is_empty());
     }
 
     #[test]

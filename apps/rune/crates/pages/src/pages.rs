@@ -44,6 +44,9 @@ const PASSED: [&str; 5] = [
     "Runtime.evaluate",
 ];
 
+/// What the engine says as an extension fills a page, and as that page has moved on.
+const FILLED: &str = "Dray.filled";
+
 /// How long a page has to answer, as today's automation gives it.
 const ANSWER_WAIT: Duration = Duration::from_secs(30);
 /// How long the engine has to say whose it is before it is asked again.
@@ -92,6 +95,8 @@ pub enum Event {
     },
     /// An extension brings one of its profile's tabs to the front.
     Raised { tab: u64 },
+    /// An extension would have filled a field, in a page that runs a script of an agent's.
+    Unfilled { tab: u64 },
     /// An extension's files are not the ones that were installed.
     Broken { extension: String },
 }
@@ -113,6 +118,8 @@ struct Tab {
     up: bool,
     /// Asked to say what it does. A page is told once, and a new engine's again.
     listened: bool,
+    /// An extension filled its page, which is kept from agents since.
+    filled: bool,
 }
 
 struct Call {
@@ -417,6 +424,7 @@ impl Pages {
                 opener,
                 up: false,
                 listened: false,
+                filled: false,
             },
         );
         tab
@@ -445,6 +453,7 @@ impl Pages {
                 opener: None,
                 up: false,
                 listened: false,
+                filled: false,
             },
         );
         Ok(tab)
@@ -570,6 +579,23 @@ impl Pages {
         Ok(call)
     }
 
+    /// Runs a script of an agent's in the page. It may stay there, so no extension fills a field of
+    /// that page from then on.
+    pub fn run_script(&mut self, tab: u64, params: Value) -> Result<u64, String> {
+        self.check()?;
+        self.live(tab)?;
+        let call = json!({ "op": "cdp", "by": "script", "method": "Runtime.evaluate", "params": params });
+        let call = self.dray(tab, call)?;
+        self.expect(call, tab, true);
+        Ok(call)
+    }
+
+    /// Whether an extension filled the tab's page, as a password manager does. The engine answers no
+    /// agent about it until the page has moved on.
+    pub fn filled(&self, tab: u64) -> bool {
+        self.open.get(&tab).is_some_and(|t| t.filled)
+    }
+
     /// Gives up on a call's reply.
     pub fn forget_call(&mut self, call: u64) {
         if self.calls.remove(&call).is_some() {
@@ -674,6 +700,14 @@ impl Pages {
         let mut events = Vec::new();
         // First: a reply waits behind the events before it.
         while let Some(said) = self.host.pop_cdp_event() {
+            if said.method == FILLED {
+                if said.params["refused"] == true {
+                    events.push(Event::Unfilled { tab: said.tab_id });
+                } else if let Some(tab) = self.open.get_mut(&said.tab_id) {
+                    tab.filled = said.params["on"] == true;
+                }
+                continue;
+            }
             events.push(Event::Said {
                 tab: said.tab_id,
                 method: said.method,
@@ -835,6 +869,7 @@ impl Pages {
                 new.push(*id);
             }
             tab.listened = live;
+            tab.filled &= live;
         }
         for (tab, domain) in new
             .into_iter()
@@ -1169,7 +1204,7 @@ fn set_aside(dir: &Path) -> std::io::Result<PathBuf> {
     Ok(gone)
 }
 
-fn dir_size(dir: &Path) -> u64 {
+pub(crate) fn dir_size(dir: &Path) -> u64 {
     let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
     let size = |e: std::fs::DirEntry| match e.metadata() {
         Ok(m) if m.is_dir() => dir_size(&e.path()),

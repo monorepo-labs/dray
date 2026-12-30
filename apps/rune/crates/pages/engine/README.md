@@ -30,8 +30,11 @@ The program that runs Chromium for `ui-pages`. It is OpenCode's `apps/browser-en
 | Extensions run in one profile, OpenCode's own | They run in every profile of ours that is open, each with its own copy of what it saves (`src/extensions/profiles.rs`). A tab waits for its profile's extensions, so an ad blocker has the first page too |
 | An extension that starts itself again, as Bitwarden does when it locks, is off from then on | A profile is in Chromium's developer mode, which lets it (`allow_reloads`) |
 | A picture is taken of a page whatever extension shows something on it | It is refused while one does: a password manager's menu lists sign-ins |
+| Agents may use a page whatever an extension wrote into it | A page an extension filled a password into is closed to agents until its document is gone (`src/fills.rs`, `src/fills.js`) |
 
 What agents are kept from is in one place, `agent_may` in `src/engine/dray.rs`: an extension's pages, its frames in a page, and the worlds of its scripts. A call says `"by": "reader"` for a key the reader pressed, and that alone gets past it.
+
+**A filled page is closed to agents.** `src/fills.js` goes into every extension's copy ahead of its own scripts, in the world they run in, and tells the engine before a password lands in a field. From then on `src/fills.rs` refuses every call an agent makes on that tab, and drops the answer to one already on its way: reading, a picture, a script, a click, moving on. It ends once the tab has another document and the filled one can't come back by Back. A form sent without a new page stays closed until the page is left. `Dray.filled` tells the app. An extension's fill is refused in a page an agent ran a script of its own in (`"by": "script"`), or a pop-up of such a page, until that page is loaded again. Left: a password an extension writes from the page's own world, not its own, isn't seen.
 
 The client is unchanged, so ours are carried in fields it already sends: a profile and a pop-up's opener in `ContextKind::Preview`, an extension's page and its request there too, our calls in the params of `Page.getLayoutMetrics`, our rows of a page's menu as an extension's. `src/dray.rs` and `../src/pages.rs` are the two ends (`page_menu.rs` in `parts/browser`, for the menu). `hello` tells our engine from theirs; raise `VERSION` when a call changes shape.
 
@@ -45,6 +48,7 @@ export OPENCODE_BROWSER_ENGINE_TRUST=local
 cargo run -p ui-pages --example page -- https://example.com
 cargo test -p ui-pages --test engine -- --ignored
 cargo test -p ui-pages --test extensions -- --ignored   # wants the internet
+cargo test -p ui-pages --test fills -- --ignored
 cargo test -p ui-pages --test quiet -- --ignored
 cargo test -p ui-pages --test links -- --ignored
 cargo test -p ui-pages --test last -- --ignored

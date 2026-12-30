@@ -7,6 +7,8 @@ mod calls;
 mod chrome;
 mod device;
 mod engine;
+#[cfg(test)]
+mod extension_tests;
 pub mod extensions;
 mod icons;
 mod marks;

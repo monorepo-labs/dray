@@ -274,10 +274,33 @@ index c590701c..11e21974 100644
  }
  
 diff --git a/packages/desktop/apps/browser-engine/src/cdp_ledger/observer/events.rs b/packages/desktop/apps/browser-engine/src/cdp_ledger/observer/events.rs
-index 16286d83..cf9d5a3f 100644
+index 16286d83..7e0a963b 100644
 --- a/packages/desktop/apps/browser-engine/src/cdp_ledger/observer/events.rs
 +++ b/packages/desktop/apps/browser-engine/src/cdp_ledger/observer/events.rs
-@@ -103,7 +103,10 @@ impl TabCdpObserver {
+@@ -49,6 +49,10 @@ impl TabCdpObserver {
+             let obs = ledger.observe_event(&method, &params, session_id.as_deref());
+             (obs, ledger.app_attached)
+         };
++        let fills = crate::fills::hear(self.tab_id, &method, &params, session_id.as_deref());
++        if let Some(told) = fills.tell {
++            self.emit_cdp_event(crate::fills::EVENT, told, None);
++        }
+         if let Some(child_sid) = obs.new_web_session.as_deref() {
+             // Attach the passkey wrapper (and renderer file-chooser intercept when controlled
+             // or preview) on the paused OOPIF BEFORE `Runtime.runIfWaitingForDebugger` (the
+@@ -84,8 +88,10 @@ impl TabCdpObserver {
+         if let Some(ask) = cb_ask {
+             obs.send.extend(self.answer_clipboard_ask(browser, ask));
+         }
++        obs.send.extend(fills.send);
+         self.send_all(browser, obs.send);
+-        if pk_consumed || mg.consumed || cb_consumed || !app_attached {
++        let said = matches!(method.as_str(), "Runtime.consoleAPICalled" | "Runtime.exceptionThrown" | "Log.entryAdded");
++        if fills.consumed || (said && crate::fills::holds(self.tab_id)) || pk_consumed || mg.consumed || cb_consumed || !app_attached {
+             return;
+         }
+         for (frame_id, sid) in obs.excluded {
+@@ -103,7 +109,10 @@ impl TabCdpObserver {
          // requests are never forwarded.
          if !obs.forward
              || method.starts_with("ServiceWorker.")
@@ -289,6 +312,30 @@ index 16286d83..cf9d5a3f 100644
              || matches!(method.as_str(), "Page.frameRequestedNavigation" | "Page.windowOpen")
              || whole_tab
              || blocked
+diff --git a/packages/desktop/apps/browser-engine/src/cdp_ledger/observer/mod.rs b/packages/desktop/apps/browser-engine/src/cdp_ledger/observer/mod.rs
+index 8db0ed6e..a16f62fe 100644
+--- a/packages/desktop/apps/browser-engine/src/cdp_ledger/observer/mod.rs
++++ b/packages/desktop/apps/browser-engine/src/cdp_ledger/observer/mod.rs
+@@ -457,7 +457,8 @@ impl TabCdpObserver {
+     ) {
+         let active_req = self.input_guard.lock().unwrap().active_request_id(message_id);
+         if let Some(req_id) = active_req
+-            && self.refuse_reply(browser, req_id, Some(&Reach::WholeTab))
++            && (crate::fills::refuse(self.tab_id, req_id, &self.out_tx)
++                || self.refuse_reply(browser, req_id, Some(&Reach::WholeTab)))
+         {
+             let (evict, wake) = self.input_guard.lock().unwrap().abort_msg_id(
+                 self.tab_id,
+@@ -672,6 +673,9 @@ impl TabCdpObserver {
+         ok: bool,
+         mut val: Value,
+     ) {
++        if ok && let Err(why) = crate::fills::may_answer(self.tab_id, &val) {
++            return send_cdp_err(&self.out_tx, self.tab_id, request_id, why);
++        }
+         // A hit test answers with the frame under the point, which the call itself never named.
+         if grants_checked
+             && let Some((Post::Hit, _)) = &typed
 diff --git a/packages/desktop/apps/browser-engine/src/cef_runtime.rs b/packages/desktop/apps/browser-engine/src/cef_runtime.rs
 index d35ea469..4a0226bb 100644
 --- a/packages/desktop/apps/browser-engine/src/cef_runtime.rs
@@ -687,7 +734,7 @@ index 0c882b81..ca3684eb 100644
  mod extensions;
  mod frames;
 diff --git a/packages/desktop/apps/browser-engine/src/engine/dispatch.rs b/packages/desktop/apps/browser-engine/src/engine/dispatch.rs
-index 23ecb43b..39bf00d9 100644
+index 23ecb43b..82c30a0a 100644
 --- a/packages/desktop/apps/browser-engine/src/engine/dispatch.rs
 +++ b/packages/desktop/apps/browser-engine/src/engine/dispatch.rs
 @@ -63,7 +63,8 @@ impl EngineManager {
@@ -700,7 +747,7 @@ index 23ecb43b..39bf00d9 100644
                      let level = factor.max(0.25).ln() / 1.2f64.ln();
                      t.host.set_zoom_level(level);
                      let mut s = t.snap.lock().unwrap();
-@@ -339,6 +340,14 @@ impl EngineManager {
+@@ -339,7 +340,18 @@ impl EngineManager {
                      }
                  }
              }
@@ -713,8 +760,12 @@ index 23ecb43b..39bf00d9 100644
 +                }
 +            }
              HostMsg::TypedCdpCall { tab_id, request_id, method, params, session_id, frame_id } => {
++                if !method.ends_with(".enable") && !self.may_ask(tab_id, request_id, false) {
++                    return true;
++                }
                  self.ensure_tab_unfrozen(tab_id);
                  self.set_user_reclaimed(tab_id, false);
+                 if let Some(t) = self.tabs.get(&tab_id) {
 diff --git a/packages/desktop/apps/browser-engine/src/engine/extensions.rs b/packages/desktop/apps/browser-engine/src/engine/extensions.rs
 index 3b6f7f8b..2eb741a2 100644
 --- a/packages/desktop/apps/browser-engine/src/engine/extensions.rs
@@ -879,7 +930,7 @@ index 3b6f7f8b..2eb741a2 100644
                      initial_url,
                      width_pt.round() as i32,
 diff --git a/packages/desktop/apps/browser-engine/src/engine/lifecycle.rs b/packages/desktop/apps/browser-engine/src/engine/lifecycle.rs
-index 61fd51f8..13609816 100644
+index 61fd51f8..c48f1fad 100644
 --- a/packages/desktop/apps/browser-engine/src/engine/lifecycle.rs
 +++ b/packages/desktop/apps/browser-engine/src/engine/lifecycle.rs
 @@ -405,7 +405,7 @@ impl EngineManager {
@@ -891,6 +942,14 @@ index 61fd51f8..13609816 100644
          {
              return true;
          }
+@@ -531,6 +531,7 @@ impl EngineManager {
+     }
+ 
+     pub(super) fn close_managed_tab(&mut self, tab_id: u64) {
++        crate::fills::closed(tab_id);
+         self.on_tab_closed_lifecycle(tab_id);
+         self.permissions.on_tab_closed(tab_id);
+         let hibernated_gens = self.hibernated_downloads.remove(&tab_id);
 diff --git a/packages/desktop/apps/browser-engine/src/engine/nav.rs b/packages/desktop/apps/browser-engine/src/engine/nav.rs
 index e327908c..3cf11323 100644
 --- a/packages/desktop/apps/browser-engine/src/engine/nav.rs
@@ -1189,6 +1248,30 @@ index 95f2a74d..b036392a 100644
                  self.trigger_tab_id_probes_all();
              }
              effects.push(ExtEffect::CloseSeedProbe);
+diff --git a/packages/desktop/apps/browser-engine/src/extensions/integrity.rs b/packages/desktop/apps/browser-engine/src/extensions/integrity.rs
+index cbee06e3..6a832674 100644
+--- a/packages/desktop/apps/browser-engine/src/extensions/integrity.rs
++++ b/packages/desktop/apps/browser-engine/src/extensions/integrity.rs
+@@ -299,9 +299,8 @@ pub fn verify_extension_dir_and_stage(
+     let manifest_bytes = verify_extension_dir_bytes(dir, expected_id, expected_sha256)?;
+     let manifest = ExtensionManifest::from_verified_bytes(dir, &manifest_bytes)?;
+     let (needs_strip, stripped_bytes) = strip_disallowed_perms_from_manifest(&manifest_bytes)?;
+-    if !needs_strip {
+-        return Some((manifest, dir.to_path_buf()));
+-    }
++    let runtime = if needs_strip { &stripped_bytes[..] } else { manifest_bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&manifest_bytes) };
++    let stripped_bytes = crate::fills::guarded(runtime)?;
+     let rt_root = stub_root?.join("_rt");
+     let staged = stage_sanitized_mirror(dir, &rt_root, expected_id, expected_sha256, &stripped_bytes)?;
+     Some((manifest, staged))
+@@ -338,6 +337,7 @@ fn stage_sanitized_mirror(
+     };
+     if !constant_time_eq(staged_digest.as_bytes(), expected_sha256.to_ascii_lowercase().as_bytes())
+         || std::fs::write(dst.join("manifest.json"), stripped_manifest).is_err()
++        || !crate::fills::write_guard(&dst)
+     {
+         let _ = std::fs::remove_dir_all(&dst);
+         return None;
 diff --git a/packages/desktop/apps/browser-engine/src/extensions/mod.rs b/packages/desktop/apps/browser-engine/src/extensions/mod.rs
 index 9fb1bb09..6185588b 100644
 --- a/packages/desktop/apps/browser-engine/src/extensions/mod.rs
@@ -1419,7 +1502,7 @@ index 0058b167..3b759c08 100644
      let main_id = CefString::from(&main.identifier()).to_string();
      let Some(mut cur) = browser.focused_frame() else { return Err(CHANGED) };
 diff --git a/packages/desktop/apps/browser-engine/src/lib.rs b/packages/desktop/apps/browser-engine/src/lib.rs
-index 5aee4d9a..435821c5 100644
+index 5aee4d9a..7c8bb0d9 100644
 --- a/packages/desktop/apps/browser-engine/src/lib.rs
 +++ b/packages/desktop/apps/browser-engine/src/lib.rs
 @@ -13,6 +13,7 @@ mod d3d_frames;
@@ -1441,7 +1524,15 @@ index 5aee4d9a..435821c5 100644
  #[cfg(target_os = "macos")]
  mod mac_popup;
  #[cfg(target_os = "macos")]
-@@ -136,6 +139,8 @@ pub enum Event {
+@@ -44,6 +47,7 @@ mod cookies;
+ mod cpu_transport;
+ mod diagnostics;
+ mod favicon;
++mod fills;
+ mod frame_authority;
+ mod frame_crop;
+ mod find;
+@@ -136,6 +140,8 @@ pub enum Event {
      },
      /// Frame-level navigation signal for `chrome.webNavigation` (main frame + subframes).
      WebNav(extensions::web_nav::WebNavSignal),
@@ -1450,7 +1541,7 @@ index 5aee4d9a..435821c5 100644
      /// Linux: a tab's frames can't come the way they do.
      #[cfg(target_os = "linux")]
      FramesFailed(dmabuf_frames::Failure),
-@@ -500,21 +505,15 @@ fn run_browser_inner(
+@@ -500,21 +506,15 @@ fn run_browser_inner(
          main_args_override,
      );
      context::lockdown_global_native_messaging();
@@ -1475,7 +1566,7 @@ index 5aee4d9a..435821c5 100644
  
      let (out_tx, out_rx) = output::Output::channel();
      {
-@@ -679,6 +678,10 @@ fn run_browser_inner(
+@@ -679,6 +679,10 @@ fn run_browser_inner(
                      manager.on_tab_meta(tab_id, url, title, loading, audible);
                      true
                  }
@@ -1486,7 +1577,7 @@ index 5aee4d9a..435821c5 100644
                  Event::WebNav(sig) => {
                      #[cfg(target_os = "macos")]
                      step_pump_cadence(&mut pump_state, PumpEvent::Activity(Instant::now()));
-@@ -689,6 +692,31 @@ fn run_browser_inner(
+@@ -689,6 +693,31 @@ fn run_browser_inner(
          };
      }
  
@@ -1518,7 +1609,7 @@ index 5aee4d9a..435821c5 100644
      'run: loop {
          // What already waits goes before CEF's work, so the app's first messages (Hello, the tab
          // it opens) don't queue behind it; at most a turn's worth, so CEF's work keeps its turn.
-@@ -719,8 +747,12 @@ fn run_browser_inner(
+@@ -719,8 +748,12 @@ fn run_browser_inner(
                  pump_at = None;
              }
              last_pump = now;
@@ -1532,7 +1623,7 @@ index 5aee4d9a..435821c5 100644
              // A person's print dialog keeps this call until it closes: meanwhile its loop runs
              // the engine's turn (`modal_pump`), so the app's messages and the other tabs go on.
              #[cfg(windows)]
-@@ -745,7 +777,19 @@ fn run_browser_inner(
+@@ -745,7 +778,19 @@ fn run_browser_inner(
              });
          }
          #[cfg(target_os = "macos")]
@@ -1553,7 +1644,7 @@ index 5aee4d9a..435821c5 100644
          #[cfg(target_os = "linux")]
          let run_loop_hit_cap = glib_pump::drain(MAX_DRAIN);
          in_autorelease_pool(|| manager.poll_frames());
-@@ -762,6 +806,8 @@ fn run_browser_inner(
+@@ -762,6 +807,8 @@ fn run_browser_inner(
          let cap_at = last_pump + pump_state.cap();
          #[cfg(any(target_os = "macos", target_os = "linux"))]
          let cap_at = if run_loop_hit_cap { cap_at.min(now + BURST_PUMP_DELAY) } else { cap_at };
@@ -1562,7 +1653,7 @@ index 5aee4d9a..435821c5 100644
          let frame_wake = manager.next_frame_wake(now, FRAME_RETRY);
          let cookie_wake = manager.next_cookie_wake(now, has_awake);
          let wake = [pump_at, Some(cap_at), quit_at, frame_wake, cookie_wake]
-@@ -789,6 +835,7 @@ fn run_browser_inner(
+@@ -789,6 +836,7 @@ fn run_browser_inner(
              break;
          }
      }

@@ -46,6 +46,7 @@ pub fn answer(cmd: &str, args: &Value, app: &mut App) -> Option<Work> {
             "browser_extension_leave" => shelf.leave(),
             "browser_extension_add" => run(&handle, &shelf, shelf.add(&text(&of, "token")))?,
             "browser_extension_set" => run(&handle, &shelf, shelf.set(&text(&of, "id"), of["on"] == true))?,
+            "browser_extension_pin" => shelf.pin(&text(&of, "id"), of["on"] == true)?,
             "browser_extension_remove" => {
                 run(&handle, &shelf, shelf.remove(&text(&of, "id")))?;
                 sweep(&handle);
