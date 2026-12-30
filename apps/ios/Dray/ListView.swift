@@ -318,7 +318,7 @@ struct SessionList: View {
             if mode == .drafts || (anyConnected && !drafts.isEmpty) {
                 viewToggle(.drafts, label: "Drafts") { Image(systemName: "circle.dashed") }
             }
-            if mode == .settled || (anyConnected && store.items.values.contains { $0.archived == true && $0.hidden != true }) {
+            if mode == .settled || (anyConnected && store.overlaidItems().values.contains { $0.archived == true && $0.hidden != true }) {
                 viewToggle(.settled, label: "Settled") { CheckCheck().frame(width: 20, height: 20) }
             }
         }

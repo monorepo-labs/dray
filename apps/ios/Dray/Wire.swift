@@ -382,6 +382,8 @@ struct BotStalls: Decodable, Hashable {
     /// The tasks the server judged; the rest, on machines too old to send it
     /// their facts, the phone judges itself.
     let judged: [String]
+    /// What machines that are down last said of the bot's tasks on them. Empty from an older server.
+    let lastKnown: [LastKnown]
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Key.self)
@@ -390,7 +392,40 @@ struct BotStalls: Decodable, Hashable {
         rows = ((try? c.decode([Lenient<StallRow>].self, forKey: "rows")) ?? []).compactMap(\.value)
         tasks = (try? c.decode(Int.self, forKey: "tasks")) ?? 0
         judged = (try? c.decode([String].self, forKey: "judged")) ?? []
+        lastKnown = ((try? c.decode([Lenient<LastKnown>].self, forKey: "lastKnown")) ?? []).compactMap(\.value)
     }
+}
+
+/// A task's flags as its machine, down now, last told the bot's server (#2888). Not a change waiting
+/// to be sent, as a `HeldFlag` is: it says nothing once the task's own server answers.
+struct LastKnown: Decodable, Hashable {
+    let sessionId: String
+    let archived: Bool?
+    /// Absent, with the two below, on a task last heard of as settled.
+    let aside: Bool?
+    let pinned: Bool?
+    /// The row's `modified` then.
+    let modified: String?
+}
+
+/// `item`, a copy from before its machine went down, with what that machine last told the bot's
+/// server. Bringing a task back moves `modified` and setting it aside does not, so of two copies as
+/// old as each other the one set aside is the later.
+func overlayLastKnown(_ item: SessionItem, _ known: LastKnown?) -> SessionItem {
+    guard let known else { return item }
+    var out = item
+    if known.archived == true {
+        out.archived = true
+        return out
+    }
+    guard let at = known.modified, let theirs = parseDate(at) else { return item }
+    let ours = parseDate(item.modified) ?? .distantPast
+    if theirs < ours || theirs == ours && (item.archived == true || item.aside == true && known.aside != true) { return item }
+    out.aside = known.aside ?? item.aside
+    out.pinned = known.pinned ?? item.pinned
+    out.archived = false
+    if theirs > ours { out.modified = at }
+    return out
 }
 
 /// A card row, oldest stall first. `key` is what a dismissal stores.
