@@ -1,7 +1,12 @@
-//! Spaces: a tag on a project, and what each one shows (`space.ts`).
+//! Spaces: a tag on a project or a bot, and what each one shows (`space.ts`).
 
+use std::collections::HashMap;
+
+use dray_core::bots::Bot;
 use dray_core::projects::Project;
+use dray_core::store::SessionIndexItem;
 
+use crate::bots;
 use crate::place;
 use crate::project::{filed, key};
 
@@ -11,10 +16,15 @@ pub const SPACE_KEY: &str = "ade.space";
 /// holds anything, and one no project names has nowhere else to live.
 pub const SPACE_LIST_KEY: &str = "ade.spaces";
 
+/// The names projects and bots are filed under.
+fn tags<'a>(projects: &'a [Project], bots: &'a [Bot]) -> impl Iterator<Item = &'a str> {
+    projects.iter().filter_map(filed).chain(bots.iter().filter_map(of_bot))
+}
+
 /// Every space there is: the `declared` ones as the reader arranged them, then
-/// names only a project carries, sorted so attaching one moves nothing.
-pub fn names(projects: &[Project], declared: &[String]) -> Vec<String> {
-    let mut tagged: Vec<&str> = projects.iter().filter_map(filed).collect();
+/// names only a project or a bot carries, sorted so attaching one moves nothing.
+pub fn names(projects: &[Project], bots: &[Bot], declared: &[String]) -> Vec<String> {
+    let mut tagged: Vec<&str> = tags(projects, bots).collect();
     tagged.retain(|s| !declared.iter().any(|d| d == s));
     // By letter and not by code point, near enough to `localeCompare`: case
     // breaks a tie, lower first.
@@ -45,11 +55,8 @@ pub fn shift(names: &[String], name: &str, delta: isize) -> Vec<String> {
 }
 
 /// The space in force: a stored name since removed is every project.
-pub fn active<'a>(projects: &[Project], stored: Option<&'a str>, declared: &[String]) -> Option<&'a str> {
-    let exists = |s: &&str| {
-        let tagged = projects.iter().filter_map(filed).any(|t| t == *s);
-        tagged || declared.iter().any(|d| d == s)
-    };
+pub fn active<'a>(projects: &[Project], bots: &[Bot], stored: Option<&'a str>, declared: &[String]) -> Option<&'a str> {
+    let exists = |s: &&str| tags(projects, bots).any(|t| t == *s) || declared.iter().any(|d| d == s);
     stored.filter(|s| !s.is_empty()).filter(exists)
 }
 
@@ -57,6 +64,29 @@ pub fn active<'a>(projects: &[Project], stored: Option<&'a str>, declared: &[Str
 pub fn holds(projects: &[Project], space: Option<&str>) -> Vec<Project> {
     let ours = |p: &&Project| space.is_none() || p.space.as_deref() == space;
     projects.iter().filter(ours).cloned().collect()
+}
+
+/// The space a bot is filed in.
+pub fn of_bot(bot: &Bot) -> Option<&str> {
+    bot.space.as_deref().filter(|s| !s.is_empty())
+}
+
+/// Whether `space` shows what is filed under `own`: a bot, or a session that
+/// goes with one. Filed under none, it shows with every space up at once alone.
+pub fn holds_own(own: Option<&str>, space: Option<&str>) -> bool {
+    space.is_none() || own == space
+}
+
+/// The space of each session that goes where a bot does: the bot's chat and all
+/// it started, whatever project they are in. The rest go by project.
+pub fn homes<'a>(bots: &'a [Bot], items: &[&'a SessionIndexItem]) -> HashMap<&'a str, Option<&'a str>> {
+    if bots.is_empty() {
+        return HashMap::new();
+    }
+    let by_id: HashMap<&str, &SessionIndexItem> = items.iter().map(|i| (i.session_id.as_str(), *i)).collect();
+    let find = |id: &str| by_id.get(id).copied();
+    let home = |i: &&'a SessionIndexItem| Some((i.session_id.as_str(), of_bot(bots::owner_by(bots, i, find)?)));
+    items.iter().filter_map(home).collect()
 }
 
 /// A machine picked without the project goes where the project's checkouts do.
@@ -112,19 +142,24 @@ mod tests {
         ]
     }
 
+    fn bot(space: Option<&str>) -> Bot {
+        let bot = serde_json::json!({ "id": "b", "name": "B", "path": "/bots/b", "created": "", "space": space });
+        serde_json::from_value(bot).expect("a bot")
+    }
+
     fn list(names: &[&str]) -> Vec<String> {
         names.iter().map(|n| n.to_string()).collect()
     }
 
     #[test]
     fn tags_and_declared_names_are_one_set_declared_first() {
-        assert_eq!(names(&projects(), &[]), ["Personal", "Work"]);
+        assert_eq!(names(&projects(), &[], &[]), ["Personal", "Work"]);
         assert_eq!(
-            names(&projects(), &list(&["Work", "Side"])),
+            names(&projects(), &[], &list(&["Work", "Side"])),
             ["Work", "Side", "Personal"]
         );
         let mixed = ["beta", "Alpha", "alpha", "Beta"].map(|s| filed_at(s, Some(s)));
-        assert_eq!(names(&mixed, &[]), ["alpha", "Alpha", "beta", "Beta"]);
+        assert_eq!(names(&mixed, &[], &[]), ["alpha", "Alpha", "beta", "Beta"]);
     }
 
     #[test]
@@ -139,14 +174,14 @@ mod tests {
 
     #[test]
     fn a_stored_space_that_is_gone_is_every_project() {
-        assert_eq!(active(&projects(), Some("Work"), &[]), Some("Work"));
-        assert_eq!(active(&projects(), Some("Gone"), &[]), None);
+        assert_eq!(active(&projects(), &[], Some("Work"), &[]), Some("Work"));
+        assert_eq!(active(&projects(), &[], Some("Gone"), &[]), None);
         assert_eq!(
-            active(&projects(), Some("Side"), &list(&["Side"])),
+            active(&projects(), &[], Some("Side"), &list(&["Side"])),
             Some("Side"),
             "empty is a space"
         );
-        assert_eq!(active(&projects(), None, &[]), None);
+        assert_eq!(active(&projects(), &[], None, &[]), None);
     }
 
     #[test]
@@ -205,5 +240,45 @@ mod tests {
         assert!(!shows(&p, Some("Home"), &pick));
         assert!(!shows(&p, Some("Work"), &attach_pick("github.com/a/other", "devbox")));
         assert_eq!(of(&p, &pick), Some("Work"));
+    }
+
+    #[test]
+    fn a_space_only_a_bot_names_is_one_too() {
+        assert_eq!(names(&[], &[bot(Some("Lab"))], &[]), ["Lab"]);
+        assert_eq!(active(&[], &[bot(Some("Lab"))], Some("Lab"), &[]), Some("Lab"));
+        assert!(names(&[], &[bot(None)], &[]).is_empty());
+    }
+
+    #[test]
+    fn a_bot_shows_in_its_space_and_one_in_none_under_all_alone() {
+        let shows = |own, space| holds_own(of_bot(&bot(own)), space);
+        assert!(shows(Some("Work"), Some("Work")) && !shows(Some("Work"), Some("Personal")));
+        assert!(!shows(None, Some("Work")) && !shows(Some(""), Some("Work")));
+        assert!(shows(Some("Work"), None) && shows(None, None));
+    }
+
+    #[test]
+    fn a_bots_sessions_go_with_it_whatever_their_project() {
+        let item = |id: &str, cwd: &str, parent: Option<&str>| SessionIndexItem {
+            cwd: cwd.into(),
+            project_path: cwd.into(),
+            parent_session_id: parent.map(Into::into),
+            ..crate::fixture::session(id, id, "2026-01-01T00:00:00Z")
+        };
+        let items = [
+            item("chat", "/bots/b", None),
+            item("task", "/work/api", Some("chat")),
+            item("sub", "/me/blog", Some("task")),
+            item("own", "/work/api", None),
+        ];
+        let items: Vec<_> = items.iter().collect();
+        let bots = [bot(Some("Personal"))];
+        let homes = homes(&bots, &items);
+        for id in ["chat", "task", "sub"] {
+            assert_eq!(homes.get(id), Some(&Some("Personal")), "{id}");
+        }
+        assert_eq!(homes.get("own"), None);
+        assert_eq!(super::homes(&[bot(None)], &items).get("task"), Some(&None));
+        assert!(super::homes(&[], &items).is_empty());
     }
 }

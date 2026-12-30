@@ -13,6 +13,7 @@ use rune::{El, Tx};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use ui_base::dray_core::projects::Project;
+use ui_base::dray_core::store::SessionIndexItem;
 use ui_base::store::crew::{self, Heard};
 use ui_base::store::place::attach_remote;
 use ui_base::store::time::{millis, now_millis};
@@ -621,7 +622,7 @@ pub fn unshare(app: &mut App, session: &str, port: u16, browser: &str) {
     app.call("stop_share", args, move |app, _, _| reread_all(app, &browser));
 }
 
-/// Files every session under its project's space, whose browser profile it then
+/// Files every session under its project's space, or its bot's, whose browser profile it then
 /// uses, and tells the engine where any moved. The New task page's browser
 /// counts as the task it will become.
 pub fn file_spaces(app: &mut App) {
@@ -633,12 +634,15 @@ pub fn file_spaces(app: &mut App) {
         let project = app.store.projects.iter().filter(|p| p.space.is_some()).find(same);
         project.and_then(|p| p.space.clone())
     };
+    let homes = app.store.homes();
+    // A bot in no space leaves its tasks the sign-ins of their project's.
+    let own = |i: &SessionIndexItem| (*homes.get(i.session_id.as_str())?).map(String::from);
     let sessions = app
         .store
         .sessions
         .iter()
         .chain(app.store.settled.iter().flatten())
-        .map(|i| (i.session_id.clone(), of(&i.project_path)));
+        .map(|i| (i.session_id.clone(), own(i).or_else(|| of(&i.project_path))));
     let mut filed: Vec<_> = sessions.collect();
     if let Some(b) = app.part::<NewTaskBrowser>() {
         // Always named, or with no project it keeps the last one's space.

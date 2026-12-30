@@ -505,7 +505,11 @@ fn cap_group(app: &App, caps: &[Vec<String>]) -> El {
 /// What the chords and the digits walk: the bots' chats, then the list whole.
 /// The history is walked alone, its chats being no part of it.
 pub fn ordered(app: &App) -> Vec<String> {
-    let bots = if settled_shown(app) { &[] } else { &app.store.bots[..] };
+    let bots = if settled_shown(app) {
+        Vec::new()
+    } else {
+        app.bots_here()
+    };
     let chats = bots.iter().filter_map(|b| app.store.bot_session(b));
     let runs = runs(app);
     let rows = runs.iter().flat_map(Run::rows).map(|r| r.item);

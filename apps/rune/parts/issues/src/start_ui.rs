@@ -138,7 +138,7 @@ pub fn send_to_bot(
 ) -> Option<El> {
     let look = app.look();
     let last = start::last_bot(app)?;
-    let several = app.store.bots.len() > 1;
+    let several = app.bots_here().len() > 1;
     let variant = match (in_composer, look.dark) {
         (false, _) => Variant::Ghost,
         (true, true) => Variant::Default,
@@ -205,7 +205,7 @@ pub fn send_to_bot(
 /// The bots but the last one used, each sending as it is picked.
 pub fn bots_menu(app: &App, open: &OpenMenu, send: impl Fn(&mut App, &str, &mut Tx) + Clone + 'static) {
     let last = start::last_bot(app).map(|b| &b.id);
-    let others = app.store.bots.iter().filter(|b| Some(&b.id) != last);
+    let others = app.bots_here().into_iter().filter(|b| Some(&b.id) != last);
     let row = |bot: &Bot| {
         let (id, send) = (bot.id.clone(), send.clone());
         let item = Item::new(&bot.name).lead(face(app, bot, 16.0));

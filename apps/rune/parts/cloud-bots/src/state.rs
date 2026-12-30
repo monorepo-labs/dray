@@ -589,7 +589,7 @@ fn open_chat(app: &mut App, chat: Value, tx: &mut Tx) {
 fn create_here(app: &mut App, to: String, landed: impl FnOnce(&mut App, Result<Bot, Value>, &mut Tx) + Send + 'static) {
     // `DEFAULT_AVATAR`: white, over the hue a build with no colour names draws.
     let avatar = json!({ "shape": "round", "hue": 250, "colour": "white" });
-    let args = json!({ "name": BOT_NAME, "avatar": avatar });
+    let args = json!({ "name": BOT_NAME, "avatar": avatar, "space": app.space() });
     let server = to.clone();
     app.call_to(Some(&server), "create_bot", args, move |app, made, tx| {
         let made = made.and_then(|bot| serde_json::from_value(bot).map_err(|e| e.to_string().into()));

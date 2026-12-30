@@ -662,12 +662,17 @@ fn the_pick_stays_in_the_space_and_a_settled_page_asks_for_no_frame() {
     assert!(tick(&mut app));
     assert_eq!(app.store.project, None);
     assert!(!tick(&mut app));
-    // No project is in every space, and a bot's folder in none and all.
-    for path in ["/:no-project".to_string(), app.store.bots[0].path.clone()] {
+    // No project is in every space, and a bot's folder where the bot is.
+    let bot = app.store.bots[0].path.clone();
+    app.store.bots[0].space = Some("Empty".into());
+    for path in ["/:no-project".to_string(), bot.clone()] {
         act(&mut app, Action::PickProject(Some(path.clone())));
         assert!(!tick(&mut app));
         assert_eq!(app.store.project, Some(path));
     }
+    app.store.bots[0].space = None;
+    assert!(tick(&mut app));
+    assert_ne!(app.store.project, Some(bot));
 }
 
 #[test]

@@ -992,6 +992,8 @@ fn island_pref_valid(name: &str, value: &str) -> bool {
         "island.hold" | "island.voice" | "island.bubbles" => matches!(value, "on" | "off"),
         // A voice file's name in Phonon's model folder, as the download writes them.
         "island.phononVoice" => !value.is_empty() && value.bytes().all(|b| b.is_ascii_lowercase() || b == b'-'),
+        // The bots filed in another space than the one up, by id, a space between.
+        "island.quietBots" => value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b' '),
         // A Carbon key code and modifier mask, or none.
         "island.captureKey" => {
             value == "none" || matches!(value.split_once(' '), Some((k, m)) if k.parse::<u32>().is_ok() && m.parse::<u32>().is_ok())
@@ -1068,6 +1070,8 @@ mod island_pref_tests {
         assert!(island_pref_valid("island.captureKey", "none"));
         assert!(!island_pref_valid("island.captureKey", "19"));
         assert!(!island_pref_valid("island.mode", "voice"));
+        assert!(island_pref_valid("island.quietBots", "") && island_pref_valid("island.quietBots", "0197f3c2-51aa 0197f3c2-7c30"));
+        assert!(!island_pref_valid("island.quietBots", "a;b"));
         assert!(!island_pref_valid("island.tap", "triple"));
         assert!(!island_pref_valid("island.key", "control"));
         assert!(island_pref_valid("island.voice", "on"));

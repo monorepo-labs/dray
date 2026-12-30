@@ -303,29 +303,30 @@ fn move_by(projects: &mut Vec<Project>, path: &str, delta: isize) -> bool {
 
 /// A blank name is the same as no space: an empty string would draw a nameless
 /// entry in the switcher that nothing could ever be moved out of.
-fn normalize_space(space: Option<String>) -> Option<String> {
+pub(crate) fn normalize_space(space: Option<String>) -> Option<String> {
     space.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
-/// The edit [`retag_space`] makes, split from the file so it can be tested
-/// without a `~/.dray` to write into. Answers whether anything moved.
-fn retag(projects: &mut [Project], from: &str, to: Option<String>) -> bool {
+/// The edit [`retag_space`] makes, to projects and bots alike, split from the
+/// files so it can be tested without a `~/.dray` to write into. Answers whether
+/// anything moved.
+pub(crate) fn retag<'a>(tags: impl Iterator<Item = &'a mut Option<String>>, from: &str, to: Option<String>) -> bool {
     let to = normalize_space(to);
     let mut moved = false;
 
-    for project in projects.iter_mut() {
-        if project.space.as_deref() != Some(from) {
+    for tag in tags {
+        if tag.as_deref() != Some(from) {
             continue;
         }
-        project.space = to.clone();
+        tag.clone_from(&to);
         moved = true;
     }
 
     moved
 }
 
-/// Moves every project filed under one space to another, or out of any space
-/// with `None` — a rename and a removal being the same operation.
+/// Moves every project and bot filed under one space to another, or out of any
+/// space with `None` — a rename and a removal being the same operation.
 ///
 /// One call rather than one per project, and that is the whole point: the
 /// caller's own record of which spaces exist is updated beside this, so a run
@@ -333,7 +334,8 @@ fn retag(projects: &mut [Project], from: &str, to: Option<String>) -> bool {
 /// different worlds. Here it is one read, one edit and one write under the
 /// lock, so it either all lands or none of it does.
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub async fn retag_space(from: &str, to: Option<String>) -> Result<Vec<Project>, Fail> {
+pub async fn retag_space(from: &str, to: Option<String>, sink: Sink) -> Result<Vec<Project>, Fail> {
+    crate::bots::retag_bots(from, to.clone(), &sink).await?;
     refresh_remotes().await;
     let _guard = PROJECTS_LOCK.lock().await;
     let _across = crate::store::lock_across_processes("projects.json").await;
@@ -342,7 +344,7 @@ pub async fn retag_space(from: &str, to: Option<String>) -> Result<Vec<Project>,
     // A space nobody had filled yet carries no tag, so changing nothing is the
     // ordinary path for renaming one — and a rewrite that moves no value is one
     // every other reader of this file has to survive for no reason.
-    if retag(&mut projects, from, to) {
+    if retag(projects.iter_mut().map(|p| &mut p.space), from, to) {
         write_projects(&projects).await?;
     }
 
@@ -855,7 +857,7 @@ mod tests {
             filed("/d", Some("Work")),
         ];
 
-        assert!(retag(&mut projects, "Work", Some("Client".into())));
+        assert!(retag(projects.iter_mut().map(|p| &mut p.space), "Work", Some("Client".into())));
         let spaces: Vec<_> = projects.iter().map(|p| p.space.as_deref()).collect();
         assert_eq!(spaces, [Some("Client"), Some("Personal"), None, Some("Client")]);
     }
@@ -864,7 +866,7 @@ mod tests {
     fn retag_to_nothing_is_how_a_space_is_removed() {
         let mut projects = vec![filed("/a", Some("Work")), filed("/b", Some("Personal"))];
 
-        assert!(retag(&mut projects, "Work", None));
+        assert!(retag(projects.iter_mut().map(|p| &mut p.space), "Work", None));
         assert_eq!(projects[0].space, None);
         assert_eq!(projects[1].space.as_deref(), Some("Personal"));
     }
@@ -875,7 +877,7 @@ mod tests {
         // alone, so the file must not be rewritten to change nothing.
         let mut projects = vec![filed("/a", Some("Work"))];
 
-        assert!(!retag(&mut projects, "Empty", Some("Renamed".into())));
+        assert!(!retag(projects.iter_mut().map(|p| &mut p.space), "Empty", Some("Renamed".into())));
         assert_eq!(projects[0].space.as_deref(), Some("Work"));
     }
 

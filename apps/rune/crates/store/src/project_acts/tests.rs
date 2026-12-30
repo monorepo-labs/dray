@@ -160,7 +160,7 @@ fn a_space_is_renamed_everywhere_or_says_where_it_was_not() {
     assert_eq!(
         said,
         [
-            "error: VPS is disconnected and holds projects in this space. Reconnect it first.",
+            "error: VPS is disconnected and holds projects or bots in this space. Reconnect it first.",
             "done false"
         ]
     );
@@ -200,4 +200,57 @@ fn a_space_borrowed_by_a_machine_that_is_down_holds_nothing_up() {
     );
     store.retag_space("Work", None, Store::followed(1));
     assert_eq!(store.error, None);
+}
+
+fn bot(path: &str, space: Option<&str>) -> Value {
+    json!([{
+        "id": path, "name": path, "path": path, "created": "2026-01-01T00:00:00.000Z",
+        "space": space, "takesSpace": true,
+    }])
+}
+
+fn filed(store: &Store) -> Vec<Option<&str>> {
+    store.bots.iter().map(|b| b.space.as_deref()).collect()
+}
+
+#[test]
+fn a_bot_is_filed_on_its_own_server_and_moves_with_its_space() {
+    let mut store = store();
+    vps(&mut store, true);
+    store.land_read("vps", &Read::Bots, 0, Ok(bot("dray://vps/bots/ops", None)));
+    let ops = store.bots[0].clone();
+    store.set_bot_space(&ops, Some("Work"));
+    let (calls, _) = run(&mut store, |_, _, _| Ok(Value::Null));
+    assert_eq!(calls.len(), 1);
+    assert!(
+        calls[0].contains("vps") && calls[0].contains("set_bot_space"),
+        "{calls:?}"
+    );
+    assert_eq!(filed(&store), [Some("Work")]);
+
+    store.set_bot_space(&ops, None);
+    let (_, said) = run(&mut store, |_, _, _| Err("full".into()));
+    assert_eq!((said.len(), filed(&store)), (1, vec![Some("Work")]));
+
+    store.retag_space("Work", Some("Job"), Store::followed(1));
+    assert!(store.retagging);
+    let same = |server: &str, _: &str, _: &Value| match server {
+        "vps" => Ok(json!([])),
+        _ => Ok(json!([project("/web", "", Some("Job"))])),
+    };
+    let (_, said) = run(&mut store, same);
+    assert_eq!(
+        (said, filed(&store)),
+        (vec!["done true".to_string()], vec![Some("Job")])
+    );
+    assert!(!store.retagging);
+
+    // Its machine down, a bot holds the space as a project does.
+    vps(&mut store, false);
+    store.retag_space("Job", None, Store::followed(2));
+    let (calls, said) = run(&mut store, |_, _, _| unreachable!());
+    assert!(
+        calls.is_empty() && said[0].starts_with("error: VPS is disconnected"),
+        "{said:?}"
+    );
 }

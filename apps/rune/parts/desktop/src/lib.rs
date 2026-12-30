@@ -38,6 +38,8 @@ struct State {
     attention: usize,
     place: place::Placed,
     viewing: viewing::Viewing,
+    /// The bots Dray Island was last told to keep quiet.
+    hushed: Option<String>,
 }
 
 /// For the core's async functions, on whichever thread a command runs.
@@ -160,6 +162,7 @@ impl Part for Desktop {
 
     fn frame(&self, _: f64, app: &mut App, _: &mut Tx) -> bool {
         attention::count(app);
+        island::hush(app);
         viewing::show(app);
         false
     }

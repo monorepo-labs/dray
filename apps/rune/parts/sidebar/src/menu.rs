@@ -35,7 +35,7 @@ pub fn float(app: &App) {
     let armed = state(app).armed.as_ref() == Some(&open.id);
     let (width, entries) = if let Some(id) = open.id.strip_prefix("session/") {
         let Some(item) = app.store.session(id) else { return };
-        let targets = targets(&app.store, item);
+        let targets = targets(&app.store, &app.bots_here(), item);
         // Wider where one bot is named on its item, and fixed either way: the
         // frame must not resize as the question takes the items' place.
         let width = match &targets[..] {
@@ -220,14 +220,14 @@ fn forks(harness: Harness) -> &'static [bool] {
 /// A bot a task can be handed to, and its machine where that is not the task's.
 type Target<'a> = (&'a Bot, Option<&'a str>);
 
-/// Every bot with a chat to hang it under, the task's own machine's first. None
-/// for a settled task, nor for a bot's own chat.
-fn targets<'a>(store: &'a Store, item: &SessionIndexItem) -> Vec<Target<'a>> {
+/// Every one of `bots` with a chat to hang it under, the task's own machine's
+/// first. None for a settled task, nor for a bot's own chat.
+fn targets<'a>(store: &'a Store, bots: &[&'a Bot], item: &SessionIndexItem) -> Vec<Target<'a>> {
     if item.archived || store.bot_at(&item.cwd).is_some() {
         return Vec::new();
     }
     let here = server_of(&item.cwd);
-    let bots = store.bots.iter().filter(|b| store.bot_session(b).is_some());
+    let bots = bots.iter().copied().filter(|b| store.bot_session(b).is_some());
     let mut out: Vec<Target> = bots
         .map(|bot| (bot, Some(server_of(&bot.path)).filter(|there| *there != here)))
         .collect();
@@ -329,7 +329,7 @@ mod tests {
         );
         let to = |id: &str| -> Vec<(String, Option<String>)> {
             let item = store.session(id).unwrap();
-            let found = targets(&store, item).into_iter();
+            let found = targets(&store, &store.bots.iter().collect::<Vec<_>>(), item).into_iter();
             found.map(|(b, there)| (b.id.clone(), there.map(Into::into))).collect()
         };
         assert_eq!(to("task"), [("near".into(), None), ("far".into(), Some("box".into()))]);
@@ -341,7 +341,14 @@ mod tests {
         let mut settled = row("task", "/repo");
         settled["archived"] = json!(true);
         let store = store(json!([settled, row("chat", "/bots/a")]), json!([bot("a", "/bots/a")]));
-        assert!(targets(&store, store.session("task").unwrap()).is_empty());
+        assert!(
+            targets(
+                &store,
+                &store.bots.iter().collect::<Vec<_>>(),
+                store.session("task").unwrap()
+            )
+            .is_empty()
+        );
     }
 
     #[test]

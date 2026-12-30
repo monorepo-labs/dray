@@ -85,13 +85,14 @@ final class Composer {
 
     /// Every event of every session: a bot's turn ending, however it was asked, is read
     /// aloud and drawn as a bubble, in place of the Done pill. Not while Dray is in front,
-    /// where the reader already reads it, unless a held-⌃ send asked for it.
+    /// where the reader already reads it, nor from a bot filed in another space, unless a
+    /// held-⌃ send asked for it.
     func heard(_ key: SessionKey, _ e: AgentEvent) {
         let text = bubbles.finished(key, e)
         let asked = voice.heard(key, e)
         let toBot = answeredBot(key, e)
         // A reply that only named a video has nothing to show or say, so Done says it instead.
-        guard let text, asked || !Self.drayInFront, !reportsToBot(key), !toBot, !ReplyMedia(text).isEmpty else { return }
+        guard let text, asked || !(Self.drayInFront || hushed(key)), !reportsToBot(key), !toBot, !ReplyMedia(text).isEmpty else { return }
         let bot = store.bot(key)
         // A bot's reply read aloud shows its bubble with its first sound, through `voice.started`.
         if let bot, speaks {
@@ -101,6 +102,13 @@ final class Composer {
             bubbles.add(key, bot, title: store.items[key]?.title ?? "Task", text)
             replied[key] = Date()
         }
+    }
+    /// Its bot is filed in another space than the one Dray shows. Read afresh, since Dray
+    /// writes it as either moves.
+    private func hushed(_ key: SessionKey) -> Bool {
+        guard let bot = store.bot(key) else { return false }
+        let quiet = UserDefaults.standard.string(forKey: "island.quietBots") ?? ""
+        return quiet.split(separator: " ").contains { $0 == bot.id }
     }
     /// Each session's events since its last turn ended, read whole once it ends.
     @ObservationIgnored private var turnSoFar: [SessionKey: [AgentEvent]] = [:]

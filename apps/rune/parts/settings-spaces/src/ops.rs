@@ -25,7 +25,7 @@ fn strings(app: &App, key: &str) -> Vec<String> {
 
 /// Every space, in the order the switcher walks them.
 pub fn spaces(app: &App) -> Vec<String> {
-    space_names(&app.store.projects, &strings(app, DECLARED))
+    space_names(&app.store.projects, &app.store.bots, &strings(app, DECLARED))
 }
 
 /// Every project as the reader ordered them, filed where any copy of it is.
@@ -54,7 +54,7 @@ pub fn rename(app: &mut App, from: String, to: String) {
     retag(app, from, Some(to));
 }
 
-/// Removes a space and files its projects under none.
+/// Removes a space and files its projects and bots under none.
 pub fn remove(app: &mut App, name: String) {
     retag(app, name, None);
 }
@@ -123,6 +123,14 @@ fn file(app: &mut App, mut left: Vec<String>, space: Option<String>) {
         land(app, &path, reply, tx);
         file(app, left, space);
     });
+}
+
+/// Files a bot, which only its own server keeps.
+pub fn set_bot_space(app: &mut App, bot: &str, space: Option<String>) {
+    let Some(bot) = app.store.bots.iter().find(|b| b.id == bot).cloned() else {
+        return;
+    };
+    app.chats(|store| store.set_bot_space(&bot, space.as_deref()));
 }
 
 /// Detaches a project. Its tasks keep their own paths and stay in the sidebar.

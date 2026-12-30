@@ -39,10 +39,15 @@ pub(crate) fn open_first(app: &mut App, tx: &mut Tx) -> bool {
         app.part_mut::<State>().launch = Launch::Over;
         return false;
     }
-    let Some(first) = app.store.bots.first() else {
+    let heard = |server: &str| app.store.lists_read.contains(server);
+    let Some(first) = app.bots_here().first().copied() else {
+        // The space hides them all: one it shows later is no launch of theirs.
+        let all = heard(LOCAL) && app.store.servers.on().iter().all(|s| heard(s));
+        if all && !app.store.bots.is_empty() {
+            app.part_mut::<State>().launch = Launch::Over;
+        }
         return false;
     };
-    let heard = |server: &str| app.store.lists_read.contains(server);
     if app.nav.settled || !heard(LOCAL) || !heard(server_of_path(&first.path)) {
         return false;
     }

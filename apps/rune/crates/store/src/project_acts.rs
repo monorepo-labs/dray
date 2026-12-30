@@ -164,15 +164,17 @@ impl Store {
         });
     }
 
-    /// The servers with a project filed under `space`, as each one has it: a
-    /// space borrowed from another machine's checkout is not held.
+    /// The servers with a project or a bot filed under `space`, as each one has
+    /// it: a space borrowed from another machine's checkout is not held.
     pub fn space_holders(&self, space: &str) -> Vec<&str> {
-        let filed = self.raw_projects.iter().filter(|p| p.space.as_deref() == Some(space));
-        filed.map(|p| server_of(&p.path)).collect()
+        let projects = self.raw_projects.iter().filter(|p| p.space.as_deref() == Some(space));
+        let bots = self.bots.iter().filter(|b| crate::space::of_bot(b) == Some(space));
+        let paths = projects.map(|p| &p.path).chain(bots.map(|b| &b.path));
+        paths.map(|path| server_of(path)).collect()
     }
 
-    /// Moves every project in one space to another, or out of any, on every
-    /// machine. A machine that holds the space and is down refuses it all,
+    /// Moves every project and bot in one space to another, or out of any, on
+    /// every machine. A machine that holds the space and is down refuses it all,
     /// since it would come back carrying the old name.
     pub fn retag_space(&mut self, from: &str, to: Option<&str>, then: Then) {
         let holders = self.space_holders(from);
@@ -180,12 +182,13 @@ impl Store {
         let down = down.filter(|(id, r)| !r.connected && holders.contains(&id.as_str()));
         if let Some(name) = down.map(|(_, r)| r.name.as_str()).min() {
             self.say(format!(
-                "{name} is disconnected and holds projects in this space. Reconnect it first."
+                "{name} is disconnected and holds projects or bots in this space. Reconnect it first."
             ));
             return then(self, false);
         }
         let up = self.servers.on().into_iter().filter(|s| self.servers.up(s));
         let servers = std::iter::once(LOCAL.to_string()).chain(up).collect();
+        self.retagging = true;
         self.retag_next(servers, json!({ "from": from, "to": to }), Vec::new(), then);
     }
 
@@ -194,11 +197,16 @@ impl Store {
             if !failed.is_empty() {
                 self.say(format!("Could not update the space on {}", failed.join("; ")));
             }
+            self.retagging = false;
             return then(self, failed.is_empty());
         };
         self.call_server(server.clone(), "retag_space", args.clone(), move |store, reply| {
             match reply {
-                Ok(list) => store.land_projects_of(&server, list),
+                Ok(list) => {
+                    store.land_projects_of(&server, list);
+                    let from = args["from"].as_str().unwrap_or_default();
+                    store.retag_bots_of(&server, from, args["to"].as_str());
+                }
                 Err(e) => failed.push(format!("{}: {e}", store.server_name(&server))),
             }
             store.retag_next(servers, args, failed, then);

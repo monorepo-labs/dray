@@ -494,7 +494,7 @@ pub fn bought(paid: Result<bool, Error>) -> Result<(), Error> {
 }
 
 fn make(app: &mut App, on: String, asked: Asked) {
-    let args = json!({ "name": asked.name, "avatar": asked.avatar });
+    let args = json!({ "name": asked.name, "avatar": asked.avatar, "space": app.space() });
     call(app, &on.clone(), "create_bot", args, move |app, reply, _| {
         let made = reply
             .map_err(refused)

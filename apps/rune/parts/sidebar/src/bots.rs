@@ -69,19 +69,26 @@ fn offset(held: &Held, i: usize) -> f32 {
     }
 }
 
-/// Every bot's place once `bot` sits at `to`.
-fn places_after_move(ids: &[&str], bot: &str, to: usize) -> Vec<(String, i64)> {
-    let mut next: Vec<&str> = ids.iter().copied().filter(|id| *id != bot).collect();
+/// Every bot's place once `bot` sits at `to` among those `shown`. One the space
+/// hides keeps the place it has.
+fn places_after_move(ids: &[&str], shown: &[&str], bot: &str, to: usize) -> Vec<(String, i64)> {
+    let mut next: Vec<&str> = shown.iter().copied().filter(|id| *id != bot).collect();
     next.insert(to.min(next.len()), bot);
-    next.iter().zip(0..).map(|(id, at)| (id.to_string(), at)).collect()
+    let mut next = next.into_iter();
+    let ids = ids.iter().filter_map(|id| match shown.contains(id) {
+        true => next.next(),
+        false => Some(*id),
+    });
+    ids.zip(0..).map(|(id, at)| (id.to_string(), at)).collect()
 }
 
 /// Moves a bot and tells its server where the ones that moved sit now. Drawn at
 /// once; a server that refuses is read again, which puts them back.
 fn move_bot(app: &mut App, bot: &str, to: usize) {
     let ids: Vec<&str> = app.store.bots.iter().map(|b| b.id.as_str()).collect();
+    let shown: Vec<&str> = app.bots_here().iter().map(|b| b.id.as_str()).collect();
     let mut moved: BTreeMap<String, serde_json::Map<String, Value>> = BTreeMap::new();
-    for (id, at) in places_after_move(&ids, bot, to) {
+    for (id, at) in places_after_move(&ids, &shown, bot, to) {
         let held = app.store.bots.iter_mut().find(|b| b.id == id && b.order != Some(at));
         if let Some(bot) = held {
             bot.order = Some(at);
@@ -112,7 +119,7 @@ fn move_bot(app: &mut App, bot: &str, to: usize) {
 }
 
 fn drag(app: &mut App, from: usize, drag: &mut Drag, tx: &mut Tx) {
-    let ids: Vec<String> = app.store.bots.iter().map(|b| b.id.clone()).collect();
+    let ids: Vec<String> = app.bots_here().iter().map(|b| b.id.clone()).collect();
     let state = app.part_mut::<State>();
     match drag.phase {
         Phase::Down => state.dropped = false,
@@ -251,10 +258,11 @@ pub fn in_tree(store: &Store, session: &str) -> bool {
 }
 
 pub fn bots(app: &App) -> Option<El> {
-    if app.store.bots.is_empty() {
+    let bots = app.bots_here();
+    if bots.is_empty() {
         return None;
     }
-    let rows = app.store.bots.iter().enumerate();
+    let rows = bots.into_iter().enumerate();
     Some(
         col()
             .key("bots")
@@ -591,7 +599,7 @@ mod tests {
     fn every_bot_has_its_place_after_a_move() {
         let ids = ["a", "b", "c"];
         let after = |bot, to| {
-            let places = places_after_move(&ids, bot, to);
+            let places = places_after_move(&ids, &ids, bot, to);
             places
                 .into_iter()
                 .map(|(id, at)| format!("{id}{at}"))
@@ -626,6 +634,20 @@ mod tests {
         });
         app.store.land_bots(list.collect());
         app
+    }
+
+    #[test]
+    fn a_drop_in_a_space_leaves_the_bots_it_hides_where_they_are() {
+        let mut app = placed(&[0, 1, 2, 3]);
+        app.answers(&[("set_bot_order", json!(null))]);
+        for bot in &mut app.store.bots {
+            bot.space = (bot.id != "b1").then(|| "Work".into());
+        }
+        app.prefs.set("ade.spaces", json!(["Work"]));
+        app.prefs.set("ade.space", "Work");
+        move_bot(&mut app, "b3", 0);
+        let ids: Vec<_> = app.store.bots.iter().map(|b| b.id.as_str()).collect();
+        assert_eq!(ids, ["b3", "b1", "b0", "b2"]);
     }
 
     #[test]

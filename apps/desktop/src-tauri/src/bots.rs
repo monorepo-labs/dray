@@ -63,6 +63,16 @@ pub struct Bot {
     /// sorts after every placed bot, in the order it was listed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<i64>,
+    /// The space the reader filed it under, as `Project::space` is. `None`
+    /// shows under All Spaces alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub space: Option<String>,
+    /// Whether this server can file a bot under a space, said by `list_bots`
+    /// and never saved: absent from one too old to know `set_bot_space`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub takes_space: bool,
     /// Whether the bot may merge pull requests itself, worked out by
     /// `list_bots` from its agent's own settings and never saved. Absent where
     /// its agent takes no such permission. See [`auto_merge`].
@@ -165,6 +175,7 @@ pub async fn list_bots() -> Result<Vec<Bot>, Fail> {
             bot.greeting = greeting(bot, &name_for(bot).await);
         }
         bot.auto_merge = auto_merge::state(bot).await;
+        bot.takes_space = true;
     }
     Ok(bots)
 }
@@ -354,7 +365,7 @@ async fn ensure_dray_bot() -> Result<()> {
         // nub before that). What is stored as the welcome only marks the bot
         // as one: `greeting` rebuilds the words on every read.
         let avatar = BotAvatar { shape: "round".into(), hue: 250.0, colour: Some("white".into()) };
-        make_bot(DRAY_BOT.into(), Some(avatar), Some(welcome_text(DRAY_BOT, None)), None).await?;
+        make_bot(DRAY_BOT.into(), Some(avatar), Some(welcome_text(DRAY_BOT, None)), None, None).await?;
     }
     tokio::fs::create_dir_all(bots_dir().await?).await?;
     write_atomic(&marker, "").await?;
@@ -1489,14 +1500,20 @@ fn head_and_newest_within(entries: &[String], head: usize, cap: usize) -> (Vec<S
 }
 
 /// Makes the folder, both files and the list entry. Both files start empty: the
-/// bot is told its job in its first message and writes it down itself.
+/// bot is told its job in its first message and writes it down itself. `space`
+/// is the one that was up where it was made.
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub async fn create_bot(name: String, avatar: Option<BotAvatar>) -> Result<Bot, Fail> {
-    create_bot_on(name, avatar, None).await
+pub async fn create_bot(name: String, avatar: Option<BotAvatar>, space: Option<String>) -> Result<Bot, Fail> {
+    create_bot_on(name, avatar, space, None).await
 }
 
 /// [`create_bot`], keeping `first_pick` for the bot's first chat.
-pub async fn create_bot_on(name: String, avatar: Option<BotAvatar>, first_pick: Option<FirstPick>) -> Result<Bot, Fail> {
+pub async fn create_bot_on(
+    name: String,
+    avatar: Option<BotAvatar>,
+    space: Option<String>,
+    first_pick: Option<FirstPick>,
+) -> Result<Bot, Fail> {
     // Dray Bot first, so a new bot taking its name is refused here rather
     // than Dray Bot being made beside it on the next read.
     if let Err(e) = ensure_dray_bot().await {
@@ -1504,7 +1521,7 @@ pub async fn create_bot_on(name: String, avatar: Option<BotAvatar>, first_pick: 
     }
     let _guard = BOTS_LOCK.lock().await;
     name_free(&read_list().await?, &name, None)?;
-    make_bot(name, avatar, None, first_pick).await
+    make_bot(name, avatar, None, space, first_pick).await
 }
 
 /// Told to the app whenever the list changes from outside it: `dray bot`.
@@ -1661,6 +1678,37 @@ pub async fn set_bot_order(places: std::collections::HashMap<String, i64>, sink:
         save_list(&bots).await?;
     }
     // What tells a phone showing the list to read it again.
+    sink.emit(BOTS_CHANGED, ()).ok();
+    Ok(())
+}
+
+/// Files a bot under a space, or clears it with `None`, as `set_project_space`
+/// does a project.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn set_bot_space(id: String, space: Option<String>, sink: Sink) -> Result<(), Fail> {
+    {
+        let _guard = BOTS_LOCK.lock().await;
+        let mut bots = read_list().await?;
+        let Some(bot) = bots.iter_mut().find(|b| b.id == id) else {
+            return Err(anyhow::anyhow!("this bot is no longer here").into());
+        };
+        bot.space = crate::projects::normalize_space(space);
+        save_list(&bots).await?;
+    }
+    sink.emit(BOTS_CHANGED, ()).ok();
+    Ok(())
+}
+
+/// The bots' half of `projects::retag_space`.
+pub(crate) async fn retag_bots(from: &str, to: Option<String>, sink: &Sink) -> Result<(), Fail> {
+    {
+        let _guard = BOTS_LOCK.lock().await;
+        let mut bots = read_list().await?;
+        if !crate::projects::retag(bots.iter_mut().map(|b| &mut b.space), from, to) {
+            return Ok(());
+        }
+        save_list(&bots).await?;
+    }
     sink.emit(BOTS_CHANGED, ()).ok();
     Ok(())
 }
@@ -1895,6 +1943,7 @@ async fn make_bot(
     name: String,
     avatar: Option<BotAvatar>,
     welcome: Option<String>,
+    space: Option<String>,
     first_pick: Option<FirstPick>,
 ) -> Result<Bot, Fail> {
     let name = name.trim().to_string();
@@ -1919,6 +1968,8 @@ async fn make_bot(
         welcome,
         greeting: Vec::new(),
         order: None,
+        space: crate::projects::normalize_space(space),
+        takes_space: false,
         auto_merge: None,
         first_pick,
         unknown: Default::default(),
@@ -2786,7 +2837,7 @@ mod tests {
     use super::*;
 
     fn bot() -> Bot {
-        Bot { id: "b".into(), name: "Ops".into(), path: "/h/bots/b".into(), created: String::new(), avatar: None, welcome: None, greeting: Vec::new(), order: None, auto_merge: None, first_pick: None, unknown: Default::default() }
+        Bot { id: "b".into(), name: "Ops".into(), path: "/h/bots/b".into(), created: String::new(), avatar: None, welcome: None, greeting: Vec::new(), order: None, space: None, takes_space: false, auto_merge: None, first_pick: None, unknown: Default::default() }
     }
 
     /// The real file passes over a log in memory, at chunk sizes that cut
@@ -2969,6 +3020,17 @@ mod tests {
         assert_eq!(old.order, None);
         let placed = Bot { order: Some(3), ..bot() };
         assert!(serde_json::to_string(&placed).unwrap().contains(r#""order":3"#));
+    }
+
+    #[test]
+    fn an_old_list_reads_as_filed_nowhere_and_a_filed_bot_keeps_its_space() {
+        let old: Bot = serde_json::from_str(r#"{"id":"b","name":"Ops","path":"/p","created":""}"#).unwrap();
+        assert_eq!((old.space.as_deref(), old.takes_space), (None, false));
+        let saved = serde_json::to_value(&old).unwrap();
+        assert!(saved.get("space").is_none() && saved.get("takesSpace").is_none());
+        let filed = Bot { space: Some("Work".into()), ..bot() };
+        let back: Bot = serde_json::from_value(serde_json::to_value(&filed).unwrap()).unwrap();
+        assert_eq!(back.space.as_deref(), Some("Work"));
     }
 
     #[test]

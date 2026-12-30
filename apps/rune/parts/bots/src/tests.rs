@@ -155,7 +155,7 @@ fn create_makes_the_bot_then_starts_its_chat_and_opens_it() {
     let avatar = json!({ "shape": "round", "hue": 250.0, "colour": "white" });
     assert_eq!(
         asked(&calls, "create_bot"),
-        [json!({ "name": "Ada", "avatar": avatar })]
+        [json!({ "name": "Ada", "avatar": avatar, "space": null })]
     );
     assert_eq!(
         asked(&calls, "start_bot"),
@@ -165,6 +165,22 @@ fn create_makes_the_bot_then_starts_its_chat_and_opens_it() {
     );
     assert!(form::form(&app).is_none());
     assert_eq!((app.nav.page, app.nav.session.as_deref()), (Page::Task, Some("chat-2")));
+}
+
+#[test]
+fn a_bot_made_while_a_space_is_up_goes_into_it() {
+    let (mut app, calls) = app(&[("create_bot", made()), ("start_bot", chat())]);
+    app.prefs.set("ade.spaces", json!(["Work"]));
+    for (space, sent) in [
+        (Some("Work"), json!("Work")),
+        (Some("Gone"), Value::Null),
+        (None, Value::Null),
+    ] {
+        app.prefs.set("ade.space", space);
+        new_bot(&mut app, "Ada");
+        press(&mut app);
+        assert_eq!(asked(&calls, "create_bot").last().unwrap()["space"], sent, "{space:?}");
+    }
 }
 
 #[test]

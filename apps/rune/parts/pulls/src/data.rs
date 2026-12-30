@@ -9,8 +9,9 @@ use ui_base::dray_core::projects::Project;
 use ui_base::dray_core::store::SessionIndexItem;
 use ui_base::new_task::{Machines, repo_machines};
 use ui_base::servers::kept::kept_repo;
+use ui_base::store::space::holds_own;
 use ui_base::store::{LOCAL, server_of_path};
-use ui_base::{Action, App, Value};
+use ui_base::{Action, App};
 
 use crate::inbox::{
     self, Checkout, InboxRow, People, PrSearch, PullsError, Reads, failed_read_repo, inbox_rows, pulls_reads,
@@ -37,17 +38,8 @@ pub fn owner(app: &App) -> Option<&str> {
     app.prefs.str(OWNER).filter(|o| !o.is_empty())
 }
 
-/// The space in force: the stored one while some project or the reader's own list names it.
-fn space(app: &App) -> Option<&str> {
-    let stored = app.prefs.str("ade.space")?;
-    let declared = app.prefs.get("ade.spaces").and_then(Value::as_array);
-    let held = declared.is_some_and(|d| d.iter().any(|s| s.as_str() == Some(stored)))
-        || app.store.projects.iter().any(|p| p.space.as_deref() == Some(stored));
-    held.then_some(stored)
-}
-
 pub fn space_projects(app: &App) -> Vec<&Project> {
-    let space = space(app);
+    let space = app.space();
     let held = |p: &&Project| space.is_none() || p.space.as_deref() == space;
     app.store.projects.iter().filter(held).collect()
 }
@@ -62,11 +54,18 @@ fn read_slug(app: &App, key: &str) -> Option<String> {
     pr_repo_slug(&marks_in(state(app), key)?.first()?.url)
 }
 
-/// The repos of tasks another session started, which every space shows.
+/// The repos of tasks another session started, which every space shows, bar
+/// those of a bot it hides.
 fn task_repos(app: &App) -> Vec<&str> {
     let mut seen = BTreeSet::new();
+    let (space, homes) = (app.space(), app.store.homes());
+    let elsewhere = |i: &SessionIndexItem| {
+        let own = homes.get(i.session_id.as_str());
+        own.is_some_and(|own| !holds_own(*own, space))
+    };
     let child = |i: &&SessionIndexItem| {
         !i.archived
+            && !elsewhere(i)
             && i.parent_session_id
                 .as_ref()
                 .is_some_and(|parent| *parent != i.session_id)

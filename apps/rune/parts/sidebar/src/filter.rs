@@ -190,7 +190,7 @@ pub fn change_space(app: &mut App, next: Option<String>, tx: &mut Tx) {
     if moved {
         flash(app, SPACES);
     }
-    // The composer's pick is `new-task`'s to move: a bot with no chat stays.
+    // The composer's pick is `new-task`'s to move.
     keep_in_space(app, tx);
 }
 
@@ -231,18 +231,33 @@ pub fn forget(app: &mut App, session: &str) {
 }
 
 /// Whether `session` may stay on screen: one known to be filed in another
-/// space may not. A bot's chat and its tasks belong to every space, and one
+/// space, or in none, may not. A bot's chat and its tasks go by the bot, and one
 /// nobody can place is left alone.
 pub fn may_show(app: &App, session: &str) -> bool {
     let scope = Scope::of(app);
     let path = app.store.session(session).map(|s| s.project_path.as_str());
-    path.is_none_or(|p| scope.in_space(p)) || bots::in_tree(&app.store, session)
+    let by_project = || path.is_none_or(|p| scope.in_space(p));
+    scope.by_bot(session).unwrap_or_else(by_project)
 }
 
-/// Puts away a session that falls outside the space.
+/// Whether bot `id` may be opened. One nobody lists is left alone.
+pub fn may_show_bot(app: &App, id: &str) -> bool {
+    let bot = app.store.bots.iter().find(|b| b.id == id);
+    bot.is_none_or(|b| app.shows_bot(b))
+}
+
+/// Puts away a session, or a bot with no chat yet, that falls outside the space.
 pub fn keep_in_space(app: &mut App, tx: &mut Tx) {
-    let open = app.nav.session.clone().filter(|_| app.nav.page == Page::Task);
-    if open.is_some_and(|id| !may_show(app, &id)) {
+    // Half renamed, a space holds none of what has moved already.
+    if app.store.retagging {
+        return;
+    }
+    let gone = match app.nav.page {
+        Page::Task => app.nav.session.as_deref().is_some_and(|id| !may_show(app, id)),
+        Page::NewTask => app.nav.new_bot.as_deref().is_some_and(|id| !may_show_bot(app, id)),
+        _ => false,
+    };
+    if gone {
         app.act(Action::Go(Page::NewTask), tx);
     }
 }
@@ -748,7 +763,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_space_puts_away_what_is_filed_elsewhere_but_never_a_bot() {
+    fn a_space_puts_away_what_is_filed_elsewhere() {
         let mut app = app();
         app.store.land_projects(projects(Some("Work")));
         app.answers(&[
@@ -766,23 +781,76 @@ pub(crate) mod tests {
         app.act(Action::Open("site".into()), &mut tx);
         assert_eq!(app.nav.page, Page::NewTask, "opened from a notice, say");
         app.act(Action::Open("bot-chat".into()), &mut tx);
-        assert_eq!(at(&app), task("bot-chat"));
+        assert_eq!(app.nav.page, Page::NewTask, "its bot is in no space");
         app.act(Action::Open("nobody-knows".into()), &mut tx);
         assert_eq!(at(&app), task("nobody-knows"), "left alone where it cannot be placed");
         crate::spaces::tap(&mut app, &mut tx);
         assert!(Scope::of(&app).space.is_none(), "a click wraps to All");
     }
 
+    /// Files the one bot, whose chat is `bot-chat`, and gives it `site`.
+    fn file_bot<'a>(app: &mut App, space: impl Into<Option<&'a str>>) {
+        let space: Option<&str> = space.into();
+        let path = app.store.bots[0].path.clone();
+        app.store.land_bots(json!([
+            { "id": "b", "name": "B", "path": path, "created": "2026-01-01T00:00:00Z", "space": space, "takesSpace": true },
+        ]));
+        let site = app.store.sessions.iter_mut().find(|i| i.session_id == "site").unwrap();
+        site.parent_session_id = Some("bot-chat".into());
+    }
+
     #[test]
-    fn a_bot_with_no_chat_yet_stays_the_pick_in_every_space() {
+    fn a_filed_bot_and_its_tasks_show_in_its_space_alone() {
         let mut app = app();
         app.store.land_projects(projects(Some("Work")));
-        let bot = app.store.bots[0].path.clone();
-        app.chats(|store| store.set_project(Some(bot.clone())));
-        change_space(&mut app, Some("Work".into()), &mut Tx::default());
-        assert_eq!(app.store.project.as_ref(), Some(&bot));
-        change_space(&mut app, None, &mut Tx::default());
-        assert_eq!(app.store.project, Some(bot));
+        file_bot(&mut app, "Home");
+        app.prefs.set("ade.spaces", json!(["Work", "Home"]));
+        app.open("bot-chat");
+        let mut tx = Tx::default();
+        change_space(&mut app, Some("Work".into()), &mut tx);
+        assert_eq!(at(&app), (Page::NewTask, None, None));
+        app.act(Action::Open("bot-chat".into()), &mut tx);
+        app.act(Action::OpenBot("b".into()), &mut tx);
+        assert_eq!(at(&app), (Page::NewTask, None, None));
+        assert!(app.bots_here().is_empty());
+        assert!(!may_show(&app, "site") && may_show(&app, "idle"));
+
+        change_space(&mut app, Some("Home".into()), &mut tx);
+        assert_eq!(app.bots_here().len(), 1);
+        assert!(
+            may_show(&app, "site"),
+            "its project is in no space, its bot in this one"
+        );
+        app.act(Action::Open("site".into()), &mut tx);
+        assert_eq!(at(&app), task("site"));
+        change_space(&mut app, None, &mut tx);
+        assert_eq!(at(&app), task("site"));
+
+        // In no space it is under All alone, a task in a project of this one too.
+        file_bot(&mut app, None);
+        assert!(may_show(&app, "site") && app.bots_here().len() == 1);
+        app.store
+            .land_projects(json!([{ "path": SITE, "name": "site", "space": "Home", "lastSelected": "" }]));
+        change_space(&mut app, Some("Home".into()), &mut tx);
+        assert_eq!(at(&app), (Page::NewTask, None, None));
+        assert!(!may_show(&app, "site") && app.bots_here().is_empty());
+        assert!(!drawn(&app).contains(&"site".to_string()));
+    }
+
+    #[test]
+    fn a_rename_half_done_puts_nothing_away() {
+        let mut app = app();
+        file_bot(&mut app, "Home");
+        app.prefs.set("ade.spaces", json!(["Home"]));
+        app.prefs.set("ade.space", "Home");
+        app.open("bot-chat");
+        app.store.retagging = true;
+        file_bot(&mut app, "House");
+        crate::Sidebar.landed(&Read::Bots, &mut app, &mut Tx::default());
+        assert_eq!(at(&app), task("bot-chat"));
+        app.store.retagging = false;
+        crate::Sidebar.landed(&Read::Bots, &mut app, &mut Tx::default());
+        assert_eq!(at(&app), (Page::NewTask, None, None));
     }
 
     #[test]

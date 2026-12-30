@@ -205,14 +205,14 @@ pub fn settle(app: &mut App) {
 }
 
 /// Whether the picked project is none the space holds: detached, here or by
-/// another client, or filed elsewhere. A bot's folder is no project, and
-/// neither is No project, so both are in every space.
+/// another client, or filed elsewhere. A bot's folder goes by the bot, and No
+/// project is in every space.
 fn vanished(app: &App) -> bool {
     let Some(path) = project(app).filter(|p| !is_projectless(p)) else {
         return false;
     };
-    if app.store.bot_at(path).is_some() {
-        return false;
+    if let Some(bot) = app.store.bot_at(path) {
+        return !app.shows_bot(bot) && !app.store.retagging;
     }
     let here = groups::in_space(app);
     match attach_remote(path) {

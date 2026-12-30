@@ -151,7 +151,7 @@ fn cards(app: &App) -> El {
         ),
         card(look, [CardRow::new("One row alone").icon(tile(None)).build(look)]),
         notes([
-            note(look, &lucide::LAYERS2, "A space shows only its projects. The rest keep running, out of sight"),
+            note(look, &lucide::LAYERS2, "A space shows only what's in it. The rest keep running, out of sight"),
             note(look, &lucide::GRIP_VERTICAL, "Drag to reorder. The switcher, composer and sidebar follow this order, and a note this long takes a second line under itself"),
         ]),
     ])

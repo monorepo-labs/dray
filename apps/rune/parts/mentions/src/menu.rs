@@ -131,7 +131,7 @@ type Listed<'a> = (Rows<'a>, Option<&'static str>);
 
 fn bots<'a>(app: &'a App, folder: &str, query: &str) -> Listed<'a> {
     let own = app.store.bot_at(folder).map(|b| &b.id);
-    let others: Vec<_> = app.store.bots.iter().filter(|b| Some(&b.id) != own).collect();
+    let others: Vec<_> = app.bots_here().into_iter().filter(|b| Some(&b.id) != own).collect();
     let note = others.is_empty().then_some("No other bots");
     let needle = query.to_lowercase();
     let holds = |b: &&Bot| b.name.to_lowercase().contains(&needle);
