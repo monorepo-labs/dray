@@ -349,6 +349,19 @@ impl Web {
         self.know(session, tabs, now);
     }
 
+    /// Says that an extension was kept from filling a session's page, until that page has gone.
+    pub fn unfilled(&mut self, session: String, kept: bool) -> bool {
+        const WHY: &str = "An agent ran a script in this page. Reload it to fill it in.";
+        if kept {
+            self.errors.insert(session, WHY.into());
+        } else if self.errors.get(&session).is_some_and(|e| e == WHY) {
+            self.errors.remove(&session);
+        } else {
+            return false;
+        }
+        true
+    }
+
     /// The first read of a session's tabs, which is no tab arriving.
     pub fn know(&mut self, session: &str, tabs: Vec<Tab>, now: i64) {
         self.note_failures(&tabs, now);

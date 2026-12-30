@@ -60,8 +60,6 @@ const BG_PREFIX: &str = "__dray_bg__";
 
 /// What a page is laid out at before any pane has measured itself.
 const ROOM: Room = (900.0, 640.0, 1.0);
-/// Said in the bar where an extension was kept from filling a page.
-const UNFILLED: &str = "An agent ran a script in this page. Reload it to fill it in.";
 /// How often to look again while something is on its way.
 const LOOK: Duration = Duration::from_secs(1);
 
@@ -122,8 +120,9 @@ pub struct Engine {
     profiles_moved: bool,
     waiting: HashMap<u64, Done>,
     said: Vec<Said>,
-    /// The sessions where an extension was kept from filling a page, not told yet.
-    unfilled: Vec<String>,
+    /// The sessions where an extension was kept from filling a page, not told yet, and with false
+    /// those whose page has gone since.
+    unfilled: HashMap<String, bool>,
     /// The address each tab was last counted as visiting.
     visited: HashMap<i32, String>,
     /// How many elements show each tab: a split pane may hold a second.
@@ -214,7 +213,7 @@ pub fn start(app: &mut App) {
         profiles_moved: false,
         waiting: HashMap::new(),
         said: Vec::new(),
-        unfilled: Vec::new(),
+        unfilled: HashMap::new(),
         visited: HashMap::new(),
         shown: HashMap::new(),
         rooms: HashMap::new(),
@@ -350,9 +349,8 @@ fn look(app: &mut App, tx: &mut Tx) -> bool {
         page_menu::open(app, asked, at);
         moved = true;
     }
-    for session in unfilled {
-        web(app).errors.insert(session, UNFILLED.into());
-        moved = true;
+    for (session, kept) in unfilled {
+        moved |= web(app).unfilled(session, kept);
     }
     lend(app, tx);
     said.into_iter().for_each(|said| app.browser_said(said, tx));
@@ -533,7 +531,7 @@ impl Engine {
                 Event::Raised { tab } => self.raised(tab),
                 Event::Unfilled { tab } => {
                     let tab = self.tabs.of_page(tab).and_then(|id| self.tabs.get(id));
-                    self.unfilled.extend(tab.map(|t| t.session.clone()));
+                    self.unfilled.extend(tab.map(|t| (t.session.clone(), true)));
                 }
                 Event::Broken { extension } => {
                     log::warn!("browser: the files of extension {extension} changed on the disk");
@@ -629,6 +627,8 @@ impl Engine {
         match method {
             "Page.frameNavigated" if params["frame"]["parentId"].is_null() => {
                 self.tabs.change(id, Tab::commit);
+                let tab = self.tabs.get(id).filter(|t| self.tabs.active(&t.session) == Some(id));
+                self.unfilled.extend(tab.map(|t| (t.session.clone(), false)));
                 let failed = params["frame"]["unreachableUrl"].as_str().filter(|u| !u.is_empty());
                 let url = failed.or(params["frame"]["url"].as_str()).unwrap_or_default();
                 let moved = params["frame"]["urlFragment"].as_str().unwrap_or_default();

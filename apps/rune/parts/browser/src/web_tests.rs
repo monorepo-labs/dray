@@ -289,3 +289,15 @@ fn a_blank_left_with_its_page_on_the_way_stays() {
     web.leave_blank("s");
     assert_eq!(web.blanks("s").ids, [id]);
 }
+
+#[test]
+fn a_page_that_could_not_be_filled_says_so_until_it_goes() {
+    let mut web = Web::default();
+    assert!(!web.unfilled("s".into(), false), "nothing to redraw");
+    assert!(web.unfilled("s".into(), true));
+    assert!(web.errors["s"].contains("Reload"));
+    assert!(web.unfilled("s".into(), false) && web.errors.is_empty());
+    web.errors.insert("s".into(), "no browser".into());
+    assert!(!web.unfilled("s".into(), false));
+    assert_eq!(web.errors["s"], "no browser", "another error stays");
+}

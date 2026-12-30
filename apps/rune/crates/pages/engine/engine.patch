@@ -1755,7 +1755,7 @@ index 9fb1bb09..a2463083 100644
  }
 \ No newline at end of file
 diff --git a/packages/desktop/apps/browser-engine/src/extensions/shim.js b/packages/desktop/apps/browser-engine/src/extensions/shim.js
-index 5335ff50..3ec932b8 100644
+index 5335ff50..6fca91a3 100644
 --- a/packages/desktop/apps/browser-engine/src/extensions/shim.js
 +++ b/packages/desktop/apps/browser-engine/src/extensions/shim.js
 @@ -212,6 +212,8 @@
@@ -1779,10 +1779,19 @@ index 5335ff50..3ec932b8 100644
            return fn(details);
          };
          wrappedOnInstalled.set(fn, wrap);
-@@ -816,6 +823,25 @@
+@@ -816,6 +823,34 @@
      }
    }
  
++  // Chromium opens this page in a window of its own, outside the app, once the extension is removed.
++  for (const root of roots) {
++    if (typeof root.runtime?.setUninstallURL !== "function") continue;
++    def(root.runtime, "setUninstallURL", (_url, done) => {
++      if (typeof done !== "function") return Promise.resolve();
++      Promise.resolve().then(() => done());
++    });
++  }
++
 +  // A page that was open before the extension came has no guard of ours (`fills.js`), which has to be
 +  // there ahead of any script that may fill a field.
 +  for (const root of roots) {

@@ -4,6 +4,7 @@
 mod rig;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -405,8 +406,9 @@ fn real_extensions() {
     let _ = std::fs::remove_dir_all(root);
 }
 
-/// Opens a page that says why it was greeted, as many do on their first day.
-fn greeter(root: &Path, version: &str) -> StartupExtensionSpec {
+/// Opens a page that says why it was greeted, as many do on their first day, and has `site` say
+/// goodbye.
+fn greeter(root: &Path, site: &str, version: &str) -> StartupExtensionSpec {
     let key: Vec<u8> = (0..=255).chain(100..138).collect();
     let id = extension_id(&key);
     let dir = root.join("greeter").join(&id);
@@ -415,8 +417,12 @@ fn greeter(root: &Path, version: &str) -> StartupExtensionSpec {
         "manifest_version": 3, "name": "Greeter", "version": version, "key": BASE64_STANDARD.encode(key),
         "background": { "service_worker": "greet.js" },
     });
-    let greet = "chrome.runtime.onInstalled.addListener(({ reason, previousVersion }) => \
-        chrome.tabs.create({ url: `https://greeter.test/${reason}/${previousVersion}` }));";
+    let greet = format!(
+        "const bye = '{site}/bye', {{ runtime, tabs }} = chrome; \
+         runtime.onInstalled.addListener(({{ reason, previousVersion }}) => \
+         runtime.setUninstallURL(bye, () => runtime.setUninstallURL(bye).then(() => \
+         tabs.create({{ url: `https://greeter.test/${{reason}}/${{previousVersion}}` }}))));"
+    );
     std::fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
     std::fs::write(dir.join("greet.js"), greet).unwrap();
     StartupExtensionSpec {
@@ -432,7 +438,11 @@ fn greeter(root: &Path, version: &str) -> StartupExtensionSpec {
 fn an_extension_is_new_to_a_profile_once() {
     let root = std::env::temp_dir().join(format!("ui-greeter-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
-    let site = site();
+    static BYE: AtomicBool = AtomicBool::new(false);
+    let site = rig::site_of(|path| {
+        BYE.fetch_or(path == "/bye", Ordering::Relaxed);
+        path.into()
+    });
     let greeted = |r: &mut Rig| {
         r.until("a greeting", |r| {
             let at = r.events.iter().position(|e| matches!(e, Event::Wanted { .. }))?;
@@ -450,21 +460,22 @@ fn an_extension_is_new_to_a_profile_once() {
     ];
     for (version, why) in runs {
         let mut r = Rig::new(&root, &site);
-        r.pages.run_extensions(vec![greeter(&root, version)], &[]);
+        r.pages.run_extensions(vec![greeter(&root, &site, version)], &[]);
         r.open("profile-default", "/");
         assert_eq!(greeted(&mut r), why, "at version {version}");
         r.pages.host_mut().shutdown_sidecar();
     }
     let mut r = Rig::new(&root, &site);
-    r.pages.run_extensions(vec![greeter(&root, "2")], &[]);
+    r.pages.run_extensions(vec![greeter(&root, &site, "2")], &[]);
     r.open("profile-default", "/");
     assert_eq!(greeted(&mut r), "update/2");
     r.open("profile-work", "/");
     assert_eq!(greeted(&mut r), "install/undefined", "each profile has its own");
     r.pages.run_extensions(Vec::new(), &[]);
     r.wait(1500);
-    r.pages.run_extensions(vec![greeter(&root, "2")], &[]);
+    r.pages.run_extensions(vec![greeter(&root, &site, "2")], &[]);
     assert_eq!(greeted(&mut r), "install/undefined", "removed, and added again");
+    assert!(!BYE.load(Ordering::Relaxed), "it opened a page outside the app");
     r.pages.host_mut().shutdown_sidecar();
     let _ = std::fs::remove_dir_all(&root);
 }

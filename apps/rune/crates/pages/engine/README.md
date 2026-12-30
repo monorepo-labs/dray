@@ -30,6 +30,7 @@ The program that runs Chromium for `ui-pages`. It is OpenCode's `apps/browser-en
 | Extensions run in one profile, OpenCode's own | They run in every profile of ours that is open, each with its own copy of what it saves (`src/extensions/profiles.rs`). A tab waits for its profile's extensions, so an ad blocker has the first page too |
 | Adding an extension starts the engine again, and turning one off deletes what it saved | Any of it happens while the pages stay up (`Profiles::want`), and one that is off keeps all it saved (`src/extensions/switch.rs`) |
 | Chromium runs the extensions it was started with alone | It runs any it is given, and `--disable-default-apps` keeps out those other programs left on the machine |
+| An extension that is removed says goodbye on a page in a Chromium window | It doesn't (`setUninstallURL` in `extensions/shim.js`) |
 | Each start is an extension's first, as Chromium forgets the copy the last one loaded | It is told it was updated, so its welcome page opens once in a profile (`dray-extensions` there) |
 | An extension finds the tabs opened after it | It finds those that were open before it too |
 | An extension that starts itself again, as Bitwarden does when it locks, is off from then on | A profile is in Chromium's developer mode, which lets it (`allow_reloads`) |
