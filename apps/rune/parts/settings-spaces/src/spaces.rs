@@ -1,7 +1,8 @@
 //! Settings › Spaces (`SpacesSettings.tsx`): the spaces, where one is made,
-//! renamed, ordered or removed, and every project, to file into one.
+//! renamed, ordered or removed, and every project and bot, to file into one.
 
 use rune::{El, Key, KeyEvent, Side, TextEdit, Tx, col, el, icon, row, text};
+use ui_base::dray_core::bots::Bot;
 use ui_base::dray_core::projects::Project;
 use ui_base::icons::{dray, lucide};
 use ui_base::kit::{At, Button, Entry, Item, Menu, Size, Variant, input, menu_trigger};
@@ -82,19 +83,48 @@ pub fn tab(app: &App) -> El {
         ));
     }
     let lines = lines.into_iter().map(|(line, glyph)| note(look, glyph, line));
-    rows::page(
-        "tab/spaces",
-        vec![
-            Section::new("Spaces")
-                .action(new)
-                .child(card(look, space_blocks(app, &spaces)))
-                .build(look),
-            Section::new("Projects")
-                .child(card(look, [project_block(app, &spaces)]))
-                .build(look),
-            notes(lines),
-        ],
-    )
+    let mut sections = vec![
+        Section::new("Spaces")
+            .action(new)
+            .child(card(look, space_blocks(app, &spaces)))
+            .build(look),
+        Section::new("Projects")
+            .child(card(look, [project_block(app, &spaces)]))
+            .build(look),
+    ];
+    if !app.store.bots.is_empty() {
+        let rows = card(look, app.store.bots.iter().map(|bot| bot_row(app, bot, &spaces)));
+        sections.push(Section::new("Bots").child(rows).build(look));
+    }
+    sections.push(notes(lines));
+    rows::page("tab/spaces", sections)
+}
+
+/// A bot and the space it is filed under, whose menu a server too old to file
+/// one goes without.
+fn bot_row(app: &App, bot: &Bot, spaces: &[String]) -> El {
+    let look = app.look();
+    let face = faces::bot_face(look, &faces::Avatar::of(bot), 16.0, faces::Mood::Idle);
+    let id = bot.id.clone();
+    let pick = bot.takes_space.then(|| {
+        space_pick(
+            app,
+            format!("bot/{id}/space"),
+            bot.space.as_deref(),
+            spaces,
+            move |app, to| ops::set_bot_space(app, &id, to),
+        )
+    });
+    row()
+        .key(format!("bot/{}/row", bot.id))
+        .w_full()
+        .min_h(48.0)
+        .padding(8.0)
+        .gap(8.0)
+        .items_center()
+        .child(IconTile::new(face).build(look))
+        .child(rows::name(look, &bot.name).pl(4.0).grow(1.0).shrink())
+        .children(pick)
 }
 
 fn space_blocks(app: &App, spaces: &[String]) -> Vec<El> {
@@ -211,7 +241,7 @@ fn project_cells(app: &App, project: &Project, spaces: &[String]) -> Vec<El> {
         row()
             .gap(2.0)
             .items_center()
-            .child(space_pick(app, project, spaces))
+            .child(project_space(app, project, spaces))
             .child(
                 rows::icon_button(
                     look,
@@ -226,25 +256,39 @@ fn project_cells(app: &App, project: &Project, spaces: &[String]) -> Vec<El> {
 }
 
 /// Which space a project is filed under.
-fn space_pick(app: &App, project: &Project, spaces: &[String]) -> El {
+fn project_space(app: &App, project: &Project, spaces: &[String]) -> El {
+    let path = project.path.clone();
+    space_pick(
+        app,
+        format!("project/{path}/space"),
+        project.space.as_deref(),
+        spaces,
+        move |app, to| ops::set_project_space(app, &path, to),
+    )
+}
+
+/// The menu a project or a bot is filed from: no space, or one of `spaces`.
+fn space_pick(
+    app: &App,
+    id: String,
+    filed: Option<&str>,
+    spaces: &[String],
+    file: impl Fn(&mut App, Option<String>) + Clone + 'static,
+) -> El {
     let look = app.look();
-    let path = &project.path;
-    let id = format!("project/{path}/space");
-    let label = project.space.as_deref().unwrap_or("No space");
+    let label = filed.unwrap_or("No space");
     let open = app.menu(&id).is_some();
     if open {
         let picks = std::iter::once(None).chain(spaces.iter().cloned().map(Some));
         let entries = picks
             .map(|pick| {
-                let (on, path) = (pick == project.space, path.clone());
+                let (on, file) = (pick.as_deref() == filed, file.clone());
                 let label = pick.clone().unwrap_or_else(|| "No space".into());
                 Item::new(label)
                     .checked(on)
                     .truncate()
                     // The one ticked too: it may only be shown, from another copy of the project.
-                    .on_select(move |app: &mut App, _: &mut Tx| {
-                        ops::set_project_space(app, &path, pick.clone());
-                    })
+                    .on_select(move |app: &mut App, _: &mut Tx| file(app, pick.clone()))
                     .into()
             })
             .collect();

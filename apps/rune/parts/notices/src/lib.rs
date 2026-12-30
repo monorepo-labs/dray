@@ -53,7 +53,7 @@ impl Part for Notices {
 
     /// Entering a space takes down the cards of every other.
     fn frame(&self, _: f64, app: &mut App, _: &mut Tx) -> bool {
-        let space = gate::active_space(app);
+        let space = app.space();
         if app.part::<State>().is_none_or(|s| s.space.as_deref() == space) {
             return false;
         }
@@ -212,10 +212,9 @@ fn read(app: &mut App, session: &str) {
 /// A card names its session out loud, which is what a space asks not to hear.
 fn drop_other_spaces(app: &mut App) {
     let stack = std::mem::take(&mut app.part_mut::<State>().stack);
-    let space = gate::active_space(app);
     let stack = keep(stack, |n| {
         let path = app.store.session(&n.about).map(|i| i.project_path.as_str());
-        gate::allowed_in_space(&app.store.projects, space, path)
+        gate::here(app, &n.about, path)
     });
     app.part_mut::<State>().stack = stack;
 }

@@ -77,7 +77,7 @@ struct Split {
 /// search have no say: they narrow a group's rows, not what the grid holds.
 fn splits(app: &App) -> Vec<Split> {
     let scope = Scope::of(app);
-    let held = app.store.sessions.iter().filter(|i| scope.in_space(&i.project_path));
+    let held = app.store.sessions.iter().filter(|i| scope.holds_session(i));
     let held: HashSet<&str> = held.map(|i| i.session_id.as_str()).collect();
     let saved = app.prefs.get("ade.splitGroups").and_then(|v| v.as_array());
     let read = |group: &ui_base::Value| {
@@ -125,7 +125,7 @@ pub fn items(app: &App) -> Vec<&SessionIndexItem> {
         true => settled_items(app),
         false => app.store.listed_sessions(),
     };
-    items.retain(|i| scope.shows(&i.project_path) && matches(&i.title, query));
+    items.retain(|i| scope.shows(i) && matches(&i.title, query));
     items
 }
 
@@ -167,7 +167,7 @@ pub fn task_runs(app: &App) -> Vec<Run<'_>> {
 fn shown_drafts(app: &App) -> Vec<&DraftRow> {
     let (scope, query) = (Scope::of(app), query(app));
     let mut drafts: Vec<&DraftRow> = drafts(app).iter().collect();
-    drafts.retain(|d| scope.shows(project_of(d)) && matches(&d.title, query));
+    drafts.retain(|d| scope.shows_project(project_of(d)) && matches(&d.title, query));
     drafts
 }
 

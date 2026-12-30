@@ -326,3 +326,29 @@ fn a_new_space_asked_for_elsewhere_opens_the_field() {
     press(&mut rt, Key::Enter, Mods::NONE);
     assert_eq!(spaces(&rt).last().unwrap(), "Home");
 }
+
+#[test]
+fn bots_are_listed_under_projects_and_filed_from_the_same_menu() {
+    let mut rt = open("spaces");
+    assert!(!says(&rt, "Bots"));
+    let bot = |id: &str, takes: bool| {
+        json!({
+            "id": id, "name": id, "path": format!("/bots/{id}"), "created": "2026-01-01T00:00:00Z",
+            "takesSpace": takes,
+        })
+    };
+    rt.state.store.land_bots(json!([bot("ops", true), bot("old", false)]));
+    rt.state.answers(&[("set_bot_space", json!(null))]);
+    rt.invalidate();
+    rest(&mut rt);
+    assert!(says(&rt, "Bots") && says(&rt, "ops") && says(&rt, "old"));
+    assert!(shows(&rt, "bot/ops/space") && !shows(&rt, "bot/old/space"));
+
+    let ops = rt.state.store.bots.iter().find(|b| b.id == "ops").unwrap().clone();
+    rt.state.chats(|store| store.set_bot_space(&ops, Some("Personal")));
+    rt.invalidate();
+    rest(&mut rt);
+    let filed = rt.state.store.bots.iter().find(|b| b.id == "ops").unwrap();
+    assert_eq!(filed.space.as_deref(), Some("Personal"));
+    assert!(says(&rt, "Personal"));
+}

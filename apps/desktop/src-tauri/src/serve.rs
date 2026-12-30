@@ -3042,7 +3042,7 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         set_project_space(path: String, space: Option<String>) => tell_projects(&sink, crate::projects::set_project_space(&path, space).await);
         set_project_runs_on(path: String, runs_on: Option<String>) => tell_projects(&sink, crate::projects::set_project_runs_on(&path, runs_on).await);
         move_project(path: String, delta: isize) => tell_projects(&sink, crate::projects::move_project(&path, delta).await);
-        retag_space(from: String, to: Option<String>) => tell_projects(&sink, crate::projects::retag_space(&from, to).await);
+        retag_space(from: String, to: Option<String>) => tell_projects(&sink, crate::projects::retag_space(&from, to, sink.clone()).await);
         analytics_identity() => ok(crate::analytics::analytics_identity().await);
         analytics_setting() => ok(crate::analytics::analytics_setting().await);
         // A keyless server's errors, for the app to report as its own (#2240).
@@ -3120,6 +3120,7 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         import_bot(path: String) => crate::bots::transfer::refuse_old_move(Some(path)).await;
         edit_bot(id: String, name: String, avatar: crate::bots::BotAvatar, permission_mode: Option<crate::events::ApprovalPolicy>) => crate::bots::edit_bot(id, name, avatar, permission_mode, sink).await;
         set_bot_order(places: std::collections::HashMap<String, i64>) => crate::bots::set_bot_order(places, sink).await;
+        set_bot_space(id: String, space: Option<String>) => crate::bots::set_bot_space(id, space, sink).await;
         set_bot_auto_merge(id: String, on: bool) => crate::bots::auto_merge::set_bot_auto_merge(id, on, sink).await;
         bot_learned_diff(session_id: String, commit: String, path: String) => crate::bots::bot_learned_diff(session_id, commit, path).await;
         bot_undo_learned(session_id: String, commit: String, path: String) => crate::bots::bot_undo_learned(session_id, commit, path, sink).await;

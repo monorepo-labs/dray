@@ -138,6 +138,10 @@ impl Part for Sidebar {
                 list::left_walk(app, Some(id));
                 list::reveal(app, id, tx);
             }
+            Action::OpenBot(id) if !filter::may_show_bot(app, id) => {
+                app.act(Action::Go(Page::NewTask), tx);
+                return true;
+            }
             // Neither the settled list nor the drafts have the bots' chats, so opening one leaves both.
             Action::OpenBot(_) => {
                 app.nav.settled = false;

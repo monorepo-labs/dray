@@ -1,12 +1,14 @@
 //! What the sidebar is narrowed to: spaces and projects (`lib/space.ts`,
 //! `lib/projectGroups.ts`). The store's to hold once it carries them.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use ui_base::App;
 use ui_base::dray_core::projects::Project;
+use ui_base::dray_core::store::SessionIndexItem;
 pub use ui_base::store::place::{LOCAL, server_of};
 use ui_base::store::place::{attach_remote, split};
+use ui_base::store::space::names as space_names;
 
 /// What every task with no project is listed under. No folder can be named these, since they start with a colon after the root.
 pub const NO_PROJECT: &str = "/:no-project";
@@ -115,20 +117,6 @@ fn inherit_spaces(projects: &mut [Project]) {
     }
 }
 
-/// Every space there is: the reader's own list as they arranged it, then the
-/// names only a project's tag carries, sorted.
-fn space_names(projects: &[Project], declared: &[String]) -> Vec<String> {
-    let mut tagged: Vec<_> = projects
-        .iter()
-        .filter_map(|p| p.space.clone())
-        .filter(|s| !s.is_empty() && !declared.contains(s))
-        .collect();
-    tagged.sort_by_key(|s| (s.to_lowercase(), s.clone()));
-    let mut seen = HashSet::new();
-    let all = declared.iter().cloned().chain(tagged);
-    all.filter(|s| seen.insert(s.clone())).collect()
-}
-
 /// Projects in the order the reader dragged them into, one never placed last.
 fn order_projects(projects: &mut [Project], order: &[String]) {
     projects.sort_by_key(|p| order.iter().position(|path| *path == p.path).unwrap_or(order.len()));
@@ -156,6 +144,8 @@ pub struct Scope {
     pub filter: Option<String>,
     /// What the reader calls each machine, by its id.
     machines: HashMap<String, String>,
+    /// The space of each session a filed bot holds, which goes where the bot does.
+    homes: HashMap<String, String>,
 }
 
 /// One stop of the filter: All Projects, which has no path, or a project by its
@@ -176,7 +166,7 @@ impl Scope {
         let mut projects = app.store.projects.clone();
         order_projects(&mut projects, &list(ORDER));
         inherit_spaces(&mut projects);
-        let spaces = space_names(&projects, &list(SPACES));
+        let spaces = space_names(&projects, &app.store.bots, &list(SPACES));
         let space = app
             .prefs
             .str(SPACE)
@@ -184,12 +174,15 @@ impl Scope {
             .map(Into::into);
         let filter = app.prefs.str(FILTER).map(Into::into);
         let machines = app.store.machines.clone();
+        let homes = app.store.homes().into_iter();
+        let homes = homes.map(|(id, space)| (id.into(), space.into())).collect();
         Scope {
             projects,
             spaces,
             space,
             filter,
             machines,
+            homes,
         }
     }
 
@@ -205,9 +198,31 @@ impl Scope {
         session_in_space(&self.projects, self.space.as_deref(), path)
     }
 
-    /// Whether the list draws a session of this project.
-    pub fn shows(&self, path: &str) -> bool {
-        self.in_space(path) && self.filter.as_deref().is_none_or(|f| self.same_project(path, f))
+    /// Whether the space holds the bot `session` belongs to. `None` for one
+    /// that goes by its project.
+    pub fn by_bot(&self, session: &str) -> Option<bool> {
+        let own = self.homes.get(session)?;
+        Some(self.space.as_ref().is_none_or(|s| s == own))
+    }
+
+    /// Whether the space holds a session, by its bot or by its project.
+    pub fn holds_session(&self, item: &SessionIndexItem) -> bool {
+        self.by_bot(&item.session_id)
+            .unwrap_or_else(|| self.in_space(&item.project_path))
+    }
+
+    /// Whether the list draws a session.
+    pub fn shows(&self, item: &SessionIndexItem) -> bool {
+        self.holds_session(item) && self.filtered(&item.project_path)
+    }
+
+    /// Whether the list draws what goes by its project alone, as a draft does.
+    pub fn shows_project(&self, path: &str) -> bool {
+        self.in_space(path) && self.filtered(path)
+    }
+
+    fn filtered(&self, path: &str) -> bool {
+        self.filter.as_deref().is_none_or(|f| self.same_project(path, f))
     }
 
     /// The space holds `path` as a project of its own.
@@ -331,9 +346,9 @@ mod tests {
 
     #[test]
     fn lists_tags_and_declared_names_as_one_set_declared_order_first() {
-        assert_eq!(space_names(&filed(), &[]), ["Personal", "Work"]);
+        assert_eq!(space_names(&filed(), &[], &[]), ["Personal", "Work"]);
         assert_eq!(
-            space_names(&filed(), &names(&["Work", "Side"])),
+            space_names(&filed(), &[], &names(&["Work", "Side"])),
             ["Work", "Side", "Personal"]
         );
     }
@@ -556,7 +571,11 @@ mod tests {
         assert_eq!(scope.lead_path("/gone"), "/gone");
         assert!(scope.rank("/code/web") < scope.rank("/code/dray") && scope.rank("/code/dray") < scope.rank("/gone"));
         scope.filter = Some("/code/dray".into());
-        assert!(scope.shows("dray://box/srv/dray") && !scope.shows("/code/web"));
+        let at = |path: &str| SessionIndexItem {
+            project_path: path.into(),
+            ..ui_base::store::fixture::session("s", "S", "2026-01-01T00:00:00Z")
+        };
+        assert!(scope.shows(&at("dray://box/srv/dray")) && !scope.shows(&at("/code/web")));
     }
 
     /// `projectLabel` in `servers.ts`.

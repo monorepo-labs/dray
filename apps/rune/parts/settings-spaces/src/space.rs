@@ -1,14 +1,16 @@
 //! Spaces as names and tags (`lib/space.ts`), and the paths a project carries.
 
+use ui_base::dray_core::bots::Bot;
 use ui_base::dray_core::projects::Project;
 
 /// Every space there is, in the order the switcher walks them. The reader's own
-/// list leads as written; a name only a project's tag carries was filed on
-/// another machine and follows, sorted.
-pub fn space_names(projects: &[Project], declared: &[String]) -> Vec<String> {
+/// list leads as written; a name only a project's or a bot's tag carries was
+/// filed on another machine and follows, sorted.
+pub fn space_names(projects: &[Project], bots: &[Bot], declared: &[String]) -> Vec<String> {
     let mut tagged: Vec<&String> = projects
         .iter()
         .filter_map(|p| p.space.as_ref())
+        .chain(bots.iter().filter_map(|b| b.space.as_ref()))
         .filter(|s| !s.is_empty() && !declared.contains(s))
         .collect();
     tagged.sort_by_cached_key(|s| collated(s));
@@ -131,9 +133,9 @@ mod tests {
 
     #[test]
     fn lists_tags_and_declared_names_as_one_set_declared_first() {
-        assert_eq!(space_names(&projects(), &[]), names(&["Personal", "Work"]));
+        assert_eq!(space_names(&projects(), &[], &[]), names(&["Personal", "Work"]));
         assert_eq!(
-            space_names(&projects(), &names(&["Work", "Side"])),
+            space_names(&projects(), &[], &names(&["Work", "Side"])),
             names(&["Work", "Side", "Personal"])
         );
     }
@@ -142,7 +144,7 @@ mod tests {
     fn sorts_undeclared_names_as_a_reader_would() {
         let sorted = ["_misc", "2nd", "apple", "Apple", "banana", "Zed"];
         let tagged: Vec<_> = sorted.iter().rev().map(|s| project(s, Some(s))).collect();
-        assert_eq!(space_names(&tagged, &[]), names(&sorted));
+        assert_eq!(space_names(&tagged, &[], &[]), names(&sorted));
     }
 
     #[test]

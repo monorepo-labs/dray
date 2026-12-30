@@ -123,9 +123,10 @@ pub fn is_clone(path: &str) -> bool {
 
 /// The bot Send to bot names: the last one anything here was sent to.
 pub fn last_bot(app: &App) -> Option<&Bot> {
-    let bots = &app.store.bots;
+    let bots = app.bots_here();
     let last = app.prefs.str(LAST_BOT);
-    bots.iter().find(|b| Some(b.id.as_str()) == last).or(bots.first())
+    let last = bots.iter().find(|b| Some(b.id.as_str()) == last);
+    last.or(bots.first()).copied()
 }
 
 /// Tasks linked to an issue, newest first. A bot's own chat can link the issue

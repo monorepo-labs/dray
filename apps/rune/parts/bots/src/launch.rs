@@ -39,7 +39,7 @@ pub(crate) fn open_first(app: &mut App, tx: &mut Tx) -> bool {
         app.part_mut::<State>().launch = Launch::Over;
         return false;
     }
-    let Some(first) = app.store.bots.first() else {
+    let Some(first) = app.bots_here().first().copied() else {
         return false;
     };
     let heard = |server: &str| app.store.lists_read.contains(server);

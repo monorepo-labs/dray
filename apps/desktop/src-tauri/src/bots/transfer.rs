@@ -386,7 +386,7 @@ async fn arrival(manifest: Manifest) -> Result<Arrival> {
         r.bot_id = id.clone();
     }
     let from = manifest.bot.path.clone();
-    let bot = Bot { id, path, greeting: Vec::new(), auto_merge: None, welcome: None, ..manifest.bot };
+    let bot = Bot { id, path, greeting: Vec::new(), takes_space: false, auto_merge: None, welcome: None, ..manifest.bot };
     Ok(Arrival { bot, from, routines, library: manifest.library, user_name: manifest.user_name, chats })
 }
 
@@ -707,6 +707,8 @@ mod tests {
             welcome: None,
             greeting: Vec::new(),
             order: None,
+            space: None,
+            takes_space: false,
             auto_merge: None,
             first_pick: None,
             unknown: Default::default(),

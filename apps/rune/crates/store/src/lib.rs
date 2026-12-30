@@ -107,6 +107,9 @@ pub struct Store {
     pub(crate) project_order: Vec<String>,
     pub bots: Vec<Bot>,
     pub(crate) bot_lists: bots::Lists,
+    /// A space is being renamed or removed: what is filed in it is part under
+    /// the old name and part under the new.
+    pub retagging: bool,
     pub previews: HashMap<String, BotPreview>,
     /// `None` until the first answer, when nothing is known to be missing.
     pub agents: Option<Vec<Agent>>,

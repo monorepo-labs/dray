@@ -401,6 +401,13 @@ impl Island {
         self.bots.iter().find(|b| &b.path == cwd)
     }
 
+    /// Its bot is filed in another space than the one Dray shows. Read afresh,
+    /// since Dray writes it as either moves.
+    fn hushed(&self, session_id: &str) -> bool {
+        let quiet = prefs::get::<String>("quietBots").unwrap_or_default();
+        self.bot(session_id).is_some_and(|b| quiet.split(' ').any(|id| id == b.id))
+    }
+
     /// A bot's reply will be read aloud, which says it is done as the done pill would.
     pub fn speaks(&self) -> bool {
         self.labs.voice && voice::installed()
@@ -3391,7 +3398,8 @@ fn take_keys(island: &Entity<Island>, cx: &mut App) {
 /// Every main-thread turn's prompt, words and end, from every session: a
 /// turn ending, however it was asked, is read aloud or drawn as a bubble in
 /// place of the done pill. Not while Dray is in front, where the reader
-/// already reads it, unless a held send asked for it.
+/// already reads it, nor from a bot filed in another space, unless a held send
+/// asked for it.
 fn heard(island: &Entity<Island>, key: String, turn: server::Turn, cx: &mut App) {
     let (text, asked) = island.update(cx, |i, _| {
         let v = i.voice.as_mut();
@@ -3407,7 +3415,7 @@ fn heard(island: &Entity<Island>, key: String, turn: server::Turn, cx: &mut App)
     });
     let ok = {
         let i = island.read(cx);
-        text.is_some() && (asked || !sys::dray_in_front()) && !i.session(&key).is_some_and(Session::reports_to_bot)
+        text.is_some() && (asked || !(sys::dray_in_front() || i.hushed(&key))) && !i.session(&key).is_some_and(Session::reports_to_bot)
     };
     if let (true, Some(text)) = (ok, text) {
         let title = island.read(cx).title(&key);

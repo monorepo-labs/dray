@@ -2,8 +2,10 @@
 //! this app's child, as `island.rs` in the Tauri app runs it: it holds the read
 //! end of a pipe on its stdin and quits when that closes, however the app goes.
 
-use serde_json::Value;
-use ui_base::App;
+use serde_json::{Value, json};
+use ui_base::{App, error_text};
+
+use crate::State;
 
 /// What `island_running` and its neighbours come to, off the UI thread.
 #[cfg(target_os = "macos")]
@@ -42,6 +44,31 @@ pub fn prefs_and_key() -> std::collections::HashMap<String, String> {
 fn launch_key(picked: Option<String>, saved: impl FnOnce() -> Option<String>) -> String {
     let known = |key: &String| matches!(key.as_str(), "control" | "option" | "command");
     picked.or_else(saved).filter(known).unwrap_or_else(|| "control".into())
+}
+
+/// Tells the island which bots are filed in another space, by id: it hears
+/// every chat for itself, and draws no bubble of these nor reads one aloud.
+pub fn hush(app: &mut App) {
+    // No list yet, and what the last launch wrote still holds.
+    if app.store.bots.is_empty() {
+        return;
+    }
+    let quiet = app.store.bots.iter().filter(|b| !app.shows_bot(b));
+    let quiet = quiet.map(|b| b.id.as_str()).collect::<Vec<_>>().join(" ");
+    if app.part_mut::<State>().hushed.as_ref() == Some(&quiet) {
+        return;
+    }
+    // As at launch, the shipped app's island is none of a debug build's.
+    if cfg!(debug_assertions) && (cfg!(target_os = "macos") || !running()) {
+        return;
+    }
+    app.part_mut::<State>().hushed = Some(quiet.clone());
+    let args = json!({ "name": "island.quietBots", "value": quiet });
+    app.call("set_island_pref", args, |_, reply, _| {
+        if let Err(e) = reply {
+            log::warn!("could not hush Dray Island: {}", error_text(&e));
+        }
+    });
 }
 
 #[cfg(target_os = "macos")]
@@ -262,11 +289,13 @@ mod own {
     }
 
     /// Labs' picks, as `island.json` names them and as Settings does.
-    const LABS: [(&str, &str); 4] = [
+    const LABS: [(&str, &str); 5] = [
         ("hold", "island.hold"),
         ("voice", "island.voice"),
         ("bubbles", "island.bubbles"),
         ("phononVoice", "island.phononVoice"),
+        // No pick, but one more the island takes without showing itself.
+        ("quietBots", "island.quietBots"),
     ];
 
     /// Writes a Settings pick the island reads, and has a running one show it.
@@ -293,6 +322,10 @@ mod own {
             "island.hold" | "island.voice" | "island.bubbles" => matches!(value, "on" | "off"),
             // A voice file's name, as the download writes them.
             "island.phononVoice" => !value.is_empty() && value.bytes().all(|b| b.is_ascii_lowercase() || b == b'-'),
+            // Bot ids, a space between.
+            "island.quietBots" => value
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b' '),
             // A Carbon key code and modifier mask, or none.
             "island.captureKey" => {
                 let number = |s: &str| s.parse::<u32>().is_ok();
@@ -434,6 +467,8 @@ mod tests {
         assert!(!valid("island.bubbles", "true"));
         assert!(valid("island.phononVoice", "elodie-rose"));
         assert!(!valid("island.phononVoice", "../zoey"));
+        assert!(valid("island.quietBots", "") && valid("island.quietBots", "0197f3c2-51aa 0197f3c2-7c30"));
+        assert!(!valid("island.quietBots", "a;b"));
     }
 }
 

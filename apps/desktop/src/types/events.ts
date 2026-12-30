@@ -1045,6 +1045,16 @@ greeting?: Array<string>,
  */
 order?: number | null, 
 /**
+ * The space the reader filed it under, as `Project::space` is. `None` is
+ * in every space.
+ */
+space?: string, 
+/**
+ * Whether this server can file a bot under a space, said by `list_bots`
+ * and never saved: absent from one too old to know `set_bot_space`.
+ */
+takesSpace?: boolean, 
+/**
  * Whether the bot may merge pull requests itself, worked out by
  * `list_bots` from its agent's own settings and never saved. Absent where
  * its agent takes no such permission. See [`auto_merge`].

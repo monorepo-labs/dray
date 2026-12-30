@@ -8,7 +8,6 @@ use ui_base::cloud::{LOCAL, server_of_path};
 use ui_base::dray_core::store::SessionIndexItem;
 use ui_base::store::one_line;
 use ui_base::store::place::{is_scratch, split};
-use ui_base::store::space;
 use ui_base::store::split::{EMPTY_VIEW, GROUPS_KEY, Split, close_pane, drop_label, group_of, open_beside, prune};
 use ui_base::{Action, App, Page, View};
 
@@ -52,11 +51,8 @@ pub fn here(app: &App) -> Vec<Split> {
     if groups.is_empty() {
         return groups;
     }
-    let shown = app
-        .store
-        .sessions
-        .iter()
-        .filter(|i| space::shows(&app.store.projects, space, &i.project_path));
+    let in_space = app.store.shown_in(space);
+    let shown = app.store.sessions.iter().filter(|i| in_space(i));
     let shown: HashSet<&str> = shown.map(|i| i.session_id.as_str()).collect();
     for group in &mut groups {
         group

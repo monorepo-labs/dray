@@ -407,21 +407,22 @@ fn nudge(app: &mut App) {
 }
 
 /// One notice per bot, once new rows land on its card while the window is in the
-/// background, saying how many it draws.
+/// background, saying how many it draws. A bot filed in another space says none.
 fn tell(app: &mut App) {
-    let bots: Vec<(String, String, String, bool)> = chats(app)
+    let bots: Vec<(String, String, String, bool, bool)> = chats(app)
         .iter()
         .filter_map(|(bot, chat)| {
             let here = server_of(&bot.path) == LOCAL;
-            Some((bot.id.clone(), bot.name.clone(), chat.last()?.to_string(), here))
+            let shown = app.shows_bot(bot);
+            Some((bot.id.clone(), bot.name.clone(), chat.last()?.to_string(), here, shown))
         })
         .collect();
-    for (id, name, chat, here) in bots {
+    for (id, name, chat, here, in_space) in bots {
         let mut told = std::mem::take(&mut state_mut(app).told);
         let rows = shown(app, &chat);
         let fresh = fresh_stalls(&mut told, &rows);
         let count = rows.len();
-        let away = fresh > 0 && !app.window.get().focused;
+        let away = fresh > 0 && in_space && !app.window.get().focused;
         let island = json!(rows.iter().map(|s| island_row(s)).collect::<Vec<_>>());
         let state = state_mut(app);
         state.told = told;

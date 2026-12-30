@@ -19,6 +19,22 @@ const TITLE: TextStyle = TextStyle {
 fn main() {
     snapshot::run(&[
         ("spaces", |app| spaces(app, |_| {})),
+        ("spaces-bots", |app| {
+            spaces(app, |app| {
+                let bot = |id: &str, name: &str, space: Option<&str>, takes: bool| {
+                    json!({
+                        "id": id, "name": name, "path": format!("/home/ada/.dray/bots/{id}"),
+                        "created": "2026-01-01T00:00:00Z", "space": space, "takesSpace": takes,
+                    })
+                };
+                app.store.land_bots(json!([
+                    bot("ops", "Ops", Some("Work"), true),
+                    bot("home", "Home", None, true),
+                    // On a server from before a bot could be filed.
+                    bot("old", "Old", None, false),
+                ]));
+            });
+        }),
         ("spaces-empty", |app| {
             set_up(app);
             app.store.projects.clear();
