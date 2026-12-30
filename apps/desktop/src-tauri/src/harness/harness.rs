@@ -1415,6 +1415,15 @@ mod prompt_tests {
         }
     }
 
+    /// agy tries its sandbox first unless told otherwise, and on a Mac nothing
+    /// but leaving it, one command at a time, reaches Dray's socket.
+    #[test]
+    fn antigravity_runs_dray_alone_outside_its_sandbox() {
+        let prompt = include_str!("antigravity/system_prompt.md");
+        assert!(prompt.contains("set it to true for a `dray` command from the first try"));
+        assert!(prompt.contains("never bypass the sandbox for anything else"));
+    }
+
     /// A harness missing the line is an agent that never knows the user's
     /// terminal tab is there to read.
     #[test]
