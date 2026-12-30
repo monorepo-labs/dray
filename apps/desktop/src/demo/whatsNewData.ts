@@ -4,22 +4,54 @@ import type { Highlight } from "@/lib/changelog";
 /// that ships them empties this for the next. Pictures are drawn in code
 /// ([whatsNewIllustrations.tsx](whatsNewIllustrations.tsx)), white whatever
 /// the theme, and captured at 2560×1440 straight into
-/// apps/web/public/changelog/. The Feed's is the app's own posts instead:
-/// `DRAY_UI_MODE=light ./snap feed whats-new --scale 4` in apps/rune.
+/// apps/web/public/changelog/. One of the app's own parts is a scene of its
+/// snapshots instead, in apps/rune: `DRAY_UI_MODE=light ./snap browser
+/// whats-new --scale 8`, and the same for `settings-spaces` and
+/// `dictation-settings`.
 export const NEXT_RELEASE: Highlight[] = [
   {
-    version: "0.54.0",
+    version: "0.54.2",
     item: {
-      title: "Feed: everything that needs you, in one place",
+      title: "Chrome extensions in Dray's browser",
       body: "",
       media: [
         {
           kind: "image",
-          url: new URL("../../../web/public/changelog/feed-posts.png", import.meta.url).href,
-          alt: "Two posts in the Feed: the CEO's December numbers, liked, and the Developer asking whether pricing opens on annual or monthly",
+          url: new URL("../../../web/public/changelog/browser-extensions.png", import.meta.url).href,
+          alt: "Three extensions, each switched on: uBlock Origin Lite, Bitwarden and Dark Reader",
         },
       ],
-      highlight: { apps: ["desktop"], action: { label: "Turn it on", target: "settings/labs" } },
+      highlight: { apps: ["desktop"], action: { label: "Add one", target: "settings/browser" } },
+    },
+  },
+  {
+    version: "0.54.2",
+    item: {
+      title: "Put your bots in spaces",
+      body: "",
+      media: [
+        {
+          kind: "image",
+          url: new URL("../../../web/public/changelog/bot-spaces.png", import.meta.url).href,
+          alt: "Two spaces, Work and Home, with three bots' faces in each",
+        },
+      ],
+      highlight: { apps: ["desktop"], action: { label: "Open Spaces", target: "settings/spaces" } },
+    },
+  },
+  {
+    version: "0.54.2",
+    item: {
+      title: "TinyASR: fast dictation in 75 languages",
+      body: "",
+      media: [
+        {
+          kind: "image",
+          url: new URL("../../../web/public/changelog/tinyasr.png", import.meta.url).href,
+          alt: "The TinyASR model with its language menu open: English, Hindi, Spanish",
+        },
+      ],
+      highlight: { apps: ["desktop"], action: { label: "Get it", target: "settings/transcription" } },
     },
   },
 ];

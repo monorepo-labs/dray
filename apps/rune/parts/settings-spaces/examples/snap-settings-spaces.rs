@@ -5,9 +5,10 @@
 //! script: `./snap settings-spaces spaces --script <this part>/fixtures/drag.json --at 0.6`.
 
 use part_settings_spaces::SettingsSpaces;
-use rune::{El, TextStyle, Tx, col, el, row, text};
+use rune::{El, TextStyle, Tx, col, el, icon, row, text};
+use ui_base::icons::dray;
 use ui_base::servers::{LOCAL, fixture::server_json};
-use ui_base::{App, Chord, Part, Place, Shortcut, Value, fixture, json, snapshot};
+use ui_base::{App, Chord, Part, Place, Shortcut, Value, faces, fixture, json, snapshot, type_};
 use ui_settings_rows::with_heading;
 
 /// `text-lg/7 font-medium tracking-tight`, as the Settings page writes its titles.
@@ -16,8 +17,108 @@ const TITLE: TextStyle = TextStyle {
     ..TextStyle::new(18.0, 500.0).tracking(-0.18)
 };
 
+/// What's New's bots: a name, a shape, a hue and colour, and a space.
+const SHOWN: [(&str, &str, f64, &str, &str); 3] = [
+    ("Developer", "round", 250.0, "blue", "Work"),
+    ("Marketer", "triangle", 145.0, "green", "Work"),
+    ("Chef", "cloud", 50.0, "orange", "Home"),
+];
+
+fn filed(app: &mut App) {
+    set_up(app);
+    app.prefs.set("ade.spaces", json!(["Work", "Home"]));
+    let bots = SHOWN.map(|(name, shape, hue, colour, space)| {
+        json!({
+            "id": name, "name": name, "path": format!("/home/ada/.dray/bots/{name}"),
+            "created": "2026-01-01T00:00:00Z", "space": space, "takesSpace": true,
+            "avatar": { "shape": shape, "hue": hue, "colour": colour },
+        })
+    });
+    app.store.land_bots(json!(bots));
+}
+
+/// The other take: the tab's own Bots card.
+fn picture_rows(app: &mut App) {
+    filed(app);
+    app.stage((320.0, 180.0), |app| {
+        let tab = app.draw(Place::SettingsTab("spaces")).unwrap_or_else(el);
+        let shown = col().w(284.0).h(146.0).clip_y().child(tab.mt(-ABOVE).shrink_by(0.0));
+        let ground = col().w_full().h_full().center().fill(app.look().sheet());
+        ground.child(shown)
+    });
+}
+
+/// How far down the tab the Bots card starts: under a card of two spaces.
+const ABOVE: f32 = 36.0 + 97.0 + 16.0 + 36.0;
+
+/// What's New's picture, `changelog/bot-spaces.png`: each space with the faces in it.
+/// 2560×1440 at `--scale 8`.
+fn picture(app: &mut App) {
+    filed(app);
+    app.stage((320.0, 180.0), |app| {
+        let look = app.look();
+        let space = |name: &str, faces: [(&str, f32, &str); 3]| {
+            let title = row()
+                .gap(6.0)
+                .items_center()
+                .child(icon(&dray::SPACES, 14.0).color(look.c.foreground))
+                .child(
+                    text(name.to_string())
+                        .font(type_::medium(type_::UI))
+                        .color(look.c.foreground),
+                );
+            let faces = faces.map(|(shape, hue, colour)| {
+                let avatar = faces::Avatar {
+                    shape: shape.into(),
+                    hue,
+                    colour: Some(colour.into()),
+                };
+                faces::bot_face(look, &avatar, 40.0, faces::Mood::Idle)
+            });
+            let [a, b, c] = faces;
+            let pile = col()
+                .gap(8.0)
+                .items_center()
+                .child(a)
+                .child(row().gap(10.0).child(b).child(c));
+            col()
+                .w(136.0)
+                .h(144.0)
+                .padding(14.0)
+                .items_center()
+                .justify_between()
+                .radius(16.0)
+                .fill(look.var("--settings-card"))
+                .child(title)
+                .child(pile)
+        };
+        let two = row()
+            .gap(12.0)
+            .child(space(
+                "Work",
+                [
+                    ("round", 250.0, "blue"),
+                    ("triangle", 145.0, "green"),
+                    ("brain", 25.0, "red"),
+                ],
+            ))
+            .child(space(
+                "Home",
+                [
+                    ("cloud", 50.0, "orange"),
+                    ("ghost", 295.0, "purple"),
+                    ("clover", 340.0, "pink"),
+                ],
+            ));
+        let ground = col().w_full().h_full().center().fill(look.sheet());
+        ground.child(two)
+    });
+}
+
 fn main() {
     snapshot::run(&[
+        ("whats-new-rows", picture_rows),
+        ("whats-new", picture),
         ("spaces", |app| spaces(app, |_| {})),
         ("spaces-bots", |app| {
             spaces(app, |app| {
