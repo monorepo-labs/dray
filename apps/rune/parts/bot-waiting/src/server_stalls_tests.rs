@@ -58,6 +58,7 @@ fn card(rows: Vec<StallRow>) -> BotStalls {
         tasks: rows.len() as u32,
         fixes: Vec::new(),
         judged: rows.iter().map(|r| r.item.session_id.clone()).collect(),
+        last_known: Vec::new(),
         rows,
     }
 }

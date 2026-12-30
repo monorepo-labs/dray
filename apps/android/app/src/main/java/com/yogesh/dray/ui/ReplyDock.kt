@@ -83,6 +83,7 @@ private data class ReplyPicks(val model: String? = null, val effort: String? = n
 fun ReplyDock(key: SessionKey) {
     val store = LocalStore.current
     val item = store.items[key] ?: return
+    val busy = store.working(key)
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
     // A move to another agent drops picks made for the one it left.
@@ -119,8 +120,8 @@ fun ReplyDock(key: SessionKey) {
         if (sheet && connected) agents = store.agents(key.server)
     }
     // An added agent can say it needs signing in, at open or after a turn it refused: read again as each turn ends.
-    LaunchedEffect(key.server, harness, connected, item.busy) {
-        if (connected && !item.busy && harness.startsWith("acp:")) agents = store.agents(key.server)
+    LaunchedEffect(key.server, harness, connected, busy) {
+        if (connected && !busy && harness.startsWith("acp:")) agents = store.agents(key.server)
     }
 
     val modelId = (picks.model ?: pick?.model ?: item.model).let { if (moving) Picks.usableModel(models, it, harness) else it }
@@ -181,7 +182,7 @@ fun ReplyDock(key: SessionKey) {
                     effort?.takeIf { model?.efforts?.isNotEmpty() == true }?.let { Text(Picks.effortLabels[it] ?: it, style = Dray.Font.footnote.copy(color = Dray.tertiary), maxLines = 1) }
                 }
                 tools.keyboard?.invoke()
-                if (item.busy) {
+                if (busy) {
                     Box(
                         Modifier.size(28.dp).clip(CircleShape).background(Dray.raised).clickable(onClickLabel = "Stop") {
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -220,7 +221,7 @@ fun ReplyDock(key: SessionKey) {
     val choices = agents.filter { it.available }.map { it.harness to it.label.ifEmpty { Picks.label(it.harness) } }
         .let { up -> if (up.any { it.first == item.harness }) up else listOf(item.harness to Picks.label(item.harness)) + up }
     val context = LocalContext.current
-    if (sheet) ThisTaskSheet(harness, item.harness, item.busy, choices, models, modelId, effort,
+    if (sheet) ThisTaskSheet(harness, item.harness, busy, choices, models, modelId, effort,
         picks.stance ?: item.permissionMode, picks.fast ?: item.fast ?: false,
         onAgent = { to ->
             // Back on its own agent is no move; another starts on the model last started a task on here.

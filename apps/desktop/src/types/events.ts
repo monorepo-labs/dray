@@ -1125,7 +1125,12 @@ tasks: number, fixes: Array<FixAsk>,
  * Every task of the bot's this server judged. One it could not — on a
  * machine too old to send its facts — is left to the client to judge.
  */
-judged: Array<string>, };
+judged: Array<string>, 
+/**
+ * Every task of the bot's on a machine that is down, as it last answered.
+ * Absent where there is none.
+ */
+lastKnown?: Array<LastKnown>, };
 
 /**
  * What the composer's branch picker needs to render and guard itself.
@@ -1931,6 +1936,23 @@ export type IssuesChangedEvent = { sessionId: string, issues: Array<IssueRef>, }
  * Where the vault's key lives.
  */
 export type Keeper = "keychain" | "credential_manager" | "secret_service" | "file" | "passphrase";
+
+/**
+ * A task's flags as its machine, down now, last told the bot's server. For a
+ * client that missed them and only while it has no fresh list from that machine
+ * itself. Never in `held_session_flags`, whose readers draw a flag over a live
+ * row too, taking it for a change on its way there.
+ */
+export type LastKnown = { sessionId: string, archived: boolean, 
+/**
+ * This and the two below are absent on a task last heard of as settled,
+ * whose row the bot's server no longer holds.
+ */
+aside?: boolean, pinned?: boolean, 
+/**
+ * The row's `modified` then: a client whose own copy is later knows better.
+ */
+modified?: string, };
 
 /**
  * What a "Learned" row changed, before and after, for View diff: one file, or

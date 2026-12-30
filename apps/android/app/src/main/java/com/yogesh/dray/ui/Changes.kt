@@ -119,7 +119,7 @@ private sealed interface ChangesPage {
 @Composable
 fun ChangesScreen(key: SessionKey, back: () -> Unit) {
     val store = LocalStore.current
-    val busy = store.items[key]?.busy == true
+    val busy = store.working(key)
     val connected = store.serverState[key.server] == ConnState.Connected
     var tab by remember { mutableStateOf(ChangesTab.Branch) }
     var dirty by remember { mutableStateOf(false) }

@@ -1,5 +1,6 @@
 package com.yogesh.dray.store
 
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -17,6 +18,7 @@ import com.yogesh.dray.wire.BotPreview
 import com.yogesh.dray.wire.BotStalls
 import com.yogesh.dray.wire.DrayError
 import com.yogesh.dray.wire.HeldFlag
+import com.yogesh.dray.wire.LastKnown
 import com.yogesh.dray.wire.Library
 import com.yogesh.dray.wire.Payload
 import com.yogesh.dray.wire.PrMark
@@ -60,6 +62,8 @@ class BotState {
      * never takes the write, so without them a task the desktop settled stays on the phone's list for good.
      */
     val held = mutableStateMapOf<String, Map<String, HeldFlag>>()
+    /** Every card's [BotStalls.lastKnown], by session id. */
+    val lastKnown by derivedStateOf { stallCards.values.flatMap { it.values }.flatMap { it.lastKnown }.associateBy { it.sessionId } }
     /** A chat's agent and model for its next message, a bot's or a task's: the desktop's `unsentPicks`. */
     val unsent = mutableStateMapOf<SessionKey, AgentPick>()
     /** The session an agent switch goes to, minted once and kept until it lands. */
@@ -172,12 +176,39 @@ fun overlayHeld(item: SessionItem, flag: HeldFlag?): SessionItem {
     return item.copy(aside = flag.aside ?: item.aside, pinned = flag.pinned ?: item.pinned, archived = flag.archived ?: item.archived, modified = modified)
 }
 
-/** `item` with any server's held flag over it: keyed by session id alone, since the server holding one is never the row's. */
-fun Store.overlaid(item: SessionItem): SessionItem =
-    if (botState.held.isEmpty()) item else overlayHeld(item, botState.held.values.firstNotNullOfOrNull { it[item.sessionId] })
+/**
+ * `item`, a copy from before its machine went down, with what that machine last told the bot's
+ * server. Bringing a task back moves `modified` and setting it aside does not, so of two copies as
+ * old as each other the one set aside is the later.
+ */
+fun overlayLastKnown(item: SessionItem, known: LastKnown?): SessionItem {
+    if (known == null) return item
+    if (known.archived) return item.copy(archived = true)
+    val theirs = parseDate(known.modified) ?: return item
+    val ours = parseDate(item.modified) ?: 0
+    if (theirs < ours || theirs == ours && (item.archived == true || item.aside == true && known.aside != true)) return item
+    return item.copy(
+        aside = known.aside ?: item.aside, pinned = known.pinned ?: item.pinned, archived = false,
+        modified = if (theirs > ours) known.modified!! else item.modified,
+    )
+}
 
-/** The row a bot's Tasks list draws for `key`, held flags over it. */
-fun Store.task(key: SessionKey): SessionItem? = items[key]?.let(::overlaid)
+/**
+ * `item` as every list files it. What its machine last said goes on only until that machine's own
+ * list is read. A held flag goes over all, as a change on its way there: any server's, keyed by
+ * session id alone, since the server holding one is never the row's.
+ */
+fun Store.overlaid(key: SessionKey, item: SessionItem): SessionItem {
+    val known = if (key.server in vouched) item else overlayLastKnown(item, botState.lastKnown[item.sessionId])
+    return if (botState.held.isEmpty()) known else overlayHeld(known, botState.held.values.firstNotNullOfOrNull { it[item.sessionId] })
+}
+
+/** The row every list draws for `key`. */
+fun Store.task(key: SessionKey): SessionItem? = items[key]?.let { overlaid(key, it) }
+
+/** Every row as the lists file it. */
+fun Store.overlaidItems(): Map<SessionKey, SessionItem> =
+    if (botState.held.isEmpty() && botState.lastKnown.isEmpty()) items else items.mapValues { overlaid(it.key, it.value) }
 
 /**
  * `key`'s PR, unless it shares the PR of the task it hangs under: a subtask on its parent's branch
@@ -207,7 +238,7 @@ private fun Store.keepHeld(server: String, list: List<HeldFlag>) {
  * the bot's session as its parent.
  */
 fun Store.botTasks(chat: List<SessionKey>): List<SessionKey> {
-    val shown = if (botState.held.isEmpty()) items else items.mapValues { overlaid(it.value) }
+    val shown = overlaidItems()
     // One copy per id: a machine paired directly and shared too lists a task twice.
     val copies = mutableMapOf<String, Pair<SessionKey, SessionItem>>()
     for ((key, item) in shown) {
@@ -480,7 +511,8 @@ fun Store.stalls(tasks: List<SessionKey>, now: Long = System.currentTimeMillis()
     tasks.mapNotNull { key ->
         val item = task(key) ?: return@mapNotNull null
         if (item.parentSessionId in listed) return@mapNotNull null
-        if (item.busy || isAsking(key) || inBackground(key) || item.aside == true) return@mapNotNull null
+        // As last heard, not [Store.working]: a machine going down is no news that its task waits on the reader.
+        if (item.busy || isAsking(key) || item.aside == true || !this.tasks[key].isNullOrEmpty() && serving[key].isNullOrEmpty()) return@mapNotNull null
         val touched = parseDate(item.modified) ?: return@mapNotNull null
         if (now - touched < STALL_AFTER_MS) return@mapNotNull null
         val pr = prMark(key, item)

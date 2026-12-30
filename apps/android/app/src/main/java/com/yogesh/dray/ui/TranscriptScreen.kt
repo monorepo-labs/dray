@@ -73,11 +73,11 @@ fun TranscriptScreen(
     val store = LocalStore.current
     val item = store.items[key]
     val transcript = store.transcripts[key]
-    val busy = item?.busy == true
+    val busy = store.working(key)
     val turns = remember(transcript, busy) { transcript?.let { buildTurns(it.events, busy, it.beginsInside) }.orEmpty() }
     val asks = store.asks[key].orEmpty()
     val queued = store.queued[key].orEmpty()
-    val tasks = store.tasks[key].orEmpty()
+    val tasks = store.running(key)
     var gallery by remember { mutableStateOf<Pair<List<com.yogesh.dray.model.Shot>, Int>?>(null) }
     // The runs sheet, on the run a subagent row opened it on; a subagent's own chat over the transcript.
     var runs by remember { mutableStateOf<String?>(null) }

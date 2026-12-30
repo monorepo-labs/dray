@@ -97,11 +97,11 @@ data class SubagentSummary(
 /** Finished runs per page, the desktop's. */
 private const val RUNS_PAGE = 10
 
-private fun Store.liveTasks(key: SessionKey): Set<String> = tasks[key].orEmpty().map { it.taskId }.toSet()
+private fun Store.liveTasks(key: SessionKey): Set<String> = running(key).map { it.taskId }.toSet()
 
 /** The session's runs as the store holds them now. */
 fun Store.runsOf(key: SessionKey): List<AgentRun> =
-    buildRuns(transcripts[key]?.events.orEmpty(), key, liveTasks(key), items[key]?.busy == true)
+    buildRuns(transcripts[key]?.events.orEmpty(), key, liveTasks(key), working(key))
 
 /** The runs on their own: a task's sheet, opened from its background line or a subagent row. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -141,7 +141,7 @@ private fun RunsSections(key: SessionKey, focus: String?, openChat: (String) -> 
     }
     val known = (held + logged).flatMap { listOfNotNull(it.id, it.taskId) }.toSet()
     // Live tasks neither accounts for: a shell started before the loaded tail, or any task on a server without `list_subagents`.
-    val orphans = store.tasks[key].orEmpty().filter { it.taskId !in known }.map {
+    val orphans = store.running(key).filter { it.taskId !in known }.map {
         AgentRun(it.taskId, key, taskId = it.taskId, label = it.taskType, description = it.description, logOnly = true)
     }
     val all = held + logged + orphans
@@ -151,7 +151,7 @@ private fun RunsSections(key: SessionKey, focus: String?, openChat: (String) -> 
     val shells = all.filter { it.shell && (!it.done || it.id == expanded) }
 
     /** Only a task the child holds can be stopped; `stop_task` answers success for any other. */
-    fun stoppable(run: AgentRun) = !run.done && run.taskId != null && (run.taskId in live || store.items[run.session]?.busy == true)
+    fun stoppable(run: AgentRun) = !run.done && run.taskId != null && (run.taskId in live || store.working(run.session))
     fun stop(run: AgentRun) {
         val task = run.taskId ?: return
         scope.launch {

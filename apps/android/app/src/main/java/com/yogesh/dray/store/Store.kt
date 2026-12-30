@@ -225,6 +225,12 @@ class Store(private val context: Context) {
     /** Servers down long enough to say so, or refused outright. A quick drop says nothing. */
     var lost by mutableStateOf(setOf<String>())
         private set
+    /**
+     * Servers whose word on what is running still stands: their list was read this launch and they
+     * are not `lost` since. A cached or dropped row can say `in_progress` for good (#2888).
+     */
+    var vouched by mutableStateOf(setOf<String>())
+        private set
     /** Calls whose last read failed: a cut row draws nothing of its own, so it says so instead. */
     var callErrors by mutableStateOf(mapOf<SessionKey, Set<String>>())
         private set
@@ -441,6 +447,7 @@ class Store(private val context: Context) {
         bots = bots - id
         loadErrors.remove(id)
         listed = listed - id
+        vouched = vouched - id
         botsRead = botsRead - id
         cached = cached - id
         lost = lost - id
@@ -486,6 +493,7 @@ class Store(private val context: Context) {
     /** Down long enough to say so: a paired server's copy through a Mac comes back in its place. */
     private fun failing(id: String) {
         lost = lost + id
+        vouched = vouched - id
         for (key in waiting) if (key.server == id) unheld(key)
         if (servers.any { it.id == id && it.via == null } && unreachable.add(id)) reshare()
     }
@@ -858,6 +866,7 @@ class Store(private val context: Context) {
             }
             loadErrors.remove(server)
             listed = listed + server
+            vouched = vouched + server
         } catch (e: Exception) {
             // The rows already listed stay; the list says this read failed beside them.
             loadErrors[server] = e.message ?: "Couldn't read sessions"
@@ -919,7 +928,8 @@ class Store(private val context: Context) {
     fun runs(project: String?, settled: Boolean = false): List<Run> {
         val chats = bots.mapValues { (_, list) -> list.map { it.path } }
         val hidden = covered
-        val list = items.filter { (key, item) ->
+        // A row on a machine that is down files as its flags held elsewhere say, the desktop's `draw_held`.
+        val list = overlaidItems().filter { (key, item) ->
             key.server !in hidden && item.hidden != true && (item.archived == true) == settled &&
                 (project == null || project == item.project) &&
                 // A bot's chat is its row in the bots section, never a task row.
@@ -944,12 +954,18 @@ class Store(private val context: Context) {
     fun isAsking(key: SessionKey) = !asks[key].isNullOrEmpty()
 
     /** Background work the agent waits on: tasks, unless they are only a server left up for the reader. */
-    fun inBackground(key: SessionKey) = !tasks[key].isNullOrEmpty() && serving[key].isNullOrEmpty()
+    fun inBackground(key: SessionKey) = running(key).isNotEmpty() && serving[key].isNullOrEmpty()
 
-    private fun shownEntries(): List<Entry> = covered.let { c -> items.filter { it.key.server !in c }.map { Entry(it.key, it.value) } }
+    /** Whether to draw a session as working: mid-turn, by a server whose word still stands. */
+    fun working(key: SessionKey): Boolean = key.server in vouched && items[key]?.busy == true
+
+    /** What a session left running past its turn, by the same rule. */
+    fun running(key: SessionKey): List<BackgroundTask> = if (key.server in vouched) tasks[key].orEmpty() else emptyList()
+
+    private fun shownEntries(): List<Entry> = covered.let { c -> overlaidItems().filter { it.key.server !in c }.map { Entry(it.key, it.value) } }
 
     /** Every session's unsettled subtasks by the id they hang under; `only` narrows which count. */
-    fun kids(only: (SessionItem) -> Boolean = { true }): Map<String, Kids> = kidsByParent(shownEntries(), ::isAsking, only)
+    fun kids(only: (SessionItem) -> Boolean = { true }): Map<String, Kids> = kidsByParent(shownEntries(), { isAsking(it) || !working(it) }, only)
 
     /** A task's direct unsettled subtasks, newest started first. */
     fun subtasks(key: SessionKey): List<SessionKey> = subtasksOf(shownEntries(), key.id).map { it.key }

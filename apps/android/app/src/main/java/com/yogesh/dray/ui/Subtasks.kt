@@ -80,7 +80,7 @@ private fun SubtaskRow(key: SessionKey, onClick: () -> Unit) {
     ) {
         // The orb while it works, and nothing otherwise, since a subtask waits on its task.
         Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
-            if (item.busy && !asking) Orb(OrbKind.Working, 24.dp, label = "Working")
+            if (store.working(key) && !asking) Orb(OrbKind.Working, 24.dp, label = "Working")
         }
         Text(
             item.title.ifEmpty { "Untitled" }, Modifier.weight(1f),

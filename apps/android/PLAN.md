@@ -19,6 +19,14 @@ reads and drives it over the same WebSocket the desktop and iOS use
   row, and each server's trouble as a card with Retry or Fix. Shared machines
   (`share_machines`) join as servers of their own. The list draws from the
   last read's cache before any socket is up.
+- **Nothing is drawn as working on a cached row's word** (#2888, iOS's #2885):
+  `Store.working` and `running` want the server `vouched`: its list read this
+  launch, and the server not `lost` since (10s down). A stopped sandbox's tasks
+  worked for good without it.
+- **Every list and count draws a row through `Store.overlaid`**: on a machine
+  not `vouched`, what it last told the bot's server (`BotStalls.lastKnown`,
+  bots.md) goes over an older copy, and a flag any server holds for it goes
+  over both, that being a change still on its way there.
 - **A machine the phone also pairs directly shows once** (#1404, Store.swift's
   rule with the iOS review applied). Every welcome carries `identity`, a hash
   of the server's token a relay passes through; a shared machine's is learnt

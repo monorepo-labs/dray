@@ -495,6 +495,16 @@ mod collect {
         sharing(&load().await)
     }
 
+    /// Every settled task still tracked on another machine.
+    pub async fn settled_tasks() -> Vec<crate::stalls::SettledTask> {
+        load()
+            .await
+            .into_iter()
+            .filter(|r| r.paused)
+            .map(|r| crate::stalls::SettledTask { machine: r.machine, task: r.child, parent: r.parent })
+            .collect()
+    }
+
     /// The machine a bot's task here was started on, for a verb that must
     /// reach it while that machine does not answer.
     pub async fn machine_of(child: &str) -> Option<String> {
@@ -1120,7 +1130,7 @@ mod collect {
 }
 
 #[cfg(any(feature = "serve", feature = "desktop"))]
-pub use collect::{machine_of, parent_of, reparent, retarget, run, tell, track, tracked_machines, tracked_under, unpause};
+pub use collect::{machine_of, parent_of, reparent, retarget, run, settled_tasks, tell, track, tracked_machines, tracked_under, unpause};
 
 #[cfg(test)]
 mod tests {

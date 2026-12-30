@@ -111,14 +111,33 @@ data class LessonDiff(val path: String = "", val before: String = "", val after:
  * One bot's "Waiting on you" card as its server judged it (#1259): `bot_stalls` answers every
  * bot's, `bot_stalls_changed` carries one, `live_state` all of them.
  */
-data class BotStalls(val botId: String, val chatId: String, val rows: List<StallRow>, val tasks: Int, val judged: List<String>) {
+data class BotStalls(
+    val botId: String, val chatId: String, val rows: List<StallRow>, val tasks: Int, val judged: List<String>,
+    /** The bot's tasks on machines that are down, as each last answered. */
+    val lastKnown: List<LastKnown> = emptyList(),
+) {
     companion object {
         fun decode(e: JsonElement?): BotStalls? {
             val botId = e["botId"].str ?: return null
-            return BotStalls(botId, e["chatId"].str ?: "", decodeList(e["rows"]), e["tasks"].int ?: 0, decodeList(e["judged"]))
+            return BotStalls(botId, e["chatId"].str ?: "", decodeList(e["rows"]), e["tasks"].int ?: 0, decodeList(e["judged"]), decodeList(e["lastKnown"]))
         }
     }
 }
+
+/**
+ * A task's flags as its machine, down now, last told the bot's server (#2888). Not a change waiting
+ * to be sent, as a [HeldFlag] is: it says nothing once the task's own server answers.
+ */
+@Serializable
+data class LastKnown(
+    val sessionId: String,
+    val archived: Boolean = false,
+    /** Null, with the two below, on a task last heard of as settled. */
+    val aside: Boolean? = null,
+    val pinned: Boolean? = null,
+    /** The row's `modified` then. */
+    val modified: String? = null,
+)
 
 /** A card row, oldest stall first. `key` is what a dismissal stores. */
 @Serializable

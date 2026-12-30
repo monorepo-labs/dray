@@ -5,6 +5,7 @@ import android.content.ContextWrapper
 import android.content.SharedPreferences
 import android.net.ConnectivityManager
 import com.yogesh.dray.net.ConnState
+import com.yogesh.dray.store.Cache
 import com.yogesh.dray.store.Store
 import com.yogesh.dray.wire.bool
 import com.yogesh.dray.wire.get
@@ -189,23 +190,34 @@ private class PhoneContext(private val dir: File) : ContextWrapper(null) {
         if (name == Context.CONNECTIVITY_SERVICE) ConnectivityManager::class.java.getDeclaredConstructor().apply { isAccessible = true }.newInstance() else null
 }
 
-/** The real [Store] on [server], paired as "box". */
+/** The real [Store] on [server], paired as "box", and on `bots`, paired as "bots", where given. */
 @OptIn(ExperimentalCoroutinesApi::class)
-class Phone(val server: ScriptedServer) : Closeable {
+class Phone(val server: ScriptedServer, bots: ScriptedServer? = null) : Closeable {
     private val main = MainThread().also { Dispatchers.setMain(it) }
     private val dir = Files.createTempDirectory("dray").toFile()
     val context: Context = PhoneContext(dir).apply {
-        getSharedPreferences("store", 0).edit().putString("servers", """[{"id":"box","name":"Box","url":"${server.url}"}]""")
+        getSharedPreferences("store", 0).edit().putString("servers", listOfNotNull("box" to server, bots?.let { "bots" to it })
+            .joinToString(",", "[", "]") { (id, s) -> """{"id":"$id","name":"$id","url":"${s.url}"}""" })
     }
-    val store: Store = onMain { Store(context) }
+    var store: Store = onMain { Store(context) }
+        private set
+
+    /** What the store kept of `id`'s list, as the next launch draws it. */
+    fun cached(id: String) = Cache(File(dir, "dray")).readList(id)
+
+    /** The app killed and opened again: what was in memory goes, what it saved stays. */
+    fun relaunch() {
+        onMain { store.scope.cancel() }
+        store = onMain { Store(context) }
+    }
 
     fun <T> onMain(work: suspend () -> T): T = runBlocking(Dispatchers.Main) { work() }
 
     /** What a screen launches, on a scope the test closes as leaving does. */
     fun screen(work: suspend () -> Unit): Job = CoroutineScope(Dispatchers.Main).launch { work() }
 
-    fun until(what: String, seen: () -> Boolean) {
-        val end = System.nanoTime() + 5_000_000_000
+    fun until(what: String, seconds: Long = 5, seen: () -> Boolean) {
+        val end = System.nanoTime() + seconds * 1_000_000_000
         while (!onMain { seen() }) { check(System.nanoTime() < end) { "never: $what" }; Thread.sleep(2) }
     }
 
