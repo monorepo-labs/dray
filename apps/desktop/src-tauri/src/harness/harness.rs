@@ -1421,7 +1421,9 @@ mod prompt_tests {
     fn antigravity_runs_dray_alone_outside_its_sandbox() {
         let prompt = include_str!("antigravity/system_prompt.md");
         assert!(prompt.contains("set it to true for a `dray` command from the first try"));
-        assert!(prompt.contains("never bypass the sandbox for anything else"));
+        assert!(prompt.contains("Never bypass the sandbox for anything else"));
+        // A secret read alone would print it.
+        assert!(prompt.contains("`dray secret get <grant>`, which goes inside the single command"));
     }
 
     /// A harness missing the line is an agent that never knows the user's
