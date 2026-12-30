@@ -8,7 +8,7 @@ use ui_base::dray_core::projects::Project;
 use ui_base::dray_core::store::SessionIndexItem;
 pub use ui_base::store::place::{LOCAL, server_of};
 use ui_base::store::place::{attach_remote, split};
-use ui_base::store::space::names as space_names;
+use ui_base::store::space::{holds_own, names as space_names};
 
 /// What every task with no project is listed under. No folder can be named these, since they start with a colon after the root.
 pub const NO_PROJECT: &str = "/:no-project";
@@ -144,8 +144,8 @@ pub struct Scope {
     pub filter: Option<String>,
     /// What the reader calls each machine, by its id.
     machines: HashMap<String, String>,
-    /// The space of each session a filed bot holds, which goes where the bot does.
-    homes: HashMap<String, String>,
+    /// The space of each session a bot holds, which goes where the bot does.
+    homes: HashMap<String, Option<String>>,
 }
 
 /// One stop of the filter: All Projects, which has no path, or a project by its
@@ -175,7 +175,7 @@ impl Scope {
         let filter = app.prefs.str(FILTER).map(Into::into);
         let machines = app.store.machines.clone();
         let homes = app.store.homes().into_iter();
-        let homes = homes.map(|(id, space)| (id.into(), space.into())).collect();
+        let homes = homes.map(|(id, space)| (id.into(), space.map(Into::into))).collect();
         Scope {
             projects,
             spaces,
@@ -202,7 +202,7 @@ impl Scope {
     /// that goes by its project.
     pub fn by_bot(&self, session: &str) -> Option<bool> {
         let own = self.homes.get(session)?;
-        Some(self.space.as_ref().is_none_or(|s| s == own))
+        Some(holds_own(own.as_deref(), self.space.as_deref()))
     }
 
     /// Whether the space holds a session, by its bot or by its project.

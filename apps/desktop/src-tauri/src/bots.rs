@@ -63,8 +63,8 @@ pub struct Bot {
     /// sorts after every placed bot, in the order it was listed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<i64>,
-    /// The space the reader filed it under, as `Project::space` is. `None` is
-    /// in every space.
+    /// The space the reader filed it under, as `Project::space` is. `None`
+    /// shows under All Spaces alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub space: Option<String>,
@@ -365,7 +365,7 @@ async fn ensure_dray_bot() -> Result<()> {
         // nub before that). What is stored as the welcome only marks the bot
         // as one: `greeting` rebuilds the words on every read.
         let avatar = BotAvatar { shape: "round".into(), hue: 250.0, colour: Some("white".into()) };
-        make_bot(DRAY_BOT.into(), Some(avatar), Some(welcome_text(DRAY_BOT, None)), None).await?;
+        make_bot(DRAY_BOT.into(), Some(avatar), Some(welcome_text(DRAY_BOT, None)), None, None).await?;
     }
     tokio::fs::create_dir_all(bots_dir().await?).await?;
     write_atomic(&marker, "").await?;
@@ -1500,14 +1500,20 @@ fn head_and_newest_within(entries: &[String], head: usize, cap: usize) -> (Vec<S
 }
 
 /// Makes the folder, both files and the list entry. Both files start empty: the
-/// bot is told its job in its first message and writes it down itself.
+/// bot is told its job in its first message and writes it down itself. `space`
+/// is the one that was up where it was made.
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub async fn create_bot(name: String, avatar: Option<BotAvatar>) -> Result<Bot, Fail> {
-    create_bot_on(name, avatar, None).await
+pub async fn create_bot(name: String, avatar: Option<BotAvatar>, space: Option<String>) -> Result<Bot, Fail> {
+    create_bot_on(name, avatar, space, None).await
 }
 
 /// [`create_bot`], keeping `first_pick` for the bot's first chat.
-pub async fn create_bot_on(name: String, avatar: Option<BotAvatar>, first_pick: Option<FirstPick>) -> Result<Bot, Fail> {
+pub async fn create_bot_on(
+    name: String,
+    avatar: Option<BotAvatar>,
+    space: Option<String>,
+    first_pick: Option<FirstPick>,
+) -> Result<Bot, Fail> {
     // Dray Bot first, so a new bot taking its name is refused here rather
     // than Dray Bot being made beside it on the next read.
     if let Err(e) = ensure_dray_bot().await {
@@ -1515,7 +1521,7 @@ pub async fn create_bot_on(name: String, avatar: Option<BotAvatar>, first_pick: 
     }
     let _guard = BOTS_LOCK.lock().await;
     name_free(&read_list().await?, &name, None)?;
-    make_bot(name, avatar, None, first_pick).await
+    make_bot(name, avatar, None, space, first_pick).await
 }
 
 /// Told to the app whenever the list changes from outside it: `dray bot`.
@@ -1937,6 +1943,7 @@ async fn make_bot(
     name: String,
     avatar: Option<BotAvatar>,
     welcome: Option<String>,
+    space: Option<String>,
     first_pick: Option<FirstPick>,
 ) -> Result<Bot, Fail> {
     let name = name.trim().to_string();
@@ -1961,7 +1968,7 @@ async fn make_bot(
         welcome,
         greeting: Vec::new(),
         order: None,
-        space: None,
+        space: crate::projects::normalize_space(space),
         takes_space: false,
         auto_merge: None,
         first_pick,

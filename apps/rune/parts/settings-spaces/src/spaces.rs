@@ -68,7 +68,7 @@ pub fn tab(app: &App) -> El {
         .on_press(|app: &mut App, tx: &mut Tx| start_naming(app, String::new(), tx));
     let mut lines = vec![
         (
-            "A space shows only its projects. The rest keep running, out of sight",
+            "A space shows only what's in it. The rest keep running, out of sight",
             &lucide::LAYERS2,
         ),
         (
@@ -88,14 +88,13 @@ pub fn tab(app: &App) -> El {
             .action(new)
             .child(card(look, space_blocks(app, &spaces)))
             .build(look),
-        Section::new("Projects")
-            .child(card(look, [project_block(app, &spaces)]))
-            .build(look),
     ];
     if !app.store.bots.is_empty() {
         let rows = card(look, app.store.bots.iter().map(|bot| bot_row(app, bot, &spaces)));
         sections.push(Section::new("Bots").child(rows).build(look));
     }
+    let projects = card(look, [project_block(app, &spaces)]);
+    sections.push(Section::new("Projects").child(projects).build(look));
     sections.push(notes(lines));
     rows::page("tab/spaces", sections)
 }

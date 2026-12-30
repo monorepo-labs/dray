@@ -9,6 +9,7 @@ use ui_base::dray_core::projects::Project;
 use ui_base::dray_core::store::SessionIndexItem;
 use ui_base::new_task::{Machines, repo_machines};
 use ui_base::servers::kept::kept_repo;
+use ui_base::store::space::holds_own;
 use ui_base::store::{LOCAL, server_of_path};
 use ui_base::{Action, App};
 
@@ -54,14 +55,13 @@ fn read_slug(app: &App, key: &str) -> Option<String> {
 }
 
 /// The repos of tasks another session started, which every space shows, bar
-/// those of a bot filed in another.
+/// those of a bot it hides.
 fn task_repos(app: &App) -> Vec<&str> {
     let mut seen = BTreeSet::new();
     let (space, homes) = (app.space(), app.store.homes());
     let elsewhere = |i: &SessionIndexItem| {
-        homes
-            .get(i.session_id.as_str())
-            .is_some_and(|own| space.is_some_and(|s| s != *own))
+        let own = homes.get(i.session_id.as_str());
+        own.is_some_and(|own| !holds_own(*own, space))
     };
     let child = |i: &&SessionIndexItem| {
         !i.archived

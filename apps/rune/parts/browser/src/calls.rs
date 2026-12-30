@@ -635,7 +635,8 @@ pub fn file_spaces(app: &mut App) {
         project.and_then(|p| p.space.clone())
     };
     let homes = app.store.homes();
-    let own = |i: &SessionIndexItem| homes.get(i.session_id.as_str()).map(|s| s.to_string());
+    // A bot in no space leaves its tasks the sign-ins of their project's.
+    let own = |i: &SessionIndexItem| (*homes.get(i.session_id.as_str())?).map(String::from);
     let sessions = app
         .store
         .sessions

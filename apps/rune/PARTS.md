@@ -456,7 +456,7 @@ Bot rows, the project filter, the space switcher, the 56px rail, swiping through
 - `store-index`: `Action::Tick`, the filter's sound, plays nothing.
 - `faces`: `dots.rs` is a stand-in for `DotTrack`.
 - Anything that opens a task from outside the sidebar sends `Action::Follow` first, so the filter and space come along.
-- What a space shows is `scope.rs`'s to say: a filed bot's tasks go with the bot, and only the rest by their project (`store.homes`). `runs::keep_in_space` puts away an open chat or bot the space hides.
+- What a space shows is `scope.rs`'s to say: a bot's tasks go with the bot, and only the rest by their project (`store.homes`). `runs::keep_in_space` puts away an open chat or bot the space hides.
 - A card that sits on the rail draws at `Place::RailFoot`.
 - The bot dialogs take `Action::EditBot` and `DeleteBot`; the new task page reads `nav.new_bot`.
 

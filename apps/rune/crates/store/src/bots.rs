@@ -214,29 +214,25 @@ impl Store {
         owner(&self.bots, &self.sessions.iter().collect::<Vec<_>>(), session)
     }
 
-    /// The space `session` goes to with its bot: the one its bot is filed in,
-    /// or `None` for one that goes by its project. A settled one counts too.
-    pub fn home(&self, session: &str) -> Option<&str> {
-        // Asked for each session at a time, and most readers file no bot.
-        if !self.bots.iter().any(|b| space::of_bot(b).is_some()) {
-            return None;
-        }
+    /// The space `session` goes to with its bot, `Some(None)` where the bot is in
+    /// none. `None` for one that goes by its project. A settled one counts too.
+    pub fn home(&self, session: &str) -> Option<Option<&str>> {
         let bot = owner_by(&self.bots, self.session(session)?, |id| self.session(id))?;
-        space::of_bot(bot)
+        Some(space::of_bot(bot))
     }
 
     /// [`Store::home`] of every session, for a caller that walks them all.
-    pub fn homes(&self) -> HashMap<&str, &str> {
+    pub fn homes(&self) -> HashMap<&str, Option<&str>> {
         let items: Vec<_> = self.sessions.iter().chain(self.settled.iter().flatten()).collect();
         space::homes(&self.bots, &items)
     }
 
-    /// Which sessions `space` shows: a filed bot's go where the bot does, any
-    /// other where its project does.
+    /// Which sessions `space` shows: a bot's go where the bot does, any other
+    /// where its project does.
     pub fn shown_in<'a>(&'a self, space: Option<&'a str>) -> impl Fn(&SessionIndexItem) -> bool + 'a {
         let homes = self.homes();
         move |item| match homes.get(item.session_id.as_str()) {
-            Some(own) => space.is_none_or(|s| s == *own),
+            Some(own) => space::holds_own(*own, space),
             None => space::shows(&self.projects, space, &item.project_path),
         }
     }

@@ -1045,8 +1045,8 @@ greeting?: Array<string>,
  */
 order?: number | null, 
 /**
- * The space the reader filed it under, as `Project::space` is. `None` is
- * in every space.
+ * The space the reader filed it under, as `Project::space` is. `None`
+ * shows under All Spaces alone.
  */
 space?: string, 
 /**

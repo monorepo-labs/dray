@@ -328,7 +328,7 @@ fn a_new_space_asked_for_elsewhere_opens_the_field() {
 }
 
 #[test]
-fn bots_are_listed_under_projects_and_filed_from_the_same_menu() {
+fn bots_are_listed_over_projects_and_filed_from_the_same_menu() {
     let mut rt = open("spaces");
     assert!(!says(&rt, "Bots"));
     let bot = |id: &str, takes: bool| {
@@ -343,6 +343,8 @@ fn bots_are_listed_under_projects_and_filed_from_the_same_menu() {
     rest(&mut rt);
     assert!(says(&rt, "Bots") && says(&rt, "ops") && says(&rt, "old"));
     assert!(shows(&rt, "spaces/bot/ops") && !shows(&rt, "spaces/bot/old"));
+
+    assert!(middle(&rt, "spaces/bot/old/row").1 < middle(&rt, "project//a/one/space").1);
 
     let ops = rt.state.store.bots.iter().find(|b| b.id == "ops").unwrap().clone();
     rt.state.chats(|store| store.set_bot_space(&ops, Some("Personal")));

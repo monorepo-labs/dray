@@ -46,7 +46,7 @@ fn launch_key(picked: Option<String>, saved: impl FnOnce() -> Option<String>) ->
     picked.or_else(saved).filter(known).unwrap_or_else(|| "control".into())
 }
 
-/// Tells the island which bots are filed in another space, by id: it hears
+/// Tells the island which bots the space that is up hides, by id: it hears
 /// every chat for itself, and draws no bubble of these nor reads one aloud.
 pub fn hush(app: &mut App) {
     // No list yet, and what the last launch wrote still holds.

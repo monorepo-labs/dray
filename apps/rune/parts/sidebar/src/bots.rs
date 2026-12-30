@@ -640,7 +640,9 @@ mod tests {
     fn a_drop_in_a_space_leaves_the_bots_it_hides_where_they_are() {
         let mut app = placed(&[0, 1, 2, 3]);
         app.answers(&[("set_bot_order", json!(null))]);
-        app.store.bots[1].space = Some("Play".into());
+        for bot in &mut app.store.bots {
+            bot.space = (bot.id != "b1").then(|| "Work".into());
+        }
         app.prefs.set("ade.spaces", json!(["Work"]));
         app.prefs.set("ade.space", "Work");
         move_bot(&mut app, "b3", 0);

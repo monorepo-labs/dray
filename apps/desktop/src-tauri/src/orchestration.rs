@@ -3936,7 +3936,8 @@ async fn create_bot(create: dray_proto::CreateBot, caller: Option<&Caller>, app:
         false => None,
     };
     let harness = first_pick.as_ref().map(|p| p.harness);
-    let bot = bots::create_bot_on(create.name, Some(avatar), first_pick).await?;
+    // Which space is up is the app's to know, so one made here is in none.
+    let bot = bots::create_bot_on(create.name, Some(avatar), None, first_pick).await?;
     crate::analytics::bot_created(harness, "cli");
     app.emit(bots::BOTS_CHANGED, ()).ok();
     Ok(Response::Bot { bot: bots::summary(bot).await })

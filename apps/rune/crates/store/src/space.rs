@@ -71,20 +71,21 @@ pub fn of_bot(bot: &Bot) -> Option<&str> {
     bot.space.as_deref().filter(|s| !s.is_empty())
 }
 
-/// Whether `space` shows a bot: its own does, and one nobody filed is in all.
-pub fn shows_bot(bot: &Bot, space: Option<&str>) -> bool {
-    space.is_none() || of_bot(bot).is_none_or(|own| space == Some(own))
+/// Whether `space` shows what is filed under `own`: a bot, or a session that
+/// goes with one. Filed under none, it shows with every space up at once alone.
+pub fn holds_own(own: Option<&str>, space: Option<&str>) -> bool {
+    space.is_none() || own == space
 }
 
-/// The space of each session that goes where a filed bot does: the bot's chat
-/// and all it started, whatever project they are in. The rest go by project.
-pub fn homes<'a>(bots: &'a [Bot], items: &[&'a SessionIndexItem]) -> HashMap<&'a str, &'a str> {
-    if !bots.iter().any(|b| of_bot(b).is_some()) {
+/// The space of each session that goes where a bot does: the bot's chat and all
+/// it started, whatever project they are in. The rest go by project.
+pub fn homes<'a>(bots: &'a [Bot], items: &[&'a SessionIndexItem]) -> HashMap<&'a str, Option<&'a str>> {
+    if bots.is_empty() {
         return HashMap::new();
     }
     let by_id: HashMap<&str, &SessionIndexItem> = items.iter().map(|i| (i.session_id.as_str(), *i)).collect();
     let find = |id: &str| by_id.get(id).copied();
-    let home = |i: &&'a SessionIndexItem| Some((i.session_id.as_str(), of_bot(bots::owner_by(bots, i, find)?)?));
+    let home = |i: &&'a SessionIndexItem| Some((i.session_id.as_str(), of_bot(bots::owner_by(bots, i, find)?)));
     items.iter().filter_map(home).collect()
 }
 
@@ -249,15 +250,15 @@ mod tests {
     }
 
     #[test]
-    fn a_filed_bot_shows_in_its_space_and_an_unfiled_one_in_all() {
-        assert!(shows_bot(&bot(Some("Work")), Some("Work")));
-        assert!(!shows_bot(&bot(Some("Work")), Some("Personal")));
-        assert!(shows_bot(&bot(Some("Work")), None));
-        assert!(shows_bot(&bot(None), Some("Work")) && shows_bot(&bot(Some("")), Some("Work")));
+    fn a_bot_shows_in_its_space_and_one_in_none_under_all_alone() {
+        let shows = |own, space| holds_own(of_bot(&bot(own)), space);
+        assert!(shows(Some("Work"), Some("Work")) && !shows(Some("Work"), Some("Personal")));
+        assert!(!shows(None, Some("Work")) && !shows(Some(""), Some("Work")));
+        assert!(shows(Some("Work"), None) && shows(None, None));
     }
 
     #[test]
-    fn a_filed_bots_sessions_go_with_it_whatever_their_project() {
+    fn a_bots_sessions_go_with_it_whatever_their_project() {
         let item = |id: &str, cwd: &str, parent: Option<&str>| SessionIndexItem {
             cwd: cwd.into(),
             project_path: cwd.into(),
@@ -274,9 +275,10 @@ mod tests {
         let bots = [bot(Some("Personal"))];
         let homes = homes(&bots, &items);
         for id in ["chat", "task", "sub"] {
-            assert_eq!(homes.get(id), Some(&"Personal"), "{id}");
+            assert_eq!(homes.get(id), Some(&Some("Personal")), "{id}");
         }
         assert_eq!(homes.get("own"), None);
-        assert!(super::homes(&[bot(None)], &items).is_empty());
+        assert_eq!(super::homes(&[bot(None)], &items).get("task"), Some(&None));
+        assert!(super::homes(&[], &items).is_empty());
     }
 }

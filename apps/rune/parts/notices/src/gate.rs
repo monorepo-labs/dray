@@ -7,6 +7,7 @@ use std::collections::HashMap;
 
 use ui_base::dray_core::projects::Project;
 use ui_base::dray_core::store::SessionIndexItem;
+use ui_base::store::space::holds_own;
 use ui_base::{App, Cover, NoticeKind};
 
 /// A path nobody knows is refused while a space is up: a notice names the
@@ -38,11 +39,11 @@ fn shown_path(path: &str) -> &str {
     rest.find('/').map_or("", |at| &rest[at..])
 }
 
-/// Whether a card may name `session` in the space that is up: a filed bot's
-/// goes where the bot does, any other where the project at `path` does.
+/// Whether a card may name `session` in the space that is up: a bot's goes
+/// where the bot does, any other where the project at `path` does.
 pub fn here(app: &App, session: &str, path: Option<&str>) -> bool {
     match app.store.home(session) {
-        Some(own) => app.space().is_none_or(|s| s == own),
+        Some(own) => holds_own(own, app.space()),
         None => allowed_in_space(&app.store.projects, app.space(), path),
     }
 }

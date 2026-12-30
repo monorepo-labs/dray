@@ -28,7 +28,7 @@ pub fn taggable<'a>(app: &'a App, session: Option<&str>, cwd: Option<&str>) -> V
             let path = &s.project_path;
             let ours = project.is_none_or(|p| p == project_key(app, path));
             let here = |space| match homes.get(s.session_id.as_str()) {
-                Some(own) => *own == space,
+                Some(own) => *own == Some(space),
                 None => projectless(path) || space_of(app, path) == Some(space),
             };
             ours && space.is_none_or(here)

@@ -1208,13 +1208,17 @@ impl App {
 
     /// Whether the space that is up shows `bot`.
     pub fn shows_bot(&self, bot: &Bot) -> bool {
-        space::shows_bot(bot, self.space())
+        space::holds_own(space::of_bot(bot), self.space())
     }
 
     /// The bots of the space that is up, in the reader's order.
     pub fn bots_here(&self) -> Vec<&Bot> {
         let space = self.space();
-        self.store.bots.iter().filter(|b| space::shows_bot(b, space)).collect()
+        self.store
+            .bots
+            .iter()
+            .filter(|b| space::holds_own(space::of_bot(b), space))
+            .collect()
     }
 
     /// Whether anything may be said out loud about a session in the space that is up.

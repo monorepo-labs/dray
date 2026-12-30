@@ -13,19 +13,21 @@ A space only changes what you see. Every session in every space keeps running.
 
 Open Settings (`⌘,`) → **Spaces** and click **New space**. Type a name and click **Create**, or press `⏎`.
 
-## File a project into a space
-
-In Settings → **Spaces**, the **Projects** list shows every attached project. Each row has a menu reading **No space** or the space's name. Pick a space from it. A project belongs to one space at most.
-
-A project you attach starts with no space. It shows under **All Spaces** until you file it. So attach new projects from **All Spaces**, then file them: attached while a space is up, the project is not in that space, and the composer drops it at once.
-
 ## File a bot into a space
 
-The **Bots** list, under **Projects**, shows every bot on every connected machine, with the same menu. A bot belongs to one space at most.
+In Settings → **Spaces**, the **Bots** list shows every bot on every connected machine. Each row has a menu reading **No space** or the space's name. Pick a space from it. A bot belongs to one space at most.
 
-A bot with **No space** shows in every space. File it, and it shows only in that space and under **All Spaces**. Its tasks go with it, whatever project they are in.
+A bot shows only in its space and under **All Spaces**. One with **No space** shows under **All Spaces** alone. Its tasks go with it, whatever project they are in.
 
-A bot with no menu is on a machine whose Dray is too old to file it. [Update that machine](/server) to get one.
+A bot made with **New bot** while a space is up goes into that space. Made in **All Spaces**, from a phone or with `dray bot new`, it starts with no space.
+
+A bot with no menu is on a machine whose Dray is too old to file it, so it shows under **All Spaces** alone. [Update that machine](/server) to get one.
+
+## File a project into a space
+
+In Settings → **Spaces**, the **Projects** list, under **Bots**, shows every attached project, with the same menu. A project belongs to one space at most.
+
+A project you attach starts with no space. It shows under **All Spaces** until you file it. So attach new projects from **All Spaces**, then file them: attached while a space is up, the project is not in that space, and the composer drops it at once.
 
 ## Switch spaces
 
@@ -36,13 +38,13 @@ When the sidebar is folded to its [icon rail](/using-dray/sessions#the-icon-rail
 When you switch:
 
 - The sidebar lists only sessions in that space's projects, plus tasks with no project.
-- The sidebar lists only that space's bots, plus bots with no space.
+- The sidebar lists only that space's bots.
 - The project filter goes back to **All Projects**, and the composer's project picker lists only that space's projects.
 - If the composer's project is outside the space, it moves to one inside it.
 - If the open session or bot is outside the space, it closes.
 - `⌘⇧↑` / `⌘⇧↓` and the `&` session picker see only that space's sessions.
 
-**All Spaces** shows everything, including projects with no space.
+**All Spaces** shows everything, including projects and bots with no space.
 
 ## Rename, reorder or remove a space
 
@@ -56,7 +58,7 @@ Removing or renaming a space never touches projects, bots or sessions.
 
 ## Notifications
 
-While a space is up, sessions outside it stay quiet, a bot filed elsewhere and its tasks included. They raise no in-app card and no macOS notification when they finish or ask for something, and they are left out of the Feed. A bot filed elsewhere shows no message bubble in Dray Island either. Switch to their space, or to **All Spaces**, to see them.
+While a space is up, sessions outside it stay quiet, a bot outside it and its tasks included. They raise no in-app card and no macOS notification when they finish or ask for something, and they are left out of the Feed. A bot outside the space shows no message bubble in Dray Island either. Switch to their space, or to **All Spaces**, to see them.
 
 The Dock badge is the exception: it counts sessions in every space, since it names none of them.
 

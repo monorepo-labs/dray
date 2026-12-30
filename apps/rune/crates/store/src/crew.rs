@@ -283,7 +283,7 @@ impl Store {
         let item = self.session(id);
         let path = item.map(|i| i.project_path.as_str());
         let here = match self.home(id) {
-            Some(own) => space.is_none_or(|s| s == own),
+            Some(own) => space::holds_own(own, space),
             None => space::allows(&self.projects, space, path),
         };
         !left_to_parent(item, news) && here

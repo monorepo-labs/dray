@@ -190,7 +190,7 @@ pub fn change_space(app: &mut App, next: Option<String>, tx: &mut Tx) {
     if moved {
         flash(app, SPACES);
     }
-    // The composer's pick is `new-task`'s to move: a bot with no chat stays.
+    // The composer's pick is `new-task`'s to move.
     keep_in_space(app, tx);
 }
 
@@ -231,13 +231,13 @@ pub fn forget(app: &mut App, session: &str) {
 }
 
 /// Whether `session` may stay on screen: one known to be filed in another
-/// space may not. A filed bot's chat and its tasks go by the bot, an unfiled
-/// one's belong to every space, and one nobody can place is left alone.
+/// space, or in none, may not. A bot's chat and its tasks go by the bot, and one
+/// nobody can place is left alone.
 pub fn may_show(app: &App, session: &str) -> bool {
     let scope = Scope::of(app);
     let path = app.store.session(session).map(|s| s.project_path.as_str());
-    let any = || path.is_none_or(|p| scope.in_space(p)) || bots::in_tree(&app.store, session);
-    scope.by_bot(session).unwrap_or_else(any)
+    let by_project = || path.is_none_or(|p| scope.in_space(p));
+    scope.by_bot(session).unwrap_or_else(by_project)
 }
 
 /// Whether bot `id` may be opened. One nobody lists is left alone.
@@ -763,7 +763,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_space_puts_away_what_is_filed_elsewhere_but_never_a_bot() {
+    fn a_space_puts_away_what_is_filed_elsewhere() {
         let mut app = app();
         app.store.land_projects(projects(Some("Work")));
         app.answers(&[
@@ -781,7 +781,7 @@ pub(crate) mod tests {
         app.act(Action::Open("site".into()), &mut tx);
         assert_eq!(app.nav.page, Page::NewTask, "opened from a notice, say");
         app.act(Action::Open("bot-chat".into()), &mut tx);
-        assert_eq!(at(&app), task("bot-chat"));
+        assert_eq!(app.nav.page, Page::NewTask, "its bot is in no space");
         app.act(Action::Open("nobody-knows".into()), &mut tx);
         assert_eq!(at(&app), task("nobody-knows"), "left alone where it cannot be placed");
         crate::spaces::tap(&mut app, &mut tx);
@@ -789,7 +789,8 @@ pub(crate) mod tests {
     }
 
     /// Files the one bot, whose chat is `bot-chat`, and gives it `site`.
-    fn file_bot(app: &mut App, space: &str) {
+    fn file_bot<'a>(app: &mut App, space: impl Into<Option<&'a str>>) {
+        let space: Option<&str> = space.into();
         let path = app.store.bots[0].path.clone();
         app.store.land_bots(json!([
             { "id": "b", "name": "B", "path": path, "created": "2026-01-01T00:00:00Z", "space": space, "takesSpace": true },
@@ -824,6 +825,16 @@ pub(crate) mod tests {
         assert_eq!(at(&app), task("site"));
         change_space(&mut app, None, &mut tx);
         assert_eq!(at(&app), task("site"));
+
+        // In no space it is under All alone, a task in a project of this one too.
+        file_bot(&mut app, None);
+        assert!(may_show(&app, "site") && app.bots_here().len() == 1);
+        app.store
+            .land_projects(json!([{ "path": SITE, "name": "site", "space": "Home", "lastSelected": "" }]));
+        change_space(&mut app, Some("Home".into()), &mut tx);
+        assert_eq!(at(&app), (Page::NewTask, None, None));
+        assert!(!may_show(&app, "site") && app.bots_here().is_empty());
+        assert!(!drawn(&app).contains(&"site".to_string()));
     }
 
     #[test]
@@ -840,18 +851,6 @@ pub(crate) mod tests {
         app.store.retagging = false;
         crate::Sidebar.landed(&Read::Bots, &mut app, &mut Tx::default());
         assert_eq!(at(&app), (Page::NewTask, None, None));
-    }
-
-    #[test]
-    fn a_bot_with_no_chat_yet_stays_the_pick_in_every_space() {
-        let mut app = app();
-        app.store.land_projects(projects(Some("Work")));
-        let bot = app.store.bots[0].path.clone();
-        app.chats(|store| store.set_project(Some(bot.clone())));
-        change_space(&mut app, Some("Work".into()), &mut Tx::default());
-        assert_eq!(app.store.project.as_ref(), Some(&bot));
-        change_space(&mut app, None, &mut Tx::default());
-        assert_eq!(app.store.project, Some(bot));
     }
 
     #[test]

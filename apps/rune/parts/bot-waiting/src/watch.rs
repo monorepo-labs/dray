@@ -407,7 +407,7 @@ fn nudge(app: &mut App) {
 }
 
 /// One notice per bot, once new rows land on its card while the window is in the
-/// background, saying how many it draws. A bot filed in another space says none.
+/// background, saying how many it draws. A bot the space hides says none.
 fn tell(app: &mut App) {
     let bots: Vec<(String, String, String, bool, bool)> = chats(app)
         .iter()
