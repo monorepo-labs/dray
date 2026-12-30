@@ -294,18 +294,24 @@ async fn chat_of(cwd: &str) -> Vec<String> {
     crate::bots::chat_sessions(cwd).await.unwrap_or_default().into_iter().map(|i| i.session_id).collect()
 }
 
-/// `None` for a session that stays quiet: a hidden task's Done, which its bot
-/// reports, and any alert from a hidden task outside a bot's tree.
+/// Whether an alert is left to the bot `item` reports to: a hidden task's Done,
+/// or a routine run's, which sits in the bot's folder and would pass for its chat.
+fn left_to_bot(item: &store::SessionIndexItem, kind: &str) -> bool {
+    kind == "done" && (item.hidden || item.routine_run.is_some())
+}
+
+/// `None` for a session that stays quiet: a Done [`left_to_bot`], and any
+/// alert from a hidden task outside a bot's tree.
 async fn sender(session_id: &str, kind: &str) -> Option<Sender> {
     let item = store::get_session_index_item(session_id).await.ok().flatten()?;
+    if left_to_bot(&item, kind) {
+        return None;
+    }
     if let Some(bot) = crate::bots::bot_at(&item.cwd).await {
         let avatar = bot.avatar.as_ref();
         let face = json!({ "id": bot.id, "shape": avatar.map(|a| &a.shape), "hue": avatar.map(|a| a.hue), "colour": avatar.and_then(|a| a.colour.as_ref()) });
         let chat = chat_of(&item.cwd).await;
         return Some(Sender { name: bot.name, face: Some(face), open: None, chat });
-    }
-    if item.hidden && kind == "done" {
-        return None;
     }
     // A bot's task looks like any task, but its chat is the bot's.
     if let Some(chat) = crate::bots::bot_chat_of(&item).await {
@@ -528,6 +534,25 @@ mod tests {
         assert!(alert(&turn(Some("aborted_streaming")), None).is_none());
         assert_eq!(alert(&turn(None), None).unwrap()["body"], "Turn failed");
         assert_eq!(alert(&turn(None), Some("All green.\nDetails")).unwrap()["body"], "All green.");
+    }
+
+    #[test]
+    fn a_routine_run_leaves_its_done_to_the_bot_and_still_asks() {
+        let item = |hidden: bool, run: Option<&str>| -> store::SessionIndexItem {
+            serde_json::from_value(json!({
+                "sessionId": "s", "harness": "claude_code", "cwd": "/bots/b", "projectPath": "/bots/b",
+                "title": "s", "status": "idle", "hidden": hidden, "routineRun": run,
+                "created": "2026-01-01T00:00:00Z", "modified": "2026-01-01T00:00:00Z",
+                "archived": false, "pinned": false,
+            }))
+            .unwrap()
+        };
+        for run in [item(true, Some("r1")), item(false, Some("r1"))] {
+            assert!(left_to_bot(&run, "done"));
+            assert!(!left_to_bot(&run, "permission"));
+            assert!(!left_to_bot(&run, "question"));
+        }
+        assert!(!left_to_bot(&item(false, None), "done"), "the bot's own chat");
     }
 
     #[test]
