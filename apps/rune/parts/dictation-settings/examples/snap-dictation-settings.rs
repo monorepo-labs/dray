@@ -94,6 +94,7 @@ fn main() {
         "nothing-installed",
         "selected-and-downloading",
         "a-language",
+        "a-language-longest",
         "a-language-downloading",
         "no-microphone",
         "microphone-picked",

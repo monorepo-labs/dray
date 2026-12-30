@@ -38,6 +38,19 @@
    }
   }
  },
+ "a-language-longest": {
+  "machines": {
+   "local": {
+    "installed": [
+     "parakeet-unified-en-0.6b",
+     "tinyasr"
+    ],
+    "selectedModel": "tinyasr",
+    "language": "uz-Latin-Russian",
+    "ready": true
+   }
+  }
+ },
  "a-language-downloading": {
   "machines": {
    "local": {

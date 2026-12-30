@@ -436,14 +436,15 @@ impl ModelRow<'_> {
         let words = col()
             .grow(1.0)
             .shrink()
+            // A count and its link, whatever a language beside them asks for.
+            .min_w(92.0)
             .gap(4.0)
             .child(
                 row()
                     .gap(8.0)
                     .items_center()
                     .child(name)
-                    .children(self.recommended.then(|| badge(look)))
-                    .children(language),
+                    .children(self.recommended.then(|| badge(look))),
             )
             .child(match self.got {
                 Some(got) => bar(look, got),
@@ -475,7 +476,7 @@ impl ModelRow<'_> {
         }
         e.child(tile.build(look))
             .child(words)
-            .child(self.controls(look, pickable))
+            .child(self.controls(look, pickable, language))
     }
 
     /// Languages first: they decide whether the model is any use at all, the
@@ -519,10 +520,12 @@ impl ModelRow<'_> {
             .child(quiet(&format_size(self.model.size_bytes)))
     }
 
-    fn controls(&self, look: &Look, pickable: bool) -> El {
+    /// `language` goes first, so the scores and the button keep their columns.
+    fn controls(&self, look: &Look, pickable: bool, language: Option<El>) -> El {
         let c = &look.c;
         let name = &self.model.name;
-        let mut e = row().gap(12.0).items_center();
+        // Only the language gives way in a narrow window.
+        let mut e = row().shrink().gap(12.0).items_center();
         // Inside the row's own target, so a press between its buttons picks nothing.
         if pickable {
             e = e.on_press(|_: &mut App| {}).focusable(false).role("group");
@@ -538,7 +541,10 @@ impl ModelRow<'_> {
                 &lucide::X,
                 &format!("Cancel downloading {name}"),
             );
-            return e.child(percent).child(stop.on_press(self.on(state::cancel_download)));
+            return e
+                .children(language)
+                .child(percent)
+                .child(stop.on_press(self.on(state::cancel_download)));
         }
         if self.installed && self.confirming {
             // Asked in the row: a dialog would take the whole window over a file
@@ -552,6 +558,7 @@ impl ModelRow<'_> {
             return e.child(ask.small().build(look, delete, move |app, _| settle(app)));
         }
         e = e
+            .children(language)
             .child(score(look, "Speed", &lucide::ZAP, self.model.speed))
             .child(score(look, "Accuracy", &lucide::CROSSHAIR, self.model.accuracy));
         e.child(if self.installed {
@@ -571,7 +578,7 @@ impl ModelRow<'_> {
     }
 }
 
-/// What `model` is told to expect, beside its name. Its menu holds every
+/// What `model` is told to expect, ahead of its scores. Its menu holds every
 /// language it has a pack for, and a pick fetches the one it needs.
 fn language(app: &App, server: &str, model: &Model, picked: &str) -> El {
     if app.menu(LANGUAGE).is_some() {
@@ -592,7 +599,7 @@ fn language(app: &App, server: &str, model: &Model, picked: &str) -> El {
             At::Key(LANGUAGE.into(), Side::Bottom),
             items.map(Into::into).collect(),
         );
-        float(app, menu.min_width(224.0).max_height(320.0));
+        float(app, menu.min_width(224.0).max_height(320.0).align_end());
     }
     let name = model
         .picks
@@ -600,13 +607,10 @@ fn language(app: &App, server: &str, model: &Model, picked: &str) -> El {
         .find(|l| l.code == picked)
         .map_or(picked, |l| &l.name);
     let open = app.menu(LANGUAGE).is_some();
-    let select = select(app.look(), LANGUAGE, name, open, app.look().c.muted_foreground);
-    // Taller than the name by design, but the row keeps the others' height.
-    row()
-        .h(type_::UI.line_height)
+    // Wider, the longest names would push the size under the model's name to a second line.
+    select(app.look(), LANGUAGE, name, open, app.look().c.muted_foreground)
+        .max_w(176.0)
         .shrink()
-        .items_center()
-        .child(select.h(22.0))
 }
 
 /// A pick closes a question open on another row, so the red button never
