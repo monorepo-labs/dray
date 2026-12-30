@@ -62,8 +62,6 @@ reads:
 - **A finished routine no longer notifies your phone by itself.** Only its
   bot's message does.
 - **Antigravity can run `dray` commands in Auto on a Mac.**
-- **A subagent cut off when its task stopped is now recorded as stopped** once
-  you resume the task.
 
 ## 0.54.1 · 2026-12-29
 
