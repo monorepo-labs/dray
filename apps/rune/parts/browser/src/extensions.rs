@@ -1,4 +1,4 @@
-//! The extensions installed: Settings' list of them, with a field for a store link, and a page for
+//! The extensions installed: Settings' list of them, with a dialog for a store link, and a page for
 //! each; and in the browser bar the pinned ones, the menu of all and, on an extension's page in the
 //! store, the button that adds it. A popup comes up under its extension's icon.
 
@@ -8,7 +8,8 @@ use serde_json::{Value, json};
 use ui_base::format::format_bytes;
 use ui_base::icons::{dray, lucide};
 use ui_base::kit::{
-    At, Button, Entry, Item, Menu, SHADOW_MD, Size, Variant, input, menu_trigger, popover_surface, shadows, switch,
+    At, Button, Dialog, Entry, Item, Menu, SHADOW_MD, Size, Variant, input, menu_trigger, popover_surface, shadows,
+    switch,
 };
 use ui_base::theme::Theme;
 use ui_base::{App, Reply, error_text, radius, type_};
@@ -57,6 +58,8 @@ pub struct Review {
 /// The one being added, and the one asked about.
 #[derive(Default)]
 pub struct Adding {
+    /// The dialog for a link is up.
+    pub pasting: bool,
     pub link: TextEdit,
     pub review: Option<Review>,
     /// A download, or a change to the list, is on its way.
@@ -94,8 +97,14 @@ fn change(app: &mut App, cmd: &'static str, args: Value) {
         let adding = adding(app);
         adding.busy = false;
         match (adding.at.take(), reply) {
-            (_, Ok(list)) => land(app, Ok(list)),
-            (None, Err(e)) => adding.error = Some(error_text(&e)),
+            (_, Ok(list)) => {
+                (adding.pasting, adding.link) = (false, TextEdit::default());
+                land(app, Ok(list));
+            }
+            (None, Err(e)) => {
+                adding.error = Some(error_text(&e));
+                read(app);
+            }
             (Some(session), Err(e)) => drop(web(app).errors.insert(session, error_text(&e))),
         }
     });
@@ -117,9 +126,9 @@ fn fetch(app: &mut App, link: String, at: Option<String>) {
         move |app, reply, _| {
             let now = adding(app);
             now.busy = false;
-            // Another was typed since, or the page was left.
-            if now.at != at || at.is_none() && now.link.text.trim() != link {
-                return leave(app);
+            // Another was typed since, or the page or the dialog was left.
+            if now.at != at || at.is_none() && !(now.pasting && now.link.text.trim() == link) {
+                return forget(app);
             }
             match (reply.map(|review| Review::deserialize(&review).ok()), at) {
                 (Ok(review), _) => now.review = review,
@@ -142,6 +151,10 @@ fn leave(app: &mut App) {
         details,
         ..Adding::default()
     };
+    forget(app);
+}
+
+fn forget(app: &mut App) {
     app.call("browser_extension_leave", json!({}), |_, _, _| {});
 }
 
@@ -186,10 +199,21 @@ pub fn section(app: &App) -> El {
     let (none, unread) = (Adding::default(), Web::default());
     let adding_ = app.part::<Adding>().unwrap_or(&none);
     let w = app.part::<Web>().unwrap_or(&unread);
-    let top = match &adding_.review {
-        Some(review) if adding_.at.is_none() => asks(app, look, review, adding_.busy),
-        _ => link(look, adding_),
-    };
+    let paste = Button::new("extensions/paste")
+        .label("Paste a link")
+        .icon(&lucide::PLUS)
+        .variant(Variant::Ghost)
+        .size(Size::Sm)
+        .muted()
+        .build(look)
+        .pl(9.0)
+        .on_press(|app: &mut App| {
+            let now = adding(app);
+            (now.pasting, now.at, now.review, now.error) = (true, None, None, None);
+        });
+    if adding_.pasting {
+        dialog(app, look, adding_);
+    }
     let store = link_to(
         "extensions/store".into(),
         glyph_tile(look, &dray::GLOBE),
@@ -198,8 +222,10 @@ pub fn section(app: &App) -> El {
         look,
     );
     let rows = w.extensions.iter().map(|e| installed(app, look, e, adding_));
-    let list = card(look, [top, store].into_iter().chain(rows));
-    Section::new("Extensions").child(list).build(look)
+    let list = card(look, std::iter::once(store).chain(rows));
+    let error = adding_.error.as_ref().filter(|_| !adding_.pasting);
+    let list = Section::new("Extensions").action(paste).child(list).build(look);
+    col().gap(4.0).child(list).children(error.map(|why| wrong(look, why)))
 }
 
 /// Told as Settings' tab goes, whichever of its pages was up.
@@ -328,39 +354,67 @@ fn remove_now(app: &mut App, id: &str) {
 
 fn on_switch(look: &Theme, e: &Extension, key: &str) -> El {
     let (id, on) = (e.id.clone(), !e.on);
-    switch(look, key, &format!("Turn on {}", e.name), e.on)
-        .on_press(move |app: &mut App| change(app, "browser_extension_set", json!({ "id": id, "on": on })))
+    switch(look, key, &format!("Turn on {}", e.name), e.on).on_press(move |app: &mut App| {
+        if adding(app).busy {
+            return;
+        }
+        // Read again on a refusal, which puts it back.
+        web(app)
+            .extensions
+            .iter_mut()
+            .filter(|e| e.id == id)
+            .for_each(|e| e.on = on);
+        change(app, "browser_extension_set", json!({ "id": id, "on": on }));
+    })
 }
 
-fn link(look: &Theme, adding_: &Adding) -> El {
-    let field = input(look, FIELD, &adding_.link, "Chrome Web Store link", |field| {
+/// Where a store link is pasted, and then what its extension asks for.
+fn dialog(app: &App, look: &Theme, now: &Adding) {
+    let review = now.review.as_ref().filter(|_| now.at.is_none());
+    let dialog = Dialog::new("extensions/dialog", "Paste a link").width(440.0).no_cross();
+    let dialog = match review {
+        // A row has its own padding, and the dialog's edge is where its words start.
+        Some(review) => {
+            let (row, buttons) = question(app, look, review, now.busy);
+            let row = row.build(look).key("extensions/asks").mx(-8.0);
+            dialog.child(row).footer([buttons])
+        }
+        None => link(look, dialog, now),
+    };
+    app.float(|layer| dialog.build(look, layer, |app: &mut App, _: &mut Tx| leave(app)));
+}
+
+fn link(look: &Theme, dialog: Dialog, now: &Adding) -> Dialog {
+    let field = input(look, FIELD, &now.link, "Chrome Web Store link", |field| {
         field
             .label("Chrome Web Store link")
             .font(type_::UI)
+            .autofocus()
             .on_edit(|app: &mut App| &mut adding(app).link)
             .on_submit(|app: &mut App, _| fetch_typed(app))
     });
+    let cancel = Button::new("extensions/cancel").label("Cancel").variant(Variant::Ghost);
     let add = Button::new("extensions/fetch")
-        .label(if adding_.busy { "Adding…" } else { "Add" })
-        .font(type_::medium(type_::UI))
-        .disabled(adding_.busy || adding_.link.text.trim().is_empty())
-        .build(look)
-        .on_press(|app: &mut App| fetch_typed(app));
-    let line = row()
-        .gap(8.0)
-        .items_center()
-        .child(field.grow(1.0).min_w(0.0))
-        .child(add);
-    col()
+        .label(if now.busy { "Adding…" } else { "Add" })
+        .disabled(now.busy || now.link.text.trim().is_empty());
+    let field = col()
         .key("extensions/add")
-        .padding(8.0)
         .gap(4.0)
-        .child(line)
-        .children(adding_.error.as_ref().map(|why| wrong(look, why)))
+        .child(field)
+        .children(now.error.as_ref().map(|why| wrong(look, why)));
+    dialog.child(field).footer([
+        cancel.build(look).on_press(|app: &mut App| leave(app)),
+        add.build(look).on_press(|app: &mut App| fetch_typed(app)),
+    ])
 }
 
-/// What the extension may do, and yes or no to it.
+/// What the extension may do, and yes or no to it, in one row.
 fn asks(app: &App, look: &Theme, review: &Review, busy: bool) -> El {
+    let (row, buttons) = question(app, look, review, busy);
+    row.asking(review.works).child(buttons).build(look)
+}
+
+fn question(app: &App, look: &Theme, review: &Review, busy: bool) -> (CardRow, El) {
     let title = format!("{} {}", review.name, review.version);
     let row = CardRow::new(title)
         .icon(tile(app, look, review.icon.as_deref()))
@@ -373,18 +427,16 @@ fn asks(app: &App, look: &Theme, review: &Review, busy: bool) -> El {
             .variant(Variant::Ghost)
             .size(Size::Sm);
         let close = close.build(look).on_press(|app: &mut App| leave(app));
-        return row.detail("This extension can't run here").child(close).build(look);
+        return (row.detail("This extension can't run here"), close);
     }
     let token = review.token.clone();
     let yes = move |app: &mut App, _: &mut Tx| {
         let now = adding(app);
-        (now.review, now.link, now.busy) = (None, TextEdit::default(), false);
+        (now.review, now.busy) = (None, false);
         change(app, "browser_extension_add", json!({ "token": token }));
     };
     let ask = CancelOrConfirm::new("extensions/ask", verb).harmless().busy(busy);
-    row.asking(true)
-        .child(ask.build(look, yes, |app, _| leave(app)))
-        .build(look)
+    (row, ask.build(look, yes, |app, _| leave(app)))
 }
 
 fn installed(app: &App, look: &Theme, e: &Extension, adding_: &Adding) -> El {

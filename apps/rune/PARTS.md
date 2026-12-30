@@ -734,9 +734,10 @@ The browser's own chrome: tabs, address bar, start page, device bar, Settings' t
 - `NewTaskBrowser` (`crates/base`) is the New task page's browser. The task sent from there takes its id on `Sending`, and its tabs with it; a failed send gives it back.
 - **Extensions** are the reader's alone. `crates/pages/src/extensions.rs` fetches one from the Chrome Web Store, checks that the store signed it and says what it may do; `src/engine/extend.rs` answers `browser_extension*` and opens the tabs one asks for; `src/extensions.rs` is Settings' list and each one's page, and in the bar the pinned ones, the menu of all and the popup.
   - One that is on runs in every profile, a task's new one included, and keeps apart what it saves in each.
-  - Any change to the list starts the engine again, which reloads open pages: Chromium turns one off by uninstalling it, and would delete all it saved. It is refused during a recording.
+  - **A change to the list loads no page again** (`Pages::run_extensions`): a page keeps what it has of an extension until the reader loads it again, as in Chrome. With no page open the engine starts again instead.
+  - In Settings a store link is pasted in a dialog (`Adding::pasting`), which then asks.
   - **On an extension's store page the bar has Add to Dray** (`offer`), with the question under it. It is in the bar and not in the page, where an agent could press it. An agent can open a store page, but not read it or act on it. What was asked in the bar is `Adding::at`; Settings never shows it.
-  - Pins are `pinned-extensions.json` beside the list, so no engine start is needed for one.
+  - Pins are `pinned-extensions.json` beside the list, which the engine never hears of.
   - **A page an extension filled a password into is closed to agents** until it is left (`Tab::filled`, `FILLED` in `crates/base/src/pages.rs`). They see its site and nothing more. A recording of it ends there, as the reader has to see the page to send the form. The engine is what holds them off; the app refuses first, to say why. In a page an agent ran `eval` in, the fill is what is refused, and the bar says to reload.
   - An agent sees none of it. `lend.rs` leaves out an extension's tabs, and the engine refuses its pages, its frames and a picture with one in it.
   - Left: updates (the store link again takes the newest), their keyboard shortcuts, side panels, notifications and rows in the page menu, and apps they talk to on the computer.

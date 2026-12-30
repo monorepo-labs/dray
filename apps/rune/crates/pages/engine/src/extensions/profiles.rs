@@ -4,10 +4,13 @@
 //! Chromium tells of every profile's targets on that pipe, and loads an extension into whichever
 //! profile it calls the last used. So this hands each message to the host it is for, and lets one
 //! profile at a time send its `Extensions.*` commands.
+//!
+//! The app says which extensions there are and which are on ([`Profiles::want`]), whenever that
+//! changes, and each profile goes there by itself: no page loads again for it.
 
 #![forbid(unsafe_code)]
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
@@ -18,15 +21,18 @@ use cef::{Browser, ImplBrowser, ImplBrowserHost, RequestContext};
 use serde_json::{Value, json};
 
 use super::context_menus::{ExtensionContextMenuCatalog, MenuTarget};
-use super::integrity::{StartupExtensions, cleanup_staged_dir};
+use super::integrity::{ExtensionCandidate, StartupExtensions, VerifiedExtension, verify_candidates_parallel};
 use super::manifest::{extension_id_from_target_url, is_extension_scheme};
 use super::pipe::{CdpPipe, PipeInbound};
+use super::switch;
 use super::web_nav::WebNavSignal;
 use super::{ExtEffect, ExtensionActionSnapshot, ExtensionHost, ShimMetrics};
 use crate::dray;
 
 /// How long Chromium has to answer an `Extensions.*` command before another profile may go.
 const COMMAND_WAIT: Duration = Duration::from_secs(15);
+/// How long one step of a change may take in a profile before it counts as failed.
+const STEP_WAIT: Duration = Duration::from_secs(20);
 /// The most of the pipe's messages taken at a time, as many as it holds.
 const AT_ONCE: usize = 256;
 /// Targets that wait for their profile to be known.
@@ -121,14 +127,125 @@ struct Open {
     /// Chromium's name for the profile, asked of an empty page in it.
     id: Option<String>,
     asked: Option<Browser>,
-    /// Its host was given the extensions to load.
+    /// Its host was told which extensions there are.
     fed: bool,
+    /// Its pages waited for what is on now, so a change from here on is one the reader made.
+    up: bool,
+    has: HashMap<String, Has>,
+    doing: HashMap<String, Doing>,
+    switch: Switch,
 }
 
-/// An extension being turned on or off in each open profile. The app hears of it once.
-struct Change {
-    waiting: BTreeSet<String>,
-    error: Option<String>,
+/// What a profile has of an extension: the copy that runs, or that couldn't be loaded, or one
+/// Chromium knows and keeps off.
+#[derive(PartialEq)]
+enum Has {
+    On(PathBuf),
+    Off,
+    Failed(PathBuf),
+}
+
+/// One step of a change to an extension in a profile.
+struct Doing {
+    step: Step,
+    /// The copy that is to run after it.
+    files: PathBuf,
+    since: Instant,
+    /// The page that turns it on or off.
+    page: Option<Browser>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Step {
+    Load,
+    TurnOn,
+    /// With what [`ExtensionHost::left`] takes.
+    TurnOff(i64),
+    Remove,
+}
+
+impl Step {
+    fn turns(self) -> bool {
+        matches!(self, Self::TurnOn | Self::TurnOff(_))
+    }
+}
+
+/// The extension of ours that turns the others on and off. A profile has it for that long.
+#[derive(PartialEq)]
+enum Switch {
+    None,
+    Loading,
+    Loaded(String),
+}
+
+/// What an answer to a command of [`Profiles`]' own is to.
+enum Asked {
+    Switch,
+    Removed(String),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Want {
+    On,
+    Off,
+    Gone,
+}
+
+/// An extension the app named since the engine started.
+struct Known {
+    want: Want,
+    /// The sum of the files the app means.
+    sum: String,
+    /// A copy of them, once they were found to be those.
+    files: Option<VerifiedExtension>,
+}
+
+impl Known {
+    fn new(sum: String) -> Self {
+        Self { want: Want::On, sum, files: None }
+    }
+
+    fn ready(&self) -> Option<&VerifiedExtension> {
+        self.files.as_ref().filter(|f| f.sha256 == self.sum)
+    }
+}
+
+/// Checks extensions' files and copies them to where Chromium loads them from, off this thread.
+/// [`Profiles::checked`] takes what comes of it.
+pub fn check(all: Vec<ExtensionCandidate>, root: Option<PathBuf>, events: Sender<crate::Event>) {
+    if all.is_empty() {
+        return;
+    }
+    let work = move || {
+        let checked = verify_candidates_parallel(all, root.as_deref());
+        let _ = events.send(crate::Event::ExtensionsVerified(checked));
+    };
+    let _ = std::thread::Builder::new().name("engine-ext-verify".into()).spawn(work);
+}
+
+/// Where a profile says which version of an extension it has: Chromium forgets, as each start loads
+/// a copy of its own.
+fn seen(folder: &str, ext_id: &str) -> Option<PathBuf> {
+    dray::folder(folder).map(|dir| dir.join("dray-extensions").join(ext_id))
+}
+
+fn note_seen(folder: &str, ext_id: &str, version: Option<String>) {
+    let Some(file) = seen(folder, ext_id) else { return };
+    let done = match version {
+        Some(version) if std::fs::read_to_string(&file).is_ok_and(|was| was == version) => Ok(()),
+        // Whole or not at all: the engine may be stopped at any moment.
+        Some(version) => file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| {
+            let new = file.with_extension("new");
+            std::fs::write(&new, version)?;
+            std::fs::rename(&new, &file)
+        }),
+        None => std::fs::remove_file(&file),
+    };
+    if let Err(e) = done
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        eprintln!("extension {ext_id} in {folder}: {e}");
+    }
 }
 
 enum Route {
@@ -145,12 +262,14 @@ pub struct Profiles {
     inbound: Receiver<PipeInbound>,
     wake: Arc<AtomicBool>,
     events: Sender<crate::Event>,
-    stub_dirs: HashMap<String, PathBuf>,
-    stub_root: Option<PathBuf>,
+    /// Where the copies are that Chromium loads.
+    root: Option<PathBuf>,
     gate: Arc<Mutex<Gate>>,
-    startup: Option<StartupExtensions>,
-    /// Turned off since the engine started.
-    off: HashSet<String>,
+    known: BTreeMap<String, Known>,
+    /// What was there as the engine started has been checked.
+    started: bool,
+    /// Commands of its own that wait for their answer, with the profile each went to.
+    commands: HashMap<i64, (String, Asked)>,
     open: BTreeMap<String, Open>,
     /// The profile the reader is at, which a click on an extension is for.
     front: Option<String>,
@@ -158,7 +277,6 @@ pub struct Profiles {
     sessions: HashMap<String, String>,
     tabs: HashMap<u64, String>,
     early: Vec<Value>,
-    changes: HashMap<(String, bool), Change>,
     late: Effects,
     next_id: i64,
     opened: i64,
@@ -169,8 +287,8 @@ impl Profiles {
         pipe: CdpPipe,
         inbound: Receiver<PipeInbound>,
         wake: Arc<AtomicBool>,
-        stub_dirs: HashMap<String, PathBuf>,
-        stub_root: Option<PathBuf>,
+        asked: Vec<(String, String)>,
+        root: Option<PathBuf>,
         events: Sender<crate::Event>,
     ) -> Self {
         Self {
@@ -178,17 +296,16 @@ impl Profiles {
             inbound,
             wake,
             events,
-            stub_dirs,
-            stub_root,
+            root,
             gate: Arc::default(),
-            startup: None,
-            off: HashSet::new(),
+            started: asked.is_empty(),
+            known: asked.into_iter().map(|(id, sum)| (id, Known::new(sum))).collect(),
+            commands: HashMap::new(),
             open: BTreeMap::new(),
             front: None,
             sessions: HashMap::new(),
             tabs: HashMap::new(),
             early: Vec::new(),
-            changes: HashMap::new(),
             late: Vec::new(),
             // 1 went out as the pipe was made.
             next_id: 2,
@@ -202,7 +319,9 @@ impl Profiles {
             let Some(context) = context else { return true };
             self.start(folder, context);
         }
-        self.open.get(folder).is_some_and(|p| p.fed && p.host.pending_startup_loads.is_empty())
+        let Some(open) = self.open.get_mut(folder) else { return false };
+        open.up |= open.fed && open.doing.is_empty();
+        open.up
     }
 
     fn start(&mut self, folder: &str, mut context: RequestContext) {
@@ -210,7 +329,7 @@ impl Profiles {
         let pipe = HostPipe { pipe: self.pipe.clone(), gate: self.gate.clone(), folder: folder.to_owned() };
         let storage = dray::folder(folder).map(|dir| dir.join("opencode-ext-menus"));
         let mut host =
-            ExtensionHost::new(pipe, rx, Arc::default(), self.stub_dirs.clone(), self.stub_root.clone(), storage);
+            ExtensionHost::new(pipe, rx, Arc::default(), HashMap::new(), self.root.clone(), storage);
         host.next_cdp_id = IDS * (1 + self.opened % ID_RANGES);
         self.opened += 1;
         dray::in_context(&context, || {
@@ -220,7 +339,18 @@ impl Profiles {
         let asked = dray::ask_context_id(folder, &mut context, self.events.clone());
         self.open.insert(
             folder.to_owned(),
-            Open { host, inbound: tx, context, id: None, asked, fed: false },
+            Open {
+                host,
+                inbound: tx,
+                context,
+                id: None,
+                asked,
+                fed: false,
+                up: false,
+                has: HashMap::new(),
+                doing: HashMap::new(),
+                switch: Switch::None,
+            },
         );
     }
 
@@ -228,19 +358,13 @@ impl Profiles {
     pub fn close(&mut self, folder: &str) {
         let Some(gone) = self.open.remove(folder) else { return };
         close(gone.asked);
-        for dir in gone.host.extensions.values().filter_map(|e| e.staged_dir.as_deref()) {
-            cleanup_staged_dir(dir);
-        }
+        gone.doing.into_values().for_each(|d| close(d.page));
+        self.commands.retain(|_, (f, _)| f != folder);
         self.gate.lock().unwrap().forget(folder);
         self.sessions.retain(|_, f| f != folder);
         self.tabs.retain(|_, f| f != folder);
         if self.front.as_deref() == Some(folder) {
             self.front = None;
-        }
-        let waiting: Vec<_> = self.changes.keys().cloned().collect();
-        for key in waiting {
-            let done = self.step_change(&key, folder, None);
-            self.late.extend(done);
         }
     }
 
@@ -264,81 +388,266 @@ impl Profiles {
         let effect = match effect {
             ExtEffect::FiltersReady => return None,
             ExtEffect::ActionUpdated(_) | ExtEffect::ExtensionsSynced(_) if !front => return None,
-            ExtEffect::IntegrityFailed { ext_id } if self.off.contains(&ext_id) => return None,
-            // The files were found whole, so the next start tries again.
-            ExtEffect::IntegrityFailed { ext_id } => {
-                eprintln!("extension {ext_id} did not load in {folder}");
+            ExtEffect::ExtensionUninstalled { ext_id, ok, error }
+            | ExtEffect::ExtensionReloaded { ext_id, ok, error } => {
+                self.answered(folder, &ext_id, if ok { Ok(()) } else { Err(error.unwrap_or_default()) });
                 return None;
-            }
-            ExtEffect::ExtensionUninstalled { ext_id, ok, error } => {
-                return self.step_change(&(ext_id, false), folder, (!ok).then_some(error).flatten());
-            }
-            ExtEffect::ExtensionReloaded { ext_id, ok, error } => {
-                return self.step_change(&(ext_id, true), folder, (!ok).then_some(error).flatten());
             }
             effect => effect,
         };
         Some((folder.to_owned(), effect))
     }
 
-    fn step_change(&mut self, key: &(String, bool), folder: &str, error: Option<String>) -> Option<(String, ExtEffect)> {
-        let change = self.changes.get_mut(key)?;
-        change.waiting.remove(folder);
-        change.error = change.error.take().or(error);
-        if !change.waiting.is_empty() {
-            return None;
+    /// Takes in what the check of files on the disk found.
+    pub fn checked(&mut self, found: StartupExtensions) -> Effects {
+        let mut effects: Effects = Vec::new();
+        for files in found.verified {
+            if let Some(known) = self.known.get_mut(&files.id).filter(|k| k.sum == files.sha256) {
+                known.files = Some(files);
+            }
         }
-        let error = self.changes.remove(key)?.error;
-        Some((String::new(), changed(key.clone(), error)))
+        for ext_id in found.rejected_ids {
+            if let Some(known) = self.known.get_mut(&ext_id).filter(|k| k.want == Want::On && k.ready().is_none()) {
+                known.want = Want::Off;
+                effects.push((String::new(), ExtEffect::IntegrityFailed { ext_id }));
+            }
+        }
+        if !std::mem::replace(&mut self.started, true) {
+            // A tab waits here for its own profile, so the app has nothing to hold back.
+            effects.push((String::new(), ExtEffect::FiltersReady));
+        }
+        effects.extend(self.settle_all());
+        effects
     }
 
-    /// Takes in what the check of the files on disk found.
-    pub fn on_startup_verified(&mut self, startup: StartupExtensions) -> Effects {
-        let failed = startup.rejected_ids.iter().map(|id| ExtEffect::IntegrityFailed { ext_id: id.clone() });
-        // A tab waits here for its own profile, so the app has nothing to hold back.
-        let effects = failed.chain([ExtEffect::FiltersReady]).map(|e| (String::new(), e)).collect();
-        self.startup = Some(startup);
+    /// The extensions there are from now on: those that are on, and the ids of those that are off. Any
+    /// other is removed, with what it saved.
+    pub fn want(&mut self, on: Vec<ExtensionCandidate>, off: &[String]) -> Effects {
+        for (id, known) in &mut self.known {
+            known.want = if off.contains(id) { Want::Off } else { Want::Gone };
+        }
+        let mut unchecked = Vec::new();
+        for one in on {
+            let known = self.known.entry(one.id.clone()).or_insert_with(|| Known::new(String::new()));
+            known.want = Want::On;
+            known.sum.clone_from(&one.sha256);
+            if known.ready().is_none() {
+                unchecked.push(one);
+            }
+        }
+        check(unchecked, self.root.clone(), self.events.clone());
+        self.settle_all()
+    }
+
+    fn settle_all(&mut self) -> Effects {
+        let folders: Vec<String> = self.open.keys().cloned().collect();
+        folders.iter().flat_map(|folder| self.settle(folder)).collect()
+    }
+
+    /// Starts what is left between what a profile has and what is wanted.
+    fn settle(&mut self, folder: &str) -> Effects {
+        let Some(open) = self.open.get(folder).filter(|p| p.fed) else { return Vec::new() };
+        let mut steps = Vec::new();
+        for (id, known) in &self.known {
+            if open.doing.contains_key(id) {
+                continue;
+            }
+            let has = open.has.get(id);
+            match (known.want, known.ready()) {
+                (Want::On, Some(files)) => {
+                    let tried = |h: &Has| matches!(h, Has::On(dir) | Has::Failed(dir) if *dir == files.load_dir);
+                    if !has.is_some_and(tried) {
+                        steps.push((id.clone(), Step::Load, Some(files.clone())));
+                    }
+                }
+                // One that failed may have come later.
+                (Want::Off, _) if has.is_some_and(|h| *h != Has::Off) => {
+                    steps.push((id.clone(), Step::TurnOff(0), None));
+                }
+                (Want::Gone, _) if has.is_some() => steps.push((id.clone(), Step::Remove, None)),
+                _ => {}
+            }
+        }
+        // An ad blocker is there ahead of what takes long.
+        steps.sort_by_key(|(_, _, files)| files.as_ref().is_none_or(|f| !f.manifest.is_filter_extension()));
+        let mut effects = Vec::new();
+        for (id, step, files) in steps {
+            let copy = files.as_ref().map(|f| f.load_dir.clone()).unwrap_or_default();
+            self.start_step(folder, &id, step, copy);
+            match (step, files) {
+                (Step::Load, Some(files)) => {
+                    let had = seen(folder, &id).and_then(|file| std::fs::read_to_string(file).ok());
+                    effects.extend(self.with(folder, |host| {
+                        host.had.extend(had.map(|version| (id, version)));
+                        host.load_checked(&files)
+                    }));
+                }
+                (Step::Remove, _) => effects.extend(self.remove(folder, &id)),
+                _ => {}
+            }
+        }
+        self.turn(folder);
         effects
+    }
+
+    fn start_step(&mut self, folder: &str, ext_id: &str, mut step: Step, files: PathBuf) {
+        let Some(open) = self.open.get_mut(folder) else { return };
+        if let Step::TurnOff(id) = &mut step {
+            *id = open.host.leave(ext_id);
+        }
+        open.doing.insert(ext_id.to_owned(), Doing { step, files, since: Instant::now(), page: None });
+    }
+
+    fn remove(&mut self, folder: &str, ext_id: &str) -> Effects {
+        if self.open.get(folder).is_some_and(|p| p.host.is_loaded_extension(ext_id)) {
+            return self.with(folder, |host| host.uninstall_extension(ext_id));
+        }
+        self.command(folder, Asked::Removed(ext_id.to_owned()), "Extensions.uninstall", json!({ "id": ext_id }));
+        Vec::new()
+    }
+
+    fn command(&mut self, folder: &str, asked: Asked, method: &str, params: Value) {
+        let id = self.id();
+        self.commands.insert(id, (folder.to_owned(), asked));
+        self.send(folder, &json!({ "id": id, "method": method, "params": params }));
+    }
+
+    fn send(&self, folder: &str, msg: &Value) {
+        if let Some(open) = self.open.get(folder) {
+            open.host.pipe.send(msg);
+        }
+    }
+
+    /// Opens a page for each extension that is to be turned on or off, once there is one to open it in.
+    fn turn(&mut self, folder: &str) {
+        let Some(open) = self.open.get_mut(folder) else { return };
+        let any = open.doing.values().any(|d| d.step.turns());
+        match &open.switch {
+            Switch::None if any => {
+                let Some(dir) = self.root.as_deref().and_then(switch::write) else { return };
+                let Some(path) = crate::context::canonical_extension_load_path(&dir) else { return };
+                open.switch = Switch::Loading;
+                self.command(folder, Asked::Switch, "Extensions.loadUnpacked", json!({ "path": path }));
+            }
+            Switch::Loaded(id) if any => {
+                for (ext_id, doing) in open.doing.iter_mut().filter(|(_, d)| d.step.turns() && d.page.is_none()) {
+                    // The host takes the next page of the profile for one of its own otherwise.
+                    open.host.expect_web_tab();
+                    let on = doing.step == Step::TurnOn;
+                    doing.page = switch::turn(folder, &mut open.context, id, ext_id, on, self.events.clone());
+                    if doing.page.is_none() {
+                        open.host.cancel_expected_target();
+                    }
+                }
+            }
+            Switch::Loaded(id) => {
+                let gone = json!({ "id": id });
+                open.switch = Switch::None;
+                let id = self.id();
+                self.send(folder, &json!({ "id": id, "method": "Extensions.uninstall", "params": gone }));
+            }
+            _ => {}
+        }
+    }
+
+    /// One step is done in a profile, or failed.
+    fn answered(&mut self, folder: &str, ext_id: &str, done: Result<(), String>) {
+        let Some(open) = self.open.get_mut(folder) else { return };
+        let Some(Doing { step, files, page, .. }) = open.doing.remove(ext_id) else { return };
+        close(page);
+        let live = open.up;
+        // Chromium keeps one off that was, whoever loads it.
+        let off = |open: &Open| dray::in_context(&open.context, || crate::context::extension_is_off(ext_id));
+        if done.is_ok() && step == Step::Load && off(open) {
+            self.start_step(folder, ext_id, Step::TurnOn, files);
+            return self.turn(folder);
+        }
+        let has = match (step, &done) {
+            (Step::Load | Step::TurnOn, Ok(())) => Some(Has::On(files)),
+            (Step::Load | Step::TurnOn, Err(_)) => Some(Has::Failed(files)),
+            (Step::TurnOff(_), _) => Some(Has::Off),
+            (Step::Remove, _) => None,
+        };
+        if done.is_ok() {
+            match step {
+                Step::Load | Step::TurnOn => note_seen(folder, ext_id, open.host.version(ext_id)),
+                Step::Remove => {
+                    open.host.had.remove(ext_id);
+                    note_seen(folder, ext_id, None);
+                }
+                _ => {}
+            }
+        }
+        match has {
+            Some(has) => drop(open.has.insert(ext_id.to_owned(), has)),
+            None => drop(open.has.remove(ext_id)),
+        }
+        let on = matches!(step, Step::Load | Step::TurnOn);
+        if let Err(why) = &done {
+            eprintln!("extension {ext_id} did not {} in {folder}: {why}", if on { "load" } else { "stop" });
+        }
+        // The app hears of a change once every profile has it, and of a failure at once.
+        let last = self.open.values().all(|p| !p.doing.contains_key(ext_id));
+        if (last && done.is_ok()) || (live && done.is_err()) {
+            let (ext_id, ok, error) = (ext_id.to_owned(), done.is_ok(), done.err());
+            let told = if on {
+                ExtEffect::ExtensionReloaded { ext_id, ok, error }
+            } else {
+                ExtEffect::ExtensionUninstalled { ext_id, ok, error }
+            };
+            self.late.push((String::new(), told));
+        }
+        if self.front.as_deref() == Some(folder) {
+            let actions = self.list_actions();
+            self.late.push((folder.to_owned(), ExtEffect::ExtensionsSynced(actions)));
+        }
+        let more = self.settle(folder);
+        self.late.extend(more);
+    }
+
+    /// One of the steps Chromium's pipe says nothing of is done, or any of them failed.
+    fn ended(&mut self, folder: &str, ext_id: &str, done: Result<(), String>) {
+        let Some(doing) = self.open.get(folder).and_then(|p| p.doing.get(ext_id)) else { return };
+        let Step::TurnOff(id) = doing.step else { return self.answered(folder, ext_id, done) };
+        if let Err(why) = &done {
+            eprintln!("extension {ext_id} did not stop in {folder}: {why}");
+        }
+        // The host answers for it.
+        let effects = self.with(folder, |host| host.left(id, done.is_ok()));
+        self.late.extend(effects);
+    }
+
+    /// Takes in what the pages that turn extensions on and off said, and ends what takes too long.
+    fn take_turned(&mut self) {
+        let turned = switch::turned().into_iter();
+        let mut ended: Vec<_> = turned.map(|t| (t.folder, t.ext_id, Some(t.on), t.done)).collect();
+        for (folder, open) in &self.open {
+            let late = open.doing.iter().filter(|(_, d)| d.since.elapsed() > STEP_WAIT);
+            ended.extend(late.map(|(id, _)| (folder.clone(), id.clone(), None, Err("it took too long".to_owned()))));
+        }
+        for (folder, ext_id, on, done) in ended {
+            let Some(doing) = self.open.get(&folder).and_then(|p| p.doing.get(&ext_id)) else { continue };
+            if on.is_none_or(|on| on == (doing.step == Step::TurnOn)) {
+                self.ended(&folder, &ext_id, done);
+            }
+        }
     }
 
     /// Whether the app may load pages: from here on each waits for its own profile.
     pub fn filters_ready(&self) -> bool {
-        self.startup.is_some()
+        self.started
     }
 
     fn feed(&mut self, folder: &str) -> Effects {
-        let Some(startup) = self.startup.clone() else { return Vec::new() };
-        let (off, on): (Vec<_>, Vec<_>) = startup.verified.iter().cloned().partition(|e| self.off.contains(&e.id));
-        let rejected_ids = startup.rejected_ids.iter().cloned().chain(off.into_iter().map(|e| e.id)).collect();
-        // Every profile loads the one copy made at the start, and none may delete it from the others.
-        let verified = on
-            .into_iter()
-            .map(|mut e| {
-                e.dir.clone_from(&e.load_dir);
-                e
-            })
-            .collect();
-        let effects = self.with(folder, |host| {
-            let effects = host.on_startup_verified(StartupExtensions { verified, rejected_ids });
-            // Turning one on again checks the files it was installed from.
-            for item in &startup.verified {
-                if let Some(ext) = host.extensions.get_mut(&item.id) {
-                    ext.dir.clone_from(&item.dir);
-                }
-                host.verified_startup.insert(item.id.clone(), item.clone());
-            }
-            effects
-        });
+        let mut effects = self.with(folder, |host| host.on_startup_verified(StartupExtensions::default()));
         if let Some(open) = self.open.get_mut(folder) {
+            // Opened again, it may still have what was there the last time.
+            let left = self.known.iter().filter(|(_, k)| k.want != Want::On);
+            open.has.extend(left.map(|(id, _)| (id.clone(), Has::On(PathBuf::new()))));
             open.fed = true;
         }
+        effects.extend(self.settle(folder));
         effects
-    }
-
-    fn knows(&self, ext_id: &str) -> bool {
-        self.startup.as_ref().is_none_or(|s| {
-            s.verified.iter().any(|e| e.id == ext_id) || s.rejected_ids.iter().any(|id| id == ext_id)
-        })
     }
 
     fn route(&self, msg: &Value) -> Route {
@@ -352,7 +661,7 @@ impl Profiles {
                 let id = info["browserContextId"].as_str();
                 let named = || self.open.iter().find(|(_, p)| p.id.is_some() && p.id.as_deref() == id).map(|(f, _)| f.clone());
                 let folder = owner(&msg["sessionId"]).or_else(named);
-                let ours = extension_id_from_target_url(url).filter(|id| self.knows(id));
+                let ours = extension_id_from_target_url(url).filter(|id| self.known.contains_key(*id));
                 match (folder, ours) {
                     (Some(folder), Some(ext_id)) => match &self.open[&folder] {
                         open if !open.fed => Route::Early,
@@ -375,10 +684,7 @@ impl Profiles {
             && msg["sessionId"].is_null()
         {
             let folder = self.gate.lock().unwrap().answered(id);
-            if let Some(open) = folder.and_then(|f| self.open.get(&f)) {
-                let _ = open.inbound.send(PipeInbound::Message(msg));
-            }
-            return;
+            return folder.into_iter().for_each(|folder| self.reply(&folder, id, msg.clone()));
         }
         let attached = msg["method"] == "Target.attachedToTarget";
         match self.route(&msg) {
@@ -398,6 +704,31 @@ impl Profiles {
             Route::Early | Route::Hold => {}
             Route::Nobody if attached => self.let_go(&msg["params"]),
             Route::Nobody => {}
+        }
+    }
+
+    /// Hands the answer to an `Extensions.*` command to who sent it.
+    fn reply(&mut self, folder: &str, id: i64, msg: Value) {
+        match self.commands.remove(&id) {
+            Some((_, Asked::Removed(ext_id))) => self.answered(folder, &ext_id, Ok(())),
+            Some((_, Asked::Switch)) => {
+                let loaded = msg["result"]["id"].as_str().map(str::to_owned);
+                if let Some(open) = self.open.get_mut(folder) {
+                    open.switch = loaded.map_or(Switch::None, Switch::Loaded);
+                }
+                let failed = self.open.get(folder).is_some_and(|p| p.switch == Switch::None);
+                let turns = self.open.get(folder).into_iter().flat_map(|p| &p.doing).filter(|(_, d)| d.step.turns());
+                let stuck: Vec<String> = turns.filter(|_| failed).map(|(id, _)| id.clone()).collect();
+                for ext_id in stuck {
+                    self.ended(folder, &ext_id, Err(msg["error"].to_string()));
+                }
+                self.turn(folder);
+            }
+            None => {
+                if let Some(open) = self.open.get(folder) {
+                    let _ = open.inbound.send(PipeInbound::Message(msg));
+                }
+            }
         }
     }
 
@@ -429,7 +760,7 @@ impl Profiles {
                 close(open.asked.take());
             }
         }
-        if self.startup.is_some() {
+        if self.started {
             let hungry: Vec<_> = self.open.iter().filter(|(_, p)| p.id.is_some() && !p.fed).map(|(f, _)| f.clone()).collect();
             for folder in hungry {
                 effects.extend(self.feed(&folder));
@@ -466,21 +797,20 @@ impl Profiles {
             std::mem::take(&mut gate.refused)
         };
         for (folder, id) in refused {
-            if let Some(open) = self.open.get(&folder) {
-                let msg = json!({ "id": id, "error": { "message": "the profile could not be reached" } });
-                let _ = open.inbound.send(PipeInbound::Message(msg));
-            }
+            self.reply(&folder, id, json!({ "id": id, "error": { "message": "the profile could not be reached" } }));
         }
         effects.extend(self.with_each(|_, host| {
             let (effects, hit_cap) = host.drain_inbound();
             more |= hit_cap;
             effects
         }));
+        self.take_turned();
+        effects.append(&mut self.late);
         (effects, more)
     }
 
     pub fn has_in_flight(&self) -> bool {
-        self.wake.load(Ordering::Acquire) || self.open.values().any(|p| !p.fed || p.host.has_in_flight())
+        self.wake.load(Ordering::Acquire) || self.open.values().any(|p| !p.fed || !p.doing.is_empty() || p.host.has_in_flight())
     }
 
     pub fn close_pipe(&self) {
@@ -519,31 +849,25 @@ impl Profiles {
         self.open.get(folder).map(|p| p.host.extensions.keys().cloned().collect()).unwrap_or_default()
     }
 
-    /// Turns an extension off in every profile, those opened later included.
+    /// Removes one from every profile, those opened later included.
     pub fn uninstall_extension(&mut self, ext_id: &str) -> Effects {
-        self.off.insert(ext_id.to_owned());
-        self.change(ext_id, false, |host| host.uninstall_extension(ext_id))
+        self.set(ext_id, Want::Gone)
     }
 
-    /// Turns one back on that was there as the engine started.
+    /// Has one run that was there since the engine started.
     pub fn reload_extension(&mut self, ext_id: &str) -> Effects {
-        self.off.remove(ext_id);
-        self.change(ext_id, true, |host| host.reload_extension(ext_id))
+        self.set(ext_id, Want::On)
     }
 
-    fn change(&mut self, ext_id: &str, on: bool, mut f: impl FnMut(&mut ExtensionHost) -> Vec<ExtEffect>) -> Effects {
-        let has = |p: &Open| p.fed && (on || p.host.extensions.contains_key(ext_id));
-        let waiting: BTreeSet<String> = self.open.iter().filter(|(_, p)| has(p)).map(|(f, _)| f.clone()).collect();
-        let key = (ext_id.to_owned(), on);
-        if waiting.is_empty() {
-            return vec![(String::new(), changed(key, None))];
+    fn set(&mut self, ext_id: &str, want: Want) -> Effects {
+        if let Some(known) = self.known.get_mut(ext_id) {
+            known.want = want;
         }
-        self.changes.insert(key, Change { waiting: waiting.clone(), error: None });
-        waiting.iter().flat_map(|folder| self.with(folder, &mut f)).collect()
+        self.settle_all()
     }
 
     pub fn installed_count(&self) -> usize {
-        self.stub_dirs.len()
+        self.known.values().filter(|k| k.want != Want::Gone).count()
     }
 
     pub fn registered_ext_ids(&self) -> HashSet<String> {
@@ -704,11 +1028,6 @@ impl Profiles {
             open.host.fail_tab_create(sid, req_id, error);
         }
     }
-}
-
-fn changed((ext_id, on): (String, bool), error: Option<String>) -> ExtEffect {
-    let ok = error.is_none();
-    if on { ExtEffect::ExtensionReloaded { ext_id, ok, error } } else { ExtEffect::ExtensionUninstalled { ext_id, ok, error } }
 }
 
 fn close(browser: Option<Browser>) {

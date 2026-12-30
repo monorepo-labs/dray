@@ -10,8 +10,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use browser_pane::protocol::HostMsg;
 use browser_pane::{
-    BrowserHost, BrowserTab, ContextKind, EngineStatus, Fault, PopupPlacement, RestoredTab, StartupExtensionSpec,
-    installer, set_page_reload_resolver, set_page_zoom_resolver,
+    BrowserHost, BrowserTab, ContextKind, EngineStatus, ExtensionLifecycleEvent, Fault, PopupPlacement, RestoredTab,
+    StartupExtensionSpec, installer, set_page_reload_resolver, set_page_zoom_resolver,
 };
 use rune::dirs::AppDirs;
 use rune::{El, KeyEvent, Mods, Tx, Waker, el};
@@ -154,8 +154,10 @@ pub struct Pages {
     held: Mods,
     paints: Paints,
     extensions: Extensions,
-    /// The extensions the engine refused, since it last started.
+    /// The extensions the engine refused, since they last changed.
     broken: HashSet<String>,
+    /// The extensions the engine hasn't been told of, until a page is up to tell it through.
+    untold: Option<Value>,
 }
 
 /// Whether pictures of the pages come one after another.
@@ -278,6 +280,7 @@ impl Pages {
             paints: Paints::default(),
             extensions,
             broken: HashSet::new(),
+            untold: None,
         };
         pages.read_status();
         pages
@@ -568,6 +571,10 @@ impl Pages {
     /// Sends a DevTools call to a page: one `browser-policy` allows, or one of [`PASSED`]. The reply
     /// is an [`Event::Answered`] under the id returned, an error where the page went or took 30s.
     pub fn cdp(&mut self, tab: u64, method: &str, params: Value) -> Result<u64, String> {
+        // The way in is for the reader alone: an agent's calls come here too.
+        if params.get("dray").is_some() {
+            return Err("That isn't one of the page's calls".into());
+        }
         self.check()?;
         self.live(tab)?;
         let call = if PASSED.contains(&method) {
@@ -766,6 +773,7 @@ impl Pages {
         for (tab, call) in std::mem::take(&mut self.early) {
             self.quietly(tab, call);
         }
+        self.tell_extensions();
         self.answers(&mut events);
         events
     }
@@ -775,19 +783,37 @@ impl Pages {
         &self.extensions
     }
 
-    /// The extensions the engine refused, since it last started.
+    /// The extensions the engine refused, since they last changed.
     pub fn broken(&self) -> &HashSet<String> {
         &self.broken
     }
 
-    /// Runs these extensions ([`Extensions::specs`]) and no others. The engine takes them as it
-    /// starts, so where they changed it starts again, and every page with it.
-    pub fn run_extensions(&mut self, specs: Vec<StartupExtensionSpec>) {
+    /// Runs these extensions and no others ([`Extensions::specs`]). Those that are `off` keep what
+    /// they saved. The pages that are open stay as they are, as in Chrome.
+    pub fn run_extensions(&mut self, on: Vec<StartupExtensionSpec>, off: &[String]) {
         // Never `disable_extension_live`: Chromium uninstalls one to turn it off, and deletes all
         // it saved.
-        if self.host.set_startup_extensions(specs, false) {
-            self.broken.clear();
+        let specs: Vec<String> = on.iter().map(|s| s.cli_arg().replacen("--extension=", "", 1)).collect();
+        self.broken.clear();
+        // For the next start, whatever comes of this one.
+        self.host.set_startup_extensions(on, false);
+        if self.host.tabs().is_empty() {
+            self.untold = None;
             self.host.restart_engine_for_extensions();
+        } else {
+            self.untold = Some(json!({ "op": "extensions", "on": specs, "off": off }));
+            self.tell_extensions();
+        }
+    }
+
+    fn tell_extensions(&mut self) {
+        let up = self
+            .open
+            .iter()
+            .find(|(id, t)| t.up && self.host.tab(**id).is_some_and(|t| t.has_engine_tab()));
+        let Some(tab) = up.map(|(id, _)| *id) else { return };
+        if let Some(call) = self.untold.take() {
+            self.quietly(tab, call);
         }
     }
 
@@ -835,7 +861,14 @@ impl Pages {
             self.broken.insert(extension.clone());
             events.push(Event::Broken { extension });
         }
-        self.host.drain_extension_lifecycle_events().for_each(drop);
+        for done in self.host.drain_extension_lifecycle_events().collect::<Vec<_>>() {
+            match done {
+                ExtensionLifecycleEvent::Uninstalled { ok: true, .. }
+                | ExtensionLifecycleEvent::Reloaded { ok: true, .. } => {}
+                // It comes right when the engine next starts. The pages aren't lost for it.
+                failed => log::warn!("browser: an extension didn't change: {failed:?}"),
+            }
+        }
         self.host.drain_extension_notification_ops().for_each(drop);
     }
 

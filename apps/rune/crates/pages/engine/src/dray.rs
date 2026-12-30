@@ -806,19 +806,22 @@ pub fn saw_tab_id(id: i32) {
     }
 }
 
-/// The numbers to try for tabs opened around `known` or since.
-pub fn tab_ids(known: i32) -> std::ops::RangeInclusive<i32> {
+/// The numbers to try for tabs opened around `known` or since, or long before it too.
+pub fn tab_ids(known: i32, older: bool) -> std::ops::RangeInclusive<i32> {
     let (newest, since) = *TAB_IDS.lock().unwrap();
-    window_of_ids(known, newest, since)
+    window_of_ids(known, newest, since, older)
 }
 
-fn window_of_ids(known: i32, newest: i32, since: i32) -> std::ops::RangeInclusive<i32> {
+fn window_of_ids(known: i32, newest: i32, since: i32, older: bool) -> std::ops::RangeInclusive<i32> {
     let end = known.max(newest).saturating_add(32).saturating_add(since.saturating_mul(2));
-    known.saturating_sub(16).max(end.saturating_sub(MAX_TAB_IDS)).max(1)..=end
+    let start = if older { 1 } else { known.saturating_sub(16) };
+    start.max(end.saturating_sub(MAX_TAB_IDS)).max(1)..=end
 }
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::window_of_ids;
 
     use super::link_opener;
@@ -834,10 +837,34 @@ mod tests {
 
     #[test]
     fn the_numbers_to_try_for_a_tab_reach_past_what_other_profiles_opened() {
-        assert_eq!(window_of_ids(100, 100, 0), 84..=132);
-        assert_eq!(window_of_ids(100, 300, 5), 84..=342, "another profile is further on");
-        assert_eq!(window_of_ids(3, 0, 0), 1..=35);
-        assert_eq!(window_of_ids(10, 5000, 0), 4520..=5032, "never more than Chromium answers at once");
-        assert_eq!(*window_of_ids(i32::MAX, i32::MAX, i32::MAX).end(), i32::MAX);
+        assert_eq!(window_of_ids(100, 100, 0, false), 84..=132);
+        assert_eq!(window_of_ids(100, 300, 5, false), 84..=342, "another profile is further on");
+        assert_eq!(window_of_ids(3, 0, 0, false), 1..=35);
+        assert_eq!(window_of_ids(100, 300, 5, true), 1..=342, "one from before the first extension");
+        assert_eq!(window_of_ids(10, 5000, 0, false), 4520..=5032, "never more than Chromium answers at once");
+        assert_eq!(*window_of_ids(i32::MAX, i32::MAX, i32::MAX, false).end(), i32::MAX);
+    }
+
+    /// A password manager's menu is a frame in a frame. Chromium tells of the outer one alone as
+    /// the page goes, and agents would get no picture of that tab again.
+    #[test]
+    fn a_menu_in_a_frame_goes_with_the_frame() {
+        let mut ledger = crate::frame_authority::EngineCdpLedger::default();
+        let main = json!({ "frame": { "id": "main", "url": "https://x.test/" } });
+        ledger.observe_event("Page.frameNavigated", &main, None);
+        let mut attach = |of: Option<&str>, parent: &str, id: &str| {
+            let url = "chrome-extension://abcdefghijklmnopabcdefghijklmnop/menu.html";
+            let target = json!({ "type": "iframe", "targetId": id, "parentFrameId": parent, "url": url });
+            let params = json!({ "sessionId": format!("of {id}"), "targetInfo": target, "waitingForDebugger": true });
+            ledger.observe_event("Target.attachedToTarget", &params, of);
+        };
+        attach(None, "main", "outer");
+        attach(Some("of outer"), "outer", "inner");
+        attach(None, "main", "other");
+        let gone = |id: &str| json!({ "sessionId": format!("of {id}"), "targetId": id });
+        ledger.observe_event("Target.detachedFromTarget", &gone("outer"), None);
+        assert!(ledger.has_excluded(), "the other one is still there");
+        ledger.observe_event("Target.detachedFromTarget", &gone("other"), None);
+        assert!(!ledger.has_excluded());
     }
 }

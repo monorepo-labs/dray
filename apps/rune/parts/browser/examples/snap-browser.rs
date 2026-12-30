@@ -371,7 +371,13 @@ fn main() {
         ("settings-extension-asks", |app| {
             settings(app);
             extensions(app);
-            app.part_mut::<Adding>().review = Some(review());
+            let adding = app.part_mut::<Adding>();
+            (adding.pasting, adding.review) = (true, Some(review()));
+        }),
+        ("settings-extension-link", |app| {
+            settings(app);
+            extensions(app);
+            app.part_mut::<Adding>().pasting = true;
         }),
         ("settings-extension-more", |app| {
             settings(app);

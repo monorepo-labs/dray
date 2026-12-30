@@ -154,6 +154,11 @@ impl Extensions {
         .collect()
     }
 
+    /// The ids of those that are off.
+    pub fn off(&self) -> Vec<String> {
+        self.read().into_iter().filter(|e| !e.enabled).map(|e| e.id).collect()
+    }
+
     /// What is installed, in the order it was. `broken` are the ones the engine refused.
     pub fn list(&self, broken: &HashSet<String>) -> Vec<Extension> {
         let pinned = self.pinned();
@@ -329,7 +334,9 @@ fn forget(profile: &Path, id: &str) {
     let of_page = |kind: &str| profile.join(format!("IndexedDB/chrome-extension_{id}_0.indexeddb.{kind}"));
     let by_id = KEPT_BY_ID.iter().map(|dir| profile.join(dir).join(id));
     let menus = profile.join("opencode-ext-menus").join(format!("{id}.json"));
-    let _ = std::fs::remove_file(menus);
+    for file in [menus, profile.join("dray-extensions").join(id)] {
+        let _ = std::fs::remove_file(file);
+    }
     for dir in by_id.chain([of_page("leveldb"), of_page("blob")]) {
         match std::fs::remove_dir_all(&dir) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => log::warn!("{}: {e}", dir.display()),
@@ -564,9 +571,12 @@ mod tests {
         let shelf = Extensions::new(&root.0, &profiles);
         let (gone, kept) = ("a".repeat(32), "b".repeat(32));
         let saved = |id: &str| profiles.join("profile-default/Local Extension Settings").join(id);
+        let seen = |id: &str| profiles.join("profile-default/dray-extensions").join(id);
         for id in [&gone, &kept] {
             std::fs::create_dir_all(shelf.manager.root().join(id)).unwrap();
             std::fs::create_dir_all(saved(id)).unwrap();
+            std::fs::create_dir_all(seen(id).parent().unwrap()).unwrap();
+            std::fs::write(seen(id), "1.0").unwrap();
         }
 
         // Nothing goes on the word of a list that can't be read.
@@ -578,6 +588,7 @@ mod tests {
         std::fs::write(&shelf.list, list.to_string()).unwrap();
         assert_eq!(shelf.read().len(), 1, "the shape the client reads");
         shelf.sweep();
+        assert!(!seen(&gone).exists() && seen(&kept).exists());
         assert!(!saved(&gone).exists() && !shelf.manager.root().join(&gone).exists());
         assert!(saved(&kept).exists() && shelf.manager.root().join(&kept).exists());
     }

@@ -2,9 +2,9 @@
 
 use std::sync::{Arc, Mutex};
 
-use rune::{Runtime, col, el};
+use rune::{Runtime, TextEdit, col, el};
 use serde_json::{Value, json};
-use ui_base::{App, Page, Place, Reply, View};
+use ui_base::{App, NEW_TASK_ROW, NewTaskBrowser, Page, Place, Reply, View};
 
 use crate::extensions::Adding;
 use crate::pane_tests::{ID, browser, settle, tabs, window};
@@ -184,7 +184,7 @@ fn details_pins_and_removes_and_goes_with_its_extension() {
     window.update(|app, _| app.part_mut::<Adding>().details = Some(VAULT.into()));
     settle(&mut window);
     let key = |what: &str| format!("extensions/{VAULT}/{what}");
-    assert!(has(&window, &key("options")) && !has(&window, "extensions/link"));
+    assert!(has(&window, &key("options")) && !has(&window, "extensions/paste"));
     click(&mut window, &key("pinned"));
     let pin = json!({ "id": VAULT, "on": true });
     assert_eq!(asked(&calls), [("browser_extension_pin".into(), pin)]);
@@ -197,7 +197,7 @@ fn details_pins_and_removes_and_goes_with_its_extension() {
     );
     window.update(|app, _| crate::calls::web(app).extensions.clear());
     settle(&mut window);
-    assert!(has(&window, "extensions/link"));
+    assert!(has(&window, "extensions/paste"));
 }
 
 #[test]
@@ -213,10 +213,106 @@ fn an_extension_that_is_off_has_no_options_to_open() {
 }
 
 #[test]
-fn the_store_opens_in_the_browser_under_settings() {
+fn a_link_is_pasted_in_a_dialog_which_then_asks() {
     let mut window = settings();
-    let _calls = answered(&mut window, json!([]), &[]);
-    click(&mut window, "extensions/store");
-    let nav = &window.state.nav;
-    assert_eq!((&nav.settings, nav.page, nav.view), (&None, Page::Task, View::Browser));
+    let calls = answered(&mut window, json!([]), &[]);
+    click(&mut window, "extensions/paste");
+    assert!(has(&window, "extensions/link"));
+    window.update(|app, _| app.part_mut::<Adding>().link = TextEdit::new(PAGE));
+    settle(&mut window);
+    click(&mut window, "extensions/fetch");
+    assert_eq!(
+        asked(&calls),
+        [("browser_extension_fetch".into(), json!({ "link": PAGE }))]
+    );
+    assert!(!has(&window, "extensions/link"));
+    click(&mut window, "extensions/ask/confirm");
+    assert_eq!(
+        asked(&calls),
+        [("browser_extension_add".into(), json!({ "token": "t" }))]
+    );
+    assert!(!window.state.part::<Adding>().unwrap().pasting);
+    click(&mut window, "extensions/paste");
+    assert_eq!(window.state.part::<Adding>().unwrap().link.text, "");
+    click(&mut window, "extensions/cancel");
+    assert!(!window.state.part::<Adding>().unwrap().pasting);
+}
+
+#[test]
+fn what_went_wrong_with_a_link_is_said_in_its_dialog() {
+    let mut window = settings();
+    let _calls = answered(&mut window, json!([]), &["browser_extension_fetch"]);
+    click(&mut window, "extensions/paste");
+    window.update(|app, _| app.part_mut::<Adding>().link = TextEdit::new(PAGE));
+    settle(&mut window);
+    click(&mut window, "extensions/fetch");
+    let adding = window.state.part::<Adding>().unwrap();
+    assert_eq!((adding.pasting, adding.error.as_deref()), (true, Some("It said no")));
+    assert!(has(&window, "extensions/link"));
+}
+
+#[test]
+fn a_row_that_opens_a_page_does_from_anywhere_on_it() {
+    let rows = [
+        (false, "extensions/store".to_string()),
+        (true, format!("extensions/{VAULT}/store")),
+        (true, format!("extensions/{VAULT}/options")),
+    ];
+    for (details, key) in rows {
+        for along in [0.02, 0.25, 0.5, 0.75, 0.98] {
+            let mut window = settings();
+            let _calls = answered(&mut window, json!([one(VAULT, "A vault", false)]), &[]);
+            window.update(|app, _| app.part_mut::<Adding>().details = details.then(|| VAULT.into()));
+            settle(&mut window);
+            let all = window.elements();
+            let [x, y, w, h] = all.iter().find(|e| e.key.as_deref() == Some(&key)).unwrap().rect;
+            window.pointer_move(x + w * along, y + h / 2.0);
+            window.pointer_down(x + w * along, y + h / 2.0);
+            window.pointer_up(x + w * along, y + h / 2.0);
+            settle(&mut window);
+            assert_eq!(window.state.nav.settings, None, "{key} at {along}");
+        }
+    }
+}
+
+#[test]
+fn a_switch_goes_back_where_it_was_refused() {
+    let mut window = settings();
+    let list = json!([one(VAULT, "A vault", false)]);
+    let calls = answered(&mut window, list, &["browser_extension_set"]);
+    let on = |window: &Runtime<App>| window.state.part::<crate::web::Web>().unwrap().extensions[0].on;
+    window.click(&format!("extensions/{VAULT}/on"));
+    settle(&mut window);
+    assert!(on(&window), "read again");
+    let flipped = json!({ "id": VAULT, "on": false });
+    assert_eq!(asked(&calls)[0], ("browser_extension_set".into(), flipped));
+    assert_eq!(
+        window.state.part::<Adding>().unwrap().error.as_deref(),
+        Some("It said no")
+    );
+}
+
+/// With no page yet, a Browser view put up at once would be taken down again as
+/// empty, and the store would open behind the chat.
+#[test]
+fn the_store_comes_up_under_settings_once_its_page_is_there() {
+    for page in [Page::Task, Page::NewTask] {
+        let mut window = settings();
+        let _calls = answered(&mut window, json!([]), &[]);
+        window.state.nav.page = page;
+        window.state.nav.view = View::Chat;
+        let (row, own) = match page {
+            Page::Task => (ID, ID.to_string()),
+            _ => (
+                NEW_TASK_ROW,
+                window.state.part::<NewTaskBrowser>().unwrap().id().to_string(),
+            ),
+        };
+        tabs(&mut window, &own, json!([]));
+        click(&mut window, "extensions/store");
+        assert_eq!((window.state.nav.settings, window.state.nav.page), (None, page));
+        assert_eq!(window.state.view_of(row), View::Chat, "{page:?}, no page yet");
+        tabs(&mut window, &own, json!([{ "id": 1, "url": PAGE, "active": true }]));
+        assert_eq!(window.state.view_of(row), View::Browser, "{page:?}");
+    }
 }

@@ -1,6 +1,8 @@
 // Ours, ahead of each extension's own scripts and in their world: it says that a field is about to
 // be filled before it is, so no agent can have seen it (`fills.rs`).
 (() => {
+  // It comes again with each script an extension runs in a page by itself.
+  if (globalThis.__drayFills) return;
   const say = console.debug.bind(console, "dray-fill");
   const input = HTMLInputElement.prototype;
   const value = Object.getOwnPropertyDescriptor(input, "value");
@@ -15,11 +17,19 @@
   let held = false;
   let watch;
 
+  const inside = (el) => {
+    try {
+      return chrome.dom?.openOrClosedShadowRoot(el) ?? el.shadowRoot;
+    } catch {
+      // The extension was turned off, and its scripts are here until the page loads again.
+      return el.shadowRoot;
+    }
+  };
   const fields = (root, deep) => {
     const found = [...root.querySelectorAll("input, textarea")];
     if (deep) {
       for (const el of root.querySelectorAll("*")) {
-        const inner = el instanceof HTMLElement && (chrome.dom?.openOrClosedShadowRoot(el) ?? el.shadowRoot);
+        const inner = el instanceof HTMLElement && inside(el);
         if (inner) found.push(...fields(inner, true));
       }
     }

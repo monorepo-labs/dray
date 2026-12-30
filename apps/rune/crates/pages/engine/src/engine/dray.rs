@@ -148,6 +148,15 @@ impl EngineManager {
                 let effects = self.extensions.as_mut().map(|e| e.come_to_front(tab_id)).unwrap_or_default();
                 self.run_ext_effects(effects);
             }
+            // Which extensions there are and which are on. The pages stay as they are.
+            Some("extensions") => {
+                reply(true, json!({}));
+                let words = |name: &str| call[name].as_array().into_iter().flatten().filter_map(Value::as_str);
+                let on = words("on").filter_map(crate::extensions::integrity::parse_spec).collect();
+                let off: Vec<_> = words("off").map(str::to_owned).collect();
+                let effects = self.extensions.as_mut().map(|e| e.want(on, &off)).unwrap_or_default();
+                self.run_ext_effects(effects);
+            }
             Some("flush") => {
                 let out_tx = self.out_tx.clone();
                 let mut done = crate::cookies::completion_cb(move || {
@@ -260,6 +269,17 @@ impl EngineManager {
             && let Some(extensions) = &mut self.extensions
         {
             extensions.ready(folder, self.contexts.profile_context(context));
+        }
+    }
+
+    /// Lets the tabs that are open show the frames and pages of an extension that came since.
+    pub(super) fn allow_in_open_tabs(&self) {
+        let Some(extensions) = &self.extensions else { return };
+        for t in self.tabs.values() {
+            let agents = t.prompts.agent_driven.load(std::sync::atomic::Ordering::Acquire);
+            if t.allow_extension_pages && !t.isolated && !agents && let Some(folder) = dray::profile(&t.context) {
+                *t.allowed_ext_ids.lock().unwrap() = extensions.ids_in(folder);
+            }
         }
     }
 

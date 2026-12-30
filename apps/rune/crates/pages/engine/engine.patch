@@ -370,9 +370,18 @@ index 8db0ed6e..5569f835 100644
          if grants_checked
              && let Some((Post::Hit, _)) = &typed
 diff --git a/packages/desktop/apps/browser-engine/src/cef_runtime.rs b/packages/desktop/apps/browser-engine/src/cef_runtime.rs
-index d35ea469..4a0226bb 100644
+index d35ea469..6c1bbf93 100644
 --- a/packages/desktop/apps/browser-engine/src/cef_runtime.rs
 +++ b/packages/desktop/apps/browser-engine/src/cef_runtime.rs
+@@ -32,7 +32,7 @@ impl CefRuntime {
+         adapter_luid: Option<(i32, u32)>,
+         launch_mode: crate::startup::LaunchMode,
+         locale: Option<&str>,
+-        ext_dirs: &[std::path::PathBuf],
++        extensions: bool,
+         stub_root: Option<std::path::PathBuf>,
+         stub_lock: Option<std::fs::File>,
+         io_pipes: Option<String>,
 @@ -54,8 +54,11 @@ impl CefRuntime {
          #[cfg(target_os = "macos")]
          let loader = {
@@ -408,7 +417,27 @@ index d35ea469..4a0226bb 100644
          let helper_path: Option<String> = None;
          let browser_subprocess_path = helper_path
              .as_deref()
-@@ -133,9 +142,9 @@ impl CefRuntime {
+@@ -96,18 +105,11 @@ impl CefRuntime {
+         #[cfg(not(target_os = "linux"))]
+         let no_sandbox = 0;
+ 
+-        let ext_except = (!ext_dirs.is_empty()).then(|| {
+-            ext_dirs
+-                .iter()
+-                .map(|p| p.to_string_lossy().into_owned())
+-                .collect::<Vec<_>>()
+-                .join(",")
+-        });
+         let software_compositing = launch_mode.is_software();
+         let mut app = SidecarCefApp::new(
+             (!software_compositing).then_some(adapter_luid).flatten().map(|(high, low)| format!("{high},{low}")),
+             software_compositing,
+-            ext_except,
++            extensions,
+             io_pipes,
+             helper_path,
+             pump,
+@@ -133,9 +135,9 @@ impl CefRuntime {
              // Dedicated macOS Keychain item name (CEF PR #4247) so OSCrypt creates and owns its
              // own item under our Developer ID identity instead of colliding with `"Chromium Safe Storage"`.
              #[cfg(target_os = "macos")]
@@ -420,7 +449,44 @@ index d35ea469..4a0226bb 100644
              ..Default::default()
          };
          #[cfg(windows)]
-@@ -341,8 +350,8 @@ wrap_app! {
+@@ -205,9 +207,9 @@ wrap_app! {
+         adapter_luid: Option<String>,
+         // Negotiated software OSR mode: uses CEF software compositing without forced GPU/SwiftShader.
+         software_compositing: bool,
+-        // Managed user-approved extension directories (`--disable-extensions-except`), or None to
+-        // pass `--disable-extensions`. Never allows host registry or external loaders.
+-        ext_except: Option<String>,
++        // Whether extensions may run, which `extensions::profiles` loads. Never allows host registry
++        // or external loaders.
++        extensions: bool,
+         // Windows only: anonymous non-inheritable pipe HANDLE pair for `--remote-debugging-pipe`.
+         io_pipes: Option<String>,
+         // Linux only: verified sibling `opencode-browser-engine-helper` path, re-applied after
+@@ -235,6 +237,7 @@ wrap_app! {
+                     "load-component-extension",
+                     "disable-extensions-except",
+                     "disable-extensions",
++                    "disable-default-apps",
+                     "disable-web-security",
+                     "no-sandbox",
+                     "no-sandbox-and-elevated",
+@@ -320,11 +323,11 @@ wrap_app! {
+                 cmd.append_switch(Some(&"disable-gpu-compositing".into()));
+             }
+             // Keep Chrome's host registry, component background extensions, & external loaders off:
+-            // with 0 user-approved extensions pass `--disable-extensions`; with >= 1 pass
+-            // `--disable-extensions-except=<inert_stub_dirs>` plus our private in-process CDP pipe.
++            // `disable-default-apps` is what stops the registry and the system's folders, where other
++            // programs leave extensions for Chrome (Chromium's `external_provider_impl.cc`).
+             cmd.append_switch(Some(&"disable-component-extensions-with-background-pages".into()));
+-            if let Some(dirs) = &self.ext_except {
+-                cmd.append_switch_with_value(Some(&"disable-extensions-except".into()), Some(&dirs.as_str().into()));
++            cmd.append_switch(Some(&"disable-default-apps".into()));
++            if self.extensions {
+                 cmd.append_switch(Some(&"remote-debugging-pipe".into()));
+                 if let Some(pipes) = &self.io_pipes {
+                     cmd.append_switch_with_value(Some(&"remote-debugging-io-pipes".into()), Some(&pipes.as_str().into()));
+@@ -341,8 +344,8 @@ wrap_app! {
              // host's "Pop-up blocked" bar) instead of silently swallowing them before CEF sees them.
              cmd.append_switch(Some(&"disable-popup-blocking".into()));
              // Windows keeps real DPAPI cookie encryption (silent, logon-bound).
@@ -432,7 +498,7 @@ index d35ea469..4a0226bb 100644
              // signature, `OPENCODE_BROWSER_MOCK_KEYCHAIN=1` runs and a locked or missing keychain,
              // so no run ever prompts; `Profile::open` keeps mock-key runs out of a Keychain profile.
 diff --git a/packages/desktop/apps/browser-engine/src/context/extensions.rs b/packages/desktop/apps/browser-engine/src/context/extensions.rs
-index 7cc6d618..a4333225 100644
+index 7cc6d618..a8f8573c 100644
 --- a/packages/desktop/apps/browser-engine/src/context/extensions.rs
 +++ b/packages/desktop/apps/browser-engine/src/context/extensions.rs
 @@ -26,7 +26,7 @@ fn is_blocked_file_url(url: &str) -> bool {
@@ -488,6 +554,23 @@ index 7cc6d618..a4333225 100644
      let key = CefString::from("extensions.settings");
      // Each parent stays bound while its children are read (see `disallow_extension_file_access`).
      let Some(settings) = ctx.preference(Some(&key)) else { return false };
+@@ -217,6 +227,16 @@ pub fn verify_extension_file_access_disabled(loaded_id: &str) -> bool {
+     true
+ }
+ 
++/// Whether Chromium keeps an extension off in the profile at hand.
++pub fn extension_is_off(ext_id: &str) -> bool {
++    let Some(ctx) = crate::dray::extension_context() else { return false };
++    // Each parent stays bound while its children are read (see `disallow_extension_file_access`).
++    let Some(settings) = ctx.preference(Some(&CefString::from("extensions.settings"))) else { return false };
++    let Some(root) = settings.dictionary() else { return false };
++    let Some(ext) = root.dictionary(Some(&CefString::from(ext_id))) else { return false };
++    ext.list(Some(&CefString::from("disable_reasons"))).is_some_and(|why| why.size() > 0)
++}
++
+ wrap_request_context_handler! {
+     // Attached to CEF's default/global `CefRequestContext` via
+     // `BrowserProcessHandler::default_request_context_handler`: cancels every `file://` fetch
 diff --git a/packages/desktop/apps/browser-engine/src/context/isolated.rs b/packages/desktop/apps/browser-engine/src/context/isolated.rs
 index 63b7c58b..96657b2a 100644
 --- a/packages/desktop/apps/browser-engine/src/context/isolated.rs
@@ -578,19 +661,21 @@ index 63b7c58b..96657b2a 100644
      })
  }
 diff --git a/packages/desktop/apps/browser-engine/src/context/mod.rs b/packages/desktop/apps/browser-engine/src/context/mod.rs
-index 9c3250e0..ecbec9e1 100644
+index 9c3250e0..3ea36363 100644
 --- a/packages/desktop/apps/browser-engine/src/context/mod.rs
 +++ b/packages/desktop/apps/browser-engine/src/context/mod.rs
-@@ -54,7 +54,7 @@ mod prefs;
+@@ -53,8 +53,9 @@ mod isolated;
+ mod prefs;
  
  pub use extensions::{
++    extension_is_off,
      DefaultRequestContextHandler, canonical_extension_load_path, disallow_extension_file_access,
 -    generate_id_for_normalized_path, lockdown_global_native_messaging,
 +    allow_reloads, generate_id_for_normalized_path, lockdown_global_native_messaging,
      verify_extension_file_access_disabled,
  };
  pub use isolated::{ContextHooks, ResourceHook};
-@@ -215,6 +215,33 @@ impl ContextPool {
+@@ -215,6 +216,33 @@ impl ContextPool {
          g
      }
  
@@ -624,7 +709,7 @@ index 9c3250e0..ecbec9e1 100644
      /// Resolves (or creates) the partitioned `CefRequestContext` for `kind` with default hooks.
      pub fn resolve(
          &mut self,
-@@ -255,6 +282,8 @@ impl ContextPool {
+@@ -255,6 +283,8 @@ impl ContextPool {
                  if ws.is_empty() || gr.is_empty() {
                      return Err(ProxyFatal::new("browser.context.invalid"));
                  }
@@ -633,7 +718,7 @@ index 9c3250e0..ecbec9e1 100644
                  (ContextKey::Preview { workspace: ws.to_owned(), grant: gr.to_owned() }, None, false)
              }
              ContextKind::Artifact { artifact_id } => {
-@@ -298,6 +327,7 @@ impl ContextPool {
+@@ -298,6 +328,7 @@ impl ContextPool {
                  self.ready_loads.clone(),
                  self.pump.clone(),
                  hooks,
@@ -641,7 +726,7 @@ index 9c3250e0..ecbec9e1 100644
              )
              .map_err(ProxyFatal::new)?;
              self.entries.insert(key.clone(), entry);
-@@ -486,7 +516,7 @@ impl ContextPool {
+@@ -486,7 +517,7 @@ impl ContextPool {
              ContextKind::Default | ContextKind::Private => None,
              ContextKind::Preview { workspace, grant } => Some(ContextKey::Preview {
                  workspace: workspace.trim().to_owned(),
@@ -800,7 +885,7 @@ index 23ecb43b..c1c3764a 100644
                  self.set_user_reclaimed(tab_id, false);
                  if let Some(t) = self.tabs.get(&tab_id) {
 diff --git a/packages/desktop/apps/browser-engine/src/engine/extensions.rs b/packages/desktop/apps/browser-engine/src/engine/extensions.rs
-index 3b6f7f8b..2eb741a2 100644
+index 3b6f7f8b..945d2cc3 100644
 --- a/packages/desktop/apps/browser-engine/src/engine/extensions.rs
 +++ b/packages/desktop/apps/browser-engine/src/engine/extensions.rs
 @@ -42,7 +42,7 @@ impl EngineManager {
@@ -812,6 +897,15 @@ index 3b6f7f8b..2eb741a2 100644
              probe.close_browser(1);
          }
          if let Some(ext) = &self.extensions {
+@@ -52,7 +52,7 @@ impl EngineManager {
+ 
+     pub fn on_extensions_verified(&mut self, startup: crate::extensions::integrity::StartupExtensions) {
+         let effects = match &mut self.extensions {
+-            Some(ext) => ext.on_startup_verified(startup),
++            Some(ext) => ext.checked(startup),
+             None => return,
+         };
+         self.refresh_ext_mirrors();
 @@ -183,13 +183,13 @@ impl EngineManager {
      }
  
@@ -860,7 +954,34 @@ index 3b6f7f8b..2eb741a2 100644
                          probe.close_browser(1);
                      }
                  }
-@@ -424,17 +425,16 @@ impl EngineManager {
+@@ -401,6 +402,15 @@ impl EngineManager {
+                                 let _ = self.out_tx.send(EngineMsg::TabClosed { tab_id: pid });
+                             }
+                         }
++                        let pages: Vec<u64> = self
++                            .tabs
++                            .iter()
++                            .filter(|(_, t)| t.snap.lock().unwrap().url.starts_with(&prefix))
++                            .map(|(&id, _)| id)
++                            .collect();
++                        for id in pages {
++                            self.close_managed_tab(id);
++                        }
+                         for t in self.tabs.values() {
+                             t.allowed_ext_ids.lock().unwrap().retain(|id| id != &ext_id);
+                         }
+@@ -415,6 +425,10 @@ impl EngineManager {
+                     self.refresh_ext_mirrors();
+                     let has_cw = self.extensions.as_ref().is_some_and(|e| e.has_clipboard_write(&ext_id));
+                     self.push_ext_clipboard_write_for_tabs(&ext_id, has_cw);
++                    if ok {
++                        self.rejected_exts.retain(|id| id != &ext_id);
++                        self.allow_in_open_tabs();
++                    }
+                     let _ = self.out_tx.send(EngineMsg::ExtensionReloaded { ext_id, ok, error });
+                 }
+                 ExtEffect::NotificationShow { ext_id, ext_name, notif_id, body } => {
+@@ -424,17 +438,16 @@ impl EngineManager {
                      let _ = self.out_tx.send(EngineMsg::ExtensionNotificationClear { ext_id, notif_id });
                  }
                  ExtEffect::WakeExtensionWorker { ext_id } => {
@@ -881,7 +1002,7 @@ index 3b6f7f8b..2eb741a2 100644
                      if let Some(host) = host {
                          let base = crate::extensions::sw_wake::SW_WAKE_ID_BASE
                              + ((SW_WAKE_SEQ.fetch_add(2, Ordering::Relaxed) % 9_000_000) as i32);
-@@ -452,15 +452,16 @@ impl EngineManager {
+@@ -452,15 +465,16 @@ impl EngineManager {
          }
      }
  
@@ -902,7 +1023,7 @@ index 3b6f7f8b..2eb741a2 100644
                  ext.cancel_expected_target();
              }
              return;
-@@ -564,7 +565,7 @@ impl EngineManager {
+@@ -564,7 +578,7 @@ impl EngineManager {
              self.downloads.clone(),
              null_out.clone(),
          );
@@ -911,7 +1032,7 @@ index 3b6f7f8b..2eb741a2 100644
          let jsdialog = TabDialogHandler::new(
              u64::MAX,
              prompt_shared.clone(),
-@@ -624,27 +625,29 @@ impl EngineManager {
+@@ -624,27 +638,29 @@ impl EngineManager {
              Some(&CefString::from(url)),
              Some(&browser_settings),
              None,
@@ -946,7 +1067,7 @@ index 3b6f7f8b..2eb741a2 100644
              return;
          };
          if isolated || is_preview {
-@@ -662,6 +665,7 @@ impl EngineManager {
+@@ -662,6 +678,7 @@ impl EngineManager {
  
      pub(super) fn notify_ext_tab_opened(
          &mut self,
@@ -954,7 +1075,7 @@ index 3b6f7f8b..2eb741a2 100644
          tab_id: u64,
          initial_url: &str,
          width_pt: f32,
-@@ -675,6 +679,7 @@ impl EngineManager {
+@@ -675,6 +692,7 @@ impl EngineManager {
              .as_mut()
              .map(|ext| {
                  ext.on_tab_opened(
@@ -1227,10 +1348,55 @@ index b60b3172..deb728aa 100644
      }
  }
 diff --git a/packages/desktop/apps/browser-engine/src/extensions/cdp/bindings.rs b/packages/desktop/apps/browser-engine/src/extensions/cdp/bindings.rs
-index 30a5fec0..feb20b3f 100644
+index 30a5fec0..264c2a41 100644
 --- a/packages/desktop/apps/browser-engine/src/extensions/cdp/bindings.rs
 +++ b/packages/desktop/apps/browser-engine/src/extensions/cdp/bindings.rs
-@@ -303,11 +303,9 @@ impl ExtensionHost {
+@@ -205,9 +205,12 @@ impl ExtensionHost {
+                     "tabs.query" | "tabs.get" | "tabs.getCurrent" | "windows.get"
+                         | "windows.getCurrent" | "windows.getLastFocused" | "windows.getAll"
+                 );
++                if needs_tab_ids {
++                    effects.extend(self.maybe_start_seed_probe());
++                }
+                 if needs_tab_ids
+                     && self.has_unbound_visible_tab_for(&sess_ext_id)
+-                    && self.seed_session_id.is_some()
++                    && (self.seed_session_id.is_some() || self.seed_due.is_some())
+                     && self.pending_rpcs.len() < MAX_PENDING_RPCS
+                 {
+                     self.pending_rpcs.push(PendingRpc {
+@@ -247,9 +250,21 @@ impl ExtensionHost {
+             self.probe_in_flight.remove(&ext_id);
+             self.fail_probe_session(&ext_id, stale_sid, &mut effects);
+         }
++        if self.seed_due.is_some_and(|due| Instant::now() >= due) {
++            effects.extend(self.seeded());
++        }
+         effects
+     }
+ 
++    /// The seed has its number, or won't get one: what waited for it goes on.
++    pub(super) fn seeded(&mut self) -> Vec<ExtEffect> {
++        self.seed_due = None;
++        self.trigger_tab_id_probes_all();
++        let waiting: HashSet<String> = self.pending_rpcs.iter().map(|rpc| rpc.ext_id.clone()).collect();
++        let done = waiting.into_iter().filter(|id| !self.probe_in_flight.contains_key(id)).collect::<Vec<_>>();
++        done.iter().flat_map(|id| self.flush_pending_rpcs_for(id)).collect()
++    }
++
+     pub(in super::super) fn on_frame_dropped(&mut self) -> Vec<ExtEffect> {
+         let mut effects = Vec::new();
+         let dropped: Vec<(String, ProbeInFlight)> = self.probe_in_flight.drain().collect();
+@@ -267,6 +282,8 @@ impl ExtensionHost {
+             return Vec::new();
+         };
+         self.seed_probe_started = true;
++        self.seed_due = Some(Instant::now() + PROBE_TIMEOUT);
++        self.newest_before_seed = self.tabs.iter().map(|t| t.engine_tab_id).max().unwrap_or(0);
+         self.expected_targets.push_back(ExpectedTarget::SeedProbe { ext_id: first_ext_id.clone() });
+         vec![ExtEffect::OpenSeedProbe { url: format!("chrome-extension://{first_ext_id}/manifest.json") }]
+     }
+@@ -303,11 +320,9 @@ impl ExtensionHost {
          else {
              return;
          };
@@ -1240,11 +1406,25 @@ index 30a5fec0..feb20b3f 100644
 -        let lo = base.saturating_sub(16).max(1);
 -        let hi = base.saturating_add(32);
 -        let candidates: Vec<i32> = (lo..=hi).collect();
-+        let candidates: Vec<i32> = crate::dray::tab_ids(base).collect();
++        let candidates: Vec<i32> = crate::dray::tab_ids(base, self.has_older_tab_for(ext_id)).collect();
          let probe_id = self.next_probe_id;
          self.next_probe_id += 1;
          self.probe_in_flight.insert(
-@@ -363,6 +361,7 @@ impl ExtensionHost {
+@@ -317,6 +332,13 @@ impl ExtensionHost {
+         self.push_to_session(&sid, &json!({ "kind": "probe_tabs", "probeId": probe_id, "candidates": candidates }));
+     }
+ 
++    /// Whether an extension hasn't found one of the tabs that were there before the first was.
++    fn has_older_tab_for(&self, ext_id: &str) -> bool {
++        let known = self.ext_tab_ids.get(ext_id);
++        let older = self.visible_tabs().filter(|t| !t.lifecycle.is_discarded() && t.engine_tab_id <= self.newest_before_seed);
++        older.into_iter().any(|t| known.is_none_or(|m| !m.contains_key(&t.engine_tab_id)))
++    }
++
+     fn apply_probed_tabs_for(&mut self, ext_id: &str, found: &[Value], allowed_candidates: &[i32]) {
+         let already_used: HashSet<i32> = self
+             .ext_tab_ids
+@@ -363,6 +385,7 @@ impl ExtensionHost {
              map.insert(remaining_unbound[0], cid);
              *last_known = (*last_known).max(cid);
          }
@@ -1252,16 +1432,20 @@ index 30a5fec0..feb20b3f 100644
          if let Some(cid) = self.active_chromium_tab_id_for(ext_id) {
              self.broadcast_active_tab_for(ext_id, cid);
          }
-@@ -375,7 +374,7 @@ impl ExtensionHost {
+@@ -374,8 +397,10 @@ impl ExtensionHost {
+             return;
          };
          let prev_last = self.ext_last_known_session_id.get(ext_id).copied().unwrap_or(0);
-         let min_ok = seed.saturating_sub(16).max(1);
+-        let min_ok = seed.saturating_sub(16).max(1);
 -        let max_ok = prev_last.max(seed).saturating_add(64);
-+        let max_ok = (*crate::dray::tab_ids(prev_last.max(seed)).end()).saturating_add(32);
++        let ids = crate::dray::tab_ids(prev_last.max(seed), false);
++        let older = self.has_older_tab_for(ext_id);
++        let min_ok = if older { 1 } else { seed.saturating_sub(16).max(1) };
++        let max_ok = ids.end().saturating_add(32);
          if cid < min_ok || cid > max_ok {
              return;
          }
-@@ -392,6 +391,7 @@ impl ExtensionHost {
+@@ -392,6 +417,7 @@ impl ExtensionHost {
              map.insert(tab.engine_tab_id, cid);
              let last_known = self.ext_last_known_session_id.entry(ext_id.to_owned()).or_insert(0);
              *last_known = (*last_known).max(cid);
@@ -1269,23 +1453,155 @@ index 30a5fec0..feb20b3f 100644
              self.announce_active_tab_for(ext_id);
          }
      }
+diff --git a/packages/desktop/apps/browser-engine/src/extensions/cdp/mod.rs b/packages/desktop/apps/browser-engine/src/extensions/cdp/mod.rs
+index 6b1109b6..60759312 100644
+--- a/packages/desktop/apps/browser-engine/src/extensions/cdp/mod.rs
++++ b/packages/desktop/apps/browser-engine/src/extensions/cdp/mod.rs
+@@ -177,7 +177,7 @@ impl ExtensionHost {
+                     && let Some((kind, ext_id)) = self.sessions.get(&sid).map(|s| (s.kind, s.ext_id.clone()))
+                 {
+                     let perms = self.extensions.get(&ext_id).map(|e| e.manifest.permissions.as_slice()).unwrap_or(&[]);
+-                    let code = shim_source(kind == SessionKind::PopupPage, perms);
++                    let code = shim_source(kind == SessionKind::PopupPage, perms, self.had.get(&ext_id));
+                     let started_at = Instant::now();
+                     let eval_id = self.send_cdp(
+                         "Runtime.evaluate",
+@@ -248,7 +248,7 @@ impl ExtensionHost {
+                 if kind != SessionKind::SeedProbe {
+                     let ext_id = self.sessions.get(sid).map(|s| s.ext_id.clone()).unwrap_or_default();
+                     let perms = self.extensions.get(&ext_id).map(|e| e.manifest.permissions.as_slice()).unwrap_or(&[]);
+-                    let code = shim_source(kind == SessionKind::PopupPage, perms);
++                    let code = shim_source(kind == SessionKind::PopupPage, perms, self.had.get(&ext_id));
+                     cmds.push(self.setup_cmd(sid, "Runtime.addBinding", json!({ "name": "__ocExtCall" })));
+                     cmds.push(self.setup_cmd(sid, "Page.addScriptToEvaluateOnNewDocument", json!({ "source": code })));
+                 }
+@@ -333,7 +333,7 @@ impl ExtensionHost {
+                     s.shim = ShimState::Evaluating { eval_id, started_at: Instant::now() };
+                 }
+                 let perms = self.extensions.get(&ext_id).map(|e| e.manifest.permissions.as_slice()).unwrap_or(&[]);
+-                let code = shim_source(false, perms);
++                let code = shim_source(false, perms, self.had.get(&ext_id));
+                 let batch = vec![
+                     self.setup_cmd(sid, "Runtime.enable", json!({})),
+                     auto_attach_cmd(self.alloc_setup_id(sid), sid),
 diff --git a/packages/desktop/apps/browser-engine/src/extensions/cdp/replies.rs b/packages/desktop/apps/browser-engine/src/extensions/cdp/replies.rs
-index 95f2a74d..b036392a 100644
+index 95f2a74d..e3b10580 100644
 --- a/packages/desktop/apps/browser-engine/src/extensions/cdp/replies.rs
 +++ b/packages/desktop/apps/browser-engine/src/extensions/cdp/replies.rs
-@@ -332,6 +332,7 @@ impl ExtensionHost {
+@@ -202,7 +202,7 @@ impl ExtensionHost {
+         self.resume_sessions_loaded_for(ext_id);
+     }
+ 
+-    pub(super) fn handle_cdp_reply(&mut self, id: i64, msg: &Value) -> Vec<ExtEffect> {
++    pub(in crate::extensions) fn handle_cdp_reply(&mut self, id: i64, msg: &Value) -> Vec<ExtEffect> {
+         let mut effects = Vec::new();
+         if let Some(sid) = self.pending_setup_cmds.remove(&id) {
+             let ext_loaded = self.session_ext_loaded(&sid);
+@@ -332,8 +332,9 @@ impl ExtensionHost {
              self.seed_eval_id = None;
              if let Some(seed_val) = msg.pointer("/result/result/value").and_then(Value::as_i64).and_then(valid_chromium_id) {
                  self.seed_session_id = Some(seed_val);
+-                self.trigger_tab_id_probes_all();
 +                crate::dray::saw_tab_id(seed_val);
-                 self.trigger_tab_id_probes_all();
              }
++            effects.extend(self.seeded());
              effects.push(ExtEffect::CloseSeedProbe);
+             return effects;
+         }
 diff --git a/packages/desktop/apps/browser-engine/src/extensions/integrity.rs b/packages/desktop/apps/browser-engine/src/extensions/integrity.rs
-index cbee06e3..6a832674 100644
+index cbee06e3..31ce0384 100644
 --- a/packages/desktop/apps/browser-engine/src/extensions/integrity.rs
 +++ b/packages/desktop/apps/browser-engine/src/extensions/integrity.rs
-@@ -299,9 +299,8 @@ pub fn verify_extension_dir_and_stage(
+@@ -6,16 +6,14 @@
+ 
+ #![forbid(unsafe_code)]
+ 
+-use std::collections::HashMap;
+ use std::fs::{File, OpenOptions};
+ use std::path::{Path, PathBuf};
+ use std::sync::atomic::{AtomicU64, Ordering};
+ 
+-use serde_json::{Value, json};
++use serde_json::Value;
+ 
+ pub use super::shared::integrity::{
+-    derive_id_from_manifest_bytes, extension_tree_digest_and_manifest, open_regular_no_follow,
+-    read_regular_file_bounded,
++    extension_tree_digest_and_manifest, read_regular_file_bounded,
+ };
+ use super::shared::integrity::{
+     MAX_MANIFEST_BYTES, copy_dir_safe, create_dir_user_only, is_hex_sha256, is_real_dir,
+@@ -45,8 +43,6 @@ pub struct PreparedStartup {
+     /// Exclusive lock held on `<stub_root>/.lock` for the lifetime of the CEF runtime so shared
+     /// comma-fallback directories (`%LOCALAPPDATA%` / `$TMPDIR`) sweep dead runs safely.
+     pub stub_lock: Option<File>,
+-    pub stub_dirs: Vec<PathBuf>,
+-    pub stub_dirs_by_id: HashMap<String, PathBuf>,
+     pub candidates: Vec<ExtensionCandidate>,
+     pub pre_rejected_ids: Vec<String>,
+ }
+@@ -86,8 +82,8 @@ pub fn parse_spec(raw: &str) -> Option<ExtensionCandidate> {
+ }
+ 
+ /// Fast (<1 ms) pre-CEF preparation: reads only each candidate's `manifest.json` (MV3, key -> id,
+-/// and no disallowed required permissions) and emits a 100-byte inert stub manifest (0 perms,
+-/// 0 scripts, 0 DNR) in a comma-free user-only directory for `--disable-extensions-except`.
++/// and no disallowed required permissions) and makes the user-only directory their copies go in,
++/// which is there with none of them too: one can be added later.
+ pub fn prepare_startup_stubs(specs: &[String], profile_root: &Path) -> PreparedStartup {
+     sweep_stale_stubs(profile_root, false);
+     if let Some(fallback_parent) = comma_fallback_parent()
+@@ -96,9 +92,6 @@ pub fn prepare_startup_stubs(specs: &[String], profile_root: &Path) -> PreparedS
+         sweep_stale_stubs(&fallback_parent, true);
+     }
+     let parsed: Vec<ExtensionCandidate> = specs.iter().filter_map(|s| parse_spec(s)).collect();
+-    if parsed.is_empty() {
+-        return PreparedStartup::default();
+-    }
+     // Chromium splits `--disable-extensions-except` on commas; if `profile_root` contains a comma,
+     // pick a user-owned comma-free parent (never rely on profile-overwritten `TMP` on Windows, and
+     // create an atomic non-predictable `0o700` dir on Unix; fail closed if unavailable).
+@@ -135,36 +128,14 @@ pub fn prepare_startup_stubs(specs: &[String], profile_root: &Path) -> PreparedS
+         .and_then(|f| f.try_lock().ok().map(|()| f));
+     let mut out = PreparedStartup::default();
+     for cand in parsed {
+-        let Some((version, key)) = read_mv3_stub_fields(&cand.dir, &cand.id) else {
+-            out.pre_rejected_ids.push(cand.id);
+-            continue;
+-        };
+-        let stub_dir = stub_root.join(&cand.id);
+-        if create_dir_user_only(&stub_dir).is_err() {
+-            out.pre_rejected_ids.push(cand.id);
+-            continue;
+-        }
+-        let stub = json!({
+-            "manifest_version": 3,
+-            "name": "_",
+-            "version": version,
+-            "key": key,
+-        });
+-        if std::fs::write(stub_dir.join("manifest.json"), stub.to_string()).is_err() {
++        if read_mv3_stub_fields(&cand.dir, &cand.id).is_none() {
+             out.pre_rejected_ids.push(cand.id);
+             continue;
+         }
+-        out.stub_dirs.push(stub_dir.clone());
+-        out.stub_dirs_by_id.insert(cand.id.clone(), stub_dir);
+         out.candidates.push(cand);
+     }
+-    if out.stub_dirs.is_empty() {
+-        drop(stub_lock);
+-        let _ = std::fs::remove_dir_all(&stub_root);
+-    } else {
+-        out.stub_root = Some(stub_root);
+-        out.stub_lock = stub_lock;
+-    }
++    out.stub_root = Some(stub_root);
++    out.stub_lock = stub_lock;
+     out
+ }
+ 
+@@ -299,9 +270,8 @@ pub fn verify_extension_dir_and_stage(
      let manifest_bytes = verify_extension_dir_bytes(dir, expected_id, expected_sha256)?;
      let manifest = ExtensionManifest::from_verified_bytes(dir, &manifest_bytes)?;
      let (needs_strip, stripped_bytes) = strip_disallowed_perms_from_manifest(&manifest_bytes)?;
@@ -1297,7 +1613,7 @@ index cbee06e3..6a832674 100644
      let rt_root = stub_root?.join("_rt");
      let staged = stage_sanitized_mirror(dir, &rt_root, expected_id, expected_sha256, &stripped_bytes)?;
      Some((manifest, staged))
-@@ -338,6 +337,7 @@ fn stage_sanitized_mirror(
+@@ -338,6 +308,7 @@ fn stage_sanitized_mirror(
      };
      if !constant_time_eq(staged_digest.as_bytes(), expected_sha256.to_ascii_lowercase().as_bytes())
          || std::fs::write(dst.join("manifest.json"), stripped_manifest).is_err()
@@ -1305,11 +1621,55 @@ index cbee06e3..6a832674 100644
      {
          let _ = std::fs::remove_dir_all(&dst);
          return None;
+diff --git a/packages/desktop/apps/browser-engine/src/extensions/lifecycle.rs b/packages/desktop/apps/browser-engine/src/extensions/lifecycle.rs
+index d55066b7..512b8143 100644
+--- a/packages/desktop/apps/browser-engine/src/extensions/lifecycle.rs
++++ b/packages/desktop/apps/browser-engine/src/extensions/lifecycle.rs
+@@ -202,6 +202,39 @@ impl ExtensionHost {
+         Vec::new()
+     }
+ 
++    /// Has Chromium load a checked copy, which every profile shares and none deletes. Answered as
++    /// [`Self::reload_extension`] is.
++    pub(super) fn load_checked(&mut self, item: &integrity::VerifiedExtension) -> Vec<ExtEffect> {
++        let path = match prepare_ext_load_path(&item.id, &item.load_dir, &item.load_dir, "file:// access can't be taken from it.") {
++            Ok((_, path)) => path,
++            Err(why) => return vec![ExtEffect::reload_err(&item.id, why)],
++        };
++        let (id, dir, sha256, manifest) = (item.id.clone(), item.load_dir.clone(), item.sha256.clone(), item.manifest.clone());
++        self.register_extension(id.clone(), dir, None, sha256, manifest, true, false);
++        let cmd = self.send_cdp("Extensions.loadUnpacked", json!({ "path": path }), None);
++        self.pending_reload_cmd.insert(cmd, id);
++        Vec::new()
++    }
++
++    /// Stops asking anything of an extension that is being turned off. [`Self::left`] ends it.
++    pub(super) fn leave(&mut self, ext_id: &str) -> i64 {
++        self.queued_clicks.retain(|id| id != ext_id);
++        self.sw_wake.remove_extension(ext_id, true);
++        let id = self.alloc_id();
++        self.pending_uninstall_cmd.insert(id, ext_id.to_owned());
++        id
++    }
++
++    /// Forgets the extension that [`Self::leave`] was about, or keeps it where it wasn't turned off.
++    pub(super) fn left(&mut self, id: i64, done: bool) -> Vec<ExtEffect> {
++        let reply = if done { json!({}) } else { json!({ "error": {} }) };
++        self.handle_cdp_reply(id, &reply)
++    }
++
++    pub(super) fn version(&self, ext_id: &str) -> Option<String> {
++        self.extensions.get(ext_id).map(|e| e.manifest.version.clone())
++    }
++
+     pub(super) fn is_uninstalling(&self, ext_id: &str) -> bool {
+         self.pending_uninstall_upgrade.values().any(|id| id == ext_id)
+             || self.pending_uninstall_cmd.values().any(|id| id == ext_id)
 diff --git a/packages/desktop/apps/browser-engine/src/extensions/mod.rs b/packages/desktop/apps/browser-engine/src/extensions/mod.rs
-index 9fb1bb09..6185588b 100644
+index 9fb1bb09..a2463083 100644
 --- a/packages/desktop/apps/browser-engine/src/extensions/mod.rs
 +++ b/packages/desktop/apps/browser-engine/src/extensions/mod.rs
-@@ -24,6 +24,7 @@ pub mod integrity;
+@@ -24,9 +24,11 @@ pub mod integrity;
  mod lifecycle;
  pub mod manifest;
  pub mod pipe;
@@ -1317,7 +1677,11 @@ index 9fb1bb09..6185588b 100644
  mod rpc;
  mod shared;
  pub mod sw_wake;
-@@ -43,7 +44,8 @@ use serde_json::{Value, json};
++mod switch;
+ mod tab_lifecycle;
+ mod tabs;
+ pub mod web_nav;
+@@ -43,7 +45,8 @@ use serde_json::{Value, json};
  
  use self::integrity::VerifiedExtension;
  use self::manifest::{ExtensionManifest, extension_label, extension_page_url};
@@ -1327,7 +1691,7 @@ index 9fb1bb09..6185588b 100644
  use tab_lifecycle::ExtTabLifecycle;
  
  pub(super) const WINDOW_ID: i32 = 1;
-@@ -315,7 +317,7 @@ pub(super) struct ProbeInFlight {
+@@ -315,7 +318,7 @@ pub(super) struct ProbeInFlight {
  }
  
  pub struct ExtensionHost {
@@ -1336,7 +1700,25 @@ index 9fb1bb09..6185588b 100644
      inbound_rx: Receiver<PipeInbound>,
      wake_pending: Arc<AtomicBool>,
      next_cdp_id: i64,
-@@ -380,8 +382,8 @@ pub struct ExtensionHost {
+@@ -330,11 +333,17 @@ pub struct ExtensionHost {
+     pub(super) subscribers: HashMap<String, HashMap<String, HashSet<String>>>,
+     pub(super) tabs: Vec<ExtTab>,
+     pub(super) actions: HashMap<String, ActionState>,
++    /// The version of each extension that the profile had before this run of the engine.
++    pub(super) had: HashMap<String, String>,
+     pub(super) context_menus: Arc<std::sync::Mutex<context_menus::ExtensionContextMenuCatalog>>,
+     pub(super) web_nav: web_nav::WebNavTracker,
+     pub(super) expected_targets: VecDeque<ExpectedTarget>,
+     pub(super) seed_session_id: Option<i32>,
+     pub(super) seed_probe_started: bool,
++    /// The newest tab that was there before the seed was, so Chromium's number for it is lower.
++    pub(super) newest_before_seed: u64,
++    /// Until when a call that names tabs waits for the seed.
++    pub(super) seed_due: Option<Instant>,
+     pub(super) seed_eval_id: Option<i64>,
+     /// Per-extension `engine_tab_id -> chromium_tab_id` map so one low-privilege extension can
+     /// never poison another extension's Chromium tab ID mappings (READER-12 #6).
+@@ -380,8 +389,8 @@ pub struct ExtensionHost {
  }
  
  impl ExtensionHost {
@@ -1347,8 +1729,84 @@ index 9fb1bb09..6185588b 100644
          inbound_rx: Receiver<PipeInbound>,
          wake_pending: Arc<AtomicBool>,
          stub_dirs_by_id: HashMap<String, PathBuf>,
+@@ -400,9 +409,9 @@ impl ExtensionHost {
+             next_cdp_id: 2, // id=1 was pre-written Target.setAutoAttach
+             extensions: HashMap::new(), verified_startup: HashMap::new(), sessions: HashMap::new(),
+             execution_contexts: HashMap::new(), subscribers: HashMap::new(), tabs: Vec::new(),
+-            actions: HashMap::new(), context_menus: Arc::new(std::sync::Mutex::new(catalog)),
++            actions: HashMap::new(), had: HashMap::new(), context_menus: Arc::new(std::sync::Mutex::new(catalog)),
+             web_nav: web_nav::WebNavTracker::default(), expected_targets: VecDeque::new(),
+-            seed_session_id: None, seed_probe_started: false, seed_eval_id: None,
++            seed_session_id: None, seed_probe_started: false, newest_before_seed: 0, seed_due: None, seed_eval_id: None,
+             ext_tab_ids: HashMap::new(), ext_last_known_session_id: HashMap::new(),
+             announced_active: HashMap::new(), next_probe_id: 1, pending_rpcs: Vec::new(),
+             probe_in_flight: HashMap::new(), failed_probe_sessions: HashSet::new(),
+@@ -672,9 +681,10 @@ fn check_rate(rates: &mut HashMap<String, RateWindow>, ext_id: &str, secs: u64,
+         .allow(Instant::now(), Duration::from_secs(secs), max)
+ }
+ 
+-pub(super) fn shim_source(is_popup: bool, declared_perms: &[String]) -> String {
++pub(super) fn shim_source(is_popup: bool, declared_perms: &[String], had: Option<&String>) -> String {
+     let perms_json = serde_json::to_string(declared_perms).unwrap_or_else(|_| "[]".into());
+     SHIM_TEMPLATE
+         .replace("__IS_POPUP__", if is_popup { "true" } else { "false" })
++        .replace("__HAD__", &json!(had).to_string())
+         .replace("__DECLARED_PERMS__", &perms_json)
+ }
+\ No newline at end of file
+diff --git a/packages/desktop/apps/browser-engine/src/extensions/shim.js b/packages/desktop/apps/browser-engine/src/extensions/shim.js
+index 5335ff50..3ec932b8 100644
+--- a/packages/desktop/apps/browser-engine/src/extensions/shim.js
++++ b/packages/desktop/apps/browser-engine/src/extensions/shim.js
+@@ -212,6 +212,8 @@
+   }
+ 
+   const isPopup = __IS_POPUP__;
++  // The version this profile had as the engine started, if any.
++  const had = __HAD__;
+   const manifest = chrome.runtime.getManifest();
+   // Merge Rust's verified declared permissions (which retain stripped native permissions such as
+   // `downloads` and `management` so official stubs bind while Chromium C++ holds zero native grant).
+@@ -470,6 +472,11 @@
+           if (details && details.reason === "update" && details.previousVersion === manifest.version) {
+             return;
+           }
++          // Chromium takes the copy each start loads for one never seen, and welcome pages would
++          // open every time. An update still sets up what an extension sets up here.
++          if (had && details?.reason === "install") {
++            return fn({ ...details, reason: "update", previousVersion: had });
++          }
+           return fn(details);
+         };
+         wrappedOnInstalled.set(fn, wrap);
+@@ -816,6 +823,25 @@
+     }
+   }
+ 
++  // A page that was open before the extension came has no guard of ours (`fills.js`), which has to be
++  // there ahead of any script that may fill a field.
++  for (const root of roots) {
++    const scripting = root.scripting;
++    const own = scripting?.executeScript;
++    if (typeof own !== "function" || own.__dray) continue;
++    const executeScript = function (injection, done) {
++      const run = () => own.call(scripting, injection);
++      const target = injection?.target;
++      const guarded = !target || injection.world === "MAIN"
++        ? run()
++        : own.call(scripting, { target, files: ["dray-fills.js"], injectImmediately: true }).then(run, run);
++      if (typeof done !== "function") return guarded;
++      guarded.then((results) => done(results), () => done());
++    };
++    executeScript.__dray = true;
++    def(scripting, "executeScript", executeScript);
++  }
++
+   // DENY-BY-DEFAULT top-level namespace sweep: remove any Chromium `chrome.*` / `browser.*` API
+   // outside the exact official Electron + Rune supported/stubbed allow-list, strip non-`display`
+   // sub-APIs from `chrome.system`, and neutralize `webRequest.onAuthRequired` (P5).
 diff --git a/packages/desktop/apps/browser-engine/src/frame_authority.rs b/packages/desktop/apps/browser-engine/src/frame_authority.rs
-index 3cb1eebc..5992c532 100644
+index 3cb1eebc..75912b4e 100644
 --- a/packages/desktop/apps/browser-engine/src/frame_authority.rs
 +++ b/packages/desktop/apps/browser-engine/src/frame_authority.rs
 @@ -19,6 +19,7 @@ pub const INTERNAL_ID_BASE: i32 = 1_600_000_000;
@@ -1465,7 +1923,61 @@ index 3cb1eebc..5992c532 100644
      fn prune(&self, tree: &mut Value) {
          if let Some(children) = tree.get_mut("childFrames").and_then(Value::as_array_mut) {
              children.retain(|c| {
-@@ -1085,6 +1150,7 @@ impl EngineCdpLedger {
+@@ -711,6 +776,30 @@ impl EngineCdpLedger {
+         }
+     }
+ 
++    /// The sessions of targets whose frame is in one of `sid`'s.
++    fn sessions_in(&self, sid: &str) -> Vec<String> {
++        let all = self.extension_targets.iter().chain(self.web_sessions.iter().map(|(s, w)| (s, &w.target)));
++        let within = |target: &str| {
++            let parent = self.frames.get(target).and_then(|f| self.frames.get(f.parent.as_ref()?));
++            parent.is_some_and(|p| p.session.as_deref() == Some(sid))
++        };
++        all.filter(|(s, target)| *s != sid && within(target)).map(|(s, _)| s.clone()).collect()
++    }
++
++    /// Forgets a session, and says whether the app had heard of it.
++    fn end_session(&mut self, sid: &str) -> bool {
++        self.guarded_ext_frames.remove(sid);
++        self.guard_waiters.remove(sid);
++        self.guard_waiters.values_mut().for_each(|waiting| waiting.retain(|w| w != sid));
++        let announced = self.web_sessions.remove(sid).is_some_and(|w| w.announced);
++        if self.extension_targets.remove(sid).is_some() {
++            self.exclusion_revision = self.exclusion_revision.wrapping_add(1);
++        }
++        self.frames.retain(|_, f| f.session.as_deref() != Some(sid));
++        self.drop_session_state(sid);
++        announced
++    }
++
+     fn drop_session_state(&mut self, sid: &str) {
+         self.contexts.retain(|(_, s), _| s.as_deref() != Some(sid));
+         self.objects.retain(|_, (s, _)| s.as_deref() != Some(sid));
+@@ -737,17 +826,12 @@ impl EngineCdpLedger {
+             }
+             "Target.detachedFromTarget" => {
+                 if let Some(sid) = params.get("sessionId").and_then(Value::as_str) {
+-                    self.guarded_ext_frames.remove(sid);
+-                    self.guard_waiters.remove(sid);
+-                    self.guard_waiters.values_mut().for_each(|waiting| waiting.retain(|w| w != sid));
+-                    if self.web_sessions.remove(sid).is_some_and(|w| w.announced) {
+-                        obs.forward = true;
++                    // Chromium says nothing of the targets in the frames that went with it.
++                    let mut gone = vec![sid.to_owned()];
++                    while let Some(sid) = gone.pop() {
++                        gone.extend(self.sessions_in(&sid));
++                        obs.forward |= self.end_session(&sid) && sid == params["sessionId"];
+                     }
+-                    if self.extension_targets.remove(sid).is_some() {
+-                        self.exclusion_revision = self.exclusion_revision.wrapping_add(1);
+-                    }
+-                    self.frames.retain(|_, f| f.session.as_deref() != Some(sid));
+-                    self.drop_session_state(sid);
+                 }
+                 return obs;
+             }
+@@ -1085,6 +1169,7 @@ impl EngineCdpLedger {
                  }
                  Some(out)
              }
@@ -1473,7 +1985,7 @@ index 3cb1eebc..5992c532 100644
              Internal::Resume { worker: true, .. } => Some(Vec::new()),
              Internal::Resume { session, worker: false } if !ok && !gone && live(&Some(session.clone())) => Some(self.unprepare()),
              Internal::Prepare { session } if !ok && !gone && live(&session) => Some(self.unprepare()),
-@@ -1098,6 +1164,9 @@ impl EngineCdpLedger {
+@@ -1098,6 +1183,9 @@ impl EngineCdpLedger {
          self.state = ArmState::Unprepared;
          self.exclusion_revision = self.exclusion_revision.wrapping_add(1);
          self.internal.clear();
@@ -1547,7 +2059,7 @@ index 0058b167..3b759c08 100644
      let main_id = CefString::from(&main.identifier()).to_string();
      let Some(mut cur) = browser.focused_frame() else { return Err(CHANGED) };
 diff --git a/packages/desktop/apps/browser-engine/src/lib.rs b/packages/desktop/apps/browser-engine/src/lib.rs
-index 5aee4d9a..787c35f9 100644
+index 5aee4d9a..55d11d3f 100644
 --- a/packages/desktop/apps/browser-engine/src/lib.rs
 +++ b/packages/desktop/apps/browser-engine/src/lib.rs
 @@ -13,6 +13,7 @@ mod d3d_frames;
@@ -1594,7 +2106,103 @@ index 5aee4d9a..787c35f9 100644
      /// Linux: a tab's frames can't come the way they do.
      #[cfg(target_os = "linux")]
      FramesFailed(dmabuf_frames::Failure),
-@@ -500,21 +507,15 @@ fn run_browser_inner(
+@@ -368,9 +375,7 @@ fn run_browser_inner(
+     let ext_specs = startup.ext_specs;
+     // Unix: reserve FDs 3 and 4 BEFORE `UnixListener::bind` so the IPC socket lands on FD >= 5
+     // and is never clobbered when `CdpPipe::create` places Chromium's pipe ends on FDs 3 and 4.
+-    if !ext_specs.is_empty() {
+-        extensions::pipe::reserve_unix_fds();
+-    }
++    extensions::pipe::reserve_unix_fds();
+     let sock_path = startup.sock_path;
+     let listener = startup::bind_socket(&sock_path);
+     step("listening");
+@@ -383,9 +388,7 @@ fn run_browser_inner(
+         Ok(temp) => temp,
+         Err(err) => {
+             eprintln!("browser engine: {err}");
+-            if !ext_specs.is_empty() {
+-                extensions::pipe::release_reserved_unix_fds();
+-            }
++            extensions::pipe::release_reserved_unix_fds();
+             drop(listener);
+             let _ = std::fs::remove_file(&sock_path);
+             return 1;
+@@ -396,28 +399,23 @@ fn run_browser_inner(
+     // messages are never dropped and never wait behind preview stream bytes).
+     let (events, rx) = mpsc::channel::<Event>();
+ 
+-    // Fast (<1 ms) pre-CEF preparation: validate only MV3 manifest + key->id and write 100-byte
+-    // inert exemption stubs (0 perms, 0 scripts, 0 DNR) so `--disable-extensions-except` locks
+-    // Chromium's exemption set without adding ~1.7 s to `cef::initialize()`.
++    // Fast (<1 ms) pre-CEF preparation: validate only MV3 manifest + key->id.
+     let prepared = extensions::integrity::prepare_startup_stubs(&ext_specs, &profile.root);
+     let mut pre_rejected = prepared.pre_rejected_ids;
+     let mut stub_root = prepared.stub_root;
+     let mut stub_lock = prepared.stub_lock;
+-    let mut stub_dirs = prepared.stub_dirs;
+-    let mut stub_dirs_by_id = prepared.stub_dirs_by_id;
+     let mut candidates = prepared.candidates;
+ 
+     // Create the private in-process anonymous CDP pipe BEFORE spawning any threads or
+     // `cef::initialize` (single-threaded on Unix so `dup2` + `FD_CLOEXEC` has zero fork race).
+     // Fail closed to `--disable-extensions` if pipe creation fails (`review-rd274.md` §7).
+-    let ext_pipe_bundle = if !stub_dirs.is_empty() {
++    // Dray: there with no extension too, for the first one the reader adds.
++    let ext_pipe_bundle = if stub_root.is_some() {
+         let created = extensions::pipe::CdpPipe::create(events.clone());
+         if created.is_none() {
+             for cand in std::mem::take(&mut candidates) {
+                 pre_rejected.push(cand.id);
+             }
+-            stub_dirs.clear();
+-            stub_dirs_by_id.clear();
+             drop(stub_lock.take());
+             if let Some(root) = stub_root.take() {
+                 extensions::integrity::cleanup_stub_root(&root);
+@@ -426,9 +424,7 @@ fn run_browser_inner(
+         }
+         created
+     } else {
+-        if !ext_specs.is_empty() {
+-            extensions::pipe::release_reserved_unix_fds();
+-        }
++        extensions::pipe::release_reserved_unix_fds();
+         None
+     };
+     let io_pipes_switch = ext_pipe_bundle
+@@ -448,19 +444,8 @@ fn run_browser_inner(
+ 
+     // Full parallel hardware-accelerated SHA-256 tree verification runs concurrently with
+     // `cef::initialize()` (~35-60 ms hidden completely behind CEF's ~135 ms init).
+-    if !candidates.is_empty() {
+-        let verify_tx = events.clone();
+-        let verify_stub_root = stub_root.clone();
+-        let _ = std::thread::Builder::new()
+-            .name("engine-ext-verify".into())
+-            .spawn(move || {
+-                let res = extensions::integrity::verify_candidates_parallel(
+-                    candidates,
+-                    verify_stub_root.as_deref(),
+-                );
+-                let _ = verify_tx.send(Event::ExtensionsVerified(res));
+-            });
+-    }
++    let asked = candidates.iter().map(|c| (c.id.clone(), c.sha256.clone())).collect();
++    extensions::profiles::check(candidates, stub_root.clone(), events.clone());
+     let previews = preview::PreviewRegistry::new();
+     let client_writer: Arc<Mutex<Option<(u64, Arc<UnixStream>)>>> = Arc::default();
+     startup::accept_connections(listener, events.clone(), Arc::clone(&previews));
+@@ -491,7 +476,7 @@ fn run_browser_inner(
+         adapter_luid,
+         launch_mode,
+         locale.as_deref(),
+-        &stub_dirs,
++        ext_pipe_bundle.is_some(),
+         stub_root.clone(),
+         stub_lock,
+         io_pipes_switch,
+@@ -500,21 +485,15 @@ fn run_browser_inner(
          main_args_override,
      );
      context::lockdown_global_native_messaging();
@@ -1609,7 +2217,7 @@ index 5aee4d9a..787c35f9 100644
 -            stub_root.clone(),
 -            Some(menu_storage_dir),
 -        )
-+        extensions::profiles::Profiles::new(pipe, rx_in, wake, stub_dirs_by_id, stub_root.clone(), events.clone())
++        extensions::profiles::Profiles::new(pipe, rx_in, wake, asked, stub_root.clone(), events.clone())
      });
      step("cef_initialized");
      #[cfg(windows)]
@@ -1619,7 +2227,7 @@ index 5aee4d9a..787c35f9 100644
  
      let (out_tx, out_rx) = output::Output::channel();
      {
-@@ -679,6 +680,10 @@ fn run_browser_inner(
+@@ -679,6 +658,10 @@ fn run_browser_inner(
                      manager.on_tab_meta(tab_id, url, title, loading, audible);
                      true
                  }
@@ -1630,7 +2238,7 @@ index 5aee4d9a..787c35f9 100644
                  Event::WebNav(sig) => {
                      #[cfg(target_os = "macos")]
                      step_pump_cadence(&mut pump_state, PumpEvent::Activity(Instant::now()));
-@@ -689,6 +694,31 @@ fn run_browser_inner(
+@@ -689,6 +672,31 @@ fn run_browser_inner(
          };
      }
  
@@ -1662,7 +2270,7 @@ index 5aee4d9a..787c35f9 100644
      'run: loop {
          // What already waits goes before CEF's work, so the app's first messages (Hello, the tab
          // it opens) don't queue behind it; at most a turn's worth, so CEF's work keeps its turn.
-@@ -719,8 +749,12 @@ fn run_browser_inner(
+@@ -719,8 +727,12 @@ fn run_browser_inner(
                  pump_at = None;
              }
              last_pump = now;
@@ -1676,7 +2284,7 @@ index 5aee4d9a..787c35f9 100644
              // A person's print dialog keeps this call until it closes: meanwhile its loop runs
              // the engine's turn (`modal_pump`), so the app's messages and the other tabs go on.
              #[cfg(windows)]
-@@ -745,7 +779,19 @@ fn run_browser_inner(
+@@ -745,7 +757,19 @@ fn run_browser_inner(
              });
          }
          #[cfg(target_os = "macos")]
@@ -1697,7 +2305,7 @@ index 5aee4d9a..787c35f9 100644
          #[cfg(target_os = "linux")]
          let run_loop_hit_cap = glib_pump::drain(MAX_DRAIN);
          in_autorelease_pool(|| manager.poll_frames());
-@@ -762,6 +808,8 @@ fn run_browser_inner(
+@@ -762,6 +786,8 @@ fn run_browser_inner(
          let cap_at = last_pump + pump_state.cap();
          #[cfg(any(target_os = "macos", target_os = "linux"))]
          let cap_at = if run_loop_hit_cap { cap_at.min(now + BURST_PUMP_DELAY) } else { cap_at };
@@ -1706,7 +2314,7 @@ index 5aee4d9a..787c35f9 100644
          let frame_wake = manager.next_frame_wake(now, FRAME_RETRY);
          let cookie_wake = manager.next_cookie_wake(now, has_awake);
          let wake = [pump_at, Some(cap_at), quit_at, frame_wake, cookie_wake]
-@@ -789,6 +837,7 @@ fn run_browser_inner(
+@@ -789,6 +815,7 @@ fn run_browser_inner(
              break;
          }
      }

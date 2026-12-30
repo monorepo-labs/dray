@@ -64,15 +64,33 @@ fn body(path: &str) -> String {
     )
 }
 
-fn filler(root: &Path) -> StartupExtensionSpec {
-    let key: Vec<u8> = (0..=255).chain(0..38).collect();
+/// Puts its script in the pages that are open already, as a password manager does once it is installed.
+const COMES: &str = r#"chrome.tabs.query({}).then((tabs) => {
+    for (const { id: tabId } of tabs) {
+        chrome.scripting.executeScript({ target: { tabId }, files: ["fill.js"] }).catch(() => {});
+        chrome.scripting.executeScript({ target: { tabId }, func: () => { document.body.dataset.came = 1 } }, () => {
+            chrome.scripting.executeScript({ target: { tabId }, func: () => { document.body.dataset.done = 1 } });
+        });
+    }
+});"#;
+
+/// The extension that fills. One that `comes` does so only in the pages it finds as it starts.
+fn filler(root: &Path, comes: bool) -> StartupExtensionSpec {
+    let key: Vec<u8> = (0..=255).chain(u8::from(comes)..38 + u8::from(comes)).collect();
     let id = extension_id(&key);
     let dir = root.join("filler").join(&id);
     std::fs::create_dir_all(&dir).unwrap();
-    let manifest = json!({
+    let mut manifest = json!({
         "manifest_version": 3, "name": "Filler", "version": "1", "key": BASE64_STANDARD.encode(key),
-        "content_scripts": [{ "matches": ["<all_urls>"], "js": ["fill.js"], "all_frames": true }],
     });
+    if comes {
+        manifest["background"] = json!({ "service_worker": "comes.js" });
+        manifest["permissions"] = json!(["scripting", "tabs"]);
+        manifest["host_permissions"] = json!(["<all_urls>"]);
+        std::fs::write(dir.join("comes.js"), COMES).unwrap();
+    } else {
+        manifest["content_scripts"] = json!([{ "matches": ["<all_urls>"], "js": ["fill.js"], "all_frames": true }]);
+    }
     std::fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
     std::fs::write(dir.join("fill.js"), FILLS).unwrap();
     StartupExtensionSpec {
@@ -205,8 +223,8 @@ fn a_filled_page_is_kept_from_agents() {
     std::fs::create_dir_all(&root).unwrap();
     let site = site_of(body);
     let mut r = Rig::new(&root, &site);
-    let spec = filler(&root);
-    r.pages.run_extensions(vec![spec]);
+    let spec = filler(&root, false);
+    r.pages.run_extensions(vec![spec], &[]);
 
     for path in ["/post", "/spa", "/framed", "/across"] {
         eprintln!("-- {path}");
@@ -282,6 +300,86 @@ fn a_filled_page_is_kept_from_agents() {
     r.loaded(tab);
     click(&mut r, tab);
     r.until("a fill", |r| r.pages.filled(tab).then_some(()));
+
+    r.pages.host_mut().shutdown_sidecar();
+    drop(r);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Whether a page is filled by a click, with an agent at it all along.
+fn fills(r: &mut Rig, tab: u64) {
+    r.pages.show(&[tab]);
+    click(r, tab);
+    let mut agent = Agent::default();
+    agent.until(r, tab, "filled", |r| r.pages.filled(tab));
+    assert!(r.pages.filled(tab));
+    assert!(agent.answered["read"].1 > 0 && agent.answered["picture"].1 > 0);
+}
+
+#[test]
+#[ignore = "needs a browser engine built from engine/"]
+fn an_open_page_is_kept_from_agents_too() {
+    let _ = env_logger::try_init();
+    let root: PathBuf = std::env::temp_dir().join(format!("ui-pages-comes-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let site = site_of(body);
+    let mut r = Rig::new(&root, &site);
+    let [first, second, scripted] = [(); 3].map(|()| r.open("profile-default", "/stay"));
+    script(&mut r, scripted, "setInterval(() => window.got ||= p.value, 1)").unwrap();
+
+    eprintln!("-- an extension comes, and puts its script in them");
+    let spec = filler(&root, true);
+    r.pages.run_extensions(vec![spec.clone()], &[]);
+    for tab in [first, second, scripted] {
+        r.until("its script", |r| {
+            let there = eval(r, tab, "document.body.dataset.came + document.body.dataset.done");
+            (there.unwrap() == "11").then_some(())
+        });
+    }
+    fills(&mut r, first);
+    r.pages.show(&[scripted]);
+    click(&mut r, scripted);
+    r.until("a refusal", |r| {
+        r.events.contains(&Event::Unfilled { tab: scripted }).then_some(())
+    });
+    r.wait(500);
+    assert_eq!(eval(&mut r, scripted, "p.value + window.got").unwrap(), "");
+
+    eprintln!("-- it is turned off, and what it left in them stays");
+    r.pages.run_extensions(Vec::new(), &[spec.id.clone()]);
+    r.wait(2000);
+    assert!(eval(&mut r, first, "1").unwrap_err().contains("password manager"));
+    fills(&mut r, second);
+    go(&mut r, second, &format!("{site}/else"));
+    assert_eq!(script(&mut r, second, "1").unwrap(), 1);
+
+    eprintln!("-- and on again");
+    go(&mut r, second, &format!("{site}/stay"));
+    r.pages.run_extensions(vec![spec.clone()], &[]);
+    r.until("its script", |r| {
+        (eval(r, second, "document.body.dataset.done").unwrap() == "1").then_some(())
+    });
+    fills(&mut r, second);
+    assert!(eval(&mut r, first, "1").unwrap_err().contains("password manager"));
+
+    eprintln!("-- new files of it");
+    go(&mut r, second, &format!("{site}/stay"));
+    let dir = Path::new(&spec.directory);
+    std::fs::write(dir.join("comes.js"), COMES.replace("done = 1", "done = 2")).unwrap();
+    let spec = StartupExtensionSpec {
+        digest: extension_tree_digest(dir).unwrap(),
+        ..spec
+    };
+    r.pages.run_extensions(vec![spec], &[]);
+    r.until("the new script", |r| {
+        (eval(r, second, "document.body.dataset.done").unwrap() == "2").then_some(())
+    });
+    fills(&mut r, second);
+
+    eprintln!("-- a page's own calls don't change what runs");
+    let other = r.open("profile-default", "/other");
+    let none = json!({ "dray": { "op": "extensions", "on": [], "off": [] } });
+    assert!(r.pages.cdp(other, "Page.getLayoutMetrics", none).is_err());
 
     r.pages.host_mut().shutdown_sidecar();
     drop(r);

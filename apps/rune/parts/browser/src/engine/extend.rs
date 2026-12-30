@@ -11,7 +11,6 @@ use ui_pages::extensions::Extensions;
 use super::answer::{id, text};
 use super::purge::AFTER;
 use super::{Engine, Focus, Tab, engine, files, find, find_mut, profiles, refused};
-use crate::calls::web;
 
 /// Answers `browser_extensions` and `browser_extension_*`.
 pub fn answer(cmd: &str, args: &Value, app: &mut App) -> Option<Work> {
@@ -19,8 +18,6 @@ pub fn answer(cmd: &str, args: &Value, app: &mut App) -> Option<Work> {
         let reply = find_mut(app)?.open_extension(cmd, args).map_err(Value::from);
         return Some(Box::new(move || reply.map(|()| Value::Null)));
     }
-    // The engine starts again to run another set, and a film would lose its page.
-    let filmed = !web(app).recorded_tabs().is_empty();
     let handle = app.handle()?;
     let engine = find(app)?;
     let (shelf, broken) = (engine.pages.extensions().clone(), engine.pages.broken().clone());
@@ -30,14 +27,6 @@ pub fn answer(cmd: &str, args: &Value, app: &mut App) -> Option<Work> {
     };
     let (cmd, of) = (cmd.to_string(), args.clone());
     Some(Box::new(move || {
-        let changes = [
-            "browser_extension_add",
-            "browser_extension_set",
-            "browser_extension_remove",
-        ];
-        if filmed && changes.contains(&cmd.as_str()) {
-            return Err("Stop the recording first".into());
-        }
         match cmd.as_str() {
             "browser_extension_fetch" => {
                 let review = shelf.fetch(&text(&of, "link"), chrome.as_deref())?;
@@ -61,10 +50,10 @@ pub fn answer(cmd: &str, args: &Value, app: &mut App) -> Option<Work> {
 /// Has the engine run what a change left on the disk.
 fn run(handle: &AppHandle<App>, shelf: &Extensions, changed: Result<(), String>) -> Result<(), String> {
     changed?;
-    let mut specs = Some(shelf.specs());
+    let mut now = Some((shelf.specs(), shelf.off()));
     handle.update_if(move |app, _| {
-        if let Some((engine, specs)) = find_mut(app).zip(specs.take()) {
-            engine.pages.run_extensions(specs);
+        if let Some((engine, (on, off))) = find_mut(app).zip(now.take()) {
+            engine.pages.run_extensions(on, &off);
             engine.soon();
         }
         false
