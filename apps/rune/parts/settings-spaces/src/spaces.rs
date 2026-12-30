@@ -106,17 +106,18 @@ fn bot_row(app: &App, bot: &Bot, spaces: &[String]) -> El {
     let look = app.look();
     let face = faces::bot_face(look, &faces::Avatar::of(bot), 16.0, faces::Mood::Idle);
     let id = bot.id.clone();
+    // Not `bot/…`: the sidebar draws its own menu for an open one of that name.
     let pick = bot.takes_space.then(|| {
         space_pick(
             app,
-            format!("bot/{id}/space"),
+            format!("spaces/bot/{id}"),
             bot.space.as_deref(),
             spaces,
             move |app, to| ops::set_bot_space(app, &id, to),
         )
     });
     row()
-        .key(format!("bot/{}/row", bot.id))
+        .key(format!("spaces/bot/{}/row", bot.id))
         .w_full()
         .min_h(48.0)
         .padding(8.0)
