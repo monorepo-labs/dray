@@ -74,36 +74,6 @@ fn record(app: &mut App, tx: &mut Tx, secs: u64, peak: f32) {
     state.hold_beam(peak);
 }
 
-/// What's New's other take on `changelog/tinyasr.png`: the composer listening in
-/// Spanish. 2560×1440 at `--scale 8`.
-fn picture(app: &mut App) {
-    scene(app, &[MIC], |app, tx| record(app, tx, 2, 0.3));
-    app.stage((320.0, 180.0), |app| {
-        let look = app.look();
-        let said = text("Añade el modo oscuro a la página de precios");
-        let said = said.font(type_::PROMPT).color(look.c.foreground).wrap();
-        let foot = row()
-            .w_full()
-            .justify_end()
-            .children(app.draw(Place::ComposerSend(Some(KEY))));
-        let words = col()
-            .w_full()
-            .h_full()
-            .justify_between()
-            .padding(14.0)
-            .child(said)
-            .child(foot);
-        let card = shadows(col(), look.shadow("--shadow-surface"))
-            .size(284.0, 144.0)
-            .radius(radius::XXL)
-            .border(1.0, look.var("--edge-surface"))
-            .fill(look.c.composer)
-            .children(app.draw(Place::ComposerGlow(Some(KEY))))
-            .child(words);
-        col().w_full().h_full().center().fill(look.sheet()).child(card)
-    });
-}
-
 const MIC: (&str, Value) = ("start_transcription", Value::Null);
 
 fn stopped(app: &mut App, outcome: Value) {
@@ -118,7 +88,6 @@ fn stopped(app: &mut App, outcome: Value) {
 
 fn main() {
     snapshot::run(&[
-        ("whats-new", picture),
         ("idle", |app| scene(app, &[], |_, _| {})),
         ("recording", |app| {
             scene(app, &[MIC], |app, tx| record(app, tx, 7, 0.08))

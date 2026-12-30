@@ -52,8 +52,9 @@ reads:
   projects. A bot in no space now shows under All Spaces only.
   ![Two spaces, Work and Home, with three bots' faces in each](changelog/bot-spaces.png)
   <!-- highlight: desktop · action: Open Spaces → settings/spaces -->
-- **TinyASR: fast dictation in 75 languages.** About 35 MB each, and the
-  fastest model here. It makes more mistakes than Parakeet.
+- **TinyASR: 35 MB, fast dictation model in 75 languages by Telegram.** One
+  language at a time. The fastest model here, but it makes more mistakes than
+  Parakeet.
   ![The TinyASR model with its language menu open: English, Hindi, Spanish](changelog/tinyasr.png)
   <!-- highlight: desktop · action: Get it → settings/transcription -->
 

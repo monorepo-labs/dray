@@ -42,7 +42,7 @@ export const NEXT_RELEASE: Highlight[] = [
   {
     version: "0.54.2",
     item: {
-      title: "TinyASR: fast dictation in 75 languages",
+      title: "TinyASR: 35 MB, fast dictation model in 75 languages by Telegram",
       body: "",
       media: [
         {

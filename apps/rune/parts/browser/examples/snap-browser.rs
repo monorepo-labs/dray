@@ -5,24 +5,16 @@ use part_browser::extensions::{Adding, Extension, Review};
 use part_browser::prompts::{Ask, Asked, DialogKind, Form, Open, PermissionKind};
 use part_browser::settings::{COPY_FROM, Naming};
 use part_browser::web::{Field, Pane, Viewport, Web};
-use rune::{El, Side, TextEdit, TextStyle, Tx, col, el, icon, row, text};
-use ui_base::icons::lucide;
-use ui_base::kit::{At, Button, Item, Menu, Size, Variant, switch};
+use rune::{El, Side, TextEdit, TextStyle, Tx, col, el, row, text};
+use ui_base::kit::{At, switch};
 use ui_base::{
-    App, Chromium, Engine, Page, Part, Place, TerminalPlace, Turn, Value, View, fade, fixture, json, radius, snapshot,
-    type_,
+    App, Chromium, Engine, Page, Part, Place, TerminalPlace, Turn, Value, View, fixture, json, radius, snapshot, type_,
 };
 use ui_settings_rows::{CardRow, IconTile, card};
 
 const ID: &str = "working";
 const BITWARDEN: &str = "nngceckbapebfimnlniiiahkandclblb";
 const STORE_PAGE: &str = "https://chromewebstore.google.com/detail/1password/aeblfdkhhhdcdjpifhhbdiojplfjncoa";
-
-/// The bar's own, which the part keeps to itself.
-static PUZZLE: rune::Icon = rune::Icon::svg(
-    "lucide-puzzle",
-    r##"<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15.39 4.39a1 1 0 0 0 1.68-.474 2.5 2.5 0 1 1 3.014 3.015 1 1 0 0 0-.474 1.68l1.683 1.682a2.414 2.414 0 0 1 0 3.414L19.61 15.39a1 1 0 0 1-1.68-.474 2.5 2.5 0 1 0-3.014 3.015 1 1 0 0 1 .474 1.68l-1.683 1.682a2.414 2.414 0 0 1-3.414 0L8.61 19.61a1 1 0 0 0-1.68.474 2.5 2.5 0 1 1-3.014-3.015 1 1 0 0 0 .474-1.68l-1.683-1.682a2.414 2.414 0 0 1 0-3.414L4.39 8.61a1 1 0 0 1 1.68.474 2.5 2.5 0 1 0 3.014-3.015 1 1 0 0 1-.474-1.68l1.683-1.682a2.414 2.414 0 0 1 3.414 0z"/></svg>"##,
-);
 
 /// Stands where the engine's page goes.
 struct FakePage;
@@ -170,47 +162,9 @@ fn picture(app: &mut App) {
     });
 }
 
-/// The other take: the bar with all three pinned, and its menu of them.
-fn picture_bar(app: &mut App) {
-    const MENU: &str = "puzzle";
-    app.stage((320.0, 180.0), |app| {
-        let look = app.look();
-        let ink = look.c.foreground;
-        let tool = |key: &str, glyph| {
-            let tool = Button::new(key).icon(glyph).icon_size(14.0).variant(Variant::Ghost);
-            tool.size(Size::IconSm).build(look)
-        };
-        let button = |mark: El| row().size(28.0, 28.0).center().child(mark);
-        let items = SHOWN.map(|(name, icon)| {
-            let pin = rune::icon(&lucide::PIN_FILLED, 14.0).color(ink);
-            Item::new(name).lead(large(icon, 16.0)).trail(pin.mr(4.0)).into()
-        });
-        let menu = Menu::new(MENU, At::Key(MENU.into(), Side::Bottom), items.into());
-        let menu = menu.ui_text().width(192.0).align_end();
-        app.float(|layer| menu.build(look, layer, |_: &mut App, _: &mut Tx| {}));
-        let puzzle = button(icon(&PUZZLE, 18.0).color(ink)).key(MENU).radius(radius::MD);
-        let bar = row()
-            .h(44.0)
-            .px(8.0)
-            .gap(2.0)
-            .items_center()
-            .fill(look.c.card)
-            .border_sides([0.0, 0.0, 1.0, 0.0], fade(ink, 0.1))
-            .child(tool("back", &lucide::ARROW_LEFT))
-            .child(tool("reload", &lucide::ROTATE_CW))
-            .child(text("youtube.com").font(type_::UI).color(ink).px(6.0).grow(1.0))
-            .children(SHOWN.map(|(_, icon)| button(large(icon, 20.0))))
-            .child(puzzle.fill(fade(ink, 0.1)));
-        let window = col().w(284.0).h(144.0).clip_rounded(12.0).fill(look.c.background);
-        let window = window.border(1.0, fade(ink, 0.1)).child(bar);
-        col().w_full().h_full().center().fill(look.sheet()).child(window)
-    });
-}
-
 fn main() {
     snapshot::run(&[
         ("whats-new", picture),
-        ("whats-new-bar", picture_bar),
         ("start", start),
         ("start-no-row", |app| {
             start(app);
