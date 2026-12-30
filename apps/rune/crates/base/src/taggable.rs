@@ -20,13 +20,18 @@ pub fn taggable<'a>(app: &'a App, session: Option<&str>, cwd: Option<&str>) -> V
     let own = session.and_then(|id| store.session(id));
     let project = own.map(|s| s.project_path.as_str()).or(cwd);
     let project = project.map(|path| project_key(app, path));
-    let space = active_space(app);
+    let space = app.space();
+    let homes = store.homes();
     let sessions = store.sessions.iter();
     sessions
         .filter(|s| {
             let path = &s.project_path;
             let ours = project.is_none_or(|p| p == project_key(app, path));
-            ours && space.is_none_or(|space| projectless(path) || space_of(app, path) == Some(space))
+            let here = |space| match homes.get(s.session_id.as_str()) {
+                Some(own) => *own == Some(space),
+                None => projectless(path) || space_of(app, path) == Some(space),
+            };
+            ours && space.is_none_or(here)
         })
         .collect()
 }
@@ -55,15 +60,6 @@ fn space_of<'a>(app: &'a App, path: &str) -> Option<&'a str> {
     own.space
         .as_deref()
         .or_else(|| siblings.find_map(|p| p.space.as_deref()))
-}
-
-/// The space being looked at. One since removed is every project.
-fn active_space(app: &App) -> Option<&str> {
-    let stored = app.prefs.str("ade.space").filter(|s| !s.is_empty())?;
-    let declared = app.prefs.get("ade.spaces").and_then(|s| s.as_array());
-    let named = declared.is_some_and(|all| all.iter().any(|s| s.as_str() == Some(stored)));
-    let filed = || app.store.projects.iter().any(|p| p.space.as_deref() == Some(stored));
-    (named || filed()).then_some(stored)
 }
 
 /// Everything a bot's chat started, at any depth: each under its parent, newest

@@ -5,19 +5,10 @@
 
 use std::collections::HashMap;
 
-use serde_json::Value;
 use ui_base::dray_core::projects::Project;
 use ui_base::dray_core::store::SessionIndexItem;
+use ui_base::store::space::holds_own;
 use ui_base::{App, Cover, NoticeKind};
-
-/// The space in force. A stored name nobody has any more reads as none.
-pub fn active_space(app: &App) -> Option<&str> {
-    let stored = app.prefs.str("ade.space")?;
-    let declared = app.prefs.get("ade.spaces").and_then(Value::as_array);
-    let known = declared.is_some_and(|d| d.iter().any(|s| s == stored))
-        || app.store.projects.iter().any(|p| p.space.as_deref() == Some(stored));
-    known.then_some(stored)
-}
 
 /// A path nobody knows is refused while a space is up: a notice names the
 /// session out loud, which is what choosing a space asks not to see.
@@ -48,10 +39,19 @@ fn shown_path(path: &str) -> &str {
     rest.find('/').map_or("", |at| &rest[at..])
 }
 
-/// Whether the sidebar lists `path`'s tasks: in the space, and in the project
-/// it is narrowed to, whichever machine's checkout (`App.tsx`'s `visibleSessions`).
-pub fn listed(app: &App, path: &str) -> bool {
-    let projects = &app.store.projects;
+/// Whether a card may name `session` in the space that is up: a bot's goes
+/// where the bot does, any other where the project at `path` does.
+pub fn here(app: &App, session: &str, path: Option<&str>) -> bool {
+    match app.store.home(session) {
+        Some(own) => holds_own(own, app.space()),
+        None => allowed_in_space(&app.store.projects, app.space(), path),
+    }
+}
+
+/// Whether the sidebar lists `item`: in the space, and in the project it is
+/// narrowed to, whichever machine's checkout (`App.tsx`'s `visibleSessions`).
+pub fn listed(app: &App, item: &SessionIndexItem) -> bool {
+    let (projects, path) = (&app.store.projects, item.project_path.as_str());
     let key = |path: &str| {
         // Every scratch folder, on every machine, is the one "No project".
         if dray_proto::is_scratch_path(path) || shown_path(path) == "/:no-project" {
@@ -62,7 +62,7 @@ pub fn listed(app: &App, path: &str) -> bool {
         remote.unwrap_or_else(|| attach_remote(path).unwrap_or(path).to_string())
     };
     let only = app.prefs.str("ade.projectFilter").filter(|p| !p.is_empty());
-    allowed_in_space(projects, active_space(app), Some(path)) && only.is_none_or(|only| key(only) == key(path))
+    here(app, &item.session_id, Some(path)) && only.is_none_or(|only| key(only) == key(path))
 }
 
 /// A hidden session's done and ready-to-merge are its parent's to report.
@@ -86,9 +86,7 @@ pub fn can_announce(app: &App, session: &str, kind: Option<NoticeKind>) -> bool 
     };
     let path = item.map(|i| i.project_path.as_str()).or_else(left);
     // Behind the sign-in gate React has no app mounted to say anything.
-    app.cover() != Some(Cover::Instead)
-        && !left_to_parent(item, kind)
-        && allowed_in_space(&app.store.projects, active_space(app), path)
+    app.cover() != Some(Cover::Instead) && !left_to_parent(item, kind) && here(app, session, path)
 }
 
 #[cfg(test)]
@@ -118,13 +116,13 @@ mod tests {
         let mut app = App::bare();
         app.store.projects = projects();
         app.prefs.set("ade.space", "Work");
-        assert_eq!(active_space(&app), Some("Work"));
+        assert_eq!(app.space(), Some("Work"));
         app.prefs.set("ade.space", "Gone");
-        assert_eq!(active_space(&app), None);
+        assert_eq!(app.space(), None);
         // An empty space is still a space.
         app.prefs.set("ade.space", "Side");
         app.prefs.set("ade.spaces", json!(["Side"]));
-        assert_eq!(active_space(&app), Some("Side"));
+        assert_eq!(app.space(), Some("Side"));
     }
 
     #[test]

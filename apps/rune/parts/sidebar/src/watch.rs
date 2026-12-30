@@ -19,8 +19,8 @@ fn wanted(app: &App) -> Watch {
     let live = app.store.sessions.iter().filter(|i| !i.archived);
     let spawned = |i: &&SessionIndexItem| i.parent_session_id.as_ref().is_some_and(|p| *p != i.session_id);
     let background = distinct(live.clone().filter(spawned).map(|i| i.project_path.as_str()));
-    let shown = live.map(|i| i.project_path.as_str());
-    let shown = shown.filter(|p| !app.nav.settled && scope.shows(p));
+    let shown = live.filter(|i| !app.nav.settled && scope.shows(i));
+    let shown = shown.map(|i| i.project_path.as_str());
     Watch {
         paths: distinct(shown.chain(background.iter().map(String::as_str))),
         background,

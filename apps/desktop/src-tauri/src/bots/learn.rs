@@ -831,6 +831,8 @@ mod tests {
             welcome: None,
             greeting: Vec::new(),
             order: None,
+            space: None,
+            takes_space: false,
             auto_merge: None,
             first_pick: None,
             unknown: Default::default(),

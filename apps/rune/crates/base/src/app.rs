@@ -1198,7 +1198,27 @@ impl App {
     /// The space that is up, or `None` for every project.
     pub fn space(&self) -> Option<&str> {
         let declared = self.prefs.list(space::SPACE_LIST_KEY);
-        space::active(&self.store.projects, self.prefs.str(space::SPACE_KEY), &declared)
+        space::active(
+            &self.store.projects,
+            &self.store.bots,
+            self.prefs.str(space::SPACE_KEY),
+            &declared,
+        )
+    }
+
+    /// Whether the space that is up shows `bot`.
+    pub fn shows_bot(&self, bot: &Bot) -> bool {
+        space::holds_own(space::of_bot(bot), self.space())
+    }
+
+    /// The bots of the space that is up, in the reader's order.
+    pub fn bots_here(&self) -> Vec<&Bot> {
+        let space = self.space();
+        self.store
+            .bots
+            .iter()
+            .filter(|b| space::holds_own(space::of_bot(b), space))
+            .collect()
     }
 
     /// Whether anything may be said out loud about a session in the space that is up.

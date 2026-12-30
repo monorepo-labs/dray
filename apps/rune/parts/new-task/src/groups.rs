@@ -125,11 +125,7 @@ fn arranged(app: &App) -> Vec<Project> {
 /// offered. A space since removed holds nothing back.
 pub fn in_space(app: &App) -> Vec<Project> {
     let mut projects = arranged(app);
-    let space = app.prefs.str("ade.space").filter(|space| {
-        let tagged = projects.iter().any(|p| filed(p) == Some(space));
-        tagged || names(app, "ade.spaces").contains(space)
-    });
-    if let Some(space) = space {
+    if let Some(space) = app.space() {
         projects.retain(|p| filed(p) == Some(space));
     }
     projects

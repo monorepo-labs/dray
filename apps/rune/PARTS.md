@@ -456,6 +456,7 @@ Bot rows, the project filter, the space switcher, the 56px rail, swiping through
 - `store-index`: `Action::Tick`, the filter's sound, plays nothing.
 - `faces`: `dots.rs` is a stand-in for `DotTrack`.
 - Anything that opens a task from outside the sidebar sends `Action::Follow` first, so the filter and space come along.
+- What a space shows is `scope.rs`'s to say: a bot's tasks go with the bot, and only the rest by their project (`store.homes`). `runs::keep_in_space` puts away an open chat or bot the space hides.
 - A card that sits on the rail draws at `Place::RailFoot`.
 - The bot dialogs take `Action::EditBot` and `DeleteBot`; the new task page reads `nav.new_bot`.
 
@@ -1013,7 +1014,7 @@ Files: `components/BotRuns.tsx` `components/RoutinesSection.tsx` `components/Lib
 
 `parts/settings-spaces` · needs `settings-rows` `store-index` · [cases](port/settings.md) · 937 lines
 
-Shortcuts, Spaces and Projects. **Done.** `OpenSettings("spaces/new")` opens Spaces with the name field up. A server answers a project write with its own projects alone, so land one with `app.land_projects(server, …)`, never `store.land_projects`. See it with `./snap settings-spaces`.
+Shortcuts, Spaces and Projects. **Done.** `OpenSettings("spaces/new")` opens Spaces with the name field up. A server answers a project write with its own projects alone, so land one with `app.land_projects(server, …)`, never `store.land_projects`. See it with `./snap settings-spaces`. Its Bots list files a bot as Projects files a project, through `store.set_bot_space`; a bot whose server says no `takesSpace` gets no menu.
 
 The chords and digit rows are `ui_base`'s: change them with `set_chord`, `set_digit_mods` and their like, since writing `ade.shortcuts` moves no key before the next launch. For later: `src/space.rs` repeats `parts/sidebar/src/scope.rs`, and `src/servers.rs` repeats `ui-cloud`.
 

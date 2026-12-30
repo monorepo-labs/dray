@@ -118,7 +118,7 @@ pub fn page(app: &App) -> El {
 /// Every bot's face, over the words.
 fn empty(app: &App) -> El {
     let look = app.look();
-    let faces = app.store.bots.iter().map(|bot| {
+    let faces = app.bots_here().into_iter().map(|bot| {
         let face = Face::new(&bot.id, Some(&Avatar::of(bot))).size(36.0).key("feed");
         face.still().el(look)
     });

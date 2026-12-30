@@ -50,7 +50,7 @@ fn composing(app: &mut App) -> &mut Composer {
 
 /// Whether the box sends to a bot rather than starting a task of its own.
 fn to_bot(app: &App) -> bool {
-    !app.store.bots.is_empty() && app.prefs.str(LAST_MODE) != Some("task")
+    !app.bots_here().is_empty() && app.prefs.str(LAST_MODE) != Some("task")
 }
 
 /// The box's own send, by the arrow or ⌘⏎.
@@ -136,7 +136,7 @@ fn controls(app: &App, issue: &IssueRef) -> El {
     let look = app.look();
     let box_ = &start(app).composer;
     let bot = to_bot(app);
-    let mode = (!app.store.bots.is_empty()).then(|| {
+    let mode = (!app.bots_here().is_empty()).then(|| {
         let at = usize::from(!bot);
         let side = |(i, name): (usize, &str)| (name.to_string(), segment(look, name, i == at));
         let sides = ["Bot", "Task"].into_iter().enumerate().map(side).collect();

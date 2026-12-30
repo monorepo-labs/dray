@@ -294,7 +294,7 @@ fn create_makes_the_bot_and_its_chat_on_the_agent_signed_in() {
     state::add_bot(&mut app);
     assert_eq!(
         world.args("m1:create_bot"),
-        json!({ "name": "Cloud Bot", "avatar": { "shape": "round", "hue": 250, "colour": "white" } })
+        json!({ "name": "Cloud Bot", "avatar": { "shape": "round", "hue": 250, "colour": "white" }, "space": null })
     );
     // Codex on a ChatGPT login serves no `gpt-6.2-sol` here, so its first is taken.
     assert_eq!(

@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use crate::place::{LOCAL, server_of};
 use crate::time::millis;
-use crate::{Store, read, rows};
+use crate::{Store, read, rows, space};
 
 /// Bots as each machine last gave them, so one that drops keeps its own, drawn offline.
 pub(crate) type Lists = HashMap<String, Vec<Bot>>;
@@ -53,14 +53,23 @@ pub fn at<'a>(list: &'a [Bot], cwd: &str) -> Option<&'a Bot> {
 /// cycle costs a wrong answer and never a hung redraw.
 pub fn owner<'a>(list: &'a [Bot], items: &[&SessionIndexItem], session: &str) -> Option<&'a Bot> {
     let find = |id: &str| items.iter().copied().find(|i| i.session_id == id);
-    let mut item = find(session).filter(|_| !list.is_empty())?;
+    owner_by(list, find(session).filter(|_| !list.is_empty())?, find)
+}
+
+/// [`owner`], where the caller has a quicker way to `find` a session.
+pub(crate) fn owner_by<'a, 'i>(
+    list: &'a [Bot],
+    item: &'i SessionIndexItem,
+    find: impl Fn(&str) -> Option<&'i SessionIndexItem>,
+) -> Option<&'a Bot> {
+    let mut item = item;
     for _ in 0..8 {
         if let Some(bot) = at(list, &item.cwd) {
             return Some(bot);
         }
         // A settled parent is not held: the adoption bridges it.
-        let up = item.parent_session_id.as_deref().and_then(find);
-        item = up.or_else(|| item.adopted_by.as_deref().and_then(find))?;
+        let up = item.parent_session_id.as_deref().and_then(&find);
+        item = up.or_else(|| item.adopted_by.as_deref().and_then(&find))?;
     }
     None
 }
@@ -203,6 +212,57 @@ impl Store {
     /// The bot whose chat `session` is part of, or descends from.
     pub fn bot_of(&self, session: &str) -> Option<&Bot> {
         owner(&self.bots, &self.sessions.iter().collect::<Vec<_>>(), session)
+    }
+
+    /// The space `session` goes to with its bot, `Some(None)` where the bot is in
+    /// none. `None` for one that goes by its project. A settled one counts too.
+    pub fn home(&self, session: &str) -> Option<Option<&str>> {
+        let bot = owner_by(&self.bots, self.session(session)?, |id| self.session(id))?;
+        Some(space::of_bot(bot))
+    }
+
+    /// [`Store::home`] of every session, for a caller that walks them all.
+    pub fn homes(&self) -> HashMap<&str, Option<&str>> {
+        let items: Vec<_> = self.sessions.iter().chain(self.settled.iter().flatten()).collect();
+        space::homes(&self.bots, &items)
+    }
+
+    /// Which sessions `space` shows: a bot's go where the bot does, any other
+    /// where its project does.
+    pub fn shown_in<'a>(&'a self, space: Option<&'a str>) -> impl Fn(&SessionIndexItem) -> bool + 'a {
+        let homes = self.homes();
+        move |item| match homes.get(item.session_id.as_str()) {
+            Some(own) => space::holds_own(*own, space),
+            None => space::shows(&self.projects, space, &item.project_path),
+        }
+    }
+
+    /// Files a bot under a space, or under none, on its own server.
+    pub fn set_bot_space(&mut self, bot: &Bot, space: Option<&str>) {
+        let server = server_of(&bot.path).to_string();
+        let (id, space) = (bot.id.clone(), space.map(str::to_string));
+        let args = serde_json::json!({ "id": id, "space": space });
+        self.call_server(server.clone(), "set_bot_space", args, move |store, reply| match reply {
+            Ok(_) => {
+                let list = store.bot_lists.get_mut(&server);
+                if let Some(bot) = list.and_then(|l| l.iter_mut().find(|b| b.id == id)) {
+                    bot.space = space;
+                }
+                store.rebuild_bots();
+            }
+            Err(e) => store.say(e),
+        });
+    }
+
+    /// The bots `server` keeps under one space moved to another, as it said it did.
+    pub(crate) fn retag_bots_of(&mut self, server: &str, from: &str, to: Option<&str>) {
+        let list = self.bot_lists.get_mut(server);
+        for bot in list.into_iter().flatten() {
+            if bot.takes_space && space::of_bot(bot) == Some(from) {
+                bot.space = to.map(Into::into);
+            }
+        }
+        self.rebuild_bots();
     }
 
     pub fn bot_entries(&self) -> Vec<Entry<'_>> {

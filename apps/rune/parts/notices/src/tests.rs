@@ -313,6 +313,36 @@ fn another_space_is_silent_and_entering_one_drops_its_cards() {
 }
 
 #[test]
+fn a_bot_filed_elsewhere_is_silent_with_its_tasks_and_one_filed_here_is_not() {
+    let mut app = app(&[]);
+    app.prefs.set("ade.spaces", json!(["Work", "Home"]));
+    app.prefs.set("ade.space", "Work");
+    let bot = app.store.bots[0].path.clone();
+    // A task handed to the bot.
+    let task = app.store.sessions.iter_mut().find(|i| i.session_id == "idle").unwrap();
+    task.parent_session_id = Some("bot-chat".into());
+    let file = |app: &mut App, space: Option<&str>| {
+        let one = json!([{ "id": "b", "name": "B", "path": bot, "created": "2026-01-01T00:00:00Z", "space": space, "takesSpace": true }]);
+        app.store.land_bots(one);
+    };
+    // The task's project is in the space that is up, its bot is not.
+    app.store
+        .projects
+        .iter_mut()
+        .for_each(|p| p.space = Some("Work".into()));
+    for elsewhere in [Some("Home"), None] {
+        file(&mut app, elsewhere);
+        finish(&mut app, "idle");
+        finish(&mut app, "bot-chat");
+        agent(&mut app, "idle", json!({ "type": "permission_requested" }));
+        assert_eq!((up(&app), said(&mut app)), (vec![], vec![]));
+    }
+    file(&mut app, Some("Work"));
+    finish(&mut app, "idle");
+    assert_eq!(up(&app), [card("idle", Completed)]);
+}
+
+#[test]
 fn coming_back_to_the_window_reads_what_finished_in_it() {
     let mut app = app(&[("mark_session_read", Value::Null)]);
     app.open("done");

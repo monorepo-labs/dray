@@ -282,7 +282,11 @@ impl Store {
     pub fn may_announce(&self, id: &str, news: Option<News>, space: Option<&str>) -> bool {
         let item = self.session(id);
         let path = item.map(|i| i.project_path.as_str());
-        !left_to_parent(item, news) && space::allows(&self.projects, space, path)
+        let here = match self.home(id) {
+            Some(own) => space::holds_own(own, space),
+            None => space::allows(&self.projects, space, path),
+        };
+        !left_to_parent(item, news) && here
     }
 }
 

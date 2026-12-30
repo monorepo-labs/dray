@@ -154,7 +154,7 @@ fn after_delete(app: &mut App, tx: &mut Tx) {
         return;
     }
     app.part_mut::<State>().deleted = None;
-    let next = match app.store.bots.first() {
+    let next = match app.bots_here().first() {
         Some(first) => Action::OpenBot(first.id.clone()),
         None => Action::Go(Page::NewTask),
     };

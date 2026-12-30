@@ -137,7 +137,7 @@ pub fn models_moved(app: &mut App) {
 fn bots<'a>(app: &'a App, row: &InboxRow) -> Vec<&'a Bot> {
     let plan = data::checkout(app, row);
     let there = |b: &&Bot| server_of_path(&b.path) == data::plan_server(&plan);
-    app.store.bots.iter().filter(there).collect()
+    app.bots_here().into_iter().filter(there).collect()
 }
 
 fn chosen<'a>(app: &App, bots: &[&'a Bot]) -> Option<&'a Bot> {
