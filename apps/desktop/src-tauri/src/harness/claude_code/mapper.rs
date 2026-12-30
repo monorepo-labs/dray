@@ -60,6 +60,9 @@ pub struct Mapper {
     seq: Arc<AtomicU64>,
     // tool_use_id/subagent_id as str
     subagent_seq: HashMap<String, u64>,
+    /// The call that spawned each task, by task id, for the task lines that
+    /// name no call.
+    task_calls: HashMap<String, String>,
     /// Requests registered here as they are mapped, and removed by
     /// [`Session`](crate::session::Session) when it answers them. The mapper
     /// owns the registration because the options it emits and the rules they
@@ -88,10 +91,25 @@ impl Mapper {
             last_occupancy: None,
             seq,
             subagent_seq: HashMap::new(),
+            task_calls: HashMap::new(),
             pending_permissions,
             session_id: None,
             turn: nudge::Turn::default(),
         }
+    }
+
+    /// The task `event` is about, where neither it nor any line before it named
+    /// the spawning call. An earlier process logged that: see
+    /// [`place_task`](Self::place_task).
+    pub fn unplaced_task<'a>(&self, event: &'a ClaudeCodeEvent) -> Option<&'a str> {
+        let ClaudeCodeEvent::System(event) = event else { return None };
+        let task = task_ref(event)?;
+        (task.call_id.is_none() && !self.task_calls.contains_key(task.id)).then_some(task.id)
+    }
+
+    /// Records which call spawned a task, for the lines that don't say.
+    pub fn place_task(&mut self, task_id: String, call_id: String) {
+        self.task_calls.insert(task_id, call_id);
     }
 
     /// Map one parsed line. `Ok(None)` means the line only advanced state.
@@ -103,9 +121,17 @@ impl Mapper {
         match event {
             ClaudeCodeEvent::System(system_event) => {
                 let session_id = system_event_session_id(&system_event).to_string();
-                let (tool_use_id, label) = system_event_subagent_info(&system_event);
-
-                let subagent = subagent(tool_use_id, label);
+                let subagent = match task_ref(&system_event) {
+                    Some(task) => {
+                        if let Some(call_id) = task.call_id {
+                            self.task_calls.insert(task.id.to_string(), call_id.to_string());
+                        }
+                        // No call to hang it on: a row for it would belong to no run.
+                        let Some(call_id) = self.task_calls.get(task.id) else { return Ok(None) };
+                        subagent(Some(call_id.clone()), task.label.map(str::to_string))
+                    }
+                    None => None,
+                };
                 let payload = self.handle_system_event(system_event)?;
                 Ok(payload.map(|p| self.build(session_id, subagent, None, p)))
             }
@@ -397,6 +423,15 @@ impl Mapper {
             Some(_) if matches!(payload, AgentEventPayload::SubagentStarted { .. }) => {
                 self.get_seq()
             }
+            // An end from a process that heard nothing else of the run, as a
+            // resume's is: the run's own count starts at 0 there, which sorts
+            // the end above the start and reads as running again.
+            Some(sub)
+                if matches!(payload, AgentEventPayload::SubagentCompleted { .. })
+                    && !self.subagent_seq.contains_key(&sub.id) =>
+            {
+                self.get_seq()
+            }
             Some(sub) => self.get_subagent_seq(&sub.id),
             None => self.get_seq(),
         };
@@ -492,7 +527,7 @@ impl Mapper {
             } => Ok(Some(AgentEventPayload::SubagentProgress {
                 agent_id: task_id,
                 description: Some(description),
-                last_tool: Some(last_tool_name),
+                last_tool: last_tool_name,
                 usage: Some(Usage::from(usage)),
             })),
             SystemEvent::TaskNotification {
@@ -1290,21 +1325,24 @@ fn system_event_session_id(e: &SystemEvent) -> &str {
     }
 }
 
-fn system_event_subagent_info(e: &SystemEvent) -> (Option<String>, Option<String>) {
-    match e {
-        SystemEvent::TaskStarted {
-            tool_use_id,
-            subagent_type,
-            ..
-        } => (Some(tool_use_id.clone()), subagent_type.clone()),
-        SystemEvent::TaskProgress {
-            tool_use_id,
-            subagent_type,
-            ..
-        } => (Some(tool_use_id.clone()), Some(subagent_type.clone())),
-        SystemEvent::TaskNotification { tool_use_id, .. } => (Some(tool_use_id.clone()), None),
-        _ => (None, None),
-    }
+/// What a task line says about which task it is.
+struct TaskRef<'a> {
+    id: &'a str,
+    /// The spawning call, where the line names it.
+    call_id: Option<&'a str>,
+    label: Option<&'a str>,
+}
+
+fn task_ref(e: &SystemEvent) -> Option<TaskRef<'_>> {
+    let (id, call_id, label) = match e {
+        SystemEvent::TaskStarted { task_id, tool_use_id, subagent_type, .. }
+        | SystemEvent::TaskProgress { task_id, tool_use_id, subagent_type, .. } => {
+            (task_id, tool_use_id, subagent_type.as_deref())
+        }
+        SystemEvent::TaskNotification { task_id, tool_use_id, .. } => (task_id, tool_use_id, None),
+        _ => return None,
+    };
+    Some(TaskRef { id, call_id: call_id.as_deref(), label })
 }
 
 #[cfg(test)]
@@ -1742,6 +1780,37 @@ mod tests {
             AgentEventPayload::SubagentCompleted { status, usage: Some(usage), .. }
                 if status == "completed" && usage.total_tokens == Some(27160)
         )));
+    }
+
+    /// A resume closes what the last process left running with a line naming the
+    /// task alone (v2.1.358), captured here as that process's start and the next
+    /// one's first line. The end must land on the run the log holds, after it.
+    #[test]
+    fn a_task_line_with_no_call_lands_on_the_run_its_task_id_names() {
+        let mut lines = include_str!("fixtures/unfinished_at_resume.jsonl").lines();
+        let started = Mapper::default().map(parser::parse_line(lines.next().unwrap()).unwrap()).unwrap().unwrap();
+        let call = started.subagent.unwrap().id;
+
+        let stopped = parser::parse_line(lines.next().unwrap()).unwrap();
+        let mut resumed = Mapper::new(Arc::new(AtomicU64::new(started.seq + 1)), PendingPermissions::default());
+        let task = resumed.unplaced_task(&stopped).expect("nothing has named its call").to_string();
+        assert!(resumed.map(stopped.clone()).unwrap().is_none(), "a task nobody knows draws nothing");
+
+        resumed.place_task(task.clone(), call.clone());
+        assert!(resumed.unplaced_task(&stopped).is_none());
+        let end = resumed.map(stopped).unwrap().expect("the run ends");
+        assert_eq!(end.subagent.unwrap().id, call);
+        assert!(end.seq > started.seq, "an end sorted above its start reads as running");
+        assert!(matches!(
+            end.payload,
+            AgentEventPayload::SubagentCompleted { agent_id, status, .. } if agent_id == task && status == "stopped"
+        ));
+
+        let progress = format!(
+            r#"{{"type":"system","subtype":"task_progress","task_id":"{task}","description":"Reading","usage":{{"total_tokens":1}},"session_id":"s"}}"#
+        );
+        let progress = resumed.map(parser::parse_line(&progress).unwrap()).unwrap().expect("progress maps");
+        assert_eq!(progress.subagent.unwrap().id, call);
     }
 
     /// The set is republished whole, so an empty list is meaningful — it says

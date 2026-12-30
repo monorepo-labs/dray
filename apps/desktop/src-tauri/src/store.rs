@@ -3792,6 +3792,41 @@ fn max_seq_of(mut file: impl std::io::Read) -> std::io::Result<Option<u64>> {
     }
 }
 
+/// The call that spawned background task `task_id`, off the session's log: a
+/// resumed Claude Code closes a task an earlier process started without naming
+/// its call.
+pub async fn task_call(session_id: &str, task_id: &str) -> Result<Option<String>> {
+    let path = get_session_path(session_id).await?;
+    let task_id = task_id.to_string();
+    let call = tokio::task::spawn_blocking(move || match std::fs::File::open(&path) {
+        Ok(file) => task_call_in(std::io::BufReader::new(file), &task_id),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    })
+    .await?
+    .context("could not read session file")?;
+    Ok(call)
+}
+
+/// The newest start wins: a stopped subagent messaged back to work starts again
+/// under the message's call.
+fn task_call_in(log: impl std::io::BufRead, task_id: &str) -> std::io::Result<Option<String>> {
+    let mut call = None;
+    for line in log.split(b'\n') {
+        let line = line?;
+        if !line.windows(18).any(|w| w == br#""subagent_started""#) {
+            continue;
+        }
+        let Some(event) = parse_line::<AgentEvent>(&line) else { continue };
+        if let (Some(sub), AgentEventPayload::SubagentStarted { agent_id, .. }) = (event.subagent, event.payload) {
+            if agent_id == task_id {
+                call = Some(sub.id);
+            }
+        }
+    }
+    Ok(call)
+}
+
 /// The highest `seq`, never the last line's: a Claude Code subagent's events
 /// carry their *own* sequence restarting at 0 and are persisted into this same
 /// log, so a log settling on one restarted the whole session at 0 and every
@@ -3842,6 +3877,18 @@ mod tests {
         assert!(lines[1].contains(r#""id":"bbb""#));
         assert_eq!(lines[2], text.lines().nth(2).unwrap());
         assert_eq!(lines[0], text.lines().next().unwrap());
+    }
+
+    #[test]
+    fn a_task_is_placed_by_its_newest_start() {
+        let start = |sub: &str, task: &str| {
+            format!(r#"{{"id":"e","sessionId":"s","harness":"claude_code","seq":0,"ts":"t","turnId":null,"subagent":{{"id":"{sub}","label":null}},"payload":{{"type":"subagent_started","agentId":"{task}","label":"Explore","description":null,"prompt":null}}}}"#)
+        };
+        let log = [start("spawn", "t1"), start("other", "t2"), start("message", "t1"), r#"{"torn "subagent_started""#.into()].join("\n");
+        let call = |task| task_call_in(log.as_bytes(), task).unwrap();
+        assert_eq!(call("t1").as_deref(), Some("message"));
+        assert_eq!(call("t2").as_deref(), Some("other"));
+        assert_eq!(call("t3"), None);
     }
 
     /// Newest first, a page ending on its `want`-th finished run, a run whose
