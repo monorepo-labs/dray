@@ -6,8 +6,9 @@
 //! calls are downloading a model, an explicit press, and handing a recording to
 //! that picked server.
 //!
-//! Split seven ways: [`catalog`] is what is on offer, [`download`] gets it onto
-//! disk, [`engine`] runs it, [`vad`] cuts the pauses, and [`recordings`] holds
+//! Split nine ways: [`catalog`] is what is on offer and [`packs`] the languages
+//! of the one model that has files for each, [`download`] gets it onto disk,
+//! [`engine`] runs it through the library [`session`] picks, [`vad`] cuts the pauses, and [`recordings`] holds
 //! the audio until words come back — all of which a server with no screen runs
 //! too, for a phone's upload or a desktop's. On the desktop alone, [`audio`]
 //! captures, [`live`] decodes while the reader is still talking, and
@@ -33,8 +34,12 @@ pub mod live;
 #[cfg(feature = "desktop")]
 #[path = "recorder.rs"]
 pub mod recorder;
+#[path = "packs.rs"]
+pub mod packs;
 #[path = "recordings.rs"]
 pub mod recordings;
+#[path = "session.rs"]
+pub mod session;
 #[path = "vad.rs"]
 pub mod vad;
 
@@ -50,7 +55,7 @@ use ts_rs::TS;
 
 use crate::settings;
 use crate::sink::Sink;
-use catalog::TranscriptionModel;
+use catalog::{Choice, TranscriptionModel};
 use download::DownloadProgress;
 use engine::Engine;
 
@@ -93,6 +98,8 @@ pub struct TranscriptionStatus {
     pub installed: Vec<String>,
     /// What the reader picked, which may name a model since deleted.
     pub selected_model: Option<String>,
+    /// The language a model with `picks` is told to expect, by its code.
+    pub language: String,
     /// Suggested for this machine, and only a suggestion.
     pub recommended: String,
     /// Empty on a server, which has no microphone of its own to offer.
@@ -165,7 +172,7 @@ pub enum TranscribeOutcome {
 
 /// What the live decode made of a recording, and with which model.
 pub struct Heard {
-    pub model_id: &'static str,
+    pub choice: Choice,
     pub text: Result<String>,
 }
 
@@ -181,11 +188,11 @@ pub fn engine() -> &'static Engine {
 /// Both halves matter: a model deleted after being selected leaves the
 /// selection naming nothing, and treating that as ready is what would send a
 /// recording into a load that fails.
-async fn ready_model() -> Option<&'static TranscriptionModel> {
-    let selected = settings::read().await.transcription.model?;
-    let model = catalog::find(&selected)?;
+async fn ready_model() -> Option<Choice> {
+    let picks = settings::read().await.transcription;
+    let choice = Choice::of(catalog::find(picks.model.as_deref()?)?, &picks);
 
-    download::is_installed(model).await.then_some(model)
+    download::is_installed(&choice).await.then_some(choice)
 }
 
 /// Whether a phone may send this server its dictation: the CPU can run the
@@ -225,7 +232,12 @@ pub async fn transcription_status() -> Result<TranscriptionStatus, String> {
     let devices = Vec::new();
 
     Ok(TranscriptionStatus {
-        models: catalog::MODELS.to_vec(),
+        // Sized as set: a language is its own download.
+        models: catalog::MODELS
+            .iter()
+            .map(|m| TranscriptionModel { size_bytes: Choice::of(m, &stored).size_bytes(), ..m.clone() })
+            .collect(),
+        language: stored.language.as_deref().and_then(packs::find).map_or(packs::DEFAULT, |l| l.code).to_string(),
         installed: download::installed_ids().await,
         ready: ready_model().await.is_some(),
         selected_model: stored.model,
@@ -303,6 +315,26 @@ pub async fn delete_transcription_model(model_id: String) -> Result<(), String> 
     Ok(())
 }
 
+/// Picks the language TinyASR is told to expect. Fetching its pack is a
+/// `download_transcription_model` of its own, so it draws and fails as one.
+pub async fn select_transcription_language(language: String) -> Result<(), String> {
+    let picked = packs::find(&language).ok_or_else(|| format!("unknown language \"{language}\""))?;
+
+    settings::update(|next| next.transcription.language = Some(picked.code.to_string()))
+        .await
+        .map_err(|e| e.to_string())?;
+
+    // A pack still on its way is of a language no longer wanted.
+    for model in catalog::MODELS.iter().filter(|m| !m.picks.is_empty()) {
+        if download::running().iter().any(|d| d.model_id == model.id) {
+            download::cancel_flag(model.id, true);
+        }
+    }
+    engine().unload().await;
+
+    Ok(())
+}
+
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn select_transcription_model(model_id: Option<String>) -> Result<(), String> {
     if let Some(id) = &model_id {
@@ -339,17 +371,17 @@ async fn transcribe_audio(audio: Vec<f32>, saved: Option<PathBuf>, heard: Option
 
     // Read after recording, not before: settings can change while the mic is
     // open, and the model that runs should be the one selected now.
-    let Some(model) = ready_model().await else {
+    let Some(choice) = ready_model().await else {
         return TranscribeOutcome::NeedsModel { audio_path: kept() };
     };
 
     let run = async {
-        if let Some(heard) = heard.filter(|h| h.model_id == model.id) {
+        if let Some(heard) = heard.filter(|h| h.choice == choice) {
             return heard.text;
         }
-        let path = download::model_path(model).await?;
+        let files = download::paths(&choice).await?;
 
-        engine().transcribe(model.id, &path, audio).await
+        engine().transcribe(choice, &files, audio).await
     };
 
     match run.await {
@@ -375,7 +407,7 @@ async fn transcribe_audio(audio: Vec<f32>, saved: Option<PathBuf>, heard: Option
                 // carrying.
                 crate::analytics::track(
                     "feature_used",
-                    serde_json::json!({ "feature": "dictation", "model": model.id, "via": via }),
+                    serde_json::json!({ "feature": "dictation", "model": choice.model.id, "via": via }),
                 );
                 match kept().filter(|_| keep) {
                     Some(audio_path) => TranscribeOutcome::TextKept { text, audio_path },
@@ -402,12 +434,13 @@ pub async fn answer_cli(request: dray_proto::Request, sink: &Sink) -> Result<dra
     match request {
         Request::DownloadTranscription(r) => {
             let model = catalog::require(&r.model).map_err(anyhow::Error::msg)?;
-            if unsupported().is_none() && !download::is_installed(model).await {
-                download::mark_started(model);
+            let choice = download::chosen(model).await;
+            if unsupported().is_none() && !download::is_installed(&choice).await {
+                download::mark_started(&choice);
                 let sink = sink.clone();
                 tokio::spawn(async move {
                     if let Err(e) = download_transcription_model(sink, model.id.to_string()).await {
-                        download::mark_failed(model, e);
+                        download::mark_failed(&choice, e);
                     }
                 });
             }
@@ -417,7 +450,7 @@ pub async fn answer_cli(request: dray_proto::Request, sink: &Sink) -> Result<dra
         Request::SelectTranscription(r) => {
             let model = catalog::require(&r.model).map_err(anyhow::Error::msg)?;
             // A pick naming nothing on disk is the state delete exists to clear.
-            if !download::is_installed(model).await {
+            if !download::is_installed(&download::chosen(model).await).await {
                 anyhow::bail!("{} is not downloaded here. Run `dray transcription download {}` first.", model.name, model.id);
             }
             select_transcription_model(Some(r.model)).await.map_err(anyhow::Error::msg)?;

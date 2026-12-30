@@ -185,6 +185,10 @@ debug = "line-tables-only"
 debug = false
 opt-level = 1
 
+# Dictation's arithmetic, which falls behind speech at 1.
+[profile.dev.package.tinyasr]
+opt-level = 3
+
 # What ships: packaging adds only what no other release build wants (env.sh).
 # In one unit a crate compiles a generic once, not once for each of sixteen:
 # smaller, and sooner. Not fat LTO, which takes over 14 GB, and a Mac that

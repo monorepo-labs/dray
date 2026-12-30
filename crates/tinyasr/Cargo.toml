@@ -1,0 +1,22 @@
+[package]
+name = "tinyasr"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "TinyASR's speech recognizer, copied from github.com/dkaraush/tinyasr at a pinned commit."
+repository = "https://github.com/dkaraush/tinyasr"
+
+[lib]
+# Their `cargo test` wants a model file that is not here.
+test = false
+doctest = false
+
+# The names their `cfg`s ask for.
+[features]
+default = ["std"]
+std = []
+c-api = []
+
+# Their own build says it too: the code is theirs, so it is not ours to tidy.
+[lints.rust]
+dead_code = "allow"

@@ -17,11 +17,12 @@ mod far;
 const SCENES: &str = include_str!("../fixtures/scenes.json");
 const STATUS: &str = include_str!("../fixtures/status.json");
 
-const WRITES: [&str; 7] = [
+const WRITES: [&str; 8] = [
     "download_transcription_model",
     "cancel_transcription_download",
     "delete_transcription_model",
     "select_transcription_model",
+    "select_transcription_language",
     "select_transcription_device",
     "set_transcription_mute",
     "set_transcribe_on",
@@ -92,6 +93,9 @@ fn main() {
     snapshot::run(scenes![
         "nothing-installed",
         "selected-and-downloading",
+        "a-language",
+        "a-language-longest",
+        "a-language-downloading",
         "no-microphone",
         "microphone-picked",
         "failed",

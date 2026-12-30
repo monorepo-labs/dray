@@ -3585,6 +3585,11 @@ argumentHint: string,
  */
 aliases: Array<string>, };
 
+/**
+ * A language the reader can tell a model to expect.
+ */
+export type SpokenLanguage = { code: string, name: string, };
+
 export type Stage = "connecting" | "finding" | "starting";
 
 /**
@@ -3872,12 +3877,19 @@ languages: string,
  * How quick it is, 0–100, and how right it is, 0–100.
  *
  * Both are Handy's own `speed_score` / `accuracy_score` from its catalog,
- * copied rather than measured — we have run no benchmark and inventing
- * numbers that look like one would be worse than having none. They are
- * **relative to each other**, so the pair answers "which of these two"
- * and nothing about seconds or word error rate.
+ * copied rather than measured, but for TinyASR's, which Handy does not
+ * list: those are set against the others' from one run of the same clips
+ * (docs/transcription.md). They are **relative to each other**, so the
+ * pair answers "which of these two" and nothing about seconds or word
+ * error rate.
  */
-speed: number, accuracy: number, };
+speed: number, accuracy: number, 
+/**
+ * The languages to pick from, on a model that recognizes only the one it
+ * is told to expect. Empty on the rest. Such a model's file is its
+ * default language's; [`Choice::files`] names the picked one's.
+ */
+picks: Array<SpokenLanguage>, };
 
 /**
  * The transcription picks. Model and device mean "not chosen" when absent.
@@ -3888,6 +3900,11 @@ export type TranscriptionSettings = {
  * also what makes the mic button open settings instead of recording.
  */
 model: string | null, 
+/**
+ * The language a model that takes only one is told to expect, by
+ * [`crate::transcription::packs`]' code. `None` until one is picked.
+ */
+language: string | null, 
 /**
  * An input device *name*, `None` meaning the system default.
  *
@@ -3924,6 +3941,10 @@ installed: Array<string>,
  * What the reader picked, which may name a model since deleted.
  */
 selectedModel: string | null, 
+/**
+ * The language a model with `picks` is told to expect, by its code.
+ */
+language: string, 
 /**
  * Suggested for this machine, and only a suggestion.
  */

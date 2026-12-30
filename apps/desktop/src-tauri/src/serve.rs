@@ -2821,6 +2821,7 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         download_transcription_model(model_id: String) => crate::transcription::download_transcription_model(sink, model_id).await;
         cancel_transcription_download(model_id: String) => crate::transcription::cancel_transcription_download(model_id).await;
         delete_transcription_model(model_id: String) => crate::transcription::delete_transcription_model(model_id).await;
+        select_transcription_language(language: String) => crate::transcription::select_transcription_language(language).await;
         select_transcription_model(model_id: Option<String>) => crate::transcription::select_transcription_model(model_id).await;
         // Sessions.
         send_msg(

@@ -12,7 +12,7 @@ use ts_rs::TS;
 
 use super::audio::{self, Recording};
 use super::live::Live;
-use super::{engine, ready_model, recordings, transcribe_audio, unsupported, TranscribeOutcome, TranscriptionModel, HOSTED};
+use super::{engine, ready_model, recordings, transcribe_audio, unsupported, Choice, TranscribeOutcome, HOSTED};
 use crate::settings;
 
 /// The recorder, held for the process. The model lives in [`engine`].
@@ -248,7 +248,7 @@ pub async fn start_transcription(
 }
 
 /// Where a recording about to open goes: another machine, or this one's model.
-type Picked = (Option<String>, Option<&'static TranscriptionModel>);
+type Picked = (Option<String>, Option<Choice>);
 
 /// All a start waits on before the microphone opens, which leaves nothing
 /// behind if it is dropped halfway.
@@ -862,14 +862,15 @@ mod bench {
         let park = t.elapsed();
 
         let engine = Engine::default();
-        let path = PathBuf::from(&model);
+        let choice = Choice::of(catalog::find("parakeet-unified-en-0.6b").unwrap(), &Default::default());
+        let path = [PathBuf::from(&model)];
         let t = Instant::now();
-        engine.warm(engine.token(), "bench".into(), path.clone()).await;
+        engine.warm(engine.token(), choice, &path).await;
         let load = t.elapsed();
 
         for run in 1..=3 {
             let t = Instant::now();
-            let text = engine.transcribe("bench", &path, audio.clone()).await.unwrap();
+            let text = engine.transcribe(choice, &path, audio.clone()).await.unwrap();
             eprintln!("run {run}: {:?}  {text}", t.elapsed());
         }
 
@@ -879,7 +880,7 @@ mod bench {
 
         engine.unload().await;
         let t = Instant::now();
-        engine.warm(engine.token(), "bench".into(), path.clone()).await;
+        engine.warm(engine.token(), choice, &path).await;
         let reload = t.elapsed();
 
         let secs = |n: usize| n as f32 / vad::TARGET_RATE as f32;
@@ -893,13 +894,14 @@ mod bench {
     /// The live decode end to end: the clip played into a capture at real-time
     /// pace, as 48kHz stereo with noise, then a stop. Prints stop-to-text.
     /// Takes the clip's length to run. Catalog model `DICT_MODEL_ID`, default
-    /// Parakeet, read from `~/.dray/models`.
+    /// Parakeet, read from `~/.dray/models`, and `DICT_LANGUAGE` for TinyASR.
     #[tokio::test(flavor = "multi_thread")]
     #[ignore]
     async fn live_stop_to_text() {
         let clip = std::env::var("DICT_CLIP").expect("DICT_CLIP names a 16kHz mono WAV");
         let id = std::env::var("DICT_MODEL_ID").unwrap_or("parakeet-unified-en-0.6b".into());
-        let model = catalog::find(&id).expect("a catalog id");
+        let picks = crate::settings::TranscriptionSettings { language: std::env::var("DICT_LANGUAGE").ok(), ..Default::default() };
+        let model = Choice::of(catalog::find(&id).expect("a catalog id"), &picks);
         let clean = recordings::decode(&std::fs::read(&clip).unwrap()).unwrap();
 
         let mut seed = 1u32;
