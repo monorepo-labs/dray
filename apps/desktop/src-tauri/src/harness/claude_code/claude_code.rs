@@ -611,6 +611,14 @@ async fn read_stdout(
             continue;
         }
 
+        if let Some(task) = mapper.unplaced_task(&claude_event) {
+            match crate::store::task_call(session_id, task).await {
+                Ok(Some(call)) => mapper.place_task(task.to_string(), call),
+                Ok(None) => {}
+                Err(err) => eprintln!("[claude task lookup err] {err}"),
+            }
+        }
+
         let agent_event = match mapper.map(claude_event) {
             // Ours, not the wire's: a claimed spare's lines carry the id it was
             // spawned under, and the mapper only ever sees this one session.
