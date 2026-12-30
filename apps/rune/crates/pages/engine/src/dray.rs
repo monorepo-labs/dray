@@ -795,10 +795,12 @@ wrap_dev_tools_message_observer! {
 static TAB_IDS: Mutex<(i32, i32)> = Mutex::new((0, 0));
 const MAX_TAB_IDS: i32 = 512;
 
+/// Counts a browser made.
 pub fn made_browser() {
     TAB_IDS.lock().unwrap().1 += 1;
 }
 
+/// Notes a tab number Chromium gave.
 pub fn saw_tab_id(id: i32) {
     let mut ids = TAB_IDS.lock().unwrap();
     if id > ids.0 {

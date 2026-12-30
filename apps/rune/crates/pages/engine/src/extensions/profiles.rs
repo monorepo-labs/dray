@@ -283,6 +283,7 @@ pub struct Profiles {
 }
 
 impl Profiles {
+    /// No profile open yet, and the extensions Chromium was `asked` to run.
     pub fn new(
         pipe: CdpPipe,
         inbound: Receiver<PipeInbound>,
@@ -809,10 +810,12 @@ impl Profiles {
         (effects, more)
     }
 
+    /// Whether any profile waits on an answer or has something to do.
     pub fn has_in_flight(&self) -> bool {
         self.wake.load(Ordering::Acquire) || self.open.values().any(|p| !p.fed || !p.doing.is_empty() || p.host.has_in_flight())
     }
 
+    /// Closes the pipe to Chromium, as the engine ends.
     pub fn close_pipe(&self) {
         self.pipe.close();
     }
@@ -827,19 +830,23 @@ impl Profiles {
         })
     }
 
+    /// The profile the reader is at.
     pub fn front(&self) -> Option<&str> {
         self.front.as_deref()
     }
 
+    /// An open profile's context.
     pub fn context(&self, folder: &str) -> Option<RequestContext> {
         self.open.get(folder).map(|p| p.context.clone())
     }
 
+    /// Clicks an extension's button in the profile in front.
     pub fn click_extension(&mut self, ext_id: &str) -> Effects {
         let Some(folder) = self.front.clone() else { return Vec::new() };
         self.with(&folder, |host| host.click_extension(ext_id))
     }
 
+    /// The buttons of the profile in front.
     pub fn list_actions(&self) -> Vec<ExtensionActionSnapshot> {
         self.front.as_ref().and_then(|f| self.open.get(f)).map(|p| p.host.list_actions()).unwrap_or_default()
     }
@@ -866,38 +873,47 @@ impl Profiles {
         self.settle_all()
     }
 
+    /// How many extensions there are.
     pub fn installed_count(&self) -> usize {
         self.known.values().filter(|k| k.want != Want::Gone).count()
     }
 
+    /// The extensions running in any profile.
     pub fn registered_ext_ids(&self) -> HashSet<String> {
         self.open.values().flat_map(|p| p.host.registered_ext_ids()).collect()
     }
 
+    /// Those that may write to the clipboard.
     pub fn clipboard_write_ext_ids(&self) -> HashSet<String> {
         self.open.values().flat_map(|p| p.host.clipboard_write_ext_ids()).collect()
     }
 
+    /// Whether this one may write to the clipboard.
     pub fn has_clipboard_write(&self, ext_id: &str) -> bool {
         self.open.values().any(|p| p.host.has_clipboard_write(ext_id))
     }
 
+    /// Whether a profile runs this extension.
     pub fn is_loaded_extension(&self, folder: &str, ext_id: &str) -> bool {
         self.open.get(folder).is_some_and(|p| p.host.is_loaded_extension(ext_id))
     }
 
+    /// What the front profile's shim counted.
     pub fn metrics(&self) -> ShimMetrics {
         self.front.as_ref().and_then(|f| self.open.get(f)).map(|p| p.host.metrics.clone()).unwrap_or_default()
     }
 
+    /// What a profile's extensions put in the page's menu.
     pub fn context_menu_catalog(&self, folder: &str) -> Option<Arc<Mutex<ExtensionContextMenuCatalog>>> {
         self.open.get(folder).map(|p| p.host.context_menu_catalog())
     }
 
+    /// Lets every profile show notifications, or none.
     pub fn set_notifications_enabled(&mut self, enabled: bool) {
         self.open.values_mut().for_each(|p| p.host.set_notifications_enabled(enabled));
     }
 
+    /// Tells an extension its notification was clicked or closed.
     pub fn on_notification_event(&mut self, ext_id: &str, notif_id: &str, clicked: bool, by_user: bool) -> Effects {
         self.with_each(|_, host| {
             let its = host.notifications.get(ext_id).is_some_and(|all| all.iter().any(|id| id == notif_id));
@@ -917,6 +933,7 @@ impl Profiles {
         self.open.get_mut(folder?).filter(|p| p.id.is_some()).map(|p| &mut p.host)
     }
 
+    /// Tells a profile of a tab opened in it.
     #[allow(clippy::too_many_arguments)]
     pub fn on_tab_opened(
         &mut self,
@@ -932,6 +949,7 @@ impl Profiles {
         self.with(folder, |host| host.on_tab_opened(tab_id, url, width, height, active, agent_driven))
     }
 
+    /// Tells a tab's profile that it closed, and forgets it.
     pub fn on_tab_closed(&mut self, tab_id: u64) {
         if let Some(host) = self.host_of(tab_id) {
             host.on_tab_closed(tab_id);
@@ -939,17 +957,20 @@ impl Profiles {
         self.tabs.remove(&tab_id);
     }
 
+    /// Tells a tab's profile that it sleeps.
     pub fn on_tab_hibernated(&mut self, tab_id: u64) {
         if let Some(host) = self.host_of(tab_id) {
             host.on_tab_hibernated(tab_id);
         }
     }
 
+    /// Whether a tab sleeps.
     pub fn is_discarded_tab(&self, tab_id: u64) -> bool {
         let host = self.tabs.get(&tab_id).and_then(|f| self.open.get(f));
         host.is_some_and(|p| p.host.is_discarded_tab(tab_id))
     }
 
+    /// Tells a profile that the reader is at one of its tabs, and the others that they left.
     pub fn on_tab_focused(&mut self, tab_id: u64) {
         for (folder, open) in &mut self.open {
             if self.tabs.get(&tab_id) == Some(folder) {
@@ -960,69 +981,81 @@ impl Profiles {
         }
     }
 
+    /// Tells every profile that the reader left the window.
     pub fn on_window_blurred(&mut self) {
         self.open.values_mut().for_each(|p| p.host.on_window_blurred());
     }
 
+    /// Tells a tab's profile its new size.
     pub fn on_tab_resized(&mut self, tab_id: u64, width: i32, height: i32) {
         if let Some(host) = self.host_of(tab_id) {
             host.on_tab_resized(tab_id, width, height);
         }
     }
 
+    /// Tells a tab's profile its new address.
     pub fn on_tab_url_changed(&mut self, tab_id: u64, url: &str) {
         if let Some(host) = self.host_of(tab_id) {
             host.on_tab_url_changed(tab_id, url);
         }
     }
 
+    /// Tells a tab's profile its new title.
     pub fn on_tab_title_changed(&mut self, tab_id: u64, title: &str) {
         if let Some(host) = self.host_of(tab_id) {
             host.on_tab_title_changed(tab_id, title);
         }
     }
 
+    /// Tells a tab's profile that it loads, or is done.
     pub fn on_tab_loading_changed(&mut self, tab_id: u64, loading: bool) {
         if let Some(host) = self.host_of(tab_id) {
             host.on_tab_loading_changed(tab_id, loading);
         }
     }
 
+    /// Tells a tab's profile that it makes sound, or stopped.
     pub fn on_tab_audible_changed(&mut self, tab_id: u64, audible: bool) {
         if let Some(host) = self.host_of(tab_id) {
             host.on_tab_audible_changed(tab_id, audible);
         }
     }
 
+    /// Tells a tab's profile where a frame went.
     pub fn on_web_navigation(&mut self, sig: WebNavSignal) {
         if let Some(host) = self.host_of(sig.tab_id) {
             host.on_web_navigation(sig);
         }
     }
 
+    /// Tells a tab's profile that it is frozen, or runs again.
     pub fn set_tab_frozen(&mut self, tab_id: u64, frozen: bool) {
         if let Some(host) = self.host_of(tab_id) {
             host.set_tab_frozen(tab_id, frozen);
         }
     }
 
+    /// Tells a tab's profile that an agent drives it, or stopped.
     pub fn set_tab_agent_driven(&mut self, tab_id: u64, agent_driven: bool) {
         if let Some(host) = self.host_of(tab_id) {
             host.set_tab_agent_driven(tab_id, agent_driven);
         }
     }
 
+    /// Tells an extension that its line in a page's menu was picked.
     pub fn on_context_menu_clicked(&mut self, tab_id: u64, ext_id: &str, item_id: &str, target: &MenuTarget) -> Effects {
         let Some(folder) = self.tabs.get(&tab_id).cloned() else { return Vec::new() };
         self.with(&folder, |host| host.on_context_menu_clicked(tab_id, ext_id, item_id, target))
     }
 
+    /// Answers `tabs.create` with the tab made for it.
     pub fn finish_tab_create(&mut self, sid: &str, req_id: i64, ext_id: &str, tab_id: u64) {
         if let Some(open) = self.sessions.get(sid).and_then(|f| self.open.get_mut(f)) {
             open.host.finish_tab_create(sid, req_id, ext_id, tab_id);
         }
     }
 
+    /// Answers `tabs.create` with why there is no tab.
     pub fn fail_tab_create(&mut self, sid: &str, req_id: i64, error: &str) {
         if let Some(open) = self.sessions.get(sid).and_then(|f| self.open.get_mut(f)) {
             open.host.fail_tab_create(sid, req_id, error);

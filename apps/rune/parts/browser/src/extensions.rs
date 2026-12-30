@@ -24,6 +24,10 @@ use crate::engine;
 use crate::icons::{self, PUZZLE};
 use crate::web::{Tab, Web};
 
+#[cfg(test)]
+#[path = "extension_tests.rs"]
+mod tests;
+
 const FIELD: &str = "extensions/link";
 
 /// One installed, as `browser_extensions` lists it.
@@ -64,6 +68,8 @@ pub struct Adding {
     pub review: Option<Review>,
     /// A download, or a change to the list, is on its way.
     pub busy: bool,
+    /// Counts what was asked and left, so that a late answer to an older one is known for that.
+    turn: u64,
     pub error: Option<String>,
     pub removing: Option<String>,
     /// The session whose browser bar adds it, or `None` for Settings.
@@ -88,55 +94,89 @@ fn land(app: &mut App, reply: Reply) {
     }
 }
 
-fn change(app: &mut App, cmd: &'static str, args: Value) {
-    if std::mem::replace(&mut adding(app).busy, true) {
-        return;
+/// Takes the turn, unless something else has it.
+fn start(app: &mut App) -> Option<u64> {
+    let now = adding(app);
+    if std::mem::replace(&mut now.busy, true) {
+        return None;
     }
-    adding(app).error = None;
-    app.call(cmd, args, |app, reply, _| {
-        let adding = adding(app);
-        adding.busy = false;
-        match (adding.at.take(), reply) {
-            (_, Ok(list)) => {
-                (adding.pasting, adding.link) = (false, TextEdit::default());
-                land(app, Ok(list));
+    (now.error, now.turn) = (None, now.turn + 1);
+    Some(now.turn)
+}
+
+/// Whether what took `turn` is still what the reader waits for. It is done either way.
+fn ended(app: &mut App, turn: u64) -> bool {
+    let now = adding(app);
+    let current = now.turn == turn;
+    now.busy &= !current;
+    current
+}
+
+/// Changes the list, from the browser bar of session `at` or from Settings.
+fn change(app: &mut App, cmd: &'static str, args: Value, at: Option<String>) {
+    let Some(turn) = start(app) else { return };
+    app.call(cmd, args, move |app, reply, _| changed(app, turn, cmd, at, reply));
+}
+
+fn changed(app: &mut App, turn: u64, cmd: &str, at: Option<String>, reply: Reply) {
+    let current = ended(app, turn);
+    let why = match reply {
+        Ok(list) => {
+            if current && cmd == "browser_extension_add" {
+                leave_question(app);
             }
-            (None, Err(e)) => {
-                adding.error = Some(error_text(&e));
-                read(app);
-            }
-            (Some(session), Err(e)) => drop(web(app).errors.insert(session, error_text(&e))),
+            return land(app, Ok(list));
         }
-    });
+        Err(e) => error_text(&e),
+    };
+    match at {
+        _ if !current => {}
+        None => adding(app).error = Some(why),
+        Some(session) => {
+            leave_question(app);
+            web(app).errors.insert(session, why);
+        }
+    }
+    read(app);
 }
 
 /// Downloads the one `link` names, and asks about it in `at`.
 fn fetch(app: &mut App, link: String, at: Option<String>) {
-    if link.is_empty() || std::mem::replace(&mut adding(app).busy, true) {
+    if link.is_empty() {
         return;
     }
+    let Some(turn) = start(app) else { return };
     let now = adding(app);
-    (now.error, now.review, now.at) = (None, None, at.clone());
+    (now.review, now.at) = (None, at.clone());
     if let Some(session) = &at {
         web(app).errors.remove(session);
     }
     app.call(
         "browser_extension_fetch",
         json!({ "link": link }),
-        move |app, reply, _| {
-            let now = adding(app);
-            now.busy = false;
-            // Another was typed since, or the page or the dialog was left.
-            if now.at != at || at.is_none() && !(now.pasting && now.link.text.trim() == link) {
-                return forget(app);
-            }
-            match (reply.map(|review| Review::deserialize(&review).ok()), at) {
-                (Ok(review), _) => now.review = review,
-                (Err(e), None) => now.error = Some(error_text(&e)),
-                (Err(e), Some(session)) => drop(web(app).errors.insert(session, error_text(&e))),
-            }
-        },
+        move |app, reply, _| fetched(app, turn, &link, at, reply),
     );
+}
+
+fn fetched(app: &mut App, turn: u64, link: &str, at: Option<String>, reply: Reply) {
+    let current = ended(app, turn);
+    let now = adding(app);
+    // What is asked for now has a download of its own, which this one's end is not to take.
+    if !current && (now.busy || now.review.is_some()) {
+        return;
+    }
+    // Another was typed since, or the page or the dialog was left.
+    if !current || now.at != at || at.is_none() && !(now.pasting && now.link.text.trim() == link) {
+        return forget(app);
+    }
+    match (reply.map(|review| Review::deserialize(&review).ok()), at) {
+        (Ok(review), _) => now.review = review,
+        (Err(e), None) => now.error = Some(error_text(&e)),
+        (Err(e), Some(session)) => {
+            now.at = None;
+            web(app).errors.insert(session, error_text(&e));
+        }
+    }
 }
 
 fn fetch_typed(app: &mut App) {
@@ -146,12 +186,19 @@ fn fetch_typed(app: &mut App) {
 
 /// Forgets what was being added, and the download that waited on a yes.
 fn leave(app: &mut App) {
-    let details = adding(app).details.take();
-    *adding(app) = Adding {
-        details,
+    let now = adding(app);
+    *now = Adding {
+        details: now.details.take(),
+        turn: now.turn + 1,
         ..Adding::default()
     };
     forget(app);
+}
+
+/// The question was answered: what was pasted for it goes, and where it was asked.
+fn leave_question(app: &mut App) {
+    let now = adding(app);
+    (now.pasting, now.link, now.at) = (false, TextEdit::default(), None);
 }
 
 fn forget(app: &mut App) {
@@ -349,7 +396,7 @@ fn pin(app: &mut App, id: &str, on: bool) {
 
 fn remove_now(app: &mut App, id: &str) {
     adding(app).removing = None;
-    change(app, "browser_extension_remove", json!({ "id": id }));
+    change(app, "browser_extension_remove", json!({ "id": id }), None);
 }
 
 fn on_switch(look: &Theme, e: &Extension, key: &str) -> El {
@@ -364,7 +411,7 @@ fn on_switch(look: &Theme, e: &Extension, key: &str) -> El {
             .iter_mut()
             .filter(|e| e.id == id)
             .for_each(|e| e.on = on);
-        change(app, "browser_extension_set", json!({ "id": id, "on": on }));
+        change(app, "browser_extension_set", json!({ "id": id, "on": on }), None);
     })
 }
 
@@ -433,7 +480,8 @@ fn question(app: &App, look: &Theme, review: &Review, busy: bool) -> (CardRow, E
     let yes = move |app: &mut App, _: &mut Tx| {
         let now = adding(app);
         (now.review, now.busy) = (None, false);
-        change(app, "browser_extension_add", json!({ "token": token }));
+        let at = now.at.clone();
+        change(app, "browser_extension_add", json!({ "token": token }), at);
     };
     let ask = CancelOrConfirm::new("extensions/ask", verb).harmless().busy(busy);
     (row, ask.build(look, yes, |app, _| leave(app)))

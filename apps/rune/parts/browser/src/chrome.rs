@@ -420,6 +420,7 @@ pub fn mark_button(look: &Theme, key: &str, name: &str, tip: String, on: bool, d
     if disabled { e.disabled(true).dim(0.5) } else { e }
 }
 
+/// Puts up the menu `id` names, while it is the one open.
 pub fn float_menu(app: &App, id: &str, entries: impl FnOnce() -> Vec<Entry<App>>) {
     let Some(open) = app.menu(id) else { return };
     let menu = Menu::new(id, open.at.clone(), entries()).ui_text().auto_width();

@@ -6,7 +6,7 @@ use rune::{Runtime, TextEdit, col, el};
 use serde_json::{Value, json};
 use ui_base::{App, NEW_TASK_ROW, NewTaskBrowser, Page, Place, Reply, View};
 
-use crate::extensions::Adding;
+use super::{Adding, adding, changed, fetch, fetch_typed, fetched, leave, left_settings};
 use crate::pane_tests::{ID, browser, settle, tabs, window};
 
 const VAULT: &str = "nngceckbapebfimnlniiiahkandclblb";
@@ -149,7 +149,90 @@ fn what_went_wrong_is_said_in_the_bar_that_asked() {
     click(&mut window, &format!("browser/{ID}/add-extension"));
     let said = crate::calls::web(&mut window.state).errors.get(ID).cloned();
     assert_eq!(said.as_deref(), Some("It said no"));
-    assert_eq!(window.state.part::<Adding>().unwrap().error, None);
+    let adding = window.state.part::<Adding>().unwrap();
+    assert_eq!((&adding.error, &adding.at), (&None, &None));
+}
+
+/// Asks for what is pasted, and has the answer still to come.
+fn fetching(window: &mut Runtime<App>, waiting: &[&str]) -> u64 {
+    let wait: Vec<_> = waiting.iter().map(|cmd| (*cmd, ui_base::snapshot::WAITING)).collect();
+    window.state.replies(&wait);
+    window.update(|app, _| {
+        let now = adding(app);
+        (now.pasting, now.link) = (true, TextEdit::new(PAGE));
+        fetch_typed(app);
+    });
+    assert!(adding(&mut window.state).busy);
+    adding(&mut window.state).turn
+}
+
+fn review() -> Value {
+    json!({ "token": "t", "name": "A vault", "version": "1.2", "works": true })
+}
+
+#[test]
+fn a_late_download_leaves_the_one_asked_for_since() {
+    let mut window = settings();
+    let first = fetching(&mut window, &["browser_extension_fetch", "browser_extension_leave"]);
+    window.update(|app, _| leave(app));
+    let second = fetching(&mut window, &["browser_extension_fetch"]);
+    let calls = answered(&mut window, json!([]), &[]);
+    let mut land = |turn, reply| window.update(|app, _| fetched(app, turn, PAGE, None, reply));
+    land(first, Err(json!("It said no")));
+    assert!(asked(&calls).is_empty());
+    land(second, Ok(review()));
+    land(first, Ok(review()));
+    assert!(asked(&calls).is_empty());
+    let now = adding(&mut window.state);
+    assert_eq!((now.pasting, now.link.text.as_str(), now.busy), (true, PAGE, false));
+    assert!(now.review.is_some() && now.error.is_none());
+}
+
+#[test]
+fn a_download_that_ends_once_left_is_let_go() {
+    let mut window = settings();
+    let turn = fetching(&mut window, &["browser_extension_fetch", "browser_extension_leave"]);
+    window.update(|app, _| leave(app));
+    let calls = answered(&mut window, json!([]), &[]);
+    window.update(|app, _| fetched(app, turn, PAGE, None, Ok(review())));
+    assert_eq!(asked(&calls), [("browser_extension_leave".into(), json!({}))]);
+    assert_eq!(adding(&mut window.state).review, None);
+}
+
+#[test]
+fn a_late_change_is_shown_and_takes_nothing_with_it() {
+    let mut window = settings();
+    let list = json!([one(VAULT, "A vault", false)]);
+    let waiting = [
+        "browser_extension_fetch",
+        "browser_extension_set",
+        "browser_extension_leave",
+    ];
+    let turn = fetching(&mut window, &waiting);
+    window.update(|app, _| left_settings(app));
+    fetching(&mut window, &["browser_extension_fetch"]);
+    let calls = answered(&mut window, list.clone(), &[]);
+    crate::calls::web(&mut window.state).extensions.clear();
+    let mut land = |cmd, reply| window.update(|app, _| changed(app, turn, cmd, None, reply));
+    land("browser_extension_add", Ok(list));
+    land("browser_extension_set", Err(json!("It said no")));
+    assert_eq!(asked(&calls), [("browser_extensions".into(), json!({}))], "read again");
+    assert_eq!(crate::calls::web(&mut window.state).extensions.len(), 1);
+    let now = adding(&mut window.state);
+    assert_eq!((now.pasting, now.link.text.as_str(), now.busy), (true, PAGE, true));
+    assert_eq!(now.error, None);
+}
+
+#[test]
+fn a_change_from_settings_is_not_the_browser_bars() {
+    let mut window = settings();
+    let list = json!([one(VAULT, "A vault", false)]);
+    let _calls = answered(&mut window, list, &["browser_extension_fetch", "browser_extension_set"]);
+    window.update(|app, _| fetch(app, PAGE.into(), Some(ID.into())));
+    crate::calls::web(&mut window.state).errors.clear();
+    click(&mut window, &format!("extensions/{VAULT}/on"));
+    assert_eq!(adding(&mut window.state).error.as_deref(), Some("It said no"));
+    assert!(crate::calls::web(&mut window.state).errors.is_empty());
 }
 
 #[test]

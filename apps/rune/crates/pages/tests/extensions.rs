@@ -479,3 +479,66 @@ fn an_extension_is_new_to_a_profile_once() {
     r.pages.host_mut().shutdown_sidecar();
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Its popup asks for a page, which says whose popup it is.
+fn popper(root: &Path) -> StartupExtensionSpec {
+    let key: Vec<u8> = (0..=255).rev().chain(100..138).collect();
+    let id = extension_id(&key);
+    let dir = root.join("popper").join(&id);
+    std::fs::create_dir_all(&dir).unwrap();
+    let manifest = json!({
+        "manifest_version": 3, "name": "Popper", "version": "1", "key": BASE64_STANDARD.encode(key),
+        "action": { "default_popup": "popup.html" },
+    });
+    std::fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
+    std::fs::write(dir.join("popup.html"), "<p>Popped<script src=popup.js></script>").unwrap();
+    std::fs::write(
+        dir.join("popup.js"),
+        "chrome.tabs.create({ url: 'https://popper.test/' });",
+    )
+    .unwrap();
+    StartupExtensionSpec {
+        directory: dir.to_str().unwrap().into(),
+        digest: extension_tree_digest(&dir).unwrap(),
+        id,
+    }
+}
+
+#[test]
+#[ignore = "needs a browser engine built from engine/"]
+fn a_click_on_a_page_still_loading_is_for_its_profile() {
+    let root = std::env::temp_dir().join(format!("ui-popper-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let site = rig::site_of(|path| {
+        if path == "/slow" {
+            std::thread::sleep(Duration::from_secs(2));
+        }
+        path.into()
+    });
+    let mut r = Rig::new(&root, &site);
+    let popper = popper(&root);
+    let id = popper.id.clone();
+    r.pages.run_extensions(vec![popper], &[]);
+    let slow = format!("{site}/slow");
+    // The first page there is, and one beside a page of another profile.
+    for profile in ["profile-default", "profile-work"] {
+        let tab = r.pages.open(profile, &slow).unwrap();
+        r.pages.show(&[tab]);
+        r.pages.host_mut().embed_resize(tab, 800.0, 600.0, 1.0);
+        r.wait(300);
+        r.pages.click_extension(&id, tab);
+        let whose = r.until("the popup's own page", |r| {
+            let at = r.events.iter().position(|e| matches!(e, Event::Wanted { .. }))?;
+            match r.events.remove(at) {
+                Event::Wanted { profile, .. } => Some(profile),
+                _ => None,
+            }
+        });
+        assert_eq!(whose, profile);
+        r.pages.close_popup();
+        r.wait(300);
+    }
+    r.pages.host_mut().shutdown_sidecar();
+    drop(r);
+    let _ = std::fs::remove_dir_all(root);
+}

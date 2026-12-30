@@ -1,6 +1,8 @@
 //! Extensions, for the reader alone: the commands that install and run them, the tabs they ask for,
 //! and the popup one puts up. No verb of `dray browser` comes here (`lend.rs`).
 
+use std::collections::HashSet;
+
 use rune::{AppHandle, El, Tx};
 use serde_json::{Value, json};
 use ui_base::{App, Work};
@@ -20,7 +22,7 @@ pub fn answer(cmd: &str, args: &Value, app: &mut App) -> Option<Work> {
     }
     let handle = app.handle()?;
     let engine = find(app)?;
-    let (shelf, broken) = (engine.pages.extensions().clone(), engine.pages.broken().clone());
+    let (shelf, mut broken) = (engine.pages.extensions().clone(), engine.pages.broken().clone());
     let chrome = match engine.pages.chromium() {
         ui_base::Chromium::Ready { version, .. } => Some(version.clone()),
         _ => None,
@@ -33,11 +35,18 @@ pub fn answer(cmd: &str, args: &Value, app: &mut App) -> Option<Work> {
                 return Ok(json!(review));
             }
             "browser_extension_leave" => shelf.leave(),
-            "browser_extension_add" => run(&handle, &shelf, shelf.add(&text(&of, "token")))?,
-            "browser_extension_set" => run(&handle, &shelf, shelf.set(&text(&of, "id"), of["on"] == true))?,
+            "browser_extension_add" => run(&handle, &shelf, shelf.add(&text(&of, "token")), &mut broken)?,
+            "browser_extension_set" => {
+                run(
+                    &handle,
+                    &shelf,
+                    shelf.set(&text(&of, "id"), of["on"] == true),
+                    &mut broken,
+                )?;
+            }
             "browser_extension_pin" => shelf.pin(&text(&of, "id"), of["on"] == true)?,
             "browser_extension_remove" => {
-                run(&handle, &shelf, shelf.remove(&text(&of, "id")))?;
+                run(&handle, &shelf, shelf.remove(&text(&of, "id")), &mut broken)?;
                 sweep(&handle);
             }
             "browser_extensions" => {}
@@ -47,9 +56,16 @@ pub fn answer(cmd: &str, args: &Value, app: &mut App) -> Option<Work> {
     }))
 }
 
-/// Has the engine run what a change left on the disk.
-fn run(handle: &AppHandle<App>, shelf: &Extensions, changed: Result<(), String>) -> Result<(), String> {
+/// Has the engine run what a change left on the disk. It checks each anew, so none is `broken` until
+/// it says so again.
+fn run(
+    handle: &AppHandle<App>,
+    shelf: &Extensions,
+    changed: Result<(), String>,
+    broken: &mut HashSet<String>,
+) -> Result<(), String> {
     changed?;
+    broken.clear();
     let mut now = Some((shelf.specs(), shelf.off()));
     handle.update_if(move |app, _| {
         if let Some((engine, (on, off))) = find_mut(app).zip(now.take()) {

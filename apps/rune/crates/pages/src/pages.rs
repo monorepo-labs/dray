@@ -140,6 +140,8 @@ pub struct Pages {
     calls: HashMap<u64, Call>,
     /// Zoom and DevTools asked of tabs whose first page isn't up yet.
     early: Vec<(u64, Value)>,
+    /// The extension clicked for a page not up yet, and the page.
+    clicked: Option<(String, u64)>,
     /// The question whether the engine is ours: its call, its tab, and when.
     hello: Option<(u64, u64, Instant)>,
     /// Whether the engine is our build, once it said.
@@ -269,6 +271,7 @@ impl Pages {
             open: HashMap::new(),
             calls: HashMap::new(),
             early: Vec::new(),
+            clicked: None,
             hello: None,
             ours: None,
             chromium: Chromium::Absent,
@@ -773,6 +776,7 @@ impl Pages {
         for (tab, call) in std::mem::take(&mut self.early) {
             self.quietly(tab, call);
         }
+        self.pass_click();
         self.tell_extensions();
         self.answers(&mut events);
         events
@@ -822,7 +826,19 @@ impl Pages {
     pub fn click_extension(&mut self, id: &str, tab: u64) {
         // First: the click goes to the profile in front.
         self.quietly(tab, json!({ "op": "front" }));
-        self.host.click_extension(id, PopupPlacement::default(), Some(tab));
+        self.clicked = Some((id.into(), tab));
+        self.pass_click();
+    }
+
+    /// Passes the click on once its page is up, as that page's profile is not in front before.
+    fn pass_click(&mut self) {
+        let up = |(_, tab): &mut (String, u64)| self.open.get(tab).is_none_or(|t| t.up);
+        let Some((id, tab)) = self.clicked.take_if(up) else {
+            return;
+        };
+        if self.open.contains_key(&tab) {
+            self.host.click_extension(&id, PopupPlacement::default(), Some(tab));
+        }
     }
 
     /// The popup that is up, and its size.
@@ -832,6 +848,7 @@ impl Pages {
 
     /// Takes the popup down.
     pub fn close_popup(&mut self) {
+        self.clicked = None;
         self.host.close_extension_popup();
     }
 
