@@ -268,6 +268,7 @@ pub const APP_COMMANDS: &[&str] = &[
     "cancel_transcription_download",
     "delete_transcription_model",
     "select_transcription_model",
+    "select_transcription_language",
     "select_transcription_device",
     "set_transcription_mute",
     "set_transcribe_on",
@@ -368,13 +369,17 @@ mod tests {
         let lib = include_str!("../../../../desktop/src-tauri/src/lib.rs");
         let block = &lib[lib.find("generate_handler![").unwrap()..];
         let block = &block[..block.find("])").unwrap()];
-        let registered: BTreeSet<&str> = block
+        // TinyASR's language is picked in this app alone.
+        let ours = "select_transcription_language";
+        assert!(!block.contains(ours), "React has it too now: drop this exception");
+        let mut registered: BTreeSet<&str> = block
             .lines()
             .filter(|line| line.starts_with(char::is_whitespace))
             .filter_map(|line| line.trim().strip_suffix(','))
             .map(|path| path.rsplit("::").next().unwrap())
             .filter(|name| !name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase() || c == '_'))
             .collect();
+        registered.insert(ours);
         assert_eq!(registered, APP_COMMANDS.iter().copied().collect());
     }
 }

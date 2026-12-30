@@ -25,10 +25,11 @@ const SMALL: TextStyle = TextStyle {
     ..TextStyle::new(12.8, 500.0)
 };
 
-/// Three menus hang off this tab, each named for its trigger's own key.
+/// Four menus hang off this tab, each named for its trigger's own key.
 const ON: &str = "transcription/on";
 const OF: &str = "transcription/of";
 const DEVICE: &str = "transcription/device";
+const LANGUAGE: &str = "transcription/language";
 const MUTE: &str = "transcription/mute";
 
 /// GB past 1000MB: "1187 MB" is a number the reader has to convert before it
@@ -343,7 +344,8 @@ fn models(app: &App, state: &Transcription, at: &Where) -> El {
                     failed: state.failed.get(&at.shown).and_then(|d| d.get(&model.id)),
                     confirming: state.confirming.as_ref() == Some(&model.id),
                 };
-                row.draw(look).corners(row_corners(i, count))
+                let language = (!model.picks.is_empty()).then(|| language(app, &at.shown, model, &status.language));
+                row.draw(look, language).corners(row_corners(i, count))
             });
             radios(look, "Transcription model", rows)
         }
@@ -416,7 +418,7 @@ impl ModelRow<'_> {
         }
     }
 
-    fn draw(&self, look: &Look) -> El {
+    fn draw(&self, look: &Look, language: Option<El>) -> El {
         let c = &look.c;
         // Only a downloaded model can be picked. A download is too big a thing
         // to start by clicking a row, so that keeps its own button.
@@ -434,6 +436,8 @@ impl ModelRow<'_> {
         let words = col()
             .grow(1.0)
             .shrink()
+            // A count and its link, whatever a language beside them asks for.
+            .min_w(92.0)
             .gap(4.0)
             .child(
                 row()
@@ -472,7 +476,7 @@ impl ModelRow<'_> {
         }
         e.child(tile.build(look))
             .child(words)
-            .child(self.controls(look, pickable))
+            .child(self.controls(look, pickable, language))
     }
 
     /// Languages first: they decide whether the model is any use at all, the
@@ -516,10 +520,12 @@ impl ModelRow<'_> {
             .child(quiet(&format_size(self.model.size_bytes)))
     }
 
-    fn controls(&self, look: &Look, pickable: bool) -> El {
+    /// `language` goes first, so the scores and the button keep their columns.
+    fn controls(&self, look: &Look, pickable: bool, language: Option<El>) -> El {
         let c = &look.c;
         let name = &self.model.name;
-        let mut e = row().gap(12.0).items_center();
+        // Only the language gives way in a narrow window.
+        let mut e = row().shrink().gap(12.0).items_center();
         // Inside the row's own target, so a press between its buttons picks nothing.
         if pickable {
             e = e.on_press(|_: &mut App| {}).focusable(false).role("group");
@@ -535,7 +541,10 @@ impl ModelRow<'_> {
                 &lucide::X,
                 &format!("Cancel downloading {name}"),
             );
-            return e.child(percent).child(stop.on_press(self.on(state::cancel_download)));
+            return e
+                .children(language)
+                .child(percent)
+                .child(stop.on_press(self.on(state::cancel_download)));
         }
         if self.installed && self.confirming {
             // Asked in the row: a dialog would take the whole window over a file
@@ -549,6 +558,7 @@ impl ModelRow<'_> {
             return e.child(ask.small().build(look, delete, move |app, _| settle(app)));
         }
         e = e
+            .children(language)
             .child(score(look, "Speed", &lucide::ZAP, self.model.speed))
             .child(score(look, "Accuracy", &lucide::CROSSHAIR, self.model.accuracy));
         e.child(if self.installed {
@@ -566,6 +576,41 @@ impl ModelRow<'_> {
             .on_press(self.on(state::download))
         })
     }
+}
+
+/// What `model` is told to expect, ahead of its scores. Its menu holds every
+/// language it has a pack for, and a pick fetches the one it needs.
+fn language(app: &App, server: &str, model: &Model, picked: &str) -> El {
+    if app.menu(LANGUAGE).is_some() {
+        let items = model.picks.iter().map(|language| {
+            let (server, model, code) = (server.to_string(), model.id.clone(), language.code.clone());
+            let on = code == picked;
+            Item::new(&language.name)
+                .checked(on)
+                .on_select(move |app: &mut App, _: &mut Tx| {
+                    app.part_mut::<Transcription>().confirming = None;
+                    if !on {
+                        state::select_language(app, &server, &model, &code);
+                    }
+                })
+        });
+        let menu = Menu::new(
+            LANGUAGE,
+            At::Key(LANGUAGE.into(), Side::Bottom),
+            items.map(Into::into).collect(),
+        );
+        float(app, menu.min_width(224.0).max_height(320.0).align_end());
+    }
+    let name = model
+        .picks
+        .iter()
+        .find(|l| l.code == picked)
+        .map_or(picked, |l| &l.name);
+    let open = app.menu(LANGUAGE).is_some();
+    // Wider, the longest names would push the size under the model's name to a second line.
+    select(app.look(), LANGUAGE, name, open, app.look().c.muted_foreground)
+        .max_w(176.0)
+        .shrink()
 }
 
 /// A pick closes a question open on another row, so the red button never

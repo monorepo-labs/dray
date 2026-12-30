@@ -15,6 +15,9 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use super::packs::{self, SpokenLanguage};
+use crate::settings::TranscriptionSettings;
+
 /// One downloadable model.
 ///
 /// `sha256` and `size_bytes` describe the *file*, not the repo, which is what
@@ -46,12 +49,64 @@ pub struct TranscriptionModel {
     /// How quick it is, 0–100, and how right it is, 0–100.
     ///
     /// Both are Handy's own `speed_score` / `accuracy_score` from its catalog,
-    /// copied rather than measured — we have run no benchmark and inventing
-    /// numbers that look like one would be worse than having none. They are
-    /// **relative to each other**, so the pair answers "which of these two"
-    /// and nothing about seconds or word error rate.
+    /// copied rather than measured, but for TinyASR's, which Handy does not
+    /// list: those are set against the others' from one run of the same clips
+    /// (docs/transcription.md). They are **relative to each other**, so the
+    /// pair answers "which of these two" and nothing about seconds or word
+    /// error rate.
     pub speed: u8,
     pub accuracy: u8,
+    /// The languages to pick from, on a model that recognizes only the one it
+    /// is told to expect. Empty on the rest. Such a model's file is its
+    /// default language's; [`Choice::files`] names the picked one's.
+    #[serde(skip_deserializing)]
+    pub picks: &'static [SpokenLanguage],
+}
+
+/// One file of a model, as published and as kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct File {
+    /// Under the models directory.
+    pub path: String,
+    pub url: String,
+    pub size_bytes: u64,
+    pub sha256: &'static str,
+}
+
+/// A model, and the language it is told to expect where it takes one: what is
+/// downloaded, loaded and compared, since one model's packs are not each other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Choice {
+    pub model: &'static TranscriptionModel,
+    pub language: Option<&'static SpokenLanguage>,
+}
+
+impl Choice {
+    /// `model` as the reader has it set. A language this build does not know,
+    /// or none picked yet, is the default one.
+    pub fn of(model: &'static TranscriptionModel, picks: &TranscriptionSettings) -> Self {
+        let picked = picks.language.as_deref().and_then(packs::find);
+        let language = picked.or_else(|| packs::find(packs::DEFAULT));
+        Self { model, language: language.filter(|_| !model.picks.is_empty()) }
+    }
+
+    /// Everything it needs on disk.
+    pub fn files(&self) -> Vec<File> {
+        match self.language {
+            Some(language) => packs::files(language, |name| self.model.url_of(name)),
+            None => vec![File {
+                path: self.model.file_name(),
+                url: self.model.url(),
+                size_bytes: self.model.size_bytes,
+                sha256: self.model.sha256,
+            }],
+        }
+    }
+
+    /// The whole download.
+    pub fn size_bytes(&self) -> u64 {
+        self.files().iter().map(|f| f.size_bytes).sum()
+    }
 }
 
 impl TranscriptionModel {
@@ -67,9 +122,13 @@ impl TranscriptionModel {
     /// Hugging Face's raw-file URL. `resolve/<revision>` rather than
     /// `resolve/main`, so the pinned commit is what actually gets fetched.
     pub fn url(&self) -> String {
+        self.url_of(self.filename)
+    }
+
+    fn url_of(&self, filename: &str) -> String {
         format!(
-            "https://huggingface.co/{}/resolve/{}/{}",
-            self.repo, self.revision, self.filename
+            "https://huggingface.co/{}/resolve/{}/{filename}",
+            self.repo, self.revision
         )
     }
 }
@@ -78,7 +137,8 @@ impl TranscriptionModel {
 ///
 /// Ordered by what most readers should pick, best first: English-only Parakeet,
 /// then Nemotron as the multilingual answer, then Canary for hardware that
-/// cannot carry either. The two Whispers sit together at the end, where the
+/// cannot carry either, then TinyASR for hardware or a link that cannot carry
+/// Canary. The two Whispers sit together at the end, where the
 /// choice between them is the ordinary size-against-accuracy one.
 ///
 /// Nemotron above Canary despite being three times the download: a reader
@@ -98,6 +158,7 @@ pub const MODELS: &[TranscriptionModel] = &[
         languages: "English",
         speed: 79,
         accuracy: 90,
+        picks: &[],
     },
     TranscriptionModel {
         id: "nemotron-3.5-asr-streaming-0.6b",
@@ -111,6 +172,7 @@ pub const MODELS: &[TranscriptionModel] = &[
         languages: "28 languages",
         speed: 84,
         accuracy: 82,
+        picks: &[],
     },
     TranscriptionModel {
         id: "canary-180m-flash",
@@ -124,6 +186,21 @@ pub const MODELS: &[TranscriptionModel] = &[
         languages: "English, German, Spanish, French",
         speed: 98,
         accuracy: 88,
+        picks: &[],
+    },
+    TranscriptionModel {
+        id: "tinyasr",
+        name: "TinyASR",
+        description: "The smallest download and the fastest, for a slow machine. One language at a time.",
+        repo: "TelegramMessenger/TinyASR",
+        revision: "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
+        filename: "models/en-ru-uk.tzf.gz",
+        size_bytes: 33_400_935,
+        sha256: "5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53",
+        languages: "75 languages",
+        speed: 99,
+        accuracy: 78,
+        picks: packs::LANGUAGES,
     },
     TranscriptionModel {
         id: "whisper-small",
@@ -137,6 +214,7 @@ pub const MODELS: &[TranscriptionModel] = &[
         languages: "99 languages",
         speed: 78,
         accuracy: 80,
+        picks: &[],
     },
     TranscriptionModel {
         id: "whisper-large-v3-turbo",
@@ -150,6 +228,7 @@ pub const MODELS: &[TranscriptionModel] = &[
         languages: "100 languages",
         speed: 35,
         accuracy: 88,
+        picks: &[],
     },
 ];
 
@@ -281,6 +360,28 @@ mod tests {
                 m.id
             );
         }
+    }
+
+    /// A language picks the pack, and nothing else about the model.
+    #[test]
+    fn a_choice_names_the_picked_languages_files() {
+        let tiny = find("tinyasr").unwrap();
+        let picked = |language: Option<&str>| {
+            Choice::of(tiny, &TranscriptionSettings { language: language.map(Into::into), ..Default::default() })
+        };
+        let files = |c: Choice| c.files().into_iter().map(|f| f.path).collect::<Vec<_>>();
+        let vad = "tinyasr/silero_vad.onnx.gz";
+        assert_eq!(files(picked(None)), [vad, "tinyasr/en-ru-uk.tzf.gz"]);
+        assert_eq!(files(picked(Some("tlh"))), files(picked(None)));
+        assert_eq!(files(picked(Some("es"))), [vad, "tinyasr/en-es-it-pt.tzf.gz"]);
+        // One pack, two choices: a model loaded for one must not answer for the other.
+        assert_eq!(files(picked(Some("ru"))), files(picked(None)));
+        assert_ne!(picked(Some("ru")), picked(None));
+        let english = &picked(None).files()[1];
+        assert_eq!((english.url.as_str(), english.size_bytes, english.sha256), (tiny.url().as_str(), tiny.size_bytes, tiny.sha256));
+
+        let whisper = Choice::of(find("whisper-small").unwrap(), &Default::default());
+        assert_eq!((whisper.language, files(whisper)), (None, vec!["whisper-small.gguf".to_string()]));
     }
 
     #[test]

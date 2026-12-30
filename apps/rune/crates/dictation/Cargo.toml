@@ -18,7 +18,9 @@ uuid.workspace = true
 # The versions the app's recorder builds with (apps/desktop/src-tauri/Cargo.toml).
 cpal = "0.18"
 earshot = "1.2"
+flate2 = "1"
 rubato = "5"
+tinyasr = { path = "../../../../crates/tinyasr" }
 transcribe-cpp = { version = "0.4", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]

@@ -845,7 +845,7 @@ Files: `components/UpdateRow.tsx` `components/ServerUpdateDialog.tsx` `component
 
 The microphone button, its beam, dictating into the composer. The engine is Rust in `src-tauri`, app-only.
 
-The button and the shortcut are `parts/dictation`. What they do is `crates/dictation`, which the composer reads too: `recorder` is `useRecorder`, and `engine` compiles the desktop's own capture, live decode and model by path. The part answers the app's own transcription commands (`Part::answer`), so `dictation-settings` asks with a plain `app.call`. Dray Island dictates through `Part::host` and `engine::answer_host`: one recorder, two clients, and neither may stop the other's.
+The button and the shortcut are `parts/dictation`. What they do is `crates/dictation`, which the composer reads too: `recorder` is `useRecorder`, and `engine` compiles the desktop's own capture, live decode, model and `session` by path. `session` is the one that knows TinyASR's library from transcribe.cpp. The part answers the app's own transcription commands (`Part::answer`), so `dictation-settings` asks with a plain `app.call`. Dray Island dictates through `Part::host` and `engine::answer_host`: one recorder, two clients, and neither may stop the other's.
 
 **The new task page's light is the page's own, unlike React's**, which keeps it in the box, as chats do here too. All of it is in `kit/src/beam.rs`: `page_beam` is the page's, `voice_beam` the box's, and `agent_beam` is for `tabs` and `pages`.
 
@@ -1027,6 +1027,8 @@ Files: `components/settings/ChangelogSettings.tsx` `components/settings/ImportSe
 Settings' Transcription tab: models, where they run, the microphone. **Done**, with `useTranscriptionSettings` from `hooks/useTranscription.ts` in `state.rs`.
 
 The microphone list, `select_transcription_device`, `set_transcription_mute` and `set_transcribe_on` are answered by `dictation` in the app, as Tauri's app does. Another server's models are read and changed there.
+
+Not in React: TinyASR's row has a language select ahead of its scores. A pick is `select_transcription_language`, then `download_transcription_model` where that language's pack isn't on disk.
 
 Files: `components/settings/TranscriptionSettings.tsx`
 

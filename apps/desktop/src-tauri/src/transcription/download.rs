@@ -18,7 +18,8 @@ use crate::sink::Sink;
 use tokio::fs;
 use ts_rs::TS;
 
-use super::catalog::{self, TranscriptionModel};
+use super::packs;
+use super::catalog::{self, Choice, File, TranscriptionModel};
 use crate::download::{download_verified, Cancelled};
 
 /// Progress for the settings tab's bar.
@@ -53,8 +54,15 @@ pub async fn models_dir() -> Result<PathBuf> {
     crate::store::app_subdir("models").await
 }
 
-pub async fn model_path(model: &TranscriptionModel) -> Result<PathBuf> {
-    Ok(models_dir().await?.join(model.file_name()))
+/// Where each of a choice's files is kept, in [`Choice::files`]' order.
+pub async fn paths(choice: &Choice) -> Result<Vec<PathBuf>> {
+    let dir = models_dir().await?;
+    Ok(choice.files().iter().map(|f| dir.join(&f.path)).collect())
+}
+
+/// `model` with the language the reader has picked for it.
+pub async fn chosen(model: &'static TranscriptionModel) -> Choice {
+    Choice::of(model, &crate::settings::read().await.transcription)
 }
 
 /// Whether a model is on disk and the right size.
@@ -62,20 +70,28 @@ pub async fn model_path(model: &TranscriptionModel) -> Result<PathBuf> {
 /// Size alone, not the hash: hashing 700MB takes long enough to be felt every
 /// time the settings tab opens, and the hash is already checked at the one
 /// moment it can catch anything — before a fresh download is moved into place.
-pub async fn is_installed(model: &TranscriptionModel) -> bool {
-    let Ok(path) = model_path(model).await else {
+pub async fn is_installed(choice: &Choice) -> bool {
+    let Ok(dir) = models_dir().await else {
         return false;
     };
-
-    matches!(fs::metadata(&path).await, Ok(m) if m.len() == model.size_bytes)
+    for file in choice.files() {
+        if !is_whole(&dir, &file).await {
+            return false;
+        }
+    }
+    true
 }
 
-/// Which catalog ids are currently installed.
+async fn is_whole(dir: &Path, file: &File) -> bool {
+    matches!(fs::metadata(dir.join(&file.path)).await, Ok(m) if m.len() == file.size_bytes)
+}
+
+/// Which catalog ids are currently installed, one with languages in the picked one.
 pub async fn installed_ids() -> Vec<String> {
     let mut ids = Vec::new();
 
     for model in catalog::MODELS {
-        if is_installed(model).await {
+        if is_installed(&chosen(model).await).await {
             ids.push(model.id.to_string());
         }
     }
@@ -83,10 +99,20 @@ pub async fn installed_ids() -> Vec<String> {
     ids
 }
 
-pub async fn delete(model: &TranscriptionModel) -> Result<()> {
-    let path = model_path(model).await?;
+pub async fn delete(model: &'static TranscriptionModel) -> Result<()> {
+    let removed = if model.picks.is_empty() {
+        fs::remove_file(models_dir().await?.join(model.file_name())).await
+    } else {
+        // Every language's pack, whichever is picked. One on its way is called
+        // off and waited for, or it would land in the folder just deleted.
+        cancel_flag(model.id, true);
+        let slot = in_flight_slot(model.id);
+        let _running = slot.lock().await;
+        cancel_flag(model.id, false);
+        fs::remove_dir_all(models_dir().await?.join(packs::DIR)).await
+    };
 
-    match fs::remove_file(&path).await {
+    match removed {
         Ok(()) => Ok(()),
         // Already gone is the outcome asked for.
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -170,70 +196,90 @@ pub enum Downloaded {
 /// only ever holds a file that already passed verification, so a process killed
 /// mid-download leaves a `.part` to be overwritten and nothing that
 /// [`is_installed`] would believe.
-pub async fn download(app: &Sink, model: &TranscriptionModel) -> Result<Downloaded> {
+pub async fn download(app: &Sink, model: &'static TranscriptionModel) -> Result<Downloaded> {
     // Held for the whole download. A restart blocks here until the task it is
     // restarting has seen its cancel flag and gone, which is what keeps the
     // `.part` to one writer.
     let slot = in_flight_slot(model.id);
     let _running = slot.lock().await;
 
+    // Read once the last download is out of the way, so of two languages picked
+    // in a row the later one is what both starts find to do.
+    let choice = &chosen(model).await;
+    let total = choice.size_bytes();
+
     // A second start — the CLI run again, or Settings and the CLI at once —
     // waits on the lock above and finds the first one's file in place.
-    if is_installed(model).await {
-        emit(app, model, model.size_bytes, model.size_bytes, None, false);
+    if is_installed(choice).await {
+        emit(app, model, total, total, None, false);
         return Ok(Downloaded::Installed);
     }
-
-    let path = model_path(model).await?;
-    let part = path.with_extension("part");
 
     // After the lock, never before: clearing it while the previous task is still
     // reading it is exactly the race the lock exists to close.
     cancel_flag(model.id, false);
     // So the download is running from the first moment for anyone who asks,
     // before a slow link has sent its first 4MB.
-    emit(app, model, 0, model.size_bytes, None, false);
+    emit(app, model, 0, total, None, false);
 
-    let result = stream_to(app, model, &part).await;
+    let result = fetch(app, choice).await;
 
     if let Err(e) = result {
-        let _ = fs::remove_file(&part).await;
         cancel_flag(model.id, false);
 
         // A cancel is what the reader asked for, so it ends the progress entry
         // without an error message the settings tab would have to draw.
         if e.downcast_ref::<Cancelled>().is_some() {
-            emit(app, model, 0, model.size_bytes, None, true);
+            emit(app, model, 0, total, None, true);
             return Ok(Downloaded::Cancelled);
         }
 
-        emit(app, model, 0, model.size_bytes, Some(e.to_string()), false);
+        emit(app, model, 0, total, Some(e.to_string()), false);
 
         return Err(e);
     }
 
-    fs::rename(&part, &path)
-        .await
-        .context("could not move the downloaded model into place")?;
-
-    emit(app, model, model.size_bytes, model.size_bytes, None, false);
+    emit(app, model, total, total, None, false);
 
     Ok(Downloaded::Installed)
 }
 
-async fn stream_to(app: &Sink, model: &TranscriptionModel, part: &Path) -> Result<()> {
+/// Fetches what `choice` has not got yet, one file after another under one bar.
+async fn fetch(app: &Sink, choice: &Choice) -> Result<()> {
+    let dir = models_dir().await?;
+    let mut before = 0;
+    for file in choice.files() {
+        if !is_whole(&dir, &file).await {
+            let path = dir.join(&file.path);
+            let part = path.with_extension("part");
+            if let Some(folder) = path.parent() {
+                fs::create_dir_all(folder).await.context("could not create the model's folder")?;
+            }
+            if let Err(e) = stream_to(app, choice, &file, before, &part).await {
+                let _ = fs::remove_file(&part).await;
+                return Err(e);
+            }
+            fs::rename(&part, &path).await.context("could not move the downloaded model into place")?;
+        }
+        before += file.size_bytes;
+    }
+    Ok(())
+}
+
+async fn stream_to(app: &Sink, choice: &Choice, file: &File, before: u64, part: &Path) -> Result<()> {
+    let model = choice.model;
     // The catalog's size is the one used for progress, not `content_length`:
     // the header can be absent or wrong, and it is also what the finished file
     // is checked against, so the bar and the check agree by construction.
-    let total = model.size_bytes;
+    let total = choice.size_bytes();
 
     download_verified(
-        &model.url(),
+        &file.url,
         part,
-        total,
-        model.sha256,
+        file.size_bytes,
+        file.sha256,
         || is_cancelled(model.id),
-        |received| emit(app, model, received, total, None, false),
+        |received| emit(app, model, before + received, total, None, false),
     )
     .await
 }
@@ -285,23 +331,23 @@ fn note(progress: &DownloadProgress) {
 /// Marks a download running before its task has started, so a caller that
 /// answers at once — `dray transcription download` — never reads the model as
 /// neither installed nor downloading in between.
-pub fn mark_started(model: &TranscriptionModel) {
+pub fn mark_started(choice: &Choice) {
     note(&DownloadProgress {
-        model_id: model.id.to_string(),
+        model_id: choice.model.id.to_string(),
         received: 0,
-        total: model.size_bytes,
+        total: choice.size_bytes(),
         error: None,
         cancelled: false,
     });
 }
 
 /// Ends a [`mark_started`] whose download failed before saying anything itself.
-pub fn mark_failed(model: &TranscriptionModel, error: String) {
-    if RUNNING.lock().unwrap_or_else(|e| e.into_inner()).contains_key(model.id) {
+pub fn mark_failed(choice: &Choice, error: String) {
+    if RUNNING.lock().unwrap_or_else(|e| e.into_inner()).contains_key(choice.model.id) {
         note(&DownloadProgress {
-            model_id: model.id.to_string(),
+            model_id: choice.model.id.to_string(),
             received: 0,
-            total: model.size_bytes,
+            total: choice.size_bytes(),
             error: Some(error),
             cancelled: false,
         });
