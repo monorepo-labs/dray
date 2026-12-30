@@ -139,7 +139,15 @@ final class Store {
     private(set) var serving: [SessionKey: [Int]] = [:]
     /// Each server's "Waiting on you" cards by bot id, where it judges them
     /// (#1259). A server absent here is too old to, and the phone judges its bots.
-    private(set) var stallCards: [UUID: [String: BotStalls]] = [:]
+    private(set) var stallCards: [UUID: [String: BotStalls]] = [:] {
+        didSet {
+            let next = Dictionary(stallCards.values.flatMap(\.values).flatMap(\.lastKnown).map { ($0.sessionId, $0) },
+                                  uniquingKeysWith: { _, last in last })
+            if next != lastKnown { lastKnown = next }
+        }
+    }
+    /// Every card's `BotStalls.lastKnown`, by session id.
+    private(set) var lastKnown: [String: LastKnown] = [:]
     /// Flags each server holds for sessions on machines that are down, by session id
     /// (`HeldFlag`). The desktop draws This Mac's over every row (`overlayHeld`), and a
     /// sandbox deleted after its PR merged never takes the write, so without them a task
@@ -449,6 +457,7 @@ final class Store {
         vaults[id] = nil
         for key in marks.keys where key.server == id { marks[key] = nil }
         held[id] = nil
+        stallCards[id] = nil
         // Or a reconnect inside the poll's gap skips the read that would bring them back.
         for key in marksAt.keys where key.server == id { marksAt[key] = nil }
         for key in tasks.keys where key.server == id { tasks[key] = nil }
@@ -925,11 +934,12 @@ final class Store {
         if held[server] ?? [:] != next { held[server] = next.isEmpty ? nil : next }
     }
 
-    /// `item` with any held flag drawn over it, the desktop's `overlayHeld`: keyed by
-    /// session id alone, since the server holding it is never the one the row is on.
-    func overlaid(_ item: SessionItem) -> SessionItem {
+    /// `item` as every list files it. What its machine last said goes on only until that machine's own
+    /// list is read. A held flag goes over all, as a change on its way there, the desktop's `overlayHeld`:
+    /// any server's, keyed by session id alone, since the server holding one is never the row's.
+    func overlaid(_ key: SessionKey, _ item: SessionItem) -> SessionItem {
+        var item = vouched.contains(key.server) ? item : overlayLastKnown(item, lastKnown[item.sessionId])
         guard let h = held.values.lazy.compactMap({ $0[item.sessionId] }).first else { return item }
-        var item = item
         item.aside = h.aside ?? item.aside
         item.pinned = h.pinned ?? item.pinned
         item.archived = h.archived ?? item.archived
@@ -939,7 +949,13 @@ final class Store {
     }
 
     /// The row a bot's Tasks list draws for `key`, held flags over it.
-    func task(_ key: SessionKey) -> SessionItem? { items[key].map(overlaid) }
+    func task(_ key: SessionKey) -> SessionItem? { items[key].map { overlaid(key, $0) } }
+
+    /// Every row as the lists file it.
+    func overlaidItems() -> [SessionKey: SessionItem] {
+        guard !held.isEmpty || !lastKnown.isEmpty else { return items }
+        return Dictionary(uniqueKeysWithValues: items.map { ($0.key, overlaid($0.key, $0.value)) })
+    }
 
     /// Whether to draw a session as working: mid-turn, by a server whose word still stands.
     func working(_ key: SessionKey) -> Bool { vouched.contains(key.server) && items[key]?.busy == true }
@@ -1018,7 +1034,7 @@ final class Store {
         // One copy per id: a machine paired directly and shared too lists a task twice,
         // and the one to open is the one whose connection is up.
         var copies: [String: (key: SessionKey, item: SessionItem)] = [:]
-        let shown = held.isEmpty ? items : items.mapValues(overlaid)
+        let shown = overlaidItems()
         // A routine's run is the bot's own scheduled work, never a task to list.
         for (key, item) in shown
         where item.archived != true && item.routineRun == nil && item.parentSessionId.map({ $0 != item.sessionId }) == true {
@@ -1056,7 +1072,7 @@ final class Store {
     func subtaskWorking(_ id: String, hiddenOnly: Bool = false) -> Bool {
         items.contains { key, item in
             working(key) && (item.parentSessionId == id || item.adoptedBy == id) && item.parentSessionId != item.sessionId
-                && item.routineRun == nil && (!hiddenOnly || item.hidden == true) && overlaid(item).archived != true && !isAsking(key)
+                && item.routineRun == nil && (!hiddenOnly || item.hidden == true) && overlaid(key, item).archived != true && !isAsking(key)
         }
     }
 
@@ -1256,8 +1272,8 @@ final class Store {
     func runs(project: String?, settled: Bool = false) -> [(stage: Stage, rows: [ListRow])] {
         // A bot's chat is its row in the Bots section, never a task row.
         let chats = Dictionary(uniqueKeysWithValues: bots.map { ($0.key, $0.value.map(\.path)) })
-        // A row on a machine that is down files as its flag held elsewhere says, the desktop's `draw_held`.
-        let shown = held.isEmpty ? items : items.mapValues(overlaid)
+        // A row on a machine that is down files as other servers say of it, the desktop's `draw_held`.
+        let shown = overlaidItems()
         let list = shown.filter { key, item in
             item.hidden != true && (item.archived == true) == settled
                 && (project.map { $0 == item.project } ?? true)

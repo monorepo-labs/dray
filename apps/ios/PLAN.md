@@ -416,6 +416,9 @@ pong nor a frame. `StaleSocketTests` runs it behind `scripts/freeze_proxy.py`.
 **Nothing is drawn as working on a cached row's word** (#2885): `Store.working` wants
 the server's list read this launch and the server not `lost` since (10s down), or a
 stopped sandbox's tasks work for good. Background tasks go by the same rule (`running`).
+**Every list and count draws a row through `Store.overlaid`** (#2888): on a server not
+`vouched`, what it last told the bot's server (`BotStalls.lastKnown`, bots.md) goes over
+an older copy, and a flag any server holds for it goes over both.
 A chat's first read since launch draws "Checking new messages…" at its foot;
 later opens read quietly (`serverRead`).
 

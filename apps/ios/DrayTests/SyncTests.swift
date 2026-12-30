@@ -81,9 +81,13 @@ final class SyncTests: XCTestCase {
 
     // MARK: What is working (#2885)
 
+    private static let fresh = Date.now.addingTimeInterval(-3600).ISO8601Format()
+
     /// Leaves "one" cached mid-turn, as a launch finds it.
     private func cacheWorking() async throws {
         server.status["one"] = "in_progress"
+        // Inside three days, or the list files it as set aside for its age.
+        server.modified = Self.fresh
         await store.refresh()
         XCTAssertTrue(store.working(key("one")))
         try await until("the cache") { (try? String(contentsOf: Cache.list(self.id), encoding: .utf8))?.contains("in_progress") == true }
@@ -150,6 +154,89 @@ final class SyncTests: XCTestCase {
         XCTAssertNotEqual(stage(key("one"), in: next), .aside)
         for s in next.servers { next.removeServer(s) }
         bots.stop()
+    }
+
+    // MARK: What a machine that is down last said (#2888)
+
+    private func card(_ known: String) -> String {
+        #"{"botId":"b","chatId":"c","rows":[],"tasks":0,"fixes":[],"judged":["one"],"lastKnown":[\#(known)]}"#
+    }
+
+    private var asideThen: String { #"{"sessionId":"one","archived":false,"aside":true,"pinned":false,"modified":"\#(Self.fresh)"}"# }
+
+    func testATaskSetAsideBeforeItsServerStoppedFilesAsSetAside() async throws {
+        try await cacheWorking()
+        server.stop()
+        let bots = try await ScriptedServer()
+        bots.modified = Self.fresh
+        let next = Store()
+        next.addServer(name: "Bots", url: "ws://127.0.0.1:\(bots.port)", token: String(repeating: "d", count: 64))
+        let there = SessionKey(server: next.servers.last!.id, id: "one")
+        try await until("the bots' server") { next.vouched.contains(there.server) }
+        XCTAssertEqual(stage(key("one"), in: next), .idle)
+        // As a reconnect brings it, then as the card moves.
+        bots.live = #"{"asks":[],"tasks":[],"queued":[],"stalls":[\#(card(asideThen))]}"#
+        bots.drop()
+        try await until("set aside") { next.task(self.key("one"))?.aside == true }
+        XCTAssertEqual(stage(key("one"), in: next), .aside)
+        XCTAssertNotEqual(next.task(there)?.aside, true, "drawn over a row whose own server answers")
+        // A change waiting to be sent goes over what the machine last said.
+        bots.event("held_flags_changed", #"{"held":[{"machine":"m","sessionId":"one","aside":false,"at":"\#(Self.fresh)"}],"landed":[]}"#)
+        try await until("the way back") { next.task(self.key("one"))?.aside == false }
+        XCTAssertEqual(stage(key("one"), in: next), .idle)
+        bots.event("held_flags_changed", #"{"held":[],"landed":[]}"#)
+        bots.event("bot_stalls_changed", card(#"{"sessionId":"one","archived":true}"#))
+        try await until("settled") { next.task(self.key("one"))?.archived == true }
+        XCTAssertNil(stage(key("one"), in: next))
+        // Turned off, a server's word goes with it.
+        next.setServerOn(there.server, false)
+        XCTAssertNotEqual(next.task(key("one"))?.archived, true)
+        for s in next.servers { next.removeServer(s) }
+        bots.stop()
+    }
+
+    func testAServerBackUpSpeaksForItselfThoughTheBotsServerHasYetToHearIt() async throws {
+        try await cacheWorking()
+        server.hold = ["list_session_index_items"]
+        let bots = try await ScriptedServer()
+        bots.live = #"{"asks":[],"tasks":[],"queued":[],"stalls":[\#(card(asideThen))]}"#
+        let next = Store()
+        next.addServer(name: "Bots", url: "ws://127.0.0.1:\(bots.port)", token: String(repeating: "d", count: 64))
+        try await until("the list read") { self.server.held.contains { $0.cmd == "list_session_index_items" } }
+        try await until("set aside, its own list not in yet") { next.task(self.key("one"))?.aside == true }
+        server.release()
+        try await until("its own word") { next.vouched.contains(self.id) }
+        XCTAssertNotEqual(next.task(key("one"))?.aside, true)
+        XCTAssertEqual(next.lastKnown["one"]?.aside, true, "the bots' server still says otherwise")
+        for s in next.servers { next.removeServer(s) }
+        bots.stop()
+    }
+
+    func testWhatAMachineLastSaidGoesOverAnOlderCopyAlone() throws {
+        func day(_ n: Int) -> String { "2026-12-0\(n)T10:00:00.250Z" }
+        func item(aside: Bool = false, pinned: Bool = false, archived: Bool = false) throws -> SessionItem {
+            try JSONDecoder().decode(SessionItem.self, from: Data(#"{"sessionId":"a","harness":"claude_code","cwd":"/p","projectPath":"/p","title":"a","model":"haiku","permissionMode":"auto","status":"idle","modified":"\#(day(2))","aside":\#(aside),"pinned":\#(pinned),"archived":\#(archived)}"#.utf8))
+        }
+        func known(_ aside: Bool, _ at: String, pinned: Bool = false) -> LastKnown {
+            LastKnown(sessionId: "a", archived: false, aside: aside, pinned: pinned, modified: at)
+        }
+        let cached = try item(pinned: true)
+        let same = overlayLastKnown(cached, known(true, day(2)))
+        XCTAssertEqual([same.aside, same.pinned], [true, false])
+        XCTAssertEqual(overlayLastKnown(cached, LastKnown(sessionId: "a", archived: true, aside: nil, pinned: nil, modified: nil)).archived, true)
+        // Brought back since this copy: the later `modified` says so, and restarts the clock.
+        for old in [try item(aside: true), try item(archived: true)] {
+            let back = overlayLastKnown(old, known(false, day(5)))
+            XCTAssertEqual([back.aside, back.archived], [false, false])
+            XCTAssertEqual(back.modified, day(5))
+        }
+        // This copy moved since, or was set aside or settled after that machine was last asked.
+        XCTAssertEqual(overlayLastKnown(cached, known(true, day(1))), cached)
+        XCTAssertEqual(overlayLastKnown(try item(aside: true), known(false, day(2), pinned: true)), try item(aside: true))
+        XCTAssertEqual(overlayLastKnown(try item(archived: true), known(true, day(2))), try item(archived: true))
+        XCTAssertEqual(overlayLastKnown(cached, nil), cached)
+        // A card with nothing down, or from an older server, names none.
+        XCTAssertEqual(try JSONDecoder().decode(BotStalls.self, from: Data(#"{"botId":"b","chatId":"c"}"#.utf8)).lastKnown, [])
     }
 
     // MARK: A chat
@@ -526,6 +613,7 @@ private final class ScriptedServer {
     /// Commands answered with an error.
     var refuse: Set<String> = []
     var status = ["one": "idle", "two": "idle"]
+    var modified = "2026-12-23T00:00:00Z"
     var logs: [String: [String]] = ["one": [], "two": []]
     /// How many of a log's newest entries a read answers.
     var window = 100
@@ -594,7 +682,7 @@ private final class ScriptedServer {
     }
 
     func row(_ id: String, archived: Bool = false) -> String {
-        #"{"sessionId":"\#(id)","harness":"claude_code","cwd":"/p","projectPath":"/p","title":"\#(id)","model":"haiku","permissionMode":"auto","status":"\#(status[id] ?? "idle")","modified":"2026-12-23T00:00:00Z","archived":\#(archived)}"#
+        #"{"sessionId":"\#(id)","harness":"claude_code","cwd":"/p","projectPath":"/p","title":"\#(id)","model":"haiku","permissionMode":"auto","status":"\#(status[id] ?? "idle")","modified":"\#(modified)","archived":\#(archived)}"#
     }
 
     private func read(_ c: NWConnection) {
