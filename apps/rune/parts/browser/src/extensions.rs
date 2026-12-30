@@ -474,7 +474,7 @@ pub fn menu(app: &App, look: &Theme, w: &Web, session: &str, tab: Option<&Tab>) 
         let clicks = running(w).map(|e| {
             let (of, picked) = (session.to_string(), e.id.clone());
             let (name, glyph) = if e.pinned {
-                (format!("Unpin {}", e.name), &lucide::PIN_OFF)
+                (format!("Unpin {}", e.name), &lucide::PIN_FILLED)
             } else {
                 (format!("Pin {}", e.name), &lucide::PIN)
             };
