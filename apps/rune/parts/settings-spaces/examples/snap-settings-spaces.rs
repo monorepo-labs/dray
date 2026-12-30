@@ -5,9 +5,10 @@
 //! script: `./snap settings-spaces spaces --script <this part>/fixtures/drag.json --at 0.6`.
 
 use part_settings_spaces::SettingsSpaces;
-use rune::{El, TextStyle, Tx, col, el, row, text};
+use rune::{El, TextStyle, Tx, col, el, icon, row, text};
+use ui_base::icons::dray;
 use ui_base::servers::{LOCAL, fixture::server_json};
-use ui_base::{App, Chord, Part, Place, Shortcut, Value, fixture, json, snapshot};
+use ui_base::{App, Chord, Part, Place, Shortcut, Value, faces, fixture, json, snapshot, type_};
 use ui_settings_rows::with_heading;
 
 /// `text-lg/7 font-medium tracking-tight`, as the Settings page writes its titles.
@@ -16,8 +17,72 @@ const TITLE: TextStyle = TextStyle {
     ..TextStyle::new(18.0, 500.0).tracking(-0.18)
 };
 
+/// What's New's picture, `changelog/bot-spaces.png`: each space with the faces in it.
+/// 2560×1440 at `--scale 8`.
+fn picture(app: &mut App) {
+    app.stage((320.0, 180.0), |app| {
+        let look = app.look();
+        let space = |name: &str, faces: [(&str, f32, &str); 3]| {
+            let title = row()
+                .gap(6.0)
+                .items_center()
+                .child(icon(&dray::SPACES, 14.0).color(look.c.foreground))
+                .child(
+                    text(name.to_string())
+                        .font(type_::medium(type_::UI))
+                        .color(look.c.foreground),
+                );
+            let faces = faces.map(|(shape, hue, colour)| {
+                let avatar = faces::Avatar {
+                    shape: shape.into(),
+                    hue,
+                    colour: Some(colour.into()),
+                };
+                faces::bot_face(look, &avatar, 40.0, faces::Mood::Idle)
+            });
+            let [a, b, c] = faces;
+            let pile = col()
+                .gap(8.0)
+                .items_center()
+                .child(a)
+                .child(row().gap(10.0).child(b).child(c));
+            col()
+                .w(136.0)
+                .h(144.0)
+                .padding(14.0)
+                .items_center()
+                .justify_between()
+                .radius(16.0)
+                .fill(look.var("--settings-card"))
+                .child(title)
+                .child(pile)
+        };
+        let two = row()
+            .gap(12.0)
+            .child(space(
+                "Work",
+                [
+                    ("round", 250.0, "blue"),
+                    ("triangle", 145.0, "green"),
+                    ("brain", 25.0, "red"),
+                ],
+            ))
+            .child(space(
+                "Home",
+                [
+                    ("cloud", 50.0, "orange"),
+                    ("ghost", 295.0, "purple"),
+                    ("clover", 340.0, "pink"),
+                ],
+            ));
+        let ground = col().w_full().h_full().center().fill(look.sheet());
+        ground.child(two)
+    });
+}
+
 fn main() {
     snapshot::run(&[
+        ("whats-new", picture),
         ("spaces", |app| spaces(app, |_| {})),
         ("spaces-bots", |app| {
             spaces(app, |app| {

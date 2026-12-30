@@ -6,10 +6,11 @@ use part_browser::prompts::{Ask, Asked, DialogKind, Form, Open, PermissionKind};
 use part_browser::settings::{COPY_FROM, Naming};
 use part_browser::web::{Field, Pane, Viewport, Web};
 use rune::{El, Side, TextEdit, TextStyle, Tx, col, el, row, text};
-use ui_base::kit::At;
+use ui_base::kit::{At, switch};
 use ui_base::{
     App, Chromium, Engine, Page, Part, Place, TerminalPlace, Turn, Value, View, fixture, json, radius, snapshot, type_,
 };
+use ui_settings_rows::{CardRow, IconTile, card};
 
 const ID: &str = "working";
 const BITWARDEN: &str = "nngceckbapebfimnlniiiahkandclblb";
@@ -129,8 +130,41 @@ fn page(app: &mut App, more: Value) {
     tabs(app, all);
 }
 
+/// The three extensions What's New shows, each with its icon at a size to be drawn large.
+const SHOWN: [(&str, &[u8]); 3] = [
+    (
+        "uBlock Origin Lite",
+        include_bytes!("../fixtures/icons/ublock-origin-lite.png"),
+    ),
+    ("Bitwarden", include_bytes!("../fixtures/icons/bitwarden.png")),
+    ("Dark Reader", include_bytes!("../fixtures/icons/dark-reader.png")),
+];
+
+/// One of their icons. Not the app's own, which are kept at 64 pixels.
+fn large(bytes: &[u8], size: f32) -> El {
+    let drawn = rune::image::raster_rgba_contain(bytes, 256, 256, rune::ImageLimits::default());
+    let (w, h, rgba) = drawn.expect("the icon decodes");
+    el().size(size, size).pixels(&rune::Pixels::from_rgba(w, h, rgba))
+}
+
+/// What's New's picture, `changelog/browser-extensions.png`: Settings' rows, without
+/// their versions and menus. 2560×1440 at `--scale 8`.
+fn picture(app: &mut App) {
+    app.stage((320.0, 180.0), |app| {
+        let look = app.look();
+        let rows = SHOWN.map(|(name, icon)| {
+            let tile = IconTile::new(large(icon, 20.0)).build(look);
+            let on = switch(look, name, name, true);
+            CardRow::new(name).icon(tile).child(on).build(look).pr(14.0)
+        });
+        let ground = col().w_full().h_full().center().fill(look.sheet());
+        ground.child(col().w(284.0).child(card(look, rows)))
+    });
+}
+
 fn main() {
     snapshot::run(&[
+        ("whats-new", picture),
         ("start", start),
         ("start-no-row", |app| {
             start(app);

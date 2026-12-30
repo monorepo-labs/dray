@@ -8,8 +8,11 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use part_dictation_settings::{DictationSettings, body};
-use rune::{El, Tx, col};
-use ui_base::{App, Part, Place, Reply, Value, fixture, json, snapshot};
+use rune::{El, Side, Tx, col, icon, row, text};
+use ui_base::icons::{dray, lucide};
+use ui_base::kit::{At, Button, Item, Menu, Size, Variant};
+use ui_base::{App, Part, Place, Reply, Value, fixture, json, snapshot, type_};
+use ui_settings_rows::{CardRow, IconTile, card};
 
 #[path = "../fixtures/far.rs"]
 mod far;
@@ -86,7 +89,37 @@ fn page(app: &App, body: Option<El>) -> El {
 }
 
 macro_rules! scenes {
-    ($($name:literal),* $(,)?) => { &[$(($name, |app| scene(app, $name))),*] };
+    ($($name:literal),* $(,)?) => { &[("whats-new", picture), $(($name, |app| scene(app, $name))),*] };
+}
+
+/// What's New's picture, `changelog/tinyasr.png`: the model's row, without its size and
+/// scores, and the first of its languages. 2560×1440 at `--scale 8`.
+fn picture(app: &mut App) {
+    const LANGUAGE: &str = "language";
+    app.stage((320.0, 180.0), |app| {
+        let look = app.look();
+        let languages = ["English", "Hindi", "Spanish"];
+        let items = languages.map(|name| Item::new(name).checked(name == "English").into());
+        let menu = Menu::new(LANGUAGE, At::Key(LANGUAGE.into(), Side::Bottom), items.into());
+        let menu = menu.width(136.0).align_end();
+        app.float(|layer| menu.build(look, layer, |_: &mut App, _: &mut Tx| {}));
+        let inside = row()
+            .gap(4.0)
+            .items_center()
+            .child(text("English").font(type_::medium(type_::UI)).color(look.c.foreground))
+            .child(icon(&lucide::CHEVRON_DOWN, 14.0).color(look.c.muted_foreground));
+        let picked = Button::new(LANGUAGE)
+            .name("English")
+            .variant(Variant::Outline)
+            .size(Size::Sm)
+            .trailing(inside)
+            .menu_open(true)
+            .build(look);
+        let tile = IconTile::new(&dray::WAVEFORM).build(look);
+        let model = CardRow::new("TinyASR").icon(tile).child(picked).build(look);
+        let shown = col().w(276.0).h(136.0).child(card(look, [model]));
+        col().w_full().h_full().center().fill(look.sheet()).child(shown)
+    });
 }
 
 fn main() {

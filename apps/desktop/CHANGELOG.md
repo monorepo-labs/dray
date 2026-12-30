@@ -38,6 +38,32 @@ reads:
   to a line or two. A release with no highlights for an app gets the small
   card there instead, when it carries `notify`.
 
+## 0.54.2 · 2026-12-30 · notify
+
+### New
+
+- **Chrome extensions in Dray's browser.** Password managers, ad blockers and
+  more, from the Chrome Web Store. Agents can't use them, and can't see a page
+  your password manager filled until the form is sent and the page has moved
+  on.
+  ![Three extensions, each switched on: uBlock Origin Lite, Bitwarden and Dark Reader](changelog/browser-extensions.png)
+  <!-- highlight: desktop · action: Add one → settings/browser -->
+- **Put your bots in spaces.** Settings → Spaces lists them above your
+  projects. A bot in no space now shows under All Spaces only.
+  ![Two spaces, Work and Home, with three bots' faces in each](changelog/bot-spaces.png)
+  <!-- highlight: desktop · action: Open Spaces → settings/spaces -->
+- **TinyASR: 35 MB, fast dictation model in 75 languages by Telegram.** One
+  language at a time. The fastest model here, but it makes more mistakes than
+  Parakeet.
+  ![The TinyASR model with its language menu open: English, Hindi, Spanish](changelog/tinyasr.png)
+  <!-- highlight: desktop · action: Get it → settings/transcription -->
+
+### Fixed
+
+- **A finished routine no longer notifies your phone by itself.** Only its
+  bot's message does.
+- **Antigravity can run `dray` commands in Auto on a Mac.**
+
 ## 0.54.1 · 2026-12-29
 
 ### Improved

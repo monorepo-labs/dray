@@ -1,6 +1,6 @@
 ---
 title: Browser
-description: Drive a session's own browser with dray browser — open pages, read them, click and type, take screenshots and record videos — and what the app's browser shows on a new tab or a stopped dev server.
+description: Drive a session's own browser with dray browser — open pages, read them, click and type, take screenshots and record videos — what the app's browser shows on a new tab or a stopped dev server, and how to add Chrome extensions to it.
 sidebar:
   order: 7
 ---
@@ -172,9 +172,54 @@ The pages `dray browser` drives are the session's Browser tab in the app, so you
 
 {/* screenshot: the stopped dev server page, with the task, machine and "stopped 3 min ago", and the two buttons */}
 
+## Chrome extensions
+
+Dray's browser runs Chrome extensions: password managers, ad blockers and more, from the Chrome Web Store. The ones you add work in every session's browser in the app, on your Mac, Linux or Windows computer.
+
+### Add an extension
+
+<Steps>
+  <Step title="Open the store">
+    In Settings → **Browser**, under **Extensions**, click **Chrome Web Store**. It opens in Dray's browser.
+  </Step>
+  <Step title="Press Add to Dray">
+    Open the extension's page and press **Add to Dray** in the browser bar.
+  </Step>
+  <Step title="Install it">
+    Dray lists what the extension may access. Press **Install**, or **Cancel**.
+  </Step>
+</Steps>
+
+If you have a link to an extension's page in the store, click **Paste a link** beside the **Extensions** heading instead.
+
+### Use and pin extensions
+
+The puzzle icon in the browser bar lists the extensions that are on. Click one to use it. Press its pin to keep its icon in the bar.
+
+### Turn one off or remove it
+
+Settings → **Browser** → **Extensions** has a switch on each row. An extension you turn off keeps what it saved. For the rest, open the row's `⋯` menu:
+
+- **Details** shows its version, size and access. You can pin it there, open its **Options** or its store page, and remove it.
+- **Remove** asks first, then deletes the extension and what it saved.
+
+A page that is already open doesn't reload when you add, turn off or remove an extension. It keeps what the extension did to it until you reload it.
+
+### What agents can't see
+
+- Agents can't add, open or change extensions, and can't use the Chrome Web Store.
+- Once an extension has filled in a password, agents can't read, picture or click that page. They get it back when the form is sent and the page has moved on, or when you leave, reload or close it.
+- An agent can't take a screenshot while an extension shows something on the page, such as a password manager's list of sign-ins.
+- If an agent ran a script of its own in a page, extensions fill in no password there until the page is reloaded.
+
+An agent does see what other extensions do to a page, such as ads being gone.
+
 ## Limits
 
 - Only `http` and `https` pages open.
 - Downloads, file pickers and the browser's own dialogs are out of reach.
 - Each command reaches one session's tabs, and nothing else on the machine.
 - Screenshot paths must be inside the session's checkout.
+- Extensions come from the Chrome Web Store only, and don't update by themselves. To update one, add it again with **Paste a link**.
+- Each browser profile keeps its own copy of what an extension saves, so a password manager starts signed out in a new profile.
+- An extension's keyboard shortcuts, side panel, notifications and right-click menu items don't work, and it can't talk to an app on your computer, such as 1Password's.
