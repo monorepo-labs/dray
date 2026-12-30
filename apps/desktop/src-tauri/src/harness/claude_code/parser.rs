@@ -353,7 +353,10 @@ pub enum SystemEvent {
     },
     TaskStarted {
         task_id: String,
-        tool_use_id: String,
+        /// Absent on any task line of a resumed session about a subagent an
+        /// earlier process spawned: `task_id` is what places it then.
+        #[serde(default)]
+        tool_use_id: Option<String>,
         description: String,
         /// Absent for non-agent tasks — a `local_bash` task (an interrupted or
         /// backgrounded shell command) has no agent type to name.
@@ -366,11 +369,14 @@ pub enum SystemEvent {
     },
     TaskProgress {
         task_id: String,
-        tool_use_id: String,
+        #[serde(default)]
+        tool_use_id: Option<String>,
         description: String,
-        subagent_type: String,
+        #[serde(default)]
+        subagent_type: Option<String>,
         usage: TaskUsage,
-        last_tool_name: String,
+        #[serde(default)]
+        last_tool_name: Option<String>,
         session_id: String,
     },
     TaskUpdated {
@@ -378,7 +384,8 @@ pub enum SystemEvent {
     },
     TaskNotification {
         task_id: String,
-        tool_use_id: String,
+        #[serde(default)]
+        tool_use_id: Option<String>,
         status: String,
         summary: String,
         /// Absent for `local_bash` tasks, which spend no agent tokens.
