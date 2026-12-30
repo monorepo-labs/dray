@@ -469,6 +469,8 @@ pub fn menu(app: &App, look: &Theme, w: &Web, session: &str, tab: Option<&Tab>) 
     running(w).next()?;
     let id = menu_key(session);
     if let Some(open) = app.menu(&id) {
+        // Not the bar's own, which goes with the page under it.
+        let look = app.look();
         let clicks = running(w).map(|e| {
             let (of, picked) = (session.to_string(), e.id.clone());
             let (name, glyph) = if e.pinned {
@@ -508,7 +510,7 @@ pub fn menu(app: &App, look: &Theme, w: &Web, session: &str, tab: Option<&Tab>) 
             .align_end()
             .auto_width()
             .max_width(256.0);
-        app.float(|layer| menu.build(app.look(), layer, |app: &mut App, _| app.menu = None));
+        app.float(|layer| menu.build(look, layer, |app: &mut App, _| app.menu = None));
     }
     popup(app, w, session);
     let glyph = icon(&PUZZLE, 14.0).color(look.c.foreground);

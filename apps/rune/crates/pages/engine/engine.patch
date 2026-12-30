@@ -313,10 +313,43 @@ index 16286d83..7e0a963b 100644
              || whole_tab
              || blocked
 diff --git a/packages/desktop/apps/browser-engine/src/cdp_ledger/observer/mod.rs b/packages/desktop/apps/browser-engine/src/cdp_ledger/observer/mod.rs
-index 8db0ed6e..a16f62fe 100644
+index 8db0ed6e..5569f835 100644
 --- a/packages/desktop/apps/browser-engine/src/cdp_ledger/observer/mod.rs
 +++ b/packages/desktop/apps/browser-engine/src/cdp_ledger/observer/mod.rs
-@@ -457,7 +457,8 @@ impl TabCdpObserver {
+@@ -203,6 +203,7 @@ wrap_dev_tools_message_observer! {
+         ) {
+             let ok = success != 0;
+             if message_id >= crate::frame_authority::INTERNAL_ID_BASE {
++                crate::fills::answered(message_id);
+                 let body = result.and_then(|b| serde_json::from_slice::<Value>(b).ok());
+                 let send = self.cdp_ledger.lock().unwrap().on_internal_reply(message_id, ok, body.as_ref());
+                 self.send_all(browser.as_deref(), send.unwrap_or_default());
+@@ -316,6 +317,7 @@ wrap_dev_tools_message_observer! {
+                 };
+                 let msg_id = msg_id as i32;
+                 if msg_id >= crate::frame_authority::INTERNAL_ID_BASE {
++                    crate::fills::answered(msg_id);
+                     let send = self.cdp_ledger.lock().unwrap().on_internal_reply(msg_id, ok, Some(&payload));
+                     self.send_all(browser.as_deref(), send.unwrap_or_default());
+                     return 1;
+@@ -433,7 +435,15 @@ impl TabCdpObserver {
+             }
+             return self.too_big(request_id, max_bytes);
+         }
+-        self.finish_reply(browser, request_id, typed, reach.is_some(), is_tracing_start, ok, val());
++        let (reaches, val) = (reach.is_some(), val());
++        if ok && matches!(typed, Some((Post::Shot(_), _))) {
++            let (me, browser_too) = (self.clone(), browser.cloned());
++            let ask = crate::fills::hold_shot(self.tab_id, move || {
++                me.finish_reply(browser_too.as_ref(), request_id, typed, reaches, is_tracing_start, ok, val);
++            });
++            return self.send_all(browser, ask);
++        }
++        self.finish_reply(browser, request_id, typed, reaches, is_tracing_start, ok, val);
+     }
+ 
+     fn evict_and_wake(&self, evict: Vec<i32>, wake: bool) {
+@@ -457,7 +467,8 @@ impl TabCdpObserver {
      ) {
          let active_req = self.input_guard.lock().unwrap().active_request_id(message_id);
          if let Some(req_id) = active_req
@@ -326,7 +359,7 @@ index 8db0ed6e..a16f62fe 100644
          {
              let (evict, wake) = self.input_guard.lock().unwrap().abort_msg_id(
                  self.tab_id,
-@@ -672,6 +673,9 @@ impl TabCdpObserver {
+@@ -672,6 +683,9 @@ impl TabCdpObserver {
          ok: bool,
          mut val: Value,
      ) {
@@ -734,7 +767,7 @@ index 0c882b81..ca3684eb 100644
  mod extensions;
  mod frames;
 diff --git a/packages/desktop/apps/browser-engine/src/engine/dispatch.rs b/packages/desktop/apps/browser-engine/src/engine/dispatch.rs
-index 23ecb43b..82c30a0a 100644
+index 23ecb43b..c1c3764a 100644
 --- a/packages/desktop/apps/browser-engine/src/engine/dispatch.rs
 +++ b/packages/desktop/apps/browser-engine/src/engine/dispatch.rs
 @@ -63,7 +63,8 @@ impl EngineManager {
@@ -760,7 +793,7 @@ index 23ecb43b..82c30a0a 100644
 +                }
 +            }
              HostMsg::TypedCdpCall { tab_id, request_id, method, params, session_id, frame_id } => {
-+                if !method.ends_with(".enable") && !self.may_ask(tab_id, request_id, false) {
++                if !method.ends_with(".enable") && !self.may_ask(tab_id, request_id, &method, false) {
 +                    return true;
 +                }
                  self.ensure_tab_unfrozen(tab_id);
@@ -1488,6 +1521,18 @@ index a9bb9058..27f88824 100644
                  } else {
                      // Reject synthetic modifier-click bypasses (e.g. `new MouseEvent('click', { ctrlKey: true })`)
                      // without a real user gesture by converting to the blocked-popup bar (`review-rd-engine.md`).
+diff --git a/packages/desktop/apps/browser-engine/src/helper/mod.rs b/packages/desktop/apps/browser-engine/src/helper/mod.rs
+index 985d4eff..9e9a04d7 100644
+--- a/packages/desktop/apps/browser-engine/src/helper/mod.rs
++++ b/packages/desktop/apps/browser-engine/src/helper/mod.rs
+@@ -418,6 +418,7 @@ wrap_render_process_handler! {
+         ) {
+             send_renderer_pid(frame.as_deref().cloned());
+             lock_print(browser.as_deref(), context.as_deref());
++            crate::store::lock(context.as_deref());
+             lockdown_extension_child_frame(browser.as_deref(), frame.as_deref(), context.as_deref());
+             playback::install(browser.as_deref(), frame.as_deref(), context.as_deref());
+             notifications::install(browser.as_deref(), frame.as_deref(), context.as_deref());
 diff --git a/packages/desktop/apps/browser-engine/src/input_guard.rs b/packages/desktop/apps/browser-engine/src/input_guard.rs
 index 0058b167..3b759c08 100644
 --- a/packages/desktop/apps/browser-engine/src/input_guard.rs
@@ -1502,7 +1547,7 @@ index 0058b167..3b759c08 100644
      let main_id = CefString::from(&main.identifier()).to_string();
      let Some(mut cur) = browser.focused_frame() else { return Err(CHANGED) };
 diff --git a/packages/desktop/apps/browser-engine/src/lib.rs b/packages/desktop/apps/browser-engine/src/lib.rs
-index 5aee4d9a..7c8bb0d9 100644
+index 5aee4d9a..787c35f9 100644
 --- a/packages/desktop/apps/browser-engine/src/lib.rs
 +++ b/packages/desktop/apps/browser-engine/src/lib.rs
 @@ -13,6 +13,7 @@ mod d3d_frames;
@@ -1532,7 +1577,15 @@ index 5aee4d9a..7c8bb0d9 100644
  mod frame_authority;
  mod frame_crop;
  mod find;
-@@ -136,6 +140,8 @@ pub enum Event {
+@@ -62,6 +66,7 @@ mod profile;
+ mod prompts;
+ mod selection;
+ mod startup;
++mod store;
+ mod tab_client;
+ mod wire;
+ 
+@@ -136,6 +141,8 @@ pub enum Event {
      },
      /// Frame-level navigation signal for `chrome.webNavigation` (main frame + subframes).
      WebNav(extensions::web_nav::WebNavSignal),
@@ -1541,7 +1594,7 @@ index 5aee4d9a..7c8bb0d9 100644
      /// Linux: a tab's frames can't come the way they do.
      #[cfg(target_os = "linux")]
      FramesFailed(dmabuf_frames::Failure),
-@@ -500,21 +506,15 @@ fn run_browser_inner(
+@@ -500,21 +507,15 @@ fn run_browser_inner(
          main_args_override,
      );
      context::lockdown_global_native_messaging();
@@ -1566,7 +1619,7 @@ index 5aee4d9a..7c8bb0d9 100644
  
      let (out_tx, out_rx) = output::Output::channel();
      {
-@@ -679,6 +679,10 @@ fn run_browser_inner(
+@@ -679,6 +680,10 @@ fn run_browser_inner(
                      manager.on_tab_meta(tab_id, url, title, loading, audible);
                      true
                  }
@@ -1577,7 +1630,7 @@ index 5aee4d9a..7c8bb0d9 100644
                  Event::WebNav(sig) => {
                      #[cfg(target_os = "macos")]
                      step_pump_cadence(&mut pump_state, PumpEvent::Activity(Instant::now()));
-@@ -689,6 +693,31 @@ fn run_browser_inner(
+@@ -689,6 +694,31 @@ fn run_browser_inner(
          };
      }
  
@@ -1609,7 +1662,7 @@ index 5aee4d9a..7c8bb0d9 100644
      'run: loop {
          // What already waits goes before CEF's work, so the app's first messages (Hello, the tab
          // it opens) don't queue behind it; at most a turn's worth, so CEF's work keeps its turn.
-@@ -719,8 +748,12 @@ fn run_browser_inner(
+@@ -719,8 +749,12 @@ fn run_browser_inner(
                  pump_at = None;
              }
              last_pump = now;
@@ -1623,7 +1676,7 @@ index 5aee4d9a..7c8bb0d9 100644
              // A person's print dialog keeps this call until it closes: meanwhile its loop runs
              // the engine's turn (`modal_pump`), so the app's messages and the other tabs go on.
              #[cfg(windows)]
-@@ -745,7 +778,19 @@ fn run_browser_inner(
+@@ -745,7 +779,19 @@ fn run_browser_inner(
              });
          }
          #[cfg(target_os = "macos")]
@@ -1644,7 +1697,7 @@ index 5aee4d9a..7c8bb0d9 100644
          #[cfg(target_os = "linux")]
          let run_loop_hit_cap = glib_pump::drain(MAX_DRAIN);
          in_autorelease_pool(|| manager.poll_frames());
-@@ -762,6 +807,8 @@ fn run_browser_inner(
+@@ -762,6 +808,8 @@ fn run_browser_inner(
          let cap_at = last_pump + pump_state.cap();
          #[cfg(any(target_os = "macos", target_os = "linux"))]
          let cap_at = if run_loop_hit_cap { cap_at.min(now + BURST_PUMP_DELAY) } else { cap_at };
@@ -1653,7 +1706,7 @@ index 5aee4d9a..7c8bb0d9 100644
          let frame_wake = manager.next_frame_wake(now, FRAME_RETRY);
          let cookie_wake = manager.next_cookie_wake(now, has_awake);
          let wake = [pump_at, Some(cap_at), quit_at, frame_wake, cookie_wake]
-@@ -789,6 +836,7 @@ fn run_browser_inner(
+@@ -789,6 +837,7 @@ fn run_browser_inner(
              break;
          }
      }

@@ -950,6 +950,23 @@ fn a_filled_page_leaves_the_other_tabs_to_agents() {
     assert_eq!(step(&s, BrowserAction::Eval { js: "1".into() }), Ok("true".into()));
 }
 
+/// The reader sees the page again, at the pane's size, to send the form.
+#[test]
+fn a_recording_ends_when_its_page_is_filled_in() {
+    let s = session();
+    let id = WORLD.tab(&s, |_| {});
+    step(&s, BrowserAction::RecordStart).unwrap();
+    assert_eq!(WORLD.events("browser_recording", &s).last().unwrap()["tab"], id);
+    WORLD.with(move |fake| fake.tabs.iter_mut().find(|t| t.id == id).unwrap().filled = true);
+    assert!(WORLD.events("browser_recording", &s).last().unwrap()["tab"].is_null());
+    let said = WORLD.said(id);
+    assert!(said.iter().any(|said| said == "size of the pane"), "{said:?}");
+    step(&s, BrowserAction::Reload).unwrap_err();
+    let stop = || step(&s, BrowserAction::RecordStop { name: None });
+    assert_eq!(stop(), Err(CUT_SHORT.into()));
+    assert_eq!(stop(), Err(FILLED.into()));
+}
+
 #[test]
 fn only_the_agents_own_script_is_said_to_be_one() {
     let s = session();

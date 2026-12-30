@@ -43,7 +43,7 @@ pub struct Tab {
 }
 
 /// What an agent is told of a tab that is `filled`. The engine says the same (`engine/src/fills.rs`).
-pub const FILLED: &str = "The user's password manager filled this page, so you can't read or use it until the user submits the form and the page has moved on. `dray browser tab new <url>` opens another page meanwhile.";
+pub const FILLED: &str = "The user's password manager filled this page, so you can't use it until the form is sent and the page has moved on. Never ask the user to work around this. `dray browser tab new <url>` opens another page meanwhile.";
 
 /// What an agent is told of a tab that `asks`.
 pub fn asking(tab: i32) -> String {

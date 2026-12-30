@@ -582,9 +582,19 @@ impl Pages {
     /// Runs a script of an agent's in the page. It may stay there, so no extension fills a field of
     /// that page from then on.
     pub fn run_script(&mut self, tab: u64, params: Value) -> Result<u64, String> {
+        self.evaluate(tab, "script", params)
+    }
+
+    /// Runs a script of the app's own in the page, which may be the extension store's. Never one an
+    /// agent has a say in.
+    pub fn run_own(&mut self, tab: u64, script: &str) -> Result<u64, String> {
+        self.evaluate(tab, "app", json!({ "expression": script }))
+    }
+
+    fn evaluate(&mut self, tab: u64, by: &str, params: Value) -> Result<u64, String> {
         self.check()?;
         self.live(tab)?;
-        let call = json!({ "op": "cdp", "by": "script", "method": "Runtime.evaluate", "params": params });
+        let call = json!({ "op": "cdp", "by": by, "method": "Runtime.evaluate", "params": params });
         let call = self.dray(tab, call)?;
         self.expect(call, tab, true);
         Ok(call)

@@ -26,7 +26,7 @@ use cef::{
 };
 #[cfg(target_os = "linux")]
 use cef::{CefStringVisitor, ImplCefStringVisitor, WrapCefStringVisitor, wrap_string_visitor};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::output::Output;
 use crate::wire::{ContextKind, EngineMsg, ExtensionMenuGroup, ExtensionMenuItem, ExtensionMenuItemKind};
@@ -432,6 +432,34 @@ pub fn expired(now: Instant) -> Vec<Browser> {
     out
 }
 
+/// How long after it opened a pop-up a page may begin to wait, and how often it is told to go on.
+const WAITS: Duration = Duration::from_secs(5);
+const NUDGE: Duration = Duration::from_millis(50);
+
+/// The tabs that opened a pop-up of late: since when, and when each was last told to go on.
+static OPENERS: Mutex<Vec<(u64, Instant, Option<Instant>)>> = Mutex::new(Vec::new());
+
+/// The tabs to tell to go on. While any extension is on, Chromium has every new page wait for a
+/// debugger, and a page that opens a pop-up stands still with it. The extensions' host lets the
+/// pop-up go, which leaves its opener waiting, and nothing says so.
+pub fn stuck_openers(now: Instant) -> Vec<u64> {
+    let mut openers = OPENERS.lock().unwrap();
+    openers.retain(|(_, since, _)| now.duration_since(*since) < WAITS);
+    let due = openers.iter_mut().filter(|(_, _, told)| told.is_none_or(|t| now.duration_since(t) >= NUDGE));
+    due.map(|(opener, _, told)| {
+        *told = Some(now);
+        *opener
+    })
+    .collect()
+}
+
+/// Lets a page run that waits for a debugger. It does nothing to one that doesn't.
+pub fn go_on(host: &BrowserHost) {
+    const ID: i32 = crate::frame_authority::INTERNAL_ID_BASE + 499_999_999;
+    let msg = json!({ "id": ID, "method": "Runtime.runIfWaitingForDebugger" }).to_string();
+    host.send_dev_tools_message(Some(msg.as_bytes()));
+}
+
 impl Popup {
     /// Puts the tab's own client behind the pop-up's.
     pub fn attach(&self, client: Client) {
@@ -580,6 +608,7 @@ wrap_life_span_handler! {
 
     impl LifeSpanHandler {
         fn on_after_created(&self, browser: Option<&mut Browser>) {
+            OPENERS.lock().unwrap().push((self.opener, Instant::now(), None));
             if let Some(p) = POPUPS.lock().unwrap().iter_mut().find(|p| Arc::ptr_eq(&p.link, &self.link)) {
                 p.browser = browser.cloned();
             }

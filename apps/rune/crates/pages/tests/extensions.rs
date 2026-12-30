@@ -68,6 +68,39 @@ fn popup(r: &mut Rig, id: &str, tab: u64) -> u64 {
     up
 }
 
+/// A page of the store's that never asks about cookies first.
+const STORE_PAGE: &str = "https://chromewebstore.google.com/robots.txt";
+
+/// Chromium's calls to change extensions are gone from the page, and an agent gets nothing from it.
+fn store_is_locked(r: &mut Rig, page: u64) {
+    assert_eq!(r.pages.tab(page).unwrap().url, STORE_PAGE);
+    let calls = "(() => { const f = document.documentElement.appendChild(document.createElement('iframe')); \
+                 const all = c => [typeof c, typeof c?.management, typeof c?.webstorePrivate].join(); \
+                 return [location.host, all(chrome), all(f.contentWindow.chrome), \
+                 Reflect.deleteProperty(chrome, 'management'), typeof chrome.management].join(' ') })()";
+    let call = r.pages.run_own(page, calls).unwrap();
+    let said = r.until("the page's calls", |r| {
+        r.events.iter().find_map(|e| match e {
+            Event::Answered { call: of, reply } if *of == call => Some(reply.clone()),
+            _ => None,
+        })
+    });
+    let want = "chromewebstore.google.com object,undefined,undefined object,undefined,undefined false undefined";
+    assert_eq!(said.unwrap()["result"]["value"], want);
+    let click = json!({ "type": "mousePressed", "x": 50, "y": 50, "button": "left", "clickCount": 1 });
+    for (method, params) in [
+        ("Runtime.evaluate", json!({ "expression": "1" })),
+        ("Input.dispatchKeyEvent", key("Enter")),
+        ("Input.insertText", json!({ "text": "a" })),
+        ("Input.dispatchMouseEvent", click),
+        ("Page.captureScreenshot", json!({ "format": "png" })),
+        ("Accessibility.getFullAXTree", json!({})),
+    ] {
+        let reply = r.call(page, method, params);
+        assert!(reply.is_err(), "{method}: {reply:?}");
+    }
+}
+
 #[test]
 #[ignore = "needs a browser engine built from engine/, and the internet"]
 fn real_extensions() {
@@ -138,6 +171,47 @@ fn real_extensions() {
         assert!(reply.is_err(), "{method}");
     }
     r.pages.close(page);
+
+    said("a pop-up, which leaves its opener running");
+    r.pages.show(&[tab]);
+    r.loaded(tab);
+    r.eval(
+        tab,
+        "window.n = 0; setInterval(() => n++, 20); window.w = open('/two', '', 'width=300'); 1",
+    );
+    let two = r.popup_of(tab);
+    r.wait(300);
+    assert!(r.eval(tab, "n").as_u64().unwrap() > 5);
+    r.pages.close(two);
+
+    said("the store, which can't change what is installed and is no agent's");
+    let open_store = format!("window.store = open('{STORE_PAGE}', '_blank', 'width=700'); 1");
+    r.eval(tab, &open_store);
+    let popped = r.popup_of(tab);
+    let store = r.pages.open("profile-default", STORE_PAGE).unwrap();
+    for page in [popped, store] {
+        r.pages.show(&[page]);
+        r.pages.host_mut().embed_resize(page, 800.0, 600.0, 1.0);
+        r.loaded(page);
+        store_is_locked(&mut r, page);
+        r.pages.reload(page, false);
+        r.wait(500);
+        r.loaded(page);
+        store_is_locked(&mut r, page);
+    }
+    let on = |r: &Rig| {
+        r.pages
+            .extensions()
+            .list(r.pages.broken())
+            .iter()
+            .filter(|e| e.on)
+            .count()
+    };
+    assert_eq!(on(&r), 2);
+    r.pages.close(popped);
+    r.pages.close(store);
+    r.pages.show(&[tab]);
+    assert_eq!(r.eval(tab, "store.closed; 1"), 1);
 
     said("off and on, with what it saved");
     let first = saved(&mut r, &own);

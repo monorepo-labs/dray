@@ -11,9 +11,11 @@
 
 #![forbid(unsafe_code)]
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -28,6 +30,14 @@ pub const EVENT: &str = "Dray.filled";
 
 const FILLED: &str = "The user's password manager filled this page, so you can't use it until the form is sent and the page has moved on. Never ask the user to work around this. `dray browser tab new <url>` opens another page meanwhile.";
 const REMEMBERS: &str = "The user's password manager filled this page, so no script runs in it until it loads again: `dray browser reload`.";
+
+/// How long the old page's pixels may still be up once it is gone. Chromium keeps them at most half a
+/// second, for the next page to paint.
+const LINGERS: Duration = Duration::from_secs(1);
+
+/// How long a picture waits for every frame's word. One that says nothing by then is stuck, and
+/// fills nothing.
+const WORD: Duration = Duration::from_secs(1);
 
 /// Past the ledger's own message ids. Their answers matter to nobody.
 const IDS: i32 = crate::frame_authority::INTERNAL_ID_BASE + 500_000_000;
@@ -67,6 +77,8 @@ struct Tab {
     /// It came back from the page cache, filled, and hasn't said what it shows.
     back: bool,
     told: bool,
+    /// When the page was given back.
+    freed: Option<Instant>,
 }
 
 impl Tab {
@@ -105,9 +117,11 @@ impl Tab {
         self.moving = false;
     }
 
-    fn drop_frame(&mut self, frame: &str) {
-        self.worlds.retain(|_, f| f != frame);
-        self.guards.retain(|_, g| g.frame != frame);
+    /// A frame that moves to a process of its own leaves one session for another, and the first may
+    /// say so last.
+    fn drop_frame(&mut self, session: Option<&str>, frame: &str) {
+        self.worlds.retain(|(s, _), f| s.as_deref() != session || f != frame);
+        self.guards.retain(|(s, _), g| s.as_deref() != session || g.frame != frame);
     }
 
     fn drop_session(&mut self, session: Option<&str>) {
@@ -128,7 +142,86 @@ pub struct Heard {
     pub tell: Option<Value>,
 }
 
+/// A picture taken, and what hands it over once every frame has said whether it was filled.
+struct Shot {
+    tab: u64,
+    /// The questions still open, by id, and the session each went to.
+    asked: BTreeMap<i32, Option<String>>,
+    since: Instant,
+    hand_over: Job,
+}
+
+type Job = Box<dyn FnOnce()>;
+
+thread_local! {
+    /// On Chromium's UI thread, where answers come in.
+    static SHOTS: RefCell<Vec<Shot>> = const { RefCell::new(Vec::new()) };
+}
+/// How many they are, for the engine's own thread.
+static WAITING: AtomicUsize = AtomicUsize::new(0);
+
+/// Has every frame speak before a picture is handed over. A picture comes another way than what
+/// the guards say, and can be here first. Answers what to send.
+pub fn hold_shot(tab: u64, hand_over: impl FnOnce() + 'static) -> Vec<String> {
+    let mut asked = BTreeMap::new();
+    let mut send = Vec::new();
+    if let Some(tab) = TABS.lock().unwrap().get(&tab) {
+        let mut sessions = HashSet::new();
+        for at in tab.guards.keys().filter(|at| sessions.insert(&at.0)) {
+            let (id, msg) = ask(at, "0");
+            asked.insert(id, at.0.clone());
+            send.push(msg);
+        }
+    }
+    if asked.is_empty() {
+        hand_over();
+    } else {
+        let (since, hand_over) = (Instant::now(), Box::new(hand_over));
+        SHOTS.with_borrow_mut(|shots| shots.push(Shot { tab, asked, since, hand_over }));
+        WAITING.fetch_add(1, Ordering::Relaxed);
+    }
+    send
+}
+
+/// Takes the answer to one of [`hold_shot`]'s questions.
+pub fn answered(id: i32) {
+    settle(|shot| drop(shot.asked.remove(&id)));
+}
+
+/// Whether a picture waits, and [`overdue`] is to be run on Chromium's UI thread.
+pub fn waiting() -> bool {
+    WAITING.load(Ordering::Relaxed) > 0
+}
+
+/// Hands over the pictures that waited long enough.
+pub fn overdue() {
+    settle(|shot| {
+        if shot.since.elapsed() >= WORD {
+            shot.asked.clear();
+        }
+    });
+}
+
+/// Hands over the pictures that `hear` leaves with nothing to wait for.
+fn settle(mut hear: impl FnMut(&mut Shot)) {
+    let ready: Vec<_> = SHOTS.with_borrow_mut(|shots| {
+        let ready = shots.extract_if(.., |shot| {
+            hear(shot);
+            shot.asked.is_empty()
+        });
+        ready.collect()
+    });
+    WAITING.fetch_sub(ready.len(), Ordering::Relaxed);
+    for shot in ready {
+        (shot.hand_over)();
+    }
+}
+
 fn run(at: &At, script: &str) -> String {
+    ask(at, script).1
+}
+
+fn ask(at: &At, script: &str) -> (i32, String) {
     let id = IDS + NEXT.fetch_add(1, Ordering::Relaxed).rem_euclid(40_000_000);
     let mut msg = json!({
         "id": id,
@@ -138,7 +231,7 @@ fn run(at: &At, script: &str) -> String {
     if let Some(session) = &at.0 {
         msg["sessionId"] = json!(session);
     }
-    msg.to_string()
+    (id, msg.to_string())
 }
 
 /// Whether an address gives one of these fields a value, as a form sent with GET does.
@@ -149,6 +242,14 @@ fn gives(url: &str, names: &BTreeSet<String>) -> bool {
 
 /// Takes in what a tab's DevTools session says.
 pub fn hear(tab_id: u64, method: &str, params: &Value, session: Option<&str>) -> Heard {
+    let heard = take_in(tab_id, method, params, session);
+    if method == "Target.detachedFromTarget" && let Some(gone) = params["sessionId"].as_str() {
+        settle(|shot| shot.asked.retain(|_, s| shot.tab != tab_id || s.as_deref() != Some(gone)));
+    }
+    heard
+}
+
+fn take_in(tab_id: u64, method: &str, params: &Value, session: Option<&str>) -> Heard {
     let mut tabs = TABS.lock().unwrap();
     let mut heard = Heard::default();
     let at = |id: &Value| Some((session.map(str::to_owned), id.as_i64()?));
@@ -212,14 +313,14 @@ pub fn hear(tab_id: u64, method: &str, params: &Value, session: Option<&str>) ->
         }
         "Page.frameDetached" => {
             if let Some((tab, frame)) = tabs.get_mut(&tab_id).zip(params["frameId"].as_str()) {
-                tab.drop_frame(frame);
+                tab.drop_frame(session, frame);
             }
         }
         "Page.frameNavigated" => {
             let frame = &params["frame"];
             let tab = tabs.entry(tab_id).or_default();
             if session.is_some() || !frame["parentId"].is_null() {
-                tab.drop_frame(frame["id"].as_str().unwrap_or_default());
+                tab.drop_frame(session, frame["id"].as_str().unwrap_or_default());
             } else {
                 let document = frame["loaderId"].as_str().unwrap_or_default();
                 let url = frame["url"].as_str().unwrap_or_default();
@@ -234,6 +335,7 @@ pub fn hear(tab_id: u64, method: &str, params: &Value, session: Option<&str>) ->
     if let Some(tab) = tabs.get_mut(&tab_id) {
         let on = tab.holds();
         if std::mem::replace(&mut tab.told, on) != on {
+            tab.freed = (!on).then(Instant::now);
             heard.tell = Some(json!({ "on": on }));
         }
     }
@@ -253,6 +355,12 @@ fn family(tabs: &BTreeMap<u64, Tab>, tab: u64) -> u64 {
 /// Whether a tab's page is kept from agents.
 pub fn holds(tab: u64) -> bool {
     TABS.lock().unwrap().get(&tab).is_some_and(Tab::holds)
+}
+
+/// Whether an agent may take a picture of a page, which can still show the one before it.
+pub fn may_picture(tab: u64) -> Result<(), &'static str> {
+    let freed = TABS.lock().unwrap().get(&tab).and_then(|t| t.freed);
+    if freed.is_some_and(|at| at.elapsed() < LINGERS) { Err(FILLED) } else { Ok(()) }
 }
 
 /// Whether what a page answered goes to who asked. One with nothing in it does.
@@ -376,8 +484,55 @@ mod tests {
         assert_eq!(may_ask(1, false), Err(FILLED));
         assert_eq!(may_answer(1, &json!({ "result": 1 })), Err(FILLED), "asked before, answered after");
         assert_eq!(may_answer(1, &json!({})), Ok(()));
+        assert!(may_picture(1).is_ok());
         assert_eq!(navigated(1, "b", "https://acme.test/home").tell, Some(json!({ "on": false })));
         assert!(may_ask(1, true).is_ok());
+        assert_eq!(may_picture(1), Err(FILLED), "its pixels may still be up");
+        TABS.lock().unwrap().get_mut(&1).unwrap().freed = Instant::now().checked_sub(LINGERS);
+        assert!(may_picture(1).is_ok());
+    }
+
+    #[test]
+    fn a_picture_waits_for_every_frames_word() {
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicBool;
+        let shot = |tab| {
+            let over = Arc::new(AtomicBool::new(false));
+            let set = over.clone();
+            let asks = hold_shot(tab, move || set.store(true, Ordering::Relaxed));
+            let ids: Vec<_> = asks.iter().map(|m| serde_json::from_str::<Value>(m).unwrap()["id"].as_i64().unwrap() as i32).collect();
+            (ids, move || over.load(Ordering::Relaxed))
+        };
+        assert!(shot(20).1(), "no guard, no wait");
+        page(20, "a");
+        let guard = Guard { frame: "other".into(), holds: false, filled: false };
+        TABS.lock().unwrap().get_mut(&20).unwrap().guards.insert((Some("child".into()), 3), guard);
+        let (ids, over) = shot(20);
+        assert_eq!(ids.len(), 2);
+        answered(ids[0]);
+        assert!(!over());
+        answered(ids[1]);
+        assert!(over());
+        let (ids, over) = shot(20);
+        answered(ids[0]);
+        hear(20, "Target.detachedFromTarget", &json!({ "sessionId": "child" }), None);
+        assert!(over(), "a frame that is gone says nothing more");
+    }
+
+    #[test]
+    fn a_frame_that_moved_to_a_process_of_its_own_is_still_heard() {
+        page(21, "a");
+        let aux = json!({ "isDefault": false, "type": "isolated", "frameId": "inner" });
+        let context = json!({ "context": { "id": 5, "origin": EXTENSION, "auxData": aux } });
+        hear(21, "Runtime.executionContextCreated", &context, Some("child"));
+        let gone = json!({ "frameId": "inner", "reason": "swap" });
+        hear(21, "Page.frameDetached", &gone, None);
+        let args = json!([{ "value": TAG }, { "value": "filled" }, { "value": "pw" }]);
+        let said = json!({ "executionContextId": 5, "args": args });
+        assert!(hear(21, "Runtime.consoleAPICalled", &said, Some("child")).consumed);
+        assert!(holds(21));
+        hear(21, "Page.frameDetached", &gone, Some("child"));
+        assert!(!holds(21));
     }
 
     #[test]

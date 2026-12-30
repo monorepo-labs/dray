@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use cef::{ImplBrowser, ImplBrowserHost, ImplCookieManager, ImplRequestContext};
+use cef::{ImplBrowser, ImplBrowserHost, ImplCookieManager, ImplFrame, ImplRequestContext};
 use serde_json::{Value, json};
 
 use super::EngineManager;
@@ -169,7 +169,9 @@ impl EngineManager {
                 if !readers && let Err(why) = agent_may(t, method, &params) {
                     return reply(false, json!({ "message": why }));
                 }
-                if !readers && !self.may_ask(tab_id, request_id, call["by"] == "script") {
+                // The app's own script, which tells it the page's colour.
+                let own = call["by"] == "app" && !crate::fills::holds(tab_id);
+                if !readers && !own && !self.may_ask(tab_id, request_id, method, call["by"] == "script") {
                     return;
                 }
                 let post = crate::frame_authority::Post::None;
@@ -209,12 +211,23 @@ impl EngineManager {
         }
     }
 
-    /// Whether an agent may ask something of a tab an extension may have filled. Answers it if not.
-    pub(super) fn may_ask(&self, tab_id: u64, request_id: u64, script: bool) -> bool {
+    /// Whether an agent may ask something of a tab: not in the extension store, nor where an extension
+    /// filled the page. Answers it if not.
+    pub(super) fn may_ask(&self, tab_id: u64, request_id: u64, method: &str, script: bool) -> bool {
+        let reply = |why| crate::cdp_ledger::send_cdp_reply(&self.out_tx, tab_id, request_id, false, json!({ "message": why }));
+        let url = self.tabs.get(&tab_id).and_then(|t| t.browser.main_frame()).map(|f| cef::CefString::from(&f.url()).to_string());
+        if url.is_some_and(|url| crate::store::is_store(&url)) {
+            reply(crate::store::AGENTS);
+            return false;
+        }
+        if method == "Page.captureScreenshot" && let Err(why) = crate::fills::may_picture(tab_id) {
+            reply(why);
+            return false;
+        }
         let first = match crate::fills::may_ask(tab_id, script) {
             Ok(first) => first,
             Err(why) => {
-                crate::cdp_ledger::send_cdp_reply(&self.out_tx, tab_id, request_id, false, json!({ "message": why }));
+                reply(why);
                 return false;
             }
         };
@@ -260,8 +273,16 @@ impl EngineManager {
         }
     }
 
-    /// Closes the pop-ups the app never opened a tab for.
+    /// Closes the pop-ups the app never opened a tab for, and lets the pages go on that opened one.
     pub fn sweep_popups(&self) {
+        if crate::fills::waiting() {
+            crate::cef_runtime::post_ui_task(crate::fills::overdue);
+        }
+        for opener in dray::stuck_openers(Instant::now()) {
+            if let Some(t) = self.tabs.get(&opener) {
+                dray::go_on(&t.host);
+            }
+        }
         for browser in dray::expired(Instant::now()) {
             if let Some(host) = browser.host() {
                 host.close_browser(1);

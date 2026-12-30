@@ -60,7 +60,7 @@ fn body(path: &str) -> String {
     format!(
         "<div id=main><form id=f method={method} action=/home><input name=email><input id=p name=pw type=password>\
          </form><p id=seen></div><script>p.addEventListener('input', () => {{ \
-         document.body.style.background = '#f00'; seen.textContent = p.value }}); {sends}</script>"
+         document.body.style.background = '#f00'; seen.textContent = p.value; console.log(p.value) }}); console.log('page is up'); {sends}</script>"
     )
 }
 
@@ -98,6 +98,7 @@ struct Agent {
     turns: u32,
     /// How many of each were answered, and how many refused.
     answered: HashMap<&'static str, (u32, u32)>,
+    logged: u32,
 }
 
 impl Agent {
@@ -105,7 +106,7 @@ impl Agent {
         self.turns += 1;
         let read = json!({ "expression": READ, "returnByValue": true });
         let mut calls = vec![("read", r.pages.cdp(tab, "Runtime.evaluate", read.clone()))];
-        if self.turns % 4 == 0 {
+        if self.turns.is_multiple_of(4) {
             calls.push((
                 "picture",
                 r.pages.cdp(tab, "Page.captureScreenshot", json!({ "format": "png" })),
@@ -124,8 +125,14 @@ impl Agent {
 
     fn check(&mut self, r: &mut Rig) {
         for event in std::mem::take(&mut r.events) {
-            let Event::Answered { call, reply } = event else {
-                continue;
+            let (call, reply) = match event {
+                Event::Answered { call, reply } => (call, reply),
+                Event::Said { method, params, .. } if method == "Runtime.consoleAPICalled" => {
+                    self.logged += u32::from(params.to_string().contains("page is up"));
+                    assert!(!params.to_string().contains(WORD), "the console got the password");
+                    continue;
+                }
+                _ => continue,
             };
             let Some(what) = self.asked.remove(&call) else { continue };
             let count = self.answered.entry(what).or_default();
@@ -150,7 +157,7 @@ impl Agent {
             r.wait(15);
             self.check(r);
             after += u32::from(after > 0 || done(r));
-            if after > 20 {
+            if after > 80 {
                 return;
             }
         }
@@ -213,6 +220,7 @@ fn a_filled_page_is_kept_from_agents() {
         for (what, (_, refused)) in &agent.answered {
             assert!(*refused > 0, "{what} was never refused");
         }
+        assert!(agent.logged > 0, "an ordinary line is heard");
         for what in ["read", "picture"] {
             assert!(agent.answered[what].0 > 0, "{what} worked again");
         }

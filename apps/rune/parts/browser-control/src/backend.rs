@@ -88,6 +88,9 @@ static LAID: LazyLock<Mutex<HashMap<i32, Size>>> = LazyLock::new(Default::defaul
 /// The tab each open shot holds a frame of.
 static HELD: LazyLock<Mutex<HashMap<u64, i32>>> = LazyLock::new(Default::default);
 
+/// The sessions whose recording ended because the reader's password manager filled its page.
+static CUT: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
 static VERBS: LazyLock<Runtime> = LazyLock::new(|| {
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -96,6 +99,8 @@ static VERBS: LazyLock<Runtime> = LazyLock::new(|| {
         .build()
         .expect("could not start the browser verbs' runtime")
 });
+
+const CUT_SHORT: &str = "The recording ended and was thrown away: the user's password manager filled its page.";
 
 /// How long the UI thread may take over one job.
 const ANSWER: Duration = Duration::from_secs(10);
@@ -169,8 +174,28 @@ fn unfilled(tab: &Tab) -> Result<(), String> {
     Err(FILLED.into())
 }
 
+/// Ends the recording of a page that was just filled: no more of it may be taken, and the reader has
+/// to see it to send the form.
+fn give_back(tab: &Tab) {
+    if automation::parked(tab.id).is_none() {
+        return;
+    }
+    automation::drop_recording(&tab.session);
+    held(&CUT).insert(tab.session.clone());
+    held(&LAID).remove(&tab.id);
+    let id = tab.id;
+    post(move |pages| pages.lay_out(id, None));
+}
+
 /// One `dray browser` step, answered as the CLI reads it.
 pub async fn run(step: BrowserRequest) -> Response {
+    match step.action {
+        BrowserAction::RecordStop { .. } if held(&CUT).remove(&step.session_id) => {
+            return Response::error(CUT_SHORT);
+        }
+        BrowserAction::RecordStart => drop(held(&CUT).remove(&step.session_id)),
+        _ => (),
+    }
     let of = Step {
         script: matches!(step.action, BrowserAction::Eval { .. }),
         ..Step::default()
@@ -204,6 +229,9 @@ pub fn refresh(pages: &dyn Pages) -> bool {
         .filter(|t| !t.discarded && !now.iter().any(|n| n.id == t.id && !n.discarded))
     {
         automation::forget(gone.id);
+    }
+    for tab in now.iter().filter(|t| t.filled && was(t.id).is_some_and(|b| !b.filled)) {
+        give_back(tab);
     }
     // Cancel: the page asked, and its tab is no longer on its way out.
     let stays = |t: &&Tab| now.iter().any(|n| n.id == t.id && !n.closing);
@@ -455,9 +483,12 @@ fn send_cdp(id: i32, call: i32, mut message: Value) -> Result<(), String> {
     let Some(found) = tab(id).filter(|t| !t.discarded) else {
         return Err("that tab is gone".into());
     };
-    unfilled(&found)?;
     let method = message["method"].as_str().unwrap_or_default().to_string();
     let params = message["params"].take();
+    // The pane's own size is put back after a screenshot whatever became of the page meanwhile.
+    if method != "Emulation.clearDeviceMetricsOverride" {
+        unfilled(&found)?;
+    }
     let waiting = Waiting(id, call);
     let done = move |reply: Reply| waiting.answer(reply);
     match method.as_str() {

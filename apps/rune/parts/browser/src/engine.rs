@@ -612,11 +612,8 @@ impl Engine {
             let dir = profiles::dir_of(&tab.session);
             history::describe(&dir, &tab.url, Some(&tab.title), Some(&tab.favicon));
         }
-        if ended {
-            let js = json!({ "expression": BG_JS });
-            if let Err(e) = self.pages.cdp(page, "Runtime.evaluate", js) {
-                log::debug!("browser tab {id}: {e}");
-            }
+        if ended && let Err(e) = self.pages.run_own(page, BG_JS) {
+            log::debug!("browser tab {id}: {e}");
         }
     }
 

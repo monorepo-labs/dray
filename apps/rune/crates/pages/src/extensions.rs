@@ -466,6 +466,7 @@ fn words(access: &[ExtensionAccess], sites: &[String], permissions: &[String]) -
             "notifications" => "Show notifications".into(),
             "downloads" => "Manage your downloads".into(),
             "privacy" => "Change your privacy settings".into(),
+            "fontSettings" => "Change your font settings".into(),
             other if quiet(other) => continue,
             other => format!("Use {other}"),
         });

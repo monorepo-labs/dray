@@ -82,7 +82,7 @@ fn settings() -> Runtime<App> {
         let page = up.then(|| app.draw(Place::SettingsTab("browser"))).flatten();
         col().w_full().h_full().child(page.unwrap_or_else(el))
     });
-    window.state.nav.settings = Some("browser".into());
+    window.state.nav.settings = Some("browser");
     settle(&mut window);
     window
 }
