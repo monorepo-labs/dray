@@ -14,7 +14,9 @@ File give Claude Code (claude.ai/code) guidance for work with code in this repo.
 
 **Status = open or closed, and the PR is what close it.** `Fixes #123` in the PR body, which GitHub read on merge. Body = the only slot: worktree branch is `worktree-<name>` minted by the CLI and carry no id, unlike the tracker this replaced. **Exception: work pushed straight to `main`.** No PR = nothing to read, so `gh issue close` yourself.
 
-**Review = Greptile** (`greptile-apps[bot]`). It review a PR on open, draft too, and again on each push. One summary comment per PR, edited in place: its `Confidence Score: N/5` and `Last reviewed commit` link say where it stand; findings land as inline comments. `main` require no check, so nothing stop a merge but this rule. The `Claude Code Review` Action ([claude-code-review.yml](.github/workflows/claude-code-review.yml)) is disabled; file stays, run nothing on it.
+**Review = Greptile** (`greptile-apps[bot]`). It review a PR on open, draft too, and again on each push. One summary comment per PR, edited in place: its `Confidence Score: N/5` and `Last reviewed commit` link say where it stand; findings land as inline comments. `main` require no check, so nothing stop a merge but this rule.
+
+**Until January 12, 2027 Greptile is paused, Claude review instead.** The `Claude Code Review` Action ([claude-code-review.yml](.github/workflows/claude-code-review.yml)) review every ready PR, and again on each push; drafts it skip. Everywhere below, read Greptile as this one: loop until its review of the head commit leave no real finding open. Its last comment name the commit (`claude-review sha=…`); a green run with no comment = broken review, not a clean one. No `/greploop`.
 
 **Default road = work → test → draft PR → his feedback → his go → ready → Greptile loop.** He sees the work before the review runs, not after. Draft because an open ready PR make Dray post a merge card and "ready to merge" nudges before he had looked or the review had run. No Codex reviewer sessions: Greptile is the reviewer.
 
