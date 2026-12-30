@@ -7,7 +7,6 @@
 use std::f32::consts::FRAC_PI_2;
 
 use rune::{Align, AnimExt, Color, Curve, Easing, El, Icon, Key, Side, TextEdit, col, el, row, text, text_input};
-use ui_base::icons::lucide;
 use ui_base::kit::{At, Button, Entry, Item, Menu, SHADOW_MD, Size, Variant, popover_surface, shadows};
 use ui_base::theme::Theme;
 use ui_base::{Action, App, fade, radius, type_};
@@ -15,6 +14,7 @@ use ui_base::{Action, App, fade, radius, type_};
 use crate::address::{Visit, bare, normalize};
 use crate::calls::{self, web};
 use crate::device;
+use crate::glyphs;
 use crate::icons::favicon;
 use crate::marks;
 use crate::web::{Crawl, OWN, Pane, Tab, Web};
@@ -88,21 +88,21 @@ pub fn chrome(app: &App, pane: &Pane, tab: Option<&Tab>) -> El {
         .child(nav(
             "back",
             "Back",
-            &lucide::ARROW_LEFT,
+            &glyphs::ARROW_LEFT,
             !tab.is_some_and(|t| t.can_go_back),
             "back",
         ))
         .child(nav(
             "forward",
             "Forward",
-            &lucide::ARROW_RIGHT,
+            &glyphs::ARROW_RIGHT,
             !tab.is_some_and(|t| t.can_go_forward),
             "forward",
         ))
         .child(if loading {
-            nav("reload", "Stop", &lucide::X, false, "stop")
+            nav("reload", "Stop", &glyphs::X, false, "stop")
         } else {
-            nav("reload", "Reload", &lucide::ROTATE_CW, tab.is_none(), "reload")
+            nav("reload", "Reload", &glyphs::RELOAD, tab.is_none(), "reload")
         })
         .child(address(app, look, w, pane, tab.is_some()));
     if pane.tab.is_none() {
@@ -117,7 +117,7 @@ pub fn chrome(app: &App, pane: &Pane, tab: Option<&Tab>) -> El {
     let outside = tab.map(|t| t.url.clone()).unwrap_or_default();
     bar = bar
         .child(
-            tool(look, key("devtools"), "Developer tools", &lucide::BUG, tab.is_none())
+            tool(look, key("devtools"), "Developer tools", &glyphs::BUG, tab.is_none())
                 .on_press(move |app: &mut App| calls::dev_tools(app, &tools)),
         )
         .child(
@@ -125,14 +125,14 @@ pub fn chrome(app: &App, pane: &Pane, tab: Option<&Tab>) -> El {
                 look,
                 key("outside"),
                 "Open in system browser",
-                &lucide::EXTERNAL_LINK,
+                &glyphs::OUTSIDE,
                 tab.is_none(),
             )
             .on_press(move |_: &mut App, tx: &mut rune::Tx| calls::outside(tx, &outside)),
         );
     if let Some(id) = pane.tab {
         let session = pane.session.clone();
-        bar = bar.child(tool(look, key("close"), "Close pane", &lucide::X, false).on_press(
+        bar = bar.child(tool(look, key("close"), "Close pane", &glyphs::X, false).on_press(
             move |app: &mut App, tx: &mut rune::Tx| {
                 app.act(Action::ClosePane(session.clone(), format!("page:{id}")), tx)
             },
@@ -470,7 +470,7 @@ fn device_menu(app: &App, look: &Theme, w: &Web, session: &str, disabled: bool) 
     let responsive = w.responsive.contains(session);
     let id = format!("browser/{session}/device");
     float_menu(app, &id, || device::entries(app, session, viewport, responsive));
-    let glyph = rune::icon(&lucide::SMARTPHONE, 14.0).color(look.c.foreground);
+    let glyph = rune::icon(&glyphs::PHONE, 14.0).color(look.c.foreground);
     let on = viewport.is_some() || responsive;
     picker(look, &id, "Device size", "Device size".into(), on, disabled, glyph)
 }

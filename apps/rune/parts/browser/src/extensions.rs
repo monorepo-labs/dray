@@ -21,7 +21,8 @@ use ui_settings_rows::{
 use crate::calls::{self, web};
 use crate::chrome::{mark_button, picker};
 use crate::engine;
-use crate::icons::{self, PUZZLE};
+use crate::glyphs::PUZZLE;
+use crate::icons;
 use crate::web::{Tab, Web};
 
 #[cfg(test)]

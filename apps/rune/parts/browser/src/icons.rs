@@ -12,6 +12,7 @@ use rune::{Color, El, Icon as Glyph, Pixels, el, icon};
 use ui_base::App;
 
 use crate::calls::web;
+use crate::glyphs::PUZZLE;
 use crate::marks::drawn_svg;
 use crate::web::{Tab, Web};
 
@@ -19,12 +20,6 @@ use crate::web::{Tab, Web};
 static MARK: Glyph = Glyph::svg(
     "dray-square-frame",
     r##"<svg viewBox="0 0 200 200" fill="currentColor"><path d="M122.004 0C125.603 0 128.52 2.92624 128.52 6.53595V18.3007C128.52 36.3492 143.108 50.9804 161.102 50.9804H173.484C177.083 50.9804 180 53.9066 180 57.5163V142.484C180 146.093 177.083 149.02 173.484 149.02H161.102C143.108 149.02 128.52 163.651 128.52 181.699V193.464C128.52 197.074 125.603 200 122.004 200H21.3258C21.1459 200 21 199.854 21 199.673V134.967C21 134.787 21.1459 134.641 21.3258 134.641H82.2541C100.249 134.641 114.836 120.009 114.836 101.961V98.0392C114.836 79.9907 100.249 65.3595 82.2541 65.3595H21.3258C21.1459 65.3595 21 65.2132 21 65.0327V0.326797C21 0.146312 21.1459 0 21.3258 0H122.004Z"/></svg>"##,
-);
-
-/// What stands for an extension, and for all of them: lucide's, which React draws none of.
-pub static PUZZLE: Glyph = Glyph::svg(
-    "lucide-puzzle",
-    r##"<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15.39 4.39a1 1 0 0 0 1.68-.474 2.5 2.5 0 1 1 3.014 3.015 1 1 0 0 0-.474 1.68l1.683 1.682a2.414 2.414 0 0 1 0 3.414L19.61 15.39a1 1 0 0 1-1.68-.474 2.5 2.5 0 1 0-3.014 3.015 1 1 0 0 1 .474 1.68l-1.683 1.682a2.414 2.414 0 0 1-3.414 0L8.61 19.61a1 1 0 0 0-1.68.474 2.5 2.5 0 1 1-3.014-3.015 1 1 0 0 0 .474-1.68l-1.683-1.682a2.414 2.414 0 0 1 0-3.414L4.39 8.61a1 1 0 0 1 1.68.474 2.5 2.5 0 1 0 3.014-3.015 1 1 0 0 1-.474-1.68l1.683-1.682a2.414 2.414 0 0 1 3.414 0z"/></svg>"##,
 );
 
 /// An icon is drawn at 14 points, an extension's at 20 in Settings; three device pixels to each is plenty.
