@@ -283,6 +283,21 @@ fn details_pins_and_removes_and_goes_with_its_extension() {
     assert!(has(&window, "extensions/paste"));
 }
 
+/// Rune tells rows with no key apart by place, and the one below would take a removed one's focus.
+#[test]
+fn a_row_is_its_extensions_whichever_is_asked_about() {
+    let mut window = settings();
+    let list = json!([one(VAULT, "A vault", false), one(BLOCKER, "A blocker", false)]);
+    let _calls = answered(&mut window, list, &[]);
+    for removing in [None, Some(VAULT)] {
+        adding(&mut window.state).removing = removing.map(String::from);
+        settle(&mut window);
+        for id in [VAULT, BLOCKER] {
+            assert!(has(&window, &format!("extensions/{id}")), "{id}, {removing:?}");
+        }
+    }
+}
+
 #[test]
 fn an_extension_that_is_off_has_no_options_to_open() {
     let mut window = settings();

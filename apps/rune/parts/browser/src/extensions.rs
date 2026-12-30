@@ -268,7 +268,10 @@ pub fn section(app: &App) -> El {
         |app, tx| visit(app, STORE, tx),
         look,
     );
-    let rows = w.extensions.iter().map(|e| installed(app, look, e, adding_));
+    let rows = w
+        .extensions
+        .iter()
+        .map(|e| installed(app, look, e, adding_).key(format!("extensions/{}", e.id)));
     let list = card(look, std::iter::once(store).chain(rows));
     let error = adding_.error.as_ref().filter(|_| !adding_.pasting);
     let list = Section::new("Extensions").action(paste).child(list).build(look);
