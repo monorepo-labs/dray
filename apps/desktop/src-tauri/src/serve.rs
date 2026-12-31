@@ -1061,6 +1061,8 @@ pub async fn listen(
                 Ok(accepted) => accepted,
                 Err(e) => {
                     eprintln!("[serve accept err] {e}");
+                    // Out of file handles, say: the next try is no better at once.
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                     continue;
                 }
             },

@@ -190,3 +190,30 @@ async fn a_shared_machine_gets_what_follows_the_hello() {
     ws.flush().await.unwrap();
     assert_eq!(next(&mut ws, "ok").await.unwrap()["ok"], call.len());
 }
+
+/// Real time for the test, paused time for the server: a loop that never waits
+/// never lets the paused clock move.
+#[cfg(unix)]
+#[test]
+fn a_failed_accept_waits_before_the_next() {
+    use std::io::Write;
+    LazyLock::force(&HOME);
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let real = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let near = std::net::TcpStream::connect(real.local_addr().unwrap()).unwrap();
+        real.accept().unwrap().0.write_all(b"ready").unwrap();
+        near.set_nonblocking(true).unwrap();
+        // Connected, not listening: every accept on it fails.
+        let broken = std::net::TcpListener::from(std::os::fd::OwnedFd::from(near));
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().unwrap();
+        runtime.block_on(async move {
+            let listener = TcpListener::from_std(broken).unwrap();
+            let nowhere = Path::new("/nonexistent").into();
+            tokio::spawn(serve::listen(listener, serve::HUB.clone(), Sink::new(|_, _| {}), "tok".into(), nowhere, false));
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        });
+        done.send(()).unwrap();
+    });
+    assert!(finished.recv_timeout(Duration::from_secs(5)).is_ok(), "it never waited");
+}
