@@ -209,6 +209,7 @@ class BotTest {
             is BotRow.Talk -> "Talk ${row.items.size}"
             is BotRow.Lessons -> "Lessons ${row.items.size}"
             is BotRow.Started -> "Started ${row.items.size}"
+            is BotRow.Routine -> "Routine ${row.items.size}"
         }
     }
 
@@ -245,6 +246,37 @@ class BotTest {
         val older = botRows(botItems(log), setOf(alone)).single()
         assertEquals("an older page landed before it", alone, older.id)
         assertEquals(listOf("t1", "t2", "t3"), (older as BotRow.Started).items.map { it.id })
+    }
+
+    private fun outcome(id: String, routine: String, outcome: String, minutes: Int? = null) =
+        ev(id, """{"type":"routine_outcome","routineId":"$routine","name":"Morning scan","outcome":"$outcome"${minutes?.let { ""","minutes":$it""" }.orEmpty()}}""")
+
+    @Test
+    fun saysWhatBecameOfARoutineThatDidNotGetThrough() {
+        val items = botItems(listOf(
+            outcome("1", "a", "missed"),
+            outcome("2", "a", "timed_out", 30),
+            outcome("3", "a", "failed"),
+            outcome("4", "a", "timed_out"),
+            // One a later server adds, and one whose shape moved.
+            outcome("5", "a", "skipped"),
+            ev("6", """{"type":"routine_outcome","routineId":"a","outcome":"missed"}"""),
+        )).map { it as BotItem.Routine }
+        assertEquals(
+            listOf("Missed Morning scan", "Stopped Morning scan after 30m", "Morning scan failed", "Stopped Morning scan"),
+            items.map { listOfNotNull(it.fate.before, it.name, it.fate.after).joinToString(" ") },
+        )
+        assertEquals(setOf("a"), items.map { it.routineId }.toSet())
+    }
+
+    @Test
+    fun countsTheSameOutcomeOfARoutineUntilAnythingElseIsWritten() {
+        assertEquals(listOf("Routine 1"), kinds(outcome("1", "a", "missed")))
+        assertEquals(listOf("Routine 3"), kinds(outcome("1", "a", "missed"), outcome("2", "a", "missed"), outcome("3", "a", "missed")))
+        assertEquals("another routine", listOf("Routine 1", "Routine 1", "Routine 1"), kinds(outcome("1", "a", "missed"), outcome("2", "b", "missed"), outcome("3", "a", "missed")))
+        assertEquals("another outcome", listOf("Routine 1", "Routine 2"), kinds(outcome("1", "a", "failed"), outcome("2", "a", "missed"), outcome("3", "a", "missed")))
+        assertEquals("a message between", listOf("Routine 1", "User", "Routine 1"), kinds(outcome("1", "a", "failed"), user("u", "hi"), outcome("2", "a", "failed")))
+        assertEquals("one this build doesn't know between", listOf("Routine 2"), kinds(outcome("1", "a", "failed"), outcome("2", "a", "skipped"), outcome("3", "a", "failed")))
     }
 
     @Test

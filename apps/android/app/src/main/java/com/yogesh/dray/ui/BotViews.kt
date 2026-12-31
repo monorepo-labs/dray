@@ -142,6 +142,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.ui.unit.DpOffset
@@ -337,14 +338,14 @@ fun rememberBotFolds(chat: SessionKey, scope: CoroutineScope): BotFolds =
 
 /** One row of a bot's chat with what goes above it: the NEW divider and a time label. */
 @Composable
-fun BotChatRow(key: SessionKey, rows: List<BotRow>, i: Int, items: List<BotItem>, newFrom: String?, folds: BotFolds, openTask: (SessionKey) -> Unit, openSession: (SessionKey) -> Unit) {
+fun BotChatRow(key: SessionKey, rows: List<BotRow>, i: Int, items: List<BotItem>, newFrom: String?, folds: BotFolds, openTask: (SessionKey) -> Unit, openSession: (SessionKey) -> Unit, routines: BotRoutinesModel, openRoutine: (String) -> Unit) {
     val row = rows[i]
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(28.dp)) {
         if (row.id == newFrom) NewDivider()
         timeLabel(rows, i)?.let {
             Text(it, Modifier.fillMaxWidth().padding(top = 8.dp), style = Dray.Font.footnote.copy(color = Dray.tertiary), textAlign = TextAlign.Center)
         }
-        BotRowView(key, row, lateCard(items, row), folds, openTask, openSession)
+        BotRowView(key, row, lateCard(items, row), folds, openTask, openSession, routines, openRoutine)
     }
 }
 
@@ -412,7 +413,7 @@ fun BotUserBubble(text: String, images: List<ImageRef> = emptyList(), reaction: 
 }
 
 @Composable
-private fun BotRowView(key: SessionKey, row: BotRow, late: Boolean, folds: BotFolds, openTask: (SessionKey) -> Unit, openSession: (SessionKey) -> Unit) {
+private fun BotRowView(key: SessionKey, row: BotRow, late: Boolean, folds: BotFolds, openTask: (SessionKey) -> Unit, openSession: (SessionKey) -> Unit, routines: BotRoutinesModel, openRoutine: (String) -> Unit) {
     val store = LocalStore.current
 
     /**
@@ -488,6 +489,10 @@ private fun BotRowView(key: SessionKey, row: BotRow, late: Boolean, folds: BotFo
         is BotRow.Lessons -> run(runKind(row.items.map { it.lesson }), head = {
             Text(plural(row.items.size, "update"), style = Dray.Font.subhead)
         }) { for (item in row.items) key(item.id) { LearnedRow(SessionKey(key.server, item.sessionId), item, folds) } }
+        is BotRow.Routine -> {
+            val last = row.items.last()
+            RoutineLine(last, row.items.size, open = { openRoutine(last.routineId) }.takeIf { routines.list.any { it.id == last.routineId } })
+        }
         is BotRow.One -> when (val item = row.item) {
             is BotItem.User -> BotUserBubble(item.text, item.images, item.reaction, item.replyTo, item.id)
             // Passed back to the bot that asked, so not said to the reader: the row alone, the words
@@ -514,20 +519,39 @@ private fun BotRowView(key: SessionKey, row: BotRow, late: Boolean, folds: BotFo
                 folds.set(row.id, it)
             }
             is BotItem.Secret -> SecretAnswerLine(item.answer, key.server)
-            is BotItem.Sent -> {}
+            is BotItem.Sent, is BotItem.Routine -> {}
+        }
+    }
+}
+
+/** A routine's run that did not get through, and how many times in a row. `open` is null once the routine is gone. */
+@Composable
+private fun RoutineLine(item: BotItem.Routine, times: Int, open: (() -> Unit)?) {
+    val words = Dray.Font.subhead.copy(color = Dray.tertiary)
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        item.fate.before?.let { Text(it, style = words) }
+        Box(Modifier.weight(1f, fill = false)) {
+            Chip(item.name, open) { Icon(Icons.Outlined.Schedule, null, Modifier.size(18.dp), tint = Dray.secondary) }
+        }
+        listOfNotNull(item.fate.after, "×$times".takeIf { times > 1 }).takeIf { it.isNotEmpty() }?.let {
+            Text(it.joinToString(" "), style = words, maxLines = 1)
         }
     }
 }
 
 /** A face and a name, inline in a line of the chat; a tap opens it where there is something to open. */
 @Composable
-internal fun Chip(seed: String, bot: Bot?, title: String, open: (() -> Unit)?, size: androidx.compose.ui.unit.Dp = 18.dp) {
+internal fun Chip(seed: String, bot: Bot?, title: String, open: (() -> Unit)?, size: androidx.compose.ui.unit.Dp = 18.dp) =
+    Chip(title, open) { if (bot != null) BotFace(bot, size) else BotFace(seed, size = size) }
+
+@Composable
+private fun Chip(title: String, open: (() -> Unit)?, mark: @Composable () -> Unit) {
     Row(
         Modifier.clip(RoundedCornerShape(6.dp)).clickable(enabled = open != null) { open?.invoke() },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        if (bot != null) BotFace(bot, size) else BotFace(seed, size = size)
+        mark()
         Text(title, style = Dray.Font.subhead, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
@@ -1082,6 +1106,9 @@ fun BotTasksSheet(
     server: String, bot: Bot, tasks: List<SessionKey>,
     /** The bot's chat, newest session first, whose pictures and recordings list under the Library. */
     chat: List<SessionKey>,
+    routines: BotRoutinesModel,
+    /** The routine to open on, in place of the list. */
+    routineId: String?,
     open: (SessionKey) -> Unit, openImages: (List<Shot>, Int) -> Unit, dismiss: () -> Unit,
 ) {
     val store = LocalStore.current
@@ -1108,8 +1135,8 @@ fun BotTasksSheet(
         .let { (top, kids) -> top to kids.mapValues { e -> e.value.map { it.first } } }
     val groups = taskGroups(nested.first, ::state)
 
-    val routines = rememberBotRoutines(server, bot.id)
-    var openRoutine by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(routines) { routines.opened() }
+    var openRoutine by rememberSaveable { mutableStateOf(routineId) }
     // Read again without it, the routine was deleted or its bot's server dropped it: back to the list.
     val routine = openRoutine?.let { id -> routines.list.firstOrNull { it.id == id } }
     LaunchedEffect(openRoutine, routine == null) { if (routine == null) openRoutine = null }
