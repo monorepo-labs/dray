@@ -5,8 +5,10 @@
 //! Rune holds the first row in view where it is by itself, and with
 //! `El::scroll_anchor` what is inside a tall row too, so nothing here does.
 
+use std::rc::Rc;
+
 use dray_core::events::AgentEvent;
-use rune::{El, Tx};
+use rune::{El, Live, Tx};
 use ui_base::App;
 
 use crate::cache::View;
@@ -42,6 +44,24 @@ impl Root {
     pub fn of(session: &str, event: &AgentEvent) -> Option<Root> {
         event.subagent.is_none().then(|| Root::chat(session))
     }
+}
+
+/// Has `e` say where it is: its box as laid out, at the height it is drawn. The two
+/// differ inside a parent moved by `El::offset`, as the window over a running turn is
+/// by everything above it.
+pub fn on_placed(e: El, says: impl Fn(&mut App, [f32; 4], &mut Tx) + 'static) -> El {
+    /// Not drawn yet.
+    const NOWHERE: f32 = f32::MAX;
+    let drawn = Live::new([NOWHERE; 4]);
+    let (says, read) = (Rc::new(says), drawn.clone());
+    let rests = says.clone();
+    e.drawn_rect_into(&drawn)
+        .on_layout_tx(move |app: &mut App, [x, y, w, h], tx: &mut Tx| {
+            let [_, at, ..] = read.get();
+            says(app, [x, if at == NOWHERE { y } else { at }, w, h], tx);
+        })
+        // Not this alone: it says nothing for as long as a scroll glides.
+        .on_drawn_layout_tx(move |app: &mut App, rect, tx: &mut Tx| rests(app, rect, tx))
 }
 
 /// Has a chat's `scroller` say where it is, for the pictures given `root`.

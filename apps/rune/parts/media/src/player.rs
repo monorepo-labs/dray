@@ -91,17 +91,17 @@ pub fn viewed(app: &App, key: &str, item: &Shown, room: (f32, f32)) -> El {
 fn mounted(key: &str, src: &str, room: Option<(f32, f32)>, player: Option<El>) -> El {
     let (mount, src, gone, moved) = (key.to_string(), src.to_string(), key.to_string(), key.to_string());
     let room = room.unwrap_or((f32::INFINITY, f32::INFINITY));
-    col()
+    let e = col()
         .key(key)
         .w_full()
         .children(player)
         .on_mount(move |app: &mut App, _: &mut Tx| clips::mount(app, &mount, &src))
-        .on_unmount(move |app: &mut App, _: &mut Tx| clips::hide(app, &gone))
-        .on_layout_tx(move |app: &mut App, rect, tx: &mut Tx| {
-            if !clips::laid_out(app, &moved, rect, room, tx.scale()) {
-                tx.live_only();
-            }
-        })
+        .on_unmount(move |app: &mut App, _: &mut Tx| clips::hide(app, &gone));
+    ui_pictures::on_placed(e, move |app, rect, tx| {
+        if !clips::laid_out(app, &moved, rect, room, tx.scale()) {
+            tx.live_only();
+        }
+    })
 }
 
 /// The most of `of` that fits in `room`, never larger than itself.
