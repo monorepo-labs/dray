@@ -11,13 +11,16 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
+pub use dray_certs::{ip_key, Counts, Held};
+
 use crate::log;
 
 /// Every connection on 443 at once, visitors and bridges together: under the
 /// unit's 65536 file descriptors, with room for the relay's own.
 pub const CONNECTIONS: usize = 40_000;
-/// Connections one address may hold before its ClientHello is read: the
-/// slow-handshake attack, which [`HELLO_TIMEOUT`](crate::visitor) bounds in time.
+/// Connections one address may hold that are not yet a visitor or a bridge:
+/// a visitor's until its ClientHello is read, a server's until it attaches.
+/// Every step of that has a deadline of its own.
 pub const PENDING_PER_IP: usize = 32;
 /// Bridges at once: ~100 KB each with TLS and buffers, so ~1.5 GB at most.
 pub const BRIDGES: usize = 15_000;
@@ -50,20 +53,6 @@ pub const ATTACH_PER_SERVER: Rate = Rate { per_sec: 1.0 / 3.0, burst: 20.0 };
 pub const STREAMS_PER_IP_RATE: Rate = Rate { per_sec: 2.0, burst: 60.0 };
 /// New visitors to one server, from everyone.
 pub const STREAMS_PER_SERVER_RATE: Rate = Rate { per_sec: 10.0, burst: 200.0 };
-
-/// The key an address is limited under: IPv4 whole, IPv6 by its /64.
-pub fn ip_key(addr: SocketAddr) -> String {
-    match addr.ip() {
-        IpAddr::V4(v4) => v4.to_string(),
-        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
-            Some(v4) => v4.to_string(),
-            None => {
-                let s = v6.segments();
-                format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
-            }
-        },
-    }
-}
 
 /// Token buckets by key, swept of full ones so the map holds only the busy.
 pub struct Buckets {
@@ -98,50 +87,6 @@ impl Buckets {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .retain(|_, (tokens, at)| *tokens + now.duration_since(*at).as_secs_f64() * rate.per_sec < rate.burst);
-    }
-}
-
-/// Live counts by key, each held by a [`Held`] that gives it back on drop.
-pub struct Counts {
-    max: usize,
-    map: Arc<Mutex<HashMap<String, usize>>>,
-}
-
-pub struct Held {
-    key: String,
-    map: Arc<Mutex<HashMap<String, usize>>>,
-}
-
-impl Drop for Held {
-    fn drop(&mut self) {
-        let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(n) = map.get_mut(&self.key) {
-            *n -= 1;
-            if *n == 0 {
-                map.remove(&self.key);
-            }
-        }
-    }
-}
-
-impl Counts {
-    /// Counts that each stop at `max`.
-    pub fn new(max: usize) -> Self {
-        Self { max, map: Arc::default() }
-    }
-
-    /// One more for `key`, or `None` at the limit.
-    pub fn hold(&self, key: &str) -> Option<Held> {
-        let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
-        let n = map.entry(key.to_string()).or_insert(0);
-        if *n >= self.max {
-            if *n == 0 {
-                map.remove(key);
-            }
-            return None;
-        }
-        *n += 1;
-        Some(Held { key: key.to_string(), map: self.map.clone() })
     }
 }
 
@@ -312,16 +257,6 @@ mod tests {
     }
 
     #[test]
-    fn a_count_is_given_back_on_drop() {
-        let c = Counts::new(2);
-        let one = c.hold("a").unwrap();
-        let _two = c.hold("a").unwrap();
-        assert!(c.hold("a").is_none());
-        drop(one);
-        assert!(c.hold("a").is_some());
-    }
-
-    #[test]
     fn an_address_is_proven_for_its_server_alone_for_a_day() {
         let p = Proven::default();
         let t = Instant::now();
@@ -345,14 +280,6 @@ mod tests {
         assert!(p.has_at("srv", &format!("10.0.0.{PROVEN_PER_SERVER}"), t));
         p.remember_at("srv", "10.0.0.5", t);
         assert_eq!(p.map.lock().unwrap()["srv"].len(), PROVEN_PER_SERVER, "proving again is no new entry");
-    }
-
-    #[test]
-    fn ipv6_is_limited_by_its_64_and_mapped_v4_as_v4() {
-        let a: SocketAddr = "[2001:db8:1:2:aaaa::1]:5".parse().unwrap();
-        let b: SocketAddr = "[2001:db8:1:2:bbbb::9]:6".parse().unwrap();
-        assert_eq!(ip_key(a), ip_key(b));
-        assert_eq!(ip_key("[::ffff:1.2.3.4]:7".parse().unwrap()), "1.2.3.4");
     }
 
     #[test]
