@@ -23,7 +23,7 @@ struct Fake {
     asked: HashMap<i32, String>,
     /// Tabs whose page asks before it goes, and whether the reader has kept it by then.
     guarded: HashMap<i32, bool>,
-    /// Tabs whose page crashes as it loads.
+    /// Tabs whose page crashes as it loads, which is told of a moment after the load's end.
     dies: BTreeSet<i32>,
     /// What befalls a tab at its nth picture from here.
     trouble: HashMap<i32, (u32, Trouble)>,
@@ -149,9 +149,18 @@ impl Fake {
             std::thread::sleep(Duration::from_millis(80));
             let _ = jobs.send(Box::new(move |fake| {
                 for tab in fake.tabs.iter_mut().filter(|t| t.id == id) {
-                    (tab.loading, tab.waking, tab.crashed) = (false, false, crashed);
+                    (tab.loading, tab.waking, tab.crashed) = (false, false, false);
                 }
             }));
+            if crashed {
+                std::thread::sleep(Duration::from_millis(60));
+                let _ = jobs.send(Box::new(move |fake| {
+                    fake.tabs
+                        .iter_mut()
+                        .filter(|t| t.id == id)
+                        .for_each(|t| t.crashed = true);
+                }));
+            }
         });
     }
 }
@@ -996,6 +1005,8 @@ fn a_page_that_crashes_under_a_verb_is_no_success() {
     WORLD.with(move |fake| fake.dies.insert(id));
     assert_eq!(step(&s, BrowserAction::Reload), Err(crashed(id)));
     assert_eq!(step(&s, BrowserAction::Reload), Err(crashed(id)), "again at once");
+    let url = "https://b.test/".to_string();
+    assert_eq!(step(&s, BrowserAction::Open { url }), Err(crashed(id)));
     // Another tab is none the worse.
     let other = WORLD.tab(&s, |_| {});
     step(&s, BrowserAction::TabSwitch { id: other }).unwrap();

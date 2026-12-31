@@ -165,6 +165,10 @@ struct Step {
     tab: AtomicI32,
 }
 
+/// How long after a page is said to have loaded it may still prove to have crashed instead: the
+/// engine tells of the two a moment apart.
+const CRASH_HEARD_WITHIN: Duration = Duration::from_millis(100);
+
 /// What a step may do on a page that crashed.
 #[derive(Clone, Copy, Default, PartialEq)]
 enum OnDead {
@@ -179,9 +183,11 @@ enum OnDead {
 
 fn on_dead(action: &BrowserAction) -> OnDead {
     match action {
-        BrowserAction::Open { .. } | BrowserAction::Back | BrowserAction::Forward | BrowserAction::Reload => {
-            OnDead::Moves
-        }
+        BrowserAction::Open { .. }
+        | BrowserAction::TabNew { url: Some(_) }
+        | BrowserAction::Back
+        | BrowserAction::Forward
+        | BrowserAction::Reload => OnDead::Moves,
         // What the page logged says why it crashed.
         BrowserAction::Console | BrowserAction::Errors => OnDead::Runs,
         BrowserAction::Tabs
@@ -253,6 +259,9 @@ pub async fn run(step: BrowserRequest) -> Response {
                 last.load(Ordering::Relaxed),
             )
         });
+        if dead == OnDead::Moves && answer.is_ok() {
+            tokio::time::sleep(CRASH_HEARD_WITHIN).await;
+        }
         // Its page may have crashed under it, whatever it says itself.
         if dead != OnDead::Runs && tab(last).is_some_and(|t| t.crashed) {
             return Err(crashed(last));

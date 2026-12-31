@@ -122,6 +122,8 @@ fn a_crashed_page_says_so_until_another_takes_its_place() {
         r.pages.tab(tab).filter(|t| !t.loading).map(|_| ())
     });
     assert!(r.pages.crashed(tab));
+    // The engine can lose an address asked for in the very moment a page dies.
+    r.wait(100);
 
     r.pages.navigate(tab, &format!("{site}/two")).unwrap();
     r.alive(tab);
