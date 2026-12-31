@@ -12,7 +12,7 @@ use ui_base::kit::{
     switch,
 };
 use ui_base::theme::Theme;
-use ui_base::{App, Reply, error_text, radius, type_};
+use ui_base::{Action, App, Reply, error_text, radius, type_};
 use ui_pages::extensions::{STORE, page_in_store, store_page};
 use ui_settings_rows::{
     CancelOrConfirm, CardRow, ConfirmOrKeep, IconTile, LinkRow, Section, SettingRow, card, header_lead,
@@ -21,7 +21,8 @@ use ui_settings_rows::{
 use crate::calls::{self, web};
 use crate::chrome::{mark_button, picker};
 use crate::engine;
-use crate::icons::{self, PUZZLE};
+use crate::glyphs::PUZZLE;
+use crate::icons;
 use crate::web::{Tab, Web};
 
 #[cfg(test)]
@@ -566,10 +567,44 @@ pub fn pinned(app: &App, look: &Theme, w: &Web, session: &str, tab: Option<&Tab>
     running(w).filter(|e| e.pinned).map(button).collect()
 }
 
+/// What the bar's menu holds with none on: how that is, and where to change it.
+fn none_on(look: &Theme, w: &Web, session: &str) -> Entry<App> {
+    let button = |what: &str, label: &str| {
+        Button::new(format!("{}/{what}", menu_key(session)))
+            .label(label)
+            .variant(Variant::Outline)
+            .size(Size::Sm)
+            .build(look)
+    };
+    let store = w.extensions.is_empty().then(|| {
+        let of = crate::main(session);
+        button("store", "Store").on_press(move |app: &mut App| {
+            app.menu = None;
+            calls::visit(app, &of, STORE, true, None);
+        })
+    });
+    let manage = button("manage", "Manage extensions").on_press(|app: &mut App, tx: &mut Tx| {
+        app.menu = None;
+        app.act(Action::OpenSettings("browser"), tx);
+    });
+    let words = match store {
+        Some(_) => "No extensions installed",
+        None => "All extensions are off",
+    };
+    let words = text(words).font(type_::UI).color(look.var("--popover-foreground"));
+    Entry::El(
+        col()
+            .padding(8.0)
+            .gap(8.0)
+            .child(words)
+            .child(row().gap(8.0).children(store).child(manage)),
+    )
+}
+
 /// The bar's button: every extension that is on, with its pin, and the options of those that have
-/// some.
-pub fn menu(app: &App, look: &Theme, w: &Web, session: &str, tab: Option<&Tab>) -> Option<El> {
-    running(w).next()?;
+/// some. With none on it needs no page to act on.
+pub fn menu(app: &App, look: &Theme, w: &Web, session: &str, tab: Option<&Tab>) -> El {
+    let none = running(w).next().is_none();
     let id = menu_key(session);
     if let Some(open) = app.menu(&id) {
         // Not the bar's own, which goes with the page under it.
@@ -608,7 +643,9 @@ pub fn menu(app: &App, look: &Theme, w: &Web, session: &str, tab: Option<&Tab>) 
         });
         let options: Vec<Entry<App>> = options.collect();
         let line = (!options.is_empty()).then_some(Entry::Separator);
-        let menu = Menu::new(&id, open.at.clone(), clicks.chain(line).chain(options).collect())
+        let empty = none.then(|| none_on(look, w, session));
+        let entries = clicks.chain(line).chain(options).chain(empty).collect();
+        let menu = Menu::new(&id, open.at.clone(), entries)
             .ui_text()
             .align_end()
             .auto_width()
@@ -617,15 +654,8 @@ pub fn menu(app: &App, look: &Theme, w: &Web, session: &str, tab: Option<&Tab>) 
     }
     popup(app, w, session);
     let glyph = icon(&PUZZLE, 14.0).color(look.c.foreground);
-    Some(picker(
-        look,
-        &id,
-        "Extensions",
-        "Extensions".into(),
-        false,
-        tab.is_none(),
-        glyph,
-    ))
+    let off = tab.is_none() && !none;
+    picker(look, &id, "Extensions", "Extensions".into(), false, off, glyph)
 }
 
 /// The popup, under the icon it is of, or the menu where that isn't pinned.

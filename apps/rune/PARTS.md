@@ -734,7 +734,7 @@ The browser's own chrome: tabs, address bar, start page, device bar, Settings' t
 - `Browser` sits above `Tabs` in `PARTS`, so it can keep ⌘T from the row while there is no engine.
 - A page is composited, laid out at the size its place is given, so nothing hides or freezes it under a menu or a break as React must.
 - `NewTaskBrowser` (`crates/base`) is the New task page's browser. The task sent from there takes its id on `Sending`, and its tabs with it; a failed send gives it back.
-- **Extensions** are the reader's alone. `crates/pages/src/extensions.rs` fetches one from the Chrome Web Store, checks that the store signed it and says what it may do; `src/engine/extend.rs` answers `browser_extension*` and opens the tabs one asks for; `src/extensions.rs` is Settings' list and each one's page, and in the bar the pinned ones, the menu of all and the popup.
+- **Extensions** are the reader's alone. `crates/pages/src/extensions.rs` fetches one from the Chrome Web Store, checks that the store signed it and says what it may do; `src/engine/extend.rs` answers `browser_extension*` and opens the tabs one asks for; `src/extensions.rs` is Settings' list and each one's page, and in the bar the pinned ones, the menu of all, which with none on leads to the store and to Settings, and the popup.
   - One that is on runs in every profile, a task's new one included, and keeps apart what it saves in each.
   - **A change to the list loads no page again** (`Pages::run_extensions`): a page keeps what it has of an extension until the reader loads it again, as in Chrome. With no page open the engine starts again instead.
   - In Settings a store link is pasted in a dialog (`Adding::pasting`), which then asks.

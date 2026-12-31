@@ -8,6 +8,7 @@ mod chrome;
 mod device;
 mod engine;
 pub mod extensions;
+mod glyphs;
 mod icons;
 mod marks;
 mod page_menu;
