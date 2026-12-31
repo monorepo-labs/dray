@@ -53,6 +53,15 @@ impl Part for BotPanel {
         holds.then(TabFacts::default)
     }
 
+    fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
+        let Action::OpenRoutine(id) = action else {
+            return false;
+        };
+        state::open_routine(app, Some(id));
+        app.act(Action::Panel(Some(PanelTab::More)), tx);
+        true
+    }
+
     fn connected(&self, app: &mut App) {
         state::read_all(app);
     }

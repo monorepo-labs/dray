@@ -246,6 +246,7 @@ fn draw(app: &App, session: &str, chat: &Chat, line: &Line, root: &Root) -> El {
         Row::Talk { key, items } => return talk::talk(app, key, items),
         Row::Learned { key, items } => return learned::learned_run(app, key, items),
         Row::Started { key, items } => return talk::started_run(app, key, items),
+        Row::Routine { items, .. } => return talk::routine(app, items).unwrap_or_else(el),
         Row::One(item) => item,
     };
     let column = width(app, session);
@@ -305,7 +306,7 @@ fn draw(app: &App, session: &str, chat: &Chat, line: &Line, root: &Root) -> El {
         }
         Item::Notice(event) | Item::Card(event) => notice(app, session, event),
         // A run is a row of its own, and a report is in none.
-        Item::Sent { .. } | Item::Report { .. } => el(),
+        Item::Sent { .. } | Item::Report { .. } | Item::Routine { .. } => el(),
     }
 }
 

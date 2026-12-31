@@ -1,0 +1,14 @@
+[
+  ["2026-01-01T08:58", {"type": "user_message", "text": "Scan the inbox each morning, and tell me what broke overnight.", "images": [], "issues": [], "baseline": null, "queued": false, "from": null, "cwd": null}],
+  ["2026-01-01T08:58", {"type": "assistant_text", "block": null, "text": "Set up as Morning scan, at 9:00 each day."}],
+  ["2026-01-01T08:59", {"type": "learned", "commit": "c0ffee", "files": [{"path": "AGENTS.md", "kind": "instructions", "change": "changed", "summary": "Scan the inbox at 9:00"}]}],
+  ["2026-01-01T09:00", {"type": "routine_outcome", "routineId": "scan", "name": "Morning scan", "outcome": "missed", "minutes": null}],
+  ["2026-01-01T09:30", {"type": "routine_outcome", "routineId": "scan", "name": "Morning scan", "outcome": "timed_out", "minutes": 30}],
+  ["2026-01-01T09:31", {"type": "routine_outcome", "routineId": "scan", "name": "Morning scan", "outcome": "failed", "minutes": null}],
+  ["2026-01-01T09:40", {"type": "routine_outcome", "routineId": "digest", "name": "Weekly digest of every pull request, issue and release across the team's repositories since Monday", "outcome": "timed_out", "minutes": 30}],
+  ["2026-01-01T09:50", {"type": "routine_outcome", "routineId": "digest", "name": "Weekly digest of every pull request, issue and release across the team's repositories since Monday", "outcome": "timed_out", "minutes": 30}],
+  ["2026-01-01T09:51", {"type": "routine_outcome", "routineId": "gone", "name": "Old check", "outcome": "failed", "minutes": null}],
+  ["2026-01-01T09:52", {"type": "routine_outcome", "routineId": "gone", "name": "Old check", "outcome": "failed", "minutes": null}],
+  ["2026-01-01T09:53", {"type": "routine_outcome", "routineId": "gone", "name": "Old check", "outcome": "failed", "minutes": null}],
+  ["2026-01-01T09:54", {"type": "assistant_text", "block": null, "text": "Nothing broke overnight."}]
+]

@@ -3,7 +3,7 @@
 use rune::{TextEdit, Tx};
 use ui_base::dray_core::store::SubagentList;
 use ui_base::store::fixture::event_json;
-use ui_base::{Action, App, Page, Value, fixture, json};
+use ui_base::{Action, App, Page, PanelTab, Value, fixture, json};
 
 use crate::runs::{self, Runs};
 use crate::state::{self, State};
@@ -134,6 +134,32 @@ fn a_draft_follows_the_server_until_it_is_typed_in() {
     assert_eq!(texts(&app).0, "mine");
     state::discard(app.part_mut::<State>());
     assert_eq!(texts(&app).0, "two");
+}
+
+#[test]
+fn a_row_in_the_chat_opens_its_routine_while_there_is_one() {
+    let list = |r: Value| [("list_routines", r), ("list_library", library(&[]))];
+    let mut app = app(&list(json!([routine("a", false), routine("b", false)])));
+    open(&mut app, CHAT);
+    state::look(&mut app);
+    assert_eq!(app.routines, ["a", "b"]);
+    app.act(Action::Panel(None), &mut Tx::default());
+    app.act(Action::OpenRoutine("b".into()), &mut Tx::default());
+    let opened = |app: &App| state::state(app).open_routine().map(|r| r.id.clone());
+    assert_eq!(opened(&app).as_deref(), Some("b"));
+    assert_eq!(app.nav.panel, Some(PanelTab::More));
+
+    app.part_mut::<State>().details.as_mut().expect("open").name.edit = TextEdit::new("mine");
+    app.act(Action::OpenRoutine("b".into()), &mut Tx::default());
+    let details = state::state(&app).details.as_ref().expect("open");
+    assert_eq!(details.name.edit.text.to_string(), "mine");
+
+    app.answers(&list(json!([routine("a", false)])));
+    state::read_all(&mut app);
+    state::look(&mut app);
+    assert_eq!(app.routines, ["a"]);
+    open(&mut app, "plain");
+    assert!(app.routines.is_empty());
 }
 
 /// Both fields stay open to typing while a save is on its way.
