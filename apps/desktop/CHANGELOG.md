@@ -38,6 +38,22 @@ reads:
   to a line or two. A release with no highlights for an app gets the small
   card there instead, when it carries `notify`.
 
+## 0.54.3 · 2026-12-31
+
+### Improved
+
+- **A bot's chat says when a routine didn't run.** A row shows when one was
+  missed, stopped at its time limit or failed. Click it to open the routine.
+- **New bot installs a missing agent.** Pick one the server doesn't have, and
+  Dray installs it and signs you in first.
+
+### Fixed
+
+- **Pictures keep loading while a turn runs.** In a long turn, the later ones
+  stayed grey.
+- **A crashed page in Dray's browser says so, with a Reload button.** It used
+  to freeze on its last picture.
+
 ## 0.54.2 · 2026-12-30 · notify
 
 ### New
