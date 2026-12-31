@@ -93,6 +93,8 @@ fun BotChatScreen(opened: SessionKey, bot: Bot, back: () -> Unit, openTask: (Ses
     val queued = store.queued[key].orEmpty()
     val running = store.running(key)
     var showingTasks by remember { mutableStateOf(false) }
+    // The routine the Tasks sheet opens on, from a row naming it.
+    var openRoutine by remember { mutableStateOf<String?>(null) }
     var editing by remember { mutableStateOf(false) }
     var gallery by remember { mutableStateOf<Pair<List<Shot>, Int>?>(null) }
 
@@ -112,6 +114,7 @@ fun BotChatScreen(opened: SessionKey, bot: Bot, back: () -> Unit, openTask: (Ses
     val items = segments.flatMap { botItems(store.transcripts[it]?.events.orEmpty()) }
     val folds = rememberBotFolds(key, scope)
     val rows = botRows(items, folds.held).onEach { folds.held += it.id }
+    val routines = rememberBotRoutines(key.server, bot.id, live = showingTasks || rows.any { it is BotRow.Routine })
 
     // Where unread replies begin, settled once so reading the chat never moves it.
     var openedUnread by remember { mutableStateOf(false) }
@@ -243,7 +246,7 @@ fun BotChatScreen(opened: SessionKey, bot: Bot, back: () -> Unit, openTask: (Ses
                             }
                             queued.reversed().forEach { q -> row(order, "queued-${q.id}") { MaxWidth { BotUserBubble(queuedText(q), queuedPictures(q)) } } }
                             for (i in rows.indices.reversed()) row(order, rows[i].id) {
-                                MaxWidth { BotChatRow(key, rows, i, items, newFrom?.at, folds, openTask, openSession) }
+                                MaxWidth { BotChatRow(key, rows, i, items, newFrom?.at, folds, openTask, openSession, routines) { openRoutine = it; showingTasks = true } }
                             }
                             if (transcript == null && !store.checking(key)) item("placeholder") {
                                 MaxWidth {
@@ -282,6 +285,8 @@ fun BotChatScreen(opened: SessionKey, bot: Bot, back: () -> Unit, openTask: (Ses
         }
     }
 
-    if (showingTasks) BotTasksSheet(key.server, bot, tasks, chat.asReversed(), openTask, openImages = { shots, at -> gallery = shots to at }) { showingTasks = false }
+    if (showingTasks) BotTasksSheet(
+        key.server, bot, tasks, chat.asReversed(), routines, openRoutine, openTask, openImages = { shots, at -> gallery = shots to at },
+    ) { showingTasks = false; openRoutine = null }
     if (editing) BotSheet(editing = key.server to bot, close = { editing = false })
 }
