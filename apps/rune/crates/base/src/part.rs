@@ -507,6 +507,9 @@ pub enum Action {
     },
     /// Open a bot's chat, or the empty one a bot starts on.
     OpenBot(String),
+    /// A routine of the bot whose chat is on screen, by its id: its details, in
+    /// the panel's More tab.
+    OpenRoutine(String),
     EditBot(String),
     /// Ask whether to delete a bot.
     DeleteBot(String),

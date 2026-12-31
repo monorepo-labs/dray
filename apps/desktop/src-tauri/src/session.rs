@@ -1637,7 +1637,7 @@ impl Sending {
 
     /// [`Self::enter`] for a child's reader, whose last events are still to be
     /// logged when the server is exiting for good: that wait would never end.
-    async fn enter_unless_exiting() -> Option<Self> {
+    pub(crate) async fn enter_unless_exiting() -> Option<Self> {
         loop {
             if exiting() {
                 return None;

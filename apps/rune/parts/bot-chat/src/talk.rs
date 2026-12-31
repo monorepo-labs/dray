@@ -3,8 +3,9 @@
 
 use rune::{El, Tx, row, text};
 use ui_base::dray_core::bots::Bot;
+use ui_base::icons::lucide;
 use ui_base::{Action, App, is_mod, type_};
-use ui_talk::{Party, party_chip};
+use ui_talk::{Party, icon_chip, party_chip};
 
 use crate::chat::task_of;
 use crate::items::Item;
@@ -18,14 +19,16 @@ pub enum Edge {
     Theirs,
 }
 
+fn words(app: &App, words: &str) -> El {
+    text(words.to_string())
+        .font(type_::UI)
+        .color(app.look().c.muted_foreground)
+        .selectable(true)
+        .shrink_by(0.0)
+}
+
 fn line(app: &App, verb: Option<&str>, edge: Edge, chip: El) -> El {
-    let verb = verb.map(|verb| {
-        text(verb.to_string())
-            .font(type_::UI)
-            .color(app.look().c.muted_foreground)
-            .selectable(true)
-            .shrink_by(0.0)
-    });
+    let verb = verb.map(|verb| words(app, verb));
     let e = row().max_w_full().gap(2.0).items_center().children(verb).child(chip);
     match edge {
         Edge::Ours => e.self_start(),
@@ -58,6 +61,30 @@ fn party(app: &App, item: &Item) -> Option<Party> {
         Some((id, title)) => Party::new(id, title),
         None => Party::new(id, fallback),
     })
+}
+
+/// A routine whose run did not get through, and how many times in a row. It
+/// opens the routine's details, while there is a routine to open.
+pub fn routine(app: &App, items: &[Item]) -> Option<El> {
+    let Item::Routine {
+        routine, name, fate, ..
+    } = items.last()?
+    else {
+        return None;
+    };
+    let id = routine.clone();
+    let press = app
+        .routines
+        .contains(routine)
+        .then_some(move |app: &mut App, tx: &mut Tx| app.act(Action::OpenRoutine(id.clone()), tx));
+    let chip = icon_chip(app, "routine", &lucide::CLOCK, name, press);
+    let (before, after) = fate.words();
+    // Leading its line, the clock stands where a verb's first letter would.
+    let chip = if before.is_none() { chip.ml(-6.0) } else { chip };
+    let times = (items.len() > 1).then(|| format!("×{}", items.len()));
+    let after: Vec<String> = after.into_iter().chain(times).collect();
+    let after = (!after.is_empty()).then(|| words(app, &after.join(" ")));
+    Some(line(app, before, Edge::Ours, chip).children(after))
 }
 
 /// A run of messages from the bot to its tasks, folded to one line naming who.

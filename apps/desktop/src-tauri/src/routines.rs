@@ -21,7 +21,7 @@ use tokio::io::AsyncReadExt;
 use tokio::sync::Mutex;
 use ts_rs::TS;
 
-use crate::{bots, sink::Sink, store, Fail};
+use crate::{bots, events::AgentEventPayload, sink::Sink, store, Fail};
 
 pub const ROUTINES_CHANGED: &str = "routines_changed";
 
@@ -41,6 +41,8 @@ const PRINT_CAP: u64 = 64 * 1024 * 1024;
 const TICK: Duration = Duration::from_secs(30);
 /// The longest a run may take, in minutes, unless its interval is shorter.
 const RUN_CAP_MINUTES: u32 = 30;
+/// Replaces every routine's cap, in seconds, for a test.
+const RUN_CAP_ENV: &str = "DRAY_ROUTINE_CAP_SECS";
 
 /// When a routine runs: every `every_minutes`, or at `at` (local `HH:MM`) on
 /// `days` (0 = Monday; empty = every day). Options rather than an enum, so a
@@ -64,7 +66,7 @@ pub struct Schedule {
 }
 
 /// How a run ended. `outcome` is a string, not an enum, for [`Schedule`]'s
-/// reason: `silent`, `replied`, `failed`, `no_change`,
+/// reason: `silent`, `replied`, `failed`, `timed_out`, `missed`, `no_change`,
 /// `check_failed` or `skipped`. `text` is the reply's first line, or why.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -146,6 +148,57 @@ impl Routine {
         }
         self.last_result = Some(run);
     }
+
+    /// What its bot's chat says of the run just recorded, where that run did
+    /// not get through. `None` for any other: a check that keeps failing is the
+    /// bot's to mend, and `skipped` is a bot with no chat to say it in.
+    fn chat_row(&self) -> Option<AgentEventPayload> {
+        let outcome = &self.last_result.as_ref()?.outcome;
+        let minutes = match outcome.as_str() {
+            "timed_out" => Some(cap_minutes(run_cap(&self.schedule))),
+            "missed" | "failed" => None,
+            _ => return None,
+        };
+        Some(AgentEventPayload::RoutineOutcome {
+            routine_id: self.id.clone(),
+            name: self.name.clone(),
+            outcome: outcome.clone(),
+            minutes,
+        })
+    }
+}
+
+/// Logs each routine's [`chat_row`](Routine::chat_row) in its bot's current
+/// chat, as "Learned" is: no turn opens, no phone is told, and the agent never
+/// reads it. Spawned, since a send can hold that chat for as long as it takes,
+/// and the callers are the scheduler and a run's own read loop.
+async fn tell_chat(routines: Vec<Routine>, sink: &Sink) {
+    if routines.iter().all(|r| r.chat_row().is_none()) {
+        return;
+    }
+    let counted = crate::session::Sending::enter_unless_exiting().await;
+    let sink = sink.clone();
+    tokio::spawn(async move {
+        let _counted = counted;
+        let bots = match bots::read_list().await {
+            Ok(bots) => bots,
+            Err(e) => return eprintln!("[routines] {:#}", anyhow::Error::from(e)),
+        };
+        for routine in &routines {
+            let Some(bot) = bots.iter().find(|b| b.id == routine.bot_id) else { continue };
+            if let Err(e) = log_row(routine, bot, &sink).await {
+                eprintln!("[routine {}] {e:#}", routine.id);
+            }
+        }
+    });
+}
+
+async fn log_row(routine: &Routine, bot: &bots::Bot, sink: &Sink) -> Result<()> {
+    let Some(row) = routine.chat_row() else { return Ok(()) };
+    bots::moving::wait_out(&bot.path).await;
+    let Some(chat) = bots::chat_of(bot).await else { return Ok(()) };
+    crate::session::manager().log_event(&chat.session_id, chat.harness, row, sink).await?;
+    Ok(())
 }
 
 /// The file is rewritten whole, by the scheduler and every verb.
@@ -573,23 +626,10 @@ pub async fn run(sink: Sink) {
     // A run cut off by a restart never reports its end: its child died with the
     // server that spawned it. Tried once more, and given up on if that one is
     // cut off too.
-    let interrupted = edit(|list| {
-        let mut any = false;
-        for r in list.iter_mut().filter(|r| r.run_session.is_some()) {
-            r.run_session = None;
-            if r.run_is_retry {
-                r.run_is_retry = false;
-                r.set_result(result("failed", Some("Cut off by a restart twice; waits for its next run".into())));
-            } else {
-                r.retry_due = true;
-            }
-            any = true;
-        }
-        Ok(any)
-    })
-    .await;
-    if matches!(interrupted, Ok(true)) {
+    let interrupted = edit(|list| Ok(take_cut_off(list))).await;
+    if let Ok((true, given_up)) = interrupted {
         sink.emit(ROUTINES_CHANGED, ()).ok();
+        tell_chat(given_up, &sink).await;
     }
     loop {
         tokio::select! {
@@ -602,8 +642,32 @@ pub async fn run(sink: Sink) {
     }
 }
 
+/// Marks each run the last server left going as owed a retry, or failed where
+/// it was one. Answers whether there were any, and the routines given up on.
+fn take_cut_off(list: &mut [Routine]) -> (bool, Vec<Routine>) {
+    let mut any = false;
+    let mut given_up = Vec::new();
+    for r in list.iter_mut().filter(|r| r.run_session.is_some()) {
+        any = true;
+        r.run_session = None;
+        if r.run_is_retry {
+            r.run_is_retry = false;
+            r.set_result(result("failed", Some("Cut off by a restart twice; waits for its next run".into())));
+            given_up.push(r.clone());
+        } else {
+            r.retry_due = true;
+        }
+    }
+    (any, given_up)
+}
+
 /// How late a run may be before the run is told so: a tick's own slack.
 const LATE_AFTER: chrono::Duration = chrono::Duration::minutes(2);
+
+/// Whether a slot is past catching up: an `--at` one from an earlier day.
+fn too_late(schedule: &Schedule, slot: DateTime<Local>, now: DateTime<Local>) -> bool {
+    schedule.at.is_some() && slot.date_naive() != now.date_naive()
+}
 
 /// Fires every routine that is due. Its next run is written *before* it fires,
 /// so a crash mid-run skips that run rather than repeating it — the retry on
@@ -673,10 +737,10 @@ async fn tick(sink: &Sink) -> Result<()> {
             if let Some(slot) = slot {
                 r.next_run = r.schedule.next_after(now).map(rfc3339);
                 changed = true;
-                if r.schedule.at.is_some() && slot.date_naive() != now.date_naive() && !retry && !forced.contains(&r.id) {
+                if too_late(&r.schedule, slot, now) && !retry && !forced.contains(&r.id) {
                     let text = format!("Missed {}: Dray was not running then", slot.format("%a %H:%M"));
                     r.set_result(result("missed", Some(text)));
-                    missed.push(r.id.clone());
+                    missed.push(r.clone());
                     continue;
                 }
                 late = Some(now - slot).filter(|l| *l > LATE_AFTER).map(|l| (slot, l));
@@ -701,13 +765,15 @@ async fn tick(sink: &Sink) -> Result<()> {
     if changed || !missed.is_empty() {
         sink.emit(ROUTINES_CHANGED, ()).ok();
     }
+    tell_chat(missed, sink).await;
     for (routine, bot, late, retry, counted) in due {
         let sink = sink.clone();
         tokio::spawn(async move {
             let id = routine.id.clone();
             if let Err(e) = fire(routine, bot, late, retry, &sink).await {
                 eprintln!("[routine {id}] {e:#}");
-                record(&id, result("failed", Some(format!("{e:#}"))), None, &sink).await;
+                let failed = record(&id, result("failed", Some(format!("{e:#}"))), None, &sink).await;
+                tell_chat(failed.into_iter().collect(), &sink).await;
             }
             FIRING.lock().unwrap().remove(&id);
             drop(counted);
@@ -885,10 +951,21 @@ async fn fire(
     let started = crate::orchestration::start_routine_run(&chat, &bot, &session_id, &routine.name, &prompt, sink).await;
     PENDING.lock().unwrap().remove(&session_id);
     if let Err(e) = started {
-        RUNNING.lock().unwrap().remove(&session_id);
+        // Killed by the server's own exit: left in flight on the file, as
+        // `turn_ended` leaves one, so the next start tries it again.
+        if crate::session::exiting() {
+            return Ok(());
+        }
+        let going = RUNNING.lock().unwrap().remove(&session_id).is_some();
         SEEN.lock().unwrap().remove(&session_id);
         set_run_session(&routine.id, None, false).await;
-        return Err(e);
+        if going {
+            return Err(e);
+        }
+        // An agent that died as it started: its turn's end already told the
+        // chat, and this only says why.
+        record(&routine.id, result("failed", Some(format!("{e:#}"))), None, sink).await;
+        return Ok(());
     }
     // A run is a session started, never a check that found nothing new: a
     // one-minute check would otherwise report 1440 times a day.
@@ -906,8 +983,16 @@ async fn fire(
 /// shorter, so a run never overlaps its own next slot for long. Never under
 /// [`MIN_MINUTES`], or a one-minute check would cut off every turn it starts.
 fn run_cap(schedule: &Schedule) -> Duration {
+    if let Some(secs) = std::env::var(RUN_CAP_ENV).ok().and_then(|s| s.parse().ok()) {
+        return Duration::from_secs(secs);
+    }
     let minutes = schedule.every_minutes.map_or(RUN_CAP_MINUTES, |m| m.clamp(MIN_MINUTES, RUN_CAP_MINUTES));
     Duration::from_secs(u64::from(minutes) * 60)
+}
+
+/// A cap as it is said, rounded up so a test's few seconds still name a time.
+fn cap_minutes(cap: Duration) -> u32 {
+    cap.as_secs().div_ceil(60) as u32
 }
 
 /// Stops a run still going after its cap and records it timed out. Settled
@@ -922,7 +1007,7 @@ async fn time_out(session_id: &str, cap: Duration, sink: &Sink) {
     if let Err(e) = crate::session::manager().settle(session_id).await {
         eprintln!("[routine {id}] {e:#}");
     }
-    let text = format!("Timed out after {}", span((cap.as_secs() / 60) as u32));
+    let text = format!("Timed out after {}", span(cap_minutes(cap)));
     finish(&id, session_id, result("timed_out", Some(text)), None, sink).await;
 }
 
@@ -942,30 +1027,36 @@ async fn set_run_session(id: &str, session: Option<String>, retry: bool) {
 }
 
 /// Writes a run's result, and the check's state where `seen` carries it.
-async fn record(id: &str, run: RunResult, seen: Option<(String, bool)>, sink: &Sink) {
+/// Answers the routine as saved, `None` where it is gone.
+async fn record(id: &str, run: RunResult, seen: Option<(String, bool)>, sink: &Sink) -> Option<Routine> {
     let saved = edit(|list| {
-        if let Some(r) = list.iter_mut().find(|r| r.id == id) {
+        Ok(list.iter_mut().find(|r| r.id == id).map(|r| {
             r.set_result(run);
             if let Some(seen) = seen {
                 apply_check(r, seen);
             }
-        }
-        Ok(())
+            r.clone()
+        }))
     })
     .await;
     match saved {
-        Ok(()) => {
+        Ok(routine) => {
             sink.emit(ROUTINES_CHANGED, ()).ok();
+            routine
         }
-        Err(e) => eprintln!("[routine {id}] {e:#}"),
+        Err(e) => {
+            eprintln!("[routine {id}] {e:#}");
+            None
+        }
     }
 }
 
 /// Ends run `session_id` of routine `id`: its result, the check's state where
-/// the run got through, and the routine free to run again.
+/// the run got through, and the routine free to run again. Tells the bot's chat
+/// where it did not get through.
 async fn finish(id: &str, session_id: &str, run: RunResult, seen: Option<(String, bool)>, sink: &Sink) {
     let saved = edit(|list| {
-        if let Some(r) = list.iter_mut().find(|r| r.id == id) {
+        Ok(list.iter_mut().find(|r| r.id == id).map(|r| {
             r.set_result(run);
             if let Some(seen) = seen {
                 apply_check(r, seen);
@@ -974,13 +1065,14 @@ async fn finish(id: &str, session_id: &str, run: RunResult, seen: Option<(String
                 r.run_session = None;
                 r.run_is_retry = false;
             }
-        }
-        Ok(())
+            r.clone()
+        }))
     })
     .await;
     match saved {
-        Ok(()) => {
+        Ok(routine) => {
             sink.emit(ROUTINES_CHANGED, ()).ok();
+            tell_chat(routine.into_iter().collect(), sink).await;
         }
         Err(e) => eprintln!("[routine {id}] {e:#}"),
     }
@@ -1028,8 +1120,14 @@ pub async fn turn_ended(session_id: &str, said: Option<&str>, ok: bool, sink: &S
     }
     let Some(id) = RUNNING.lock().unwrap().remove(session_id) else { return false };
     let seen = SEEN.lock().unwrap().remove(session_id);
+    finish(&id, session_id, turn_result(said, ok), seen.filter(|_| ok), sink).await;
+    false
+}
+
+/// What a run's last turn comes to, by what it `said` and whether it went well.
+fn turn_result(said: Option<&str>, ok: bool) -> RunResult {
     let said = said.filter(|_| !found_nothing(said));
-    let run = match (ok, said.map(str::trim)) {
+    match (ok, said.map(str::trim)) {
         (false, _) => result("failed", Some("The turn failed".into())),
         (true, None) => result("silent", None),
         (true, Some(text)) => {
@@ -1037,9 +1135,7 @@ pub async fn turn_ended(session_id: &str, said: Option<&str>, ok: bool, sink: &S
             let short: String = line.chars().take(160).collect();
             result("replied", Some(short))
         }
-    };
-    finish(&id, session_id, run, seen.filter(|_| ok), sink).await;
-    false
+    }
 }
 
 /// What a run ends with when it found nothing new. A word to match rather than
@@ -1239,6 +1335,116 @@ mod tests {
         assert!(rewrite(&mut list, "r1", None, "deploy WATCH", "p").is_ok());
         assert!(rewrite(&mut list, "r1", None, "digest", "p").unwrap_err().to_string().contains("already"));
         assert!(rewrite(&mut list, "r1", None, "x", "  ").is_err());
+    }
+
+    fn routine(over: serde_json::Value) -> Routine {
+        let mut r = serde_json::json!({
+            "id": "r1", "botId": "b", "name": "Morning scan", "prompt": "p", "schedule": { "at": "09:00" }, "created": "x",
+        });
+        r.as_object_mut().unwrap().extend(over.as_object().unwrap().clone());
+        serde_json::from_value(r).unwrap()
+    }
+
+    /// What the chat's row says of a routine whose last run ended as `outcome`.
+    fn row_of(r: &Routine) -> Option<(String, String, Option<u32>)> {
+        match r.chat_row()? {
+            AgentEventPayload::RoutineOutcome { routine_id, name, outcome, minutes } => {
+                assert_eq!(routine_id, r.id);
+                Some((name, outcome, minutes))
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_chat_hears_of_a_run_that_did_not_get_through_and_of_no_other() {
+        let after = |run: RunResult, schedule: serde_json::Value| {
+            let mut r = routine(serde_json::json!({ "schedule": schedule }));
+            r.set_result(run);
+            row_of(&r)
+        };
+        let daily = || serde_json::json!({ "at": "09:00" });
+        let row = |outcome: &str, minutes| Some(("Morning scan".to_string(), outcome.to_string(), minutes));
+        assert_eq!(after(result("missed", None), daily()), row("missed", None));
+        assert_eq!(after(result("timed_out", None), daily()), row("timed_out", Some(30)));
+        assert_eq!(after(result("timed_out", None), serde_json::json!({ "everyMinutes": 10 })), row("timed_out", Some(10)));
+        assert_eq!(after(turn_result(Some("half a rep"), false), daily()), row("failed", None));
+        for quiet in [turn_result(None, true), turn_result(Some("NOTHING NEW"), true), turn_result(Some("CI is red"), true)] {
+            assert_eq!(after(quiet, daily()), None);
+        }
+        for outcome in ["no_change", "check_failed", "skipped"] {
+            assert_eq!(after(result(outcome, None), daily()), None, "{outcome}");
+        }
+        assert_eq!(row_of(&routine(serde_json::json!({}))), None, "one that never ran");
+    }
+
+    #[test]
+    fn only_a_daily_slot_from_an_earlier_day_is_missed() {
+        let daily = Schedule::parse(None, Some("09:00"), None, false).unwrap();
+        let every = Schedule::parse(Some("1h"), None, None, false).unwrap();
+        let slot = local(2026, 11, 13, 9, 0);
+        assert!(too_late(&daily, slot, local(2026, 11, 14, 8, 0)));
+        assert!(!too_late(&daily, slot, local(2026, 11, 13, 22, 0)), "late, and still runs");
+        assert!(!too_late(&every, slot, local(2026, 11, 14, 8, 0)));
+    }
+
+    #[test]
+    fn a_run_cut_off_by_a_restart_is_told_of_only_once_its_retry_is() {
+        let mut list = vec![routine(serde_json::json!({ "runSession": "s1" })), routine(serde_json::json!({ "id": "r2" }))];
+        let (any, given_up) = take_cut_off(&mut list);
+        assert!(any && given_up.is_empty());
+        assert!(list[0].retry_due && list[0].run_session.is_none() && row_of(&list[0]).is_none());
+
+        (list[0].retry_due, list[0].run_session, list[0].run_is_retry) = (false, Some("s2".into()), true);
+        let (any, given_up) = take_cut_off(&mut list);
+        assert!(any && !list[0].retry_due);
+        let told: Vec<_> = given_up.iter().map(|r| (r.id.as_str(), row_of(r).unwrap().1)).collect();
+        assert_eq!(told, [("r1", "failed".to_string())]);
+
+        assert!(!take_cut_off(&mut list).0);
+    }
+
+    /// The row goes in the bot's open chat, never the run's own session, and
+    /// touches nothing else of it. A bot with no chat gets none.
+    #[tokio::test]
+    async fn the_row_lands_in_the_bots_chat_alone() {
+        let of = uuid::Uuid::now_v7().to_string();
+        let path = std::env::temp_dir().join(format!("dray-bot-{of}")).to_string_lossy().into_owned();
+        let bot: bots::Bot =
+            serde_json::from_value(serde_json::json!({ "id": "b", "name": "Ops", "path": path, "created": "" })).unwrap();
+        let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = {
+            let heard = heard.clone();
+            Sink::new(move |event, _| heard.lock().unwrap().push(event.to_string()))
+        };
+        let mut failed = routine(serde_json::json!({}));
+        failed.set_result(turn_result(None, false));
+        log_row(&failed, &bot, &sink).await.unwrap();
+        assert!(heard.lock().unwrap().is_empty(), "no chat, no row");
+
+        let (settled, chat, run) = (format!("settled-{of}"), format!("chat-{of}"), format!("run-{of}"));
+        for (id, created) in [(&settled, "2026-11-10"), (&chat, "2026-11-11"), (&run, "2026-11-12")] {
+            let mut item = store::SessionIndexItem::new(
+                id, crate::harness::Harness::ClaudeCode, &path, &path, None, None, "hi", crate::models::ModelId::new("haiku"),
+                None, crate::events::ApprovalPolicy::Auto, false, None,
+            );
+            item.created = format!("{created}T09:00:00Z");
+            item.archived = id == &settled;
+            item.routine_run = (id == &run).then(|| "r1".to_string());
+            store::append_session_index_item(item).await.unwrap();
+        }
+        let before = store::get_session_index_item(&chat).await.unwrap().unwrap();
+        log_row(&failed, &bot, &sink).await.unwrap();
+        let after = store::get_session_index_item(&chat).await.unwrap().unwrap();
+        let mut logs = Vec::new();
+        for id in [&settled, &chat, &run] {
+            logs.push(store::list_session_events(id).await.unwrap_or_default());
+            store::delete_session(id).await.unwrap();
+        }
+        assert_eq!(logs.iter().map(Vec::len).collect::<Vec<_>>(), [0, 1, 0]);
+        assert!(matches!(&logs[1][0].payload, AgentEventPayload::RoutineOutcome { outcome, .. } if outcome == "failed"));
+        assert_eq!(*heard.lock().unwrap(), ["agent_event"], "no status, no unread mark");
+        assert_eq!((after.status, after.modified), (before.status, before.modified));
     }
 
     /// A run being created, as `fire` marks it before the send, is not its

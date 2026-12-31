@@ -530,7 +530,20 @@ machine?: string,
 /**
  * The service a sign-in card named, so its line reads "Signed in to GitHub".
  */
-signIn?: string, } | { "type": "vault_unlock_requested", requestId: string, names?: Array<string>, } | { "type": "learned", commit: string, files: Array<LearnedFile>, } | { "type": "learned_undone", commit: string, path: string, } | { "type": "reaction", 
+signIn?: string, } | { "type": "vault_unlock_requested", requestId: string, names?: Array<string>, } | { "type": "learned", commit: string, files: Array<LearnedFile>, } | { "type": "learned_undone", commit: string, path: string, } | { "type": "routine_outcome", routineId: string, 
+/**
+ * Its name then: a later rename or delete leaves the row as it was.
+ */
+name: string, 
+/**
+ * `missed`, `timed_out` or `failed`. A string, so one a later build
+ * adds cannot fail the line.
+ */
+outcome: string, 
+/**
+ * How long it had run, on `timed_out` alone.
+ */
+minutes?: number, } | { "type": "reaction", 
 /**
  * The event reacted to, always in this same session: a `user_message`,
  * or with `by_user` an `assistant_text`.

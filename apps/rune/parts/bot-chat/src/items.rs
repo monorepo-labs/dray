@@ -83,15 +83,55 @@ pub enum Item {
         undone: bool,
         ts: String,
     },
+    /// A routine's run that did not get through, under the name it had then.
+    Routine {
+        key: String,
+        routine: String,
+        name: String,
+        fate: Fate,
+        ts: String,
+    },
+}
+
+/// Why a routine's run did not get through.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Fate {
+    Missed,
+    /// Stopped at its limit, after this many minutes.
+    Stopped(Option<u32>),
+    Failed,
+}
+
+impl Fate {
+    /// `None` for one a later server adds, which has no words here yet.
+    fn read(outcome: &str, minutes: Option<u32>) -> Option<Fate> {
+        match outcome {
+            "missed" => Some(Fate::Missed),
+            "timed_out" => Some(Fate::Stopped(minutes)),
+            "failed" => Some(Fate::Failed),
+            _ => None,
+        }
+    }
+
+    /// What its line says before the routine's name, and after it.
+    pub fn words(self) -> (Option<&'static str>, Option<String>) {
+        match self {
+            Fate::Missed => (Some("Missed"), None),
+            Fate::Stopped(minutes) => (Some("Stopped"), minutes.map(|m| format!("after {m}m"))),
+            Fate::Failed => (None, Some("failed".into())),
+        }
+    }
 }
 
 impl Item {
     /// What tells its row from every other in the chat.
     pub fn key(&self) -> &str {
         match self {
-            Item::Task { key, .. } | Item::Sent { key, .. } | Item::BotSent { key, .. } | Item::Learned { key, .. } => {
-                key
-            }
+            Item::Task { key, .. }
+            | Item::Sent { key, .. }
+            | Item::BotSent { key, .. }
+            | Item::Learned { key, .. }
+            | Item::Routine { key, .. } => key,
             Item::User { event, .. }
             | Item::Assistant { event, .. }
             | Item::Notice(event)
@@ -105,7 +145,11 @@ impl Item {
     /// the log's.
     pub fn time(&self) -> &str {
         match self {
-            Item::Task { ts, .. } | Item::Sent { ts, .. } | Item::BotSent { ts, .. } | Item::Learned { ts, .. } => ts,
+            Item::Task { ts, .. }
+            | Item::Sent { ts, .. }
+            | Item::BotSent { ts, .. }
+            | Item::Learned { ts, .. }
+            | Item::Routine { ts, .. } => ts,
             Item::User { event, .. }
             | Item::Assistant { event, .. }
             | Item::Notice(event)
@@ -124,7 +168,11 @@ impl Item {
             | Item::Card(event)
             | Item::Report { event, .. }
             | Item::BotMessage { event, .. } => Some(event),
-            Item::Task { .. } | Item::Sent { .. } | Item::BotSent { .. } | Item::Learned { .. } => None,
+            Item::Task { .. }
+            | Item::Sent { .. }
+            | Item::BotSent { .. }
+            | Item::Learned { .. }
+            | Item::Routine { .. } => None,
         }
     }
 }
@@ -208,6 +256,11 @@ pub enum Row {
         key: String,
         items: Vec<Item>,
     },
+    /// The same thing happening to one routine, each time it did, never empty.
+    Routine {
+        key: String,
+        items: Vec<Item>,
+    },
 }
 
 impl Row {
@@ -215,7 +268,9 @@ impl Row {
     pub fn key(&self) -> &str {
         match self {
             Row::One(item) => item.key(),
-            Row::Talk { key, .. } | Row::Learned { key, .. } | Row::Started { key, .. } => key,
+            Row::Talk { key, .. } | Row::Learned { key, .. } | Row::Started { key, .. } | Row::Routine { key, .. } => {
+                key
+            }
         }
     }
 
@@ -223,7 +278,10 @@ impl Row {
     pub fn items(&self) -> &[Item] {
         match self {
             Row::One(item) => std::slice::from_ref(item),
-            Row::Talk { items, .. } | Row::Learned { items, .. } | Row::Started { items, .. } => items,
+            Row::Talk { items, .. }
+            | Row::Learned { items, .. }
+            | Row::Started { items, .. }
+            | Row::Routine { items, .. } => items,
         }
     }
 
@@ -361,6 +419,18 @@ pub fn items(events: &[Event], commands: &mut Commands) -> Vec<Item> {
                 commit: commit.clone(),
                 file: file.clone(),
                 undone: facts.undone.contains(&(commit.as_str(), file.path.as_str())),
+                ts: ts(),
+            })),
+            P::RoutineOutcome {
+                routine_id,
+                name,
+                outcome,
+                minutes,
+            } => items.extend(Fate::read(outcome, *minutes).map(|fate| Item::Routine {
+                key: event.id.clone(),
+                routine: routine_id.clone(),
+                name: name.clone(),
+                fate,
                 ts: ts(),
             })),
             P::TurnCompleted { final_text, .. } => {
@@ -508,7 +578,8 @@ fn command(input: &Value) -> Option<String> {
 /// Folds each uninterrupted run of messages between the bot and its tasks, of
 /// things it learned or of tasks it started into one row, the way a chat
 /// collapses a burst of messages to several people. Sorts never mix, and one
-/// lesson or one task stays a row of its own.
+/// lesson or one task stays a row of its own. A routine's run folds only onto
+/// the same thing happening to the same routine.
 ///
 /// `held` are the keys rows were drawn under before. A run keeps the one it had
 /// when an older page adds to its start, and with it the reader's place and
@@ -520,10 +591,21 @@ pub fn rows(items: Vec<Item>, held: &HashSet<String>) -> Vec<Row> {
         Item::Task { .. } => Some(2),
         _ => None,
     };
+    let joins = |run: &Item, item: &Item| match (run, item) {
+        (
+            Item::Routine { routine, fate, .. },
+            Item::Routine {
+                routine: other,
+                fate: how,
+                ..
+            },
+        ) => routine == other && fate == how,
+        _ => sort(item).is_some() && sort(run) == sort(item),
+    };
     let mut runs: Vec<Vec<Item>> = Vec::new();
     for item in items {
         match runs.last_mut() {
-            Some(run) if sort(&item).is_some() && sort(&run[0]) == sort(&item) => run.push(item),
+            Some(run) if joins(&run[0], &item) => run.push(item),
             _ => runs.push(vec![item]),
         }
     }
@@ -534,6 +616,7 @@ pub fn rows(items: Vec<Item>, held: &HashSet<String>) -> Vec<Row> {
             (Item::Report { .. } | Item::Sent { .. }, _) => Row::Talk { key, items },
             (Item::Learned { .. }, 2..) => Row::Learned { key, items },
             (Item::Task { .. }, 2..) => Row::Started { key, items },
+            (Item::Routine { .. }, _) => Row::Routine { key, items },
             _ => Row::One(items.remove(0)),
         }
     };

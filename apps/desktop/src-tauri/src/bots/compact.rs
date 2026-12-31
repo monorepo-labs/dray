@@ -89,7 +89,8 @@ fn threshold(harness: Harness, max: Option<u64>, tokens: Option<u64>) -> Option<
 /// What a chat's log says about compacting it.
 #[derive(Debug, PartialEq)]
 struct Reading {
-    /// When anything last happened in the chat.
+    /// When anything last happened in the chat. A routine's outcome is not the
+    /// chat's doing, and one failing every half hour would never let it idle.
     last: Option<chrono::DateTime<chrono::Utc>>,
     /// A compaction is the newest thing the chat did, whoever asked for it:
     /// this idle stretch has had its one.
@@ -113,7 +114,8 @@ fn is_activity(payload: &AgentEventPayload) -> bool {
 /// `used` on what it kept, else the newest turn's window does.
 fn read(events: &[AgentEvent]) -> Reading {
     let last = events
-        .last()
+        .iter()
+        .rfind(|e| !matches!(e.payload, AgentEventPayload::RoutineOutcome { .. }))
         .and_then(|e| chrono::DateTime::parse_from_rfc3339(&e.ts).ok())
         .map(|t| t.with_timezone(&chrono::Utc));
     let mut reading = Reading { last, compacted: false, used: None, max: None };
@@ -273,6 +275,21 @@ mod tests {
         assert_eq!(reading.used, Some(300_000));
         assert!(!due(Harness::ClaudeCode, &reading, at("2026-11-29T10:40:00Z"), None, None));
         assert!(due(Harness::ClaudeCode, &reading, at("2026-11-29T10:51:00Z"), None, None));
+    }
+
+    #[test]
+    fn a_routine_that_keeps_failing_does_not_keep_a_chat_awake() {
+        let mut events = chat(300_000, 1_000_000);
+        for (seq, ts) in [(4, "2026-11-29T10:30:00Z"), (5, "2026-11-29T10:50:30Z")] {
+            let outcome = AgentEventPayload::RoutineOutcome {
+                routine_id: "r".into(),
+                name: "Morning scan".into(),
+                outcome: "failed".into(),
+                minutes: None,
+            };
+            events.push(event(seq, ts, outcome));
+        }
+        assert!(due(Harness::ClaudeCode, &read(&events), at("2026-11-29T10:51:00Z"), None, None));
     }
 
     #[test]
