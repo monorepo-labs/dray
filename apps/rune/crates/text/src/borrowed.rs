@@ -34,7 +34,7 @@ pub fn media_kind(path: &str) -> Option<MediaKind> {
     }
     match extension.to_ascii_lowercase().as_str() {
         "png" | "jpg" | "jpeg" | "gif" | "webp" => Some(MediaKind::Image),
-        "mp4" | "m4v" | "mov" | "webm" => Some(MediaKind::Video),
+        "mp4" | "m4v" | "mov" | "webm" | "mkv" | "avi" | "m4a" => Some(MediaKind::Video),
         _ => None,
     }
 }

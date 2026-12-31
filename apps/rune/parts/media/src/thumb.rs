@@ -34,7 +34,7 @@ pub fn waiting(app: &App, corner: f32) -> El {
 pub fn film(app: &App, of: &str, item: &Shown, corner: f32) -> El {
     let (clips, key) = (&state(app).clips, clip_key(of, &item.src));
     let view = clips.view(&key);
-    let ready = clips.broken(&item.src) || view.as_ref().is_some_and(|v| v.natural.is_some());
+    let ready = clips.broken(&item.src) || view.as_ref().is_some_and(|v| v.sound || v.natural.is_some());
     let frame = view.map(|v| v.on(el().w_full().h_full(), SurfaceFit::Fill, corner));
     let mark = backing(el())
         .size(24.0, 24.0)

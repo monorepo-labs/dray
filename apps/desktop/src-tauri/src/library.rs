@@ -238,7 +238,7 @@ pub async fn remove_bot(bot_id: &str) -> Result<()> {
 const SHOWN: &[&str] = &[
     "md", "markdown", "mdx", "txt", "pdf", "doc", "docx", "rtf", "odt", "pages", // documents
     "png", "jpg", "jpeg", "gif", "webp", "svg", "avif", "heic", "bmp", "ico", // images
-    "mp4", "mov", "webm", "mkv", "m4v", "avi", // videos
+    "mp4", "mov", "webm", "mkv", "m4v", "avi", "m4a", // videos
 ];
 
 fn shown(path: &Path) -> bool {

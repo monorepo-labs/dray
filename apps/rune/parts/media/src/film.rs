@@ -9,10 +9,11 @@ pub use stand_in::{Player, opened};
 
 use rune::{El, SurfaceFit};
 #[cfg(test)]
-pub use stand_in::{NEEDS_FRAME, bring, has_frame, rest, run_on};
+pub use stand_in::{NEEDS_FRAME, bring, has_frame, may_be_sound, open, open_sound, rest, run_on, sound};
+#[cfg(not(test))]
 use ui_pictures::Clip;
 #[cfg(not(test))]
-pub use ui_pictures::{NEEDS_FRAME, bring, has_frame, rest, run_on};
+pub use ui_pictures::{NEEDS_FRAME, bring, has_frame, may_be_sound, rest, run_on, sound};
 
 /// Whether both are handles on one player.
 #[cfg(not(test))]
@@ -30,9 +31,10 @@ pub fn open(clip: Clip) -> Player {
     clip.player()
 }
 
-#[cfg(test)]
-pub fn open(_: Clip) -> Player {
-    Player::new()
+/// A player of the sound of a file that has no picture.
+#[cfg(not(test))]
+pub fn open_sound(clip: Clip) -> Player {
+    clip.sound()
 }
 
 /// `e` with the player's picture in it.
@@ -52,10 +54,10 @@ mod stand_in {
     use std::cell::Cell;
     use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
-    use rune::{PlayerState, Waker};
+    use rune::{MediaSource, PlayerState, Waker};
 
     use ui_base::App;
-    use ui_pictures::{Rest, Rested};
+    use ui_pictures::{Clip, Rest, Rested};
 
     const LENGTH: f64 = 2.0;
     const SIZE: (u32, u32) = (640, 360);
@@ -78,6 +80,38 @@ mod stand_in {
         /// GStreamer's pipeline, which plays on past the end until it is paused.
         turning: bool,
         framed: bool,
+        /// Whether its file has a picture this machine can play.
+        pictured: bool,
+        /// It is a player of sound.
+        heard: bool,
+    }
+
+    /// One of a video, which finds no picture in a file named `sound…` or `unknown…`.
+    pub fn open(clip: Clip) -> Player {
+        let player = Player::new();
+        if let Clip::Source(MediaSource::File(path)) = clip {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let pictured = !name.starts_with("sound") && !name.starts_with("unknown");
+            let mut tape = player.tape();
+            (tape.pictured, tape.framed) = (pictured, pictured);
+        }
+        player
+    }
+
+    pub fn open_sound(clip: Clip) -> Player {
+        let player = open(clip);
+        player.tape().heard = true;
+        player
+    }
+
+    pub fn may_be_sound(player: &Player) -> bool {
+        let tape = player.tape();
+        !tape.pictured && !tape.heard
+    }
+
+    pub fn sound(app: &mut App, path: &str, _: &Player, then: impl FnOnce(&mut App, Option<Player>)) {
+        let player = path.contains("/sound").then(|| open_sound(Clip::Source(path.into())));
+        then(app, player);
     }
 
     pub fn has_frame(player: &Player) -> bool {
@@ -113,7 +147,13 @@ mod stand_in {
                 at: 0.0,
                 turning: false,
                 framed: true,
+                pictured: true,
+                heard: false,
             })))
+        }
+
+        pub fn is_sound(&self) -> bool {
+            self.tape().heard
         }
 
         fn tape(&self) -> MutexGuard<'_, Tape> {
@@ -186,7 +226,7 @@ mod stand_in {
         }
 
         pub fn natural_size(&self) -> Option<(u32, u32)> {
-            Some(SIZE)
+            self.tape().pictured.then_some(SIZE)
         }
 
         pub fn set_muted(&self, _: bool) {}

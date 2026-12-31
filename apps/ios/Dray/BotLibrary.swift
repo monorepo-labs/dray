@@ -77,7 +77,7 @@ func libraryKind(_ path: String) -> LibraryKind {
     case "md", "markdown", "mdx", "pdf", "doc", "docx", "rtf", "odt", "pages": .doc
     case "txt", "log", "csv", "tsv": .text
     case "png", "jpg", "jpeg", "gif", "webp", "svg", "avif", "heic", "bmp", "ico": .image
-    case "mp4", "mov", "webm", "mkv", "m4v", "avi": .video
+    case "mp4", "mov", "webm", "mkv", "m4v", "avi", "m4a": .video
     default: .file
     }
 }

@@ -39,6 +39,8 @@ pub struct Video {
     failed: Option<String>,
     /// Asked the server why it failed, and not yet told.
     asking: bool,
+    /// Showed no picture, and its file is being asked whether it has one.
+    listening: bool,
     started: bool,
     ticking: bool,
     drag: Option<Spot>,
@@ -91,6 +93,7 @@ pub fn make(app: &mut App, key: &str, path: &str, at: &str) {
         player: None,
         failed: None,
         asking: false,
+        listening: false,
         started: false,
         ticking: false,
         drag: None,
@@ -105,24 +108,27 @@ pub fn make(app: &mut App, key: &str, path: &str, at: &str) {
 }
 
 fn opened(app: &mut App, key: &str, path: &str, at: &str, clip: Result<Clip, String>) {
-    let handle = app.handle();
     let waits = |v: &&mut Video| v.path == at && v.player.is_none() && v.failed.is_none();
-    let Some(video) = of(app, key, path).filter(waits) else {
+    if of(app, key, path).filter(waits).is_none() {
         return;
-    };
-    let clip = match clip {
-        Ok(clip) => clip,
-        Err(e) => return ask(app, key, path, e),
-    };
-    let player = clip.player();
+    }
+    match clip {
+        Ok(clip) => ready(app, key, path, clip.player()),
+        Err(e) => ask(app, key, path, e),
+    }
+}
+
+/// Puts `player` in the tab.
+fn ready(app: &mut App, key: &str, path: &str, player: Player) {
     player.set_muted(false);
-    if let Some(handle) = handle {
+    if let Some(handle) = app.handle() {
         let (key, path) = (key.to_string(), path.to_string());
         player.set_waker(Arc::new(move || {
             let (key, path) = (key.clone(), path.clone());
             handle.update(move |app, _| check(app, &key, &path));
         }));
     }
+    let Some(video) = of(app, key, path) else { return };
     video.player = Some(player);
     check(app, key, path);
 }
@@ -135,9 +141,41 @@ fn of<'a>(app: &'a mut App, key: &str, path: &str) -> Option<&'a mut Video> {
 }
 
 fn check(app: &mut App, key: &str, path: &str) {
-    let state = of(app, key, path).filter(|v| !v.asking);
-    let state = state.and_then(|v| Some(v.player.as_ref()?.state()));
-    if let Some(PlayerState::Failed(e)) = state {
+    let Some(video) = of(app, key, path).filter(|v| !v.asking && !v.listening) else {
+        return;
+    };
+    let Some(player) = video.player.clone() else { return };
+    if ui_pictures::may_be_sound(&player) {
+        video.listening = true;
+        return listen(app, key, path, player);
+    }
+    failing(app, key, path, &player);
+}
+
+/// Plays the file's sound where it has no picture, or says why nothing plays.
+fn listen(app: &mut App, key: &str, path: &str, silent: Player) {
+    let Some(at) = of(app, key, path).map(|v| v.path.clone()) else {
+        return;
+    };
+    let (key, path, was) = (key.to_string(), path.to_string(), silent.clone());
+    ui_pictures::sound(app, &at.clone(), &silent, move |app, player| {
+        let Some(video) = of(app, &key, &path).filter(|v| v.listening && v.path == at) else {
+            return;
+        };
+        video.listening = false;
+        let Some(player) = player else {
+            return failing(app, &key, &path, &was);
+        };
+        let plays = was.is_playing();
+        ready(app, &key, &path, player);
+        if plays {
+            toggle(app, &key, &path);
+        }
+    });
+}
+
+fn failing(app: &mut App, key: &str, path: &str, player: &Player) {
+    if let PlayerState::Failed(e) = player.state() {
         // The reader is told only that it won't play here, so this is the one place that says why.
         log::warn!("{path} would not play: {e}");
         ask_why(app, key, path);
@@ -270,15 +308,18 @@ pub fn player(key: &str, path: &str, video: &Video, pane: f32) -> El {
     let (w, h) = (w as f32, h as f32);
     let shown = if pane > 0.0 { w.min(pane) } else { w };
     let (press, keys) = (owned(key, path), owned(key, path));
+    let screen = match player.is_audio() {
+        true => col(),
+        false => col().video(player, SurfaceFit::Fit),
+    };
     ground.child(
-        col()
+        screen
             .key("video")
             .role("group")
             .label(path)
             .size(shown, h * shown / w)
             .focusable(true)
             .no_focus_ring()
-            .video(player, SurfaceFit::Fit)
             .on_press(move |app: &mut App| toggle(app, &press.0, &press.1))
             .on_key(move |app: &mut App, event, _| {
                 match &event.key {

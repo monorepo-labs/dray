@@ -519,6 +519,66 @@ fn a_path_that_holds_no_video_draws_nothing() {
 }
 
 #[test]
+fn a_file_of_sound_alone_plays_with_the_same_controls() {
+    let mut w = window(|app| {
+        setup(app);
+        app.stage((720.0, 460.0), |app| {
+            col().children(app.draw(Place::Player("m", &[item("sound.mp4")], 0)))
+        });
+    });
+    wait(&mut w);
+    let key = format!("player/m/{}", item("sound.mp4").src);
+    let sounds = |w: &Window| Some(w.state.part::<State>()?.clips.player(&key)?.is_sound());
+    assert_eq!(sounds(&w), Some(true));
+    for control in ["play", "seek", "Full screen"] {
+        assert!(w.find(control).is_some(), "{control}");
+    }
+    click(&mut w, "play");
+    assert_eq!(plays(&w, &key), Some(true));
+    run(&mut w, &key, 0.5);
+    click(&mut w, "Pause");
+    // Out of view it needs no player, and back in view it goes on from there.
+    let laid = |w: &mut Window, y| {
+        crate::clips::laid_out(&mut w.state, &key, [0.0, y, 600.0, 150.0], (600.0, 300.0), 1.0);
+    };
+    laid(&mut w, 9000.0);
+    assert_eq!(sounds(&w), None);
+    laid(&mut w, 0.0);
+    assert_eq!(sounds(&w), Some(true));
+    assert_eq!(w.state.part::<State>().unwrap().clips.times(&key), (0.5, 2.0));
+}
+
+#[test]
+fn a_picture_this_machine_cannot_play_is_not_passed_off_as_sound() {
+    let mut w = window(|app| {
+        setup(app);
+        app.stage((720.0, 460.0), |app| {
+            col().children(app.draw(Place::Player("m", &[item("unknown.mp4")], 0)))
+        });
+    });
+    wait(&mut w);
+    assert!(w.find("video").is_none());
+    let clips = &w.state.part::<State>().unwrap().clips;
+    assert!(clips.broken(&item("unknown.mp4").src));
+}
+
+#[test]
+fn a_thumbnail_of_sound_keeps_no_player_and_stops_waiting() {
+    let mut w = window(|app| {
+        setup(app);
+        app.stage((200.0, 200.0), |app| {
+            let thumb = app.draw(Place::Thumb(&item("sound.mp4")));
+            el().size(96.0, 96.0).children(thumb)
+        });
+    });
+    wait(&mut w);
+    let clips = &w.state.part::<State>().unwrap().clips;
+    let key = crate::thumb::clip_key("thumb", &item("sound.mp4").src);
+    assert!(clips.player(&key).is_none());
+    assert!(clips.view(&key).is_some_and(|view| view.sound));
+}
+
+#[test]
 fn a_seek_lands_where_the_reader_let_go() {
     let mut w = window(alone);
     wait(&mut w);

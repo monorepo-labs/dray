@@ -494,11 +494,13 @@ async fn looks_binary(path: &str) -> bool {
     file.take(8000).read_to_end(&mut head).await.is_ok() && head.contains(&0)
 }
 
-/// The containers WKWebView plays. By extension, as images are.
+/// What the clients open in a player, sound alone included. By extension, as images are.
 fn is_video(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
-        .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "mp4" | "m4v" | "mov" | "webm"))
+        .is_some_and(|e| {
+            matches!(e.to_ascii_lowercase().as_str(), "mp4" | "m4v" | "mov" | "webm" | "mkv" | "avi" | "m4a")
+        })
 }
 
 /// The image types this view draws.

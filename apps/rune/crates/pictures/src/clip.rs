@@ -33,6 +33,14 @@ impl Clip {
         }
     }
 
+    /// A player of its sound, for one with no picture.
+    pub fn sound(self) -> Player {
+        match self {
+            Clip::Source(source) => Player::audio(source),
+            Clip::Request(url, token) => Player::request(url).header("Authorization", token).audio(),
+        }
+    }
+
     /// A player of its picture alone.
     pub(crate) fn silent(self) -> Player {
         match self {
