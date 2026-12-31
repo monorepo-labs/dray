@@ -13,6 +13,8 @@ mod jump;
 mod live;
 mod note;
 #[cfg(test)]
+mod picture_tests;
+#[cfg(test)]
 mod prompt_tests;
 mod rows;
 mod said;

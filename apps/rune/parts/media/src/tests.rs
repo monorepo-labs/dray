@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
-use rune::{Key, KeyEvent, Mods, Runtime, Tx, col, el};
+use rune::{El, Key, KeyEvent, Mods, Runtime, Tx, col, el};
 use ui_base::{Action, App, Page, Part, Picture, Place, Shown, Value, fixture, json, offscreen};
 
 use crate::{Media, State};
@@ -349,6 +349,29 @@ fn a_recording_written_late_plays_on_the_next_look() {
     crate::clips::mount(&mut w.state, &inline(), &item(CLIP).src);
     wait(&mut w);
     assert_eq!(plays(&w, &inline()), Some(false));
+}
+
+/// As the window over a running turn draws its rows: laid out far below, and moved `up`.
+fn moved_up(app: &App, up: f32) -> El {
+    let player = app.draw(Place::Player("m", &[item(CLIP)], 0));
+    let rows = col().absolute(0.0, 0.0).w_full().pt(3000.0).offset(0.0, -up);
+    el().size(720.0, 460.0).clip_rounded(0.0).child(rows.children(player))
+}
+
+#[test]
+fn a_recording_is_where_it_is_drawn_not_where_it_is_laid_out() {
+    let mut w = window(|app| {
+        setup(app);
+        app.stage((720.0, 460.0), |app| moved_up(app, 3000.0));
+    });
+    wait(&mut w);
+    assert_eq!(plays(&w, &inline()), Some(false), "in view");
+    let mut w = window(|app| {
+        setup(app);
+        app.stage((720.0, 460.0), |app| moved_up(app, 0.0));
+    });
+    wait(&mut w);
+    assert_eq!(plays(&w, &inline()), None, "far under it");
 }
 
 #[test]
