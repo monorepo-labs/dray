@@ -122,8 +122,9 @@ impl Registry {
     }
 }
 
-/// One server's bridge, from challenge to drop.
-pub async fn serve<S>(relay: Arc<Relay>, ws: WebSocketStream<S>, key: Option<String>, peer: String, ip: String)
+/// One server's bridge, from challenge to drop. `pending` is the address's
+/// place among those still arriving, given back once it holds a bridge.
+pub async fn serve<S>(relay: Arc<Relay>, ws: WebSocketStream<S>, key: Option<String>, peer: String, ip: String, pending: limits::Held)
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -131,7 +132,7 @@ where
     let (mut sink, mut stream) = ws.split();
     let nonce = dray_relay::encode_key(&random::<32>());
     let challenge = Control::Challenge { protocol: dray_relay::PROTOCOL, nonce: nonce.clone() };
-    if sink.send(text(&challenge)).await.is_err() {
+    if !send(&mut sink, &challenge).await {
         return;
     }
     let attach = tokio::time::timeout(dray_relay::ATTACH_TIMEOUT, async {
@@ -147,7 +148,7 @@ where
     let (public_key, version) = match attach {
         Ok(Some(Control::Attach { protocol, key: public, signature, version })) => {
             if protocol != dray_relay::PROTOCOL {
-                let _ = sink.send(text(&refuse(codes::BAD_PROTOCOL, &format!("this relay speaks protocol {}", dray_relay::PROTOCOL)))).await;
+                send(&mut sink, &refuse(codes::BAD_PROTOCOL, &format!("this relay speaks protocol {}", dray_relay::PROTOCOL))).await;
                 return log!("bridge.refused", peer = peer, reason = "bad_protocol", protocol = protocol);
             }
             let verified = dray_relay::decode_key(&public).zip(dray_relay::decode_key(&signature)).filter(|(k, s)| {
@@ -158,7 +159,7 @@ where
             match verified {
                 Some((k, _)) => (k, version),
                 None => {
-                    let _ = sink.send(text(&refuse(codes::BAD_SIGNATURE, "the signature does not match the key"))).await;
+                    send(&mut sink, &refuse(codes::BAD_SIGNATURE, "the signature does not match the key")).await;
                     return log!("bridge.refused", peer = peer, reason = "bad_signature");
                 }
             }
@@ -168,32 +169,33 @@ where
     };
     let id = dray_relay::server_id(&public_key);
     if relay.draining.load(Ordering::SeqCst) {
-        let _ = sink.send(text(&refuse(codes::DRAINING, "this relay is restarting"))).await;
+        send(&mut sink, &refuse(codes::DRAINING, "this relay is restarting")).await;
         return log!("bridge.refused", id = id, peer = peer, reason = "draining");
     }
     // Checked after the signature, so the log names a real server.
     let Some(label) = relay.keys.label(key.as_deref()) else {
-        let _ = sink.send(text(&refuse(codes::NOT_ALLOWED, "this relay URL carries no key it knows"))).await;
+        send(&mut sink, &refuse(codes::NOT_ALLOWED, "this relay URL carries no key it knows")).await;
         return log!("bridge.refused", id = id, peer = peer, reason = "not_allowed");
     };
     let limits = &relay.limits;
     if limits.blocked.has(&id) {
-        let _ = sink.send(text(&refuse(codes::NOT_ALLOWED, "this server is blocked on this relay"))).await;
+        send(&mut sink, &refuse(codes::NOT_ALLOWED, "this server is blocked on this relay")).await;
         return log!("bridge.refused", id = id, peer = peer, reason = "blocked");
     }
     // Named keys are ours, so only the public share is metered.
     if label == "public" && !(limits.attach_ip.take(&ip) && limits.attach_server.take(&id)) {
-        let _ = sink.send(text(&refuse(codes::RATE_LIMITED, "attaching too often; trying again shortly"))).await;
+        send(&mut sink, &refuse(codes::RATE_LIMITED, "attaching too often; trying again shortly")).await;
         return log!("bridge.refused", id = id, peer = peer, reason = "rate_limited");
     }
     if relay.registry.counts().0 >= limits::BRIDGES {
-        let _ = sink.send(text(&refuse(codes::FULL, "this relay is full"))).await;
+        send(&mut sink, &refuse(codes::FULL, "this relay is full")).await;
         return log!("bridge.refused", id = id, peer = peer, reason = "full");
     }
     let Some(_per_ip) = limits.bridges_per_ip.hold(&ip) else {
-        let _ = sink.send(text(&refuse(codes::RATE_LIMITED, "too many servers from this address"))).await;
+        send(&mut sink, &refuse(codes::RATE_LIMITED, "too many servers from this address")).await;
         return log!("bridge.refused", id = id, peer = peer, reason = "too_many_bridges_ip");
     };
+    drop(pending);
 
     let (control_tx, mut control_rx) = mpsc::unbounded_channel::<Control>();
     let (data_tx, mut data_rx) = mpsc::channel::<Ordered>(64);
@@ -304,6 +306,12 @@ fn certify(relay: &Arc<Relay>, id: &str, ip: &str, csr: String, reply: mpsc::Unb
         };
         let _ = reply.send(answer);
     });
+}
+
+/// Sends one control before a bridge has its writer. `false` where the server
+/// is gone or has not read it within [`SEND`](crate::visitor::SEND).
+async fn send(sink: &mut (impl futures_util::Sink<Message> + Unpin), c: &Control) -> bool {
+    matches!(tokio::time::timeout(crate::visitor::SEND, sink.send(text(c))).await, Ok(Ok(())))
 }
 
 fn text(c: &Control) -> Message {

@@ -114,7 +114,9 @@ restart forgives everyone. An IPv6 address counts by its /64.
 | What | Limit | Against |
 |---|---|---|
 | Connections on 443, all together | 40,000 | file descriptors (65,536) |
-| Connections from one address still before their ClientHello | 32 (each 10s at most) | slow-handshake floods |
+| Connections from one address not yet a visitor or a bridge | 32 (each step 10s at most) | connections that never finish arriving |
+| Connections on 80, all together | 4,096 (each 10s at most) | memory, file descriptors |
+| Connections on 80 from one address | 64 | one host taking them all |
 | Bridges, all together | 15,000 | memory, ~100 KB each |
 | Bridges from one address | 100 | one host filling the relay |
 | Attaches from one address | 60 at once, then 1 a second | reconnect loops, scans for ids |
