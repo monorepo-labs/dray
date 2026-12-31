@@ -72,6 +72,7 @@ const ASLEEP: &str = "that tab's page isn't loaded";
 const TAB_GONE: &str = "the tab closed before it answered";
 const ENGINE_GONE: &str = "the browser stopped before it answered";
 const NO_ANSWER: &str = "Chromium did not answer";
+const CRASHED: &str = "the page crashed";
 const NOT_PUBLISHED: &str = "this build has no browser engine";
 const NOT_OURS: &str = "the browser engine isn't Dray's build";
 
@@ -120,6 +121,36 @@ struct Tab {
     listened: bool,
     /// An extension filled its page, which is kept from agents since.
     filled: bool,
+    crash: Crash,
+}
+
+/// Whether a tab's page crashed and nothing has taken its place.
+#[derive(Default)]
+struct Crash {
+    now: bool,
+    /// The page has a document since. The engine goes on saying it crashed until one from the network
+    /// has loaded, which `about:blank` never is.
+    outlived: bool,
+}
+
+impl Crash {
+    /// The engine's word for it, among the reasons a page shows no document.
+    const WHY: &str = "page_crashed";
+
+    /// One of the page's events, all of them in the order they happened.
+    fn hear(&mut self, method: &str, params: &Value) {
+        match method {
+            "Page.frameNavigated" if params["frame"]["parentId"].is_null() => self.outlived = true,
+            "Inspector.targetCrashed" => self.outlived = false,
+            _ => {}
+        }
+    }
+
+    fn read(&mut self, error: Option<&str>) {
+        let said = error == Some(Self::WHY);
+        self.outlived &= said;
+        self.now = said && !self.outlived;
+    }
 }
 
 struct Call {
@@ -431,6 +462,7 @@ impl Pages {
                 up: false,
                 listened: false,
                 filled: false,
+                crash: Crash::default(),
             },
         );
         tab
@@ -460,6 +492,7 @@ impl Pages {
                 up: false,
                 listened: false,
                 filled: false,
+                crash: Crash::default(),
             },
         );
         Ok(tab)
@@ -474,6 +507,17 @@ impl Pages {
     /// A tab as it stands: address, title, favicon, loading, history, error.
     pub fn tab(&self, tab: u64) -> Option<&BrowserTab> {
         self.host.tab(tab)
+    }
+
+    /// Whether a tab's page crashed, until the tab has another document.
+    pub fn crashed(&self, tab: u64) -> bool {
+        self.open.get(&tab).is_some_and(|t| t.crash.now)
+    }
+
+    /// Why a tab shows no page. The engine says a page crashed for longer than it has.
+    pub fn error(&self, tab: u64) -> Option<String> {
+        let error = self.host.tab(tab)?.load_error.clone();
+        error.filter(|why| why != Crash::WHY || self.crashed(tab))
     }
 
     /// The tab that opened this one, while both are open.
@@ -641,6 +685,10 @@ impl Pages {
 
     fn live(&self, tab: u64) -> Result<(), String> {
         let t = self.host.tab(tab).ok_or(NO_TAB)?;
+        // It would answer once it is loaded again, if ever.
+        if self.crashed(tab) {
+            return Err(CRASHED.into());
+        }
         if t.has_engine_tab() && t.engine_confirmed() {
             Ok(())
         } else {
@@ -728,6 +776,9 @@ impl Pages {
                 }
                 continue;
             }
+            if let Some(tab) = self.open.get_mut(&said.tab_id) {
+                tab.crash.hear(&said.method, &said.params);
+            }
             events.push(Event::Said {
                 tab: said.tab_id,
                 method: said.method,
@@ -771,6 +822,7 @@ impl Pages {
         for (id, tab) in &mut self.open {
             let page = self.host.tab(*id).filter(|t| t.has_engine_tab());
             tab.up = page.is_some_and(|t| tab.up || t.engine_confirmed() && !t.loading);
+            tab.crash.read(page.and_then(|t| t.load_error.as_deref()));
         }
         self.listen();
         for (tab, call) in std::mem::take(&mut self.early) {
@@ -949,6 +1001,7 @@ impl Pages {
             let reply = match self.host.take_cdp_response(id) {
                 Some(reply) => reply.map_err(|e| said(&e)),
                 None if call.lost => Err(ENGINE_GONE.into()),
+                None if self.crashed(call.tab) => Err(CRASHED.into()),
                 None if self.live(call.tab).is_err() => Err(TAB_GONE.into()),
                 None if call.since.elapsed() > ANSWER_WAIT => Err(NO_ANSWER.into()),
                 None => continue,
@@ -1277,6 +1330,39 @@ pub(crate) fn dir_size(dir: &Path) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_crash_lasts_until_the_tab_has_another_document() {
+        let (died, moved) = ("Inspector.targetCrashed", "Page.frameNavigated");
+        let main = json!({ "frame": {} });
+        let mut crash = Crash::default();
+        let mut poll = |heard: &[&str], error: Option<&str>| {
+            heard.iter().for_each(|method| crash.hear(method, &main));
+            crash.read(error);
+            crash.now
+        };
+        let said = Some(Crash::WHY);
+        assert!(!poll(&[moved], None));
+        assert!(!poll(&[], Some("net::ERR_FAILED")));
+        // Told of apart, whichever comes first.
+        assert!(!poll(&[died], None));
+        assert!(poll(&[], said));
+        assert!(poll(&[], said), "it is loading again");
+        // The engine says so still, for as long as the page is up.
+        assert!(!poll(&[moved], said));
+        assert!(!poll(&[], said));
+        assert!(poll(&[died], said), "it crashed again");
+        assert!(poll(&[moved, died], said), "and as soon as it was back");
+        assert!(!poll(&[moved], None));
+        assert!(poll(&[], said), "a crash nobody heard");
+        assert!(!poll(&[], None), "another engine took over");
+
+        let mut crash = Crash::default();
+        crash.read(said);
+        crash.hear(moved, &json!({ "frame": { "parentId": "1" } }));
+        crash.read(said);
+        assert!(crash.now, "only a frame in it moved");
+    }
 
     #[test]
     fn a_film_keeps_the_clock_running_and_a_caret_does_not() {

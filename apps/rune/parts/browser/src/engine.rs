@@ -592,7 +592,8 @@ impl Engine {
             loading: now.loading || now.has_engine_tab() && !now.engine_confirmed(),
             can_go_back: now.can_go_back,
             can_go_forward: now.can_go_forward,
-            error: now.load_error.clone(),
+            error: self.pages.error(page),
+            crashed: self.pages.crashed(page),
             refused: now.refusal.clone(),
         };
         let (settled, url) = (!seen.loading, seen.url.clone());

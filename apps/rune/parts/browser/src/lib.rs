@@ -410,7 +410,7 @@ fn pane(app: &App, pane: &Pane) -> El {
     let w = app.part::<Web>().unwrap_or(&none);
     let tab = w.current(pane);
     let gone = calls::stopped(app, pane);
-    let shown = tab.filter(|_| gone.is_none());
+    let shown = tab.filter(|t| gone.is_none() && !t.crashed);
     let main = pane.tab.is_none();
     let mut stage = col().key("stage").grow(1.0).min_h(0.0).w_full();
     stage = match (tab, &gone) {
@@ -423,6 +423,7 @@ fn pane(app: &App, pane: &Pane) -> El {
         ),
         (None, _) => stage.child(start::start(app, pane)),
         (Some(tab), Some(gone)) => stage.child(stopped::stopped(app, w, pane, tab, gone)),
+        (Some(tab), None) if tab.crashed => stage.child(stopped::crashed(app, pane, tab)),
         (Some(tab), None) => {
             let page = app
                 .draw(Place::WebPage(&pane.session, tab.id))

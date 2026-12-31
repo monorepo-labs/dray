@@ -1,10 +1,12 @@
 //! The page a stopped dev server leaves, in place of Chromium's: whose it was,
 //! where it ran and since when, a way to ask for it back, and what still runs.
+//! And the one a crash leaves, in place of the page's last picture.
 
-use rune::{El, TextStyle, col, icon, row, text};
+use rune::{El, Icon, TextStyle, col, icon, row, text};
 use ui_base::faces::Face;
 use ui_base::icons::lucide;
 use ui_base::kit::{Button, Size, Variant, spinner};
+use ui_base::theme::Theme;
 use ui_base::{App, type_};
 
 use crate::calls::{self, Owner, web};
@@ -106,22 +108,8 @@ pub fn stopped(app: &App, w: &Web, pane: &Pane, tab: &Tab, gone: &Stopped) -> El
         Some(Ask::Failed(why)) => Some(ui(why.clone(), c.destructive).wrap().align(rune::Align::Center)),
         _ => None,
     };
-    let title = TextStyle {
-        line_height: 24.0,
-        ..TextStyle::new(16.0, 500.0)
-    };
-    let answer = col()
-        .items_center()
-        .gap(8.0)
-        .max_w_full()
-        .child(icon(&lucide::UNPLUG, 24.0).color(muted))
-        .child(
-            text(format!("Nothing is answering on localhost:{port}"))
-                .font(title)
-                .color(c.foreground)
-                .wrap()
-                .align(rune::Align::Center),
-        )
+    let title = format!("Nothing is answering on localhost:{port}");
+    let answer = answer(look, &lucide::UNPLUG, title)
         .child(facts)
         .child(row().pt(4.0).gap(8.0).children(ask).child(retry))
         .children(error);
@@ -147,7 +135,35 @@ pub fn stopped(app: &App, w: &Web, pane: &Pane, tab: &Tab, gone: &Stopped) -> El
     crate::start::page(format!("stopped/{browser}/{id}"), column).fill(c.card)
 }
 
-fn button(look: &ui_base::theme::Theme, key: &str, label: &str, variant: Variant, busy: bool, off: bool) -> El {
+pub const CRASHED: &str = "This page crashed";
+
+/// A crashed page's place, until the tab has another document.
+pub fn crashed(app: &App, pane: &Pane, tab: &Tab) -> El {
+    let look = app.look();
+    let again = pane.clone();
+    let reload = button(look, "reload", "Reload", Variant::Outline, tab.loading, tab.loading)
+        .hover_fill(tool_wash(look))
+        .on_press(move |app: &mut App| calls::navigate(app, &again, "reload"));
+    let answer = answer(look, &lucide::TRIANGLE_ALERT, CRASHED.into()).child(row().pt(4.0).child(reload));
+    crate::start::page(format!("crashed/{}/{}", pane.session, tab.id), answer).fill(look.c.card)
+}
+
+/// What happened to the page, under its mark.
+fn answer(look: &Theme, glyph: &'static Icon, title: String) -> El {
+    let font = TextStyle {
+        line_height: 24.0,
+        ..TextStyle::new(16.0, 500.0)
+    };
+    let title = text(title).font(font).color(look.c.foreground);
+    col()
+        .items_center()
+        .gap(8.0)
+        .max_w_full()
+        .child(icon(glyph, 24.0).color(look.c.muted_foreground))
+        .child(title.wrap().align(rune::Align::Center))
+}
+
+fn button(look: &Theme, key: &str, label: &str, variant: Variant, busy: bool, off: bool) -> El {
     let ink = match variant {
         Variant::Default => look.c.button_primary_foreground,
         _ => look.c.foreground,

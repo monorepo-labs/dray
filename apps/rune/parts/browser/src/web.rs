@@ -34,6 +34,8 @@ pub struct Tab {
     pub can_go_forward: bool,
     /// The main frame's last load failure, in Chromium's own words.
     pub error: Option<String>,
+    /// Its page crashed, and no other has come up since.
+    pub crashed: bool,
     /// The colour at the top of the page, `rgb(r, g, b)`, once it has loaded.
     pub background: Option<String>,
 }
@@ -693,9 +695,9 @@ impl Web {
     }
 
     /// The colour `tab`'s page shows, which its tab and URL row wear. None under
-    /// a stopped server's page: Chromium's error page reports its own.
+    /// a stopped server's page, Chromium's error page reporting its own, nor under a crashed one.
     pub fn colour(&self, tab: &Tab) -> Option<[u8; 3]> {
-        if self.stopped(tab, None, 0).is_some() {
+        if tab.crashed || self.stopped(tab, None, 0).is_some() {
             return None;
         }
         Some(rgb(tab.background.as_deref()?))
@@ -705,6 +707,7 @@ impl Web {
     pub fn label(&self, tab: &Tab) -> String {
         match self.stopped(tab, None, 0) {
             Some(gone) => format!("localhost:{}", gone.port),
+            None if tab.crashed => crate::stopped::CRASHED.into(),
             None if tab.error.is_some() => "Can't reach page".into(),
             None if tab.title.is_empty() => host_of(&tab.url),
             None => tab.title.clone(),
