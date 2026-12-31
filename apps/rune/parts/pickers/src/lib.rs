@@ -52,7 +52,7 @@ impl Part for Pickers {
     fn draw(&self, place: Place, app: &App) -> Option<El> {
         match place {
             Place::ComposerModel(_) => Some(model::picker(app, For::Composer)),
-            Place::ModelPicker(signed_out) => Some(model::picker(app, For::Bot(signed_out.to_vec()))),
+            Place::ModelPicker(server, out) => Some(model::picker(app, For::Bot(server.into(), out.to_vec()))),
             Place::StartModel(pick, server) => Some(model::picker(app, For::Start(pick.clone(), server.into()))),
             Place::ComposerStance(_) => stance::picker(app),
             Place::AgentUpdate => updates::line(app),

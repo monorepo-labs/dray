@@ -415,6 +415,22 @@ fn a_missing_agent_is_installed_before_its_login() {
 }
 
 #[test]
+fn claude_is_installed_only_where_the_machine_said_it_lacks_it() {
+    let lacking = || json!([{ "harness": "claude_code", "available": false, "label": "Claude Code" }]);
+    let mut app = app();
+    app.store.land_agents_of(LOCAL, lacking());
+    sign_in(&mut app, SignInAgent::Claude);
+    assert!(!waiting().contains(&"agent_login_start".into()));
+    answer(&mut app, "agent_availability", Ok(lacking()));
+    assert_eq!(
+        answer(&mut app, "install_agent", Err(json!("unknown command install_agent"))),
+        json!({ "harness": "claude_code" })
+    );
+    let old = Some(Failure::TooOld { server: LOCAL.into() });
+    assert_eq!(dialog::dialog(&mut app, "t").unwrap().error, old);
+}
+
+#[test]
 fn an_install_that_fails_stops_there() {
     let mut app = app();
     sign_in(&mut app, SignInAgent::Grok);
