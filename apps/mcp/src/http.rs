@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use dray_certs::Slot;
+use dray_certs::{ip_key, Counts, Held, Slot};
 use dray_mcp::wire;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
@@ -52,6 +52,10 @@ const BAD_TOKENS: u32 = 300;
 const MINUTE: Duration = Duration::from_secs(60);
 /// Connections open at once, servers' lines aside: hyper lets go of those.
 const AT_ONCE: usize = 8192;
+/// Of those, how many one address may hold that have not signed in yet. High,
+/// as one cloud assistant's users share a few addresses: each is signed in, and
+/// off this count, moments after it connects.
+const ARRIVING: usize = 1024;
 /// Servers' lines held at once: past it a new server is told to try again, so
 /// open files (`LimitNOFILE`, 65,536) are left for calls.
 const LINES: usize = 40_000;
@@ -115,10 +119,30 @@ impl Service {
     }
 }
 
+/// Who is on a connection, and its place among those its address holds that
+/// have yet to sign in.
+struct Caller {
+    ip: IpAddr,
+    arriving: Mutex<Option<Held>>,
+}
+
+impl Caller {
+    fn signed_in(&self) {
+        self.arriving.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
+}
+
 /// Serves whoever arrives, over TLS where `tls` is given. Until that holds a
 /// certificate, everyone is hung up on.
 pub async fn listen(listener: TcpListener, service: Arc<Service>, tls: Option<Slot>) {
-    let room = Arc::new(tokio::sync::Semaphore::new(AT_ONCE));
+    // Behind someone else's TLS, everyone comes from that proxy's address.
+    let arriving = if tls.is_some() { ARRIVING } else { AT_ONCE };
+    listen_within(listener, service, tls, AT_ONCE, arriving).await
+}
+
+async fn listen_within(listener: TcpListener, service: Arc<Service>, tls: Option<Slot>, at_once: usize, arriving: usize) {
+    let room = Arc::new(tokio::sync::Semaphore::new(at_once));
+    let arriving = Counts::new(arriving);
     loop {
         let Ok(turn) = room.clone().acquire_owned().await else { return };
         let (stream, peer) = match listener.accept().await {
@@ -129,8 +153,13 @@ pub async fn listen(listener: TcpListener, service: Arc<Service>, tls: Option<Sl
                 continue;
             }
         };
+        let Some(held) = arriving.hold(&ip_key(peer)) else {
+            service.health.count("address_full");
+            continue;
+        };
         let _ = stream.set_nodelay(true);
-        let (service, from) = (service.clone(), peer.ip());
+        let service = service.clone();
+        let from = Caller { ip: peer.ip(), arriving: Mutex::new(Some(held)) };
         let tls = tls.as_ref().map(|slot| slot.read().unwrap_or_else(|e| e.into_inner()).clone());
         tokio::spawn(async move {
             match tls {
@@ -147,13 +176,14 @@ pub async fn listen(listener: TcpListener, service: Arc<Service>, tls: Option<Sl
     }
 }
 
-async fn connection<S>(stream: S, from: IpAddr, service: Arc<Service>)
+async fn connection<S>(stream: S, from: Caller, service: Arc<Service>)
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
+    let from = Arc::new(from);
     let handler = hyper::service::service_fn(move |req| {
-        let service = service.clone();
-        async move { Ok::<_, Infallible>(handle(req, from, service).await) }
+        let (service, from) = (service.clone(), from.clone());
+        async move { Ok::<_, Infallible>(handle(req, &from, service).await) }
     });
     // An idle one is closed with the wait for its next headers.
     let _ = hyper::server::conn::http1::Builder::new()
@@ -198,7 +228,7 @@ fn refusal(status: StatusCode, code: i64, why: &str) -> Answer {
     json_reply(status, &protocol::error(Value::Null, code, why))
 }
 
-async fn handle(req: Request<Incoming>, from: IpAddr, service: Arc<Service>) -> Answer {
+async fn handle(req: Request<Incoming>, from: &Caller, service: Arc<Service>) -> Answer {
     let bearer = req
         .headers()
         .get(header::AUTHORIZATION)
@@ -220,7 +250,7 @@ async fn handle(req: Request<Incoming>, from: IpAddr, service: Arc<Service>) -> 
     }
 }
 
-async fn assistant(req: Request<Incoming>, address: &str, bearer: Option<String>, from: IpAddr, service: &Service) -> Answer {
+async fn assistant(req: Request<Incoming>, address: &str, bearer: Option<String>, from: &Caller, service: &Service) -> Answer {
     match *req.method() {
         Method::POST => call(req, address, bearer, from, service).await,
         // Someone holding the address and wanting in, not a client after a stream.
@@ -256,21 +286,21 @@ fn resource(url: &str, site: &str) -> Value {
     })
 }
 
-async fn call(req: Request<Incoming>, address: &str, bearer: Option<String>, from: IpAddr, service: &Service) -> Answer {
+async fn call(req: Request<Incoming>, address: &str, bearer: Option<String>, from: &Caller, service: &Service) -> Answer {
     // Against a page rebinding its name here; the token is what lets a call in.
     let welcome = req.headers().get(header::ORIGIN).is_none_or(|o| o.to_str().is_ok_and(|o| origin_ok(o, &service.origin)));
     if !welcome {
         return refusal(StatusCode::FORBIDDEN, -32600, "origin not allowed");
     }
     let Some(token) = bearer else { return unauthorized(service, address) };
-    if service.guessing(from) {
+    if service.guessing(from.ip) {
         service.health.count("too_many_bad_tokens");
         return refusal(StatusCode::TOO_MANY_REQUESTS, -32000, "Too many sign-ins that don't work. Wait a minute.");
     }
     let session = match service.site.session(&token).await {
         Ok(session) => session,
         Err(No::Token) => {
-            service.guessed(from);
+            service.guessed(from.ip);
             return unauthorized(service, address);
         }
         // Not a 401: that would send the assistant to sign in again, and a
@@ -280,6 +310,7 @@ async fn call(req: Request<Incoming>, address: &str, bearer: Option<String>, fro
             return refusal(StatusCode::SERVICE_UNAVAILABLE, -32000, SITE_AWAY);
         }
     };
+    from.signed_in();
     let headers = req.headers().clone();
     let body = tokio::time::timeout(BODY, Limited::new(req.into_body(), BODY_LIMIT).collect()).await;
     let bytes = match body {
