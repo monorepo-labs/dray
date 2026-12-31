@@ -174,7 +174,7 @@ fn main() {
             app.stage((560.0, 520.0), |app| {
                 let bar = row()
                     .w_full()
-                    .children(app.draw(Place::ModelPicker(&[Harness::Codex, Harness::Pi])));
+                    .children(app.draw(Place::ModelPicker("local", &[Harness::Codex, Harness::Pi])));
                 col().w_full().h_full().padding(16.0).child(bar)
             });
         }),

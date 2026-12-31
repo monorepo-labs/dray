@@ -500,6 +500,25 @@ impl Store {
         }
     }
 
+    /// `harness` as `server` lists it, where it said it can't run it. Silence
+    /// is no word on it.
+    pub fn missing_on(&self, server: &str, harness: Harness) -> Option<&Agent> {
+        let agents = self.agents_on(server)?;
+        agents.iter().find(|a| a.harness == harness && !a.available)
+    }
+
+    /// Takes `harness` as installed on `server`, ahead of its next answer.
+    pub fn installed_on(&mut self, server: &str, harness: Harness) {
+        let agents = match server {
+            LOCAL => self.agents.as_mut(),
+            _ => self.other_agents.get_mut(server),
+        };
+        let agent = agents.and_then(|all| all.iter_mut().find(|a| a.harness == harness));
+        if let Some(agent) = agent {
+            agent.available = true;
+        }
+    }
+
     /// Whether a turn may be running on `harness` on this machine. A running
     /// session with no row could be on any agent, so it counts, which delays an
     /// update and never breaks a turn.

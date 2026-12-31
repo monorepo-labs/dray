@@ -15,9 +15,9 @@ use crate::State;
 pub enum For {
     /// The open task's, or the new one's.
     Composer,
-    /// The new task's too, drawn again in the New bot dialog, with the agents
-    /// signed out where the bot will run.
-    Bot(Vec<Harness>),
+    /// The new task's too, drawn again in the New bot dialog, with the server
+    /// the bot will run on and the agents signed out there.
+    Bot(String, Vec<Harness>),
     /// A box that starts tasks on a pick of its own, and the server they run on.
     Start(ModelPick, String),
 }
@@ -27,8 +27,16 @@ impl For {
     pub fn id(&self) -> &'static str {
         match self {
             For::Composer => "composer/model",
-            For::Bot(_) => "bot-form/model",
+            For::Bot(..) => "bot-form/model",
             For::Start(..) => "start/model",
+        }
+    }
+
+    /// The server whose agents it offers.
+    pub fn agents_server<'a>(&'a self, bound: &'a Binding) -> &'a str {
+        match self {
+            For::Bot(server, _) => server,
+            _ => &bound.server,
         }
     }
 

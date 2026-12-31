@@ -213,9 +213,9 @@ pub enum Place<'a> {
     /// it: a sign-in's, in a dialog. Its links leave for the system browser.
     Terminal(&'a str, &'a TermTab),
     /// The new-task composer's agent and model picker on its own, bound to the
-    /// same pick: what New bot starts a chat on. With the agents to mark as
-    /// signed out on the machine the bot will run on.
-    ModelPicker(&'a [Harness]),
+    /// same pick: what New bot starts a chat on. With the machine the bot will
+    /// run on, whose agents it offers, and those to mark as signed out there.
+    ModelPicker(&'a str, &'a [Harness]),
     /// An open markdown file in the Files view, by its files key and path, as
     /// its draft stands: rendered or in the editor, under what is stale about
     /// it. `None` where it has no draft, and Files draws the text it read.
