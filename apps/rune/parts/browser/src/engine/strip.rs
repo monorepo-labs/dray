@@ -20,6 +20,7 @@ pub struct Seen {
     pub can_go_back: bool,
     pub can_go_forward: bool,
     pub error: Option<String>,
+    pub crashed: bool,
     /// The last address the engine would not go to, said until it is sent elsewhere.
     pub refused: Option<String>,
 }
@@ -44,6 +45,8 @@ pub struct Tab {
     /// commits: Chromium retries an error page by itself, and says nothing of
     /// a retry that fails again.
     pub held_error: Option<String>,
+    /// Its page crashed, and no other has come up since.
+    pub crashed: bool,
     /// Whether the main frame committed a document since the load began.
     pub committed: bool,
     /// Whether its page has shown a document, which one refused later leaves up.
@@ -59,6 +62,9 @@ pub struct Tab {
 impl Tab {
     /// Takes in what the page says of itself now. True where the load just ended.
     pub fn read(&mut self, mut now: Seen) -> bool {
+        if self.crashed && !now.crashed {
+            (self.error, self.held_error) = (None, None);
+        }
         if now.loading && !self.loading {
             self.held_error = self.error.take();
             self.committed = false;
@@ -81,6 +87,7 @@ impl Tab {
             self.waking = false;
         }
         self.loading = now.loading;
+        self.crashed = now.crashed;
         self.can_go_back = now.can_go_back;
         self.can_go_forward = now.can_go_forward;
         self.title = now.title;
@@ -138,6 +145,9 @@ impl Tab {
     pub fn slept(&mut self) -> Option<u64> {
         self.waking = false;
         self.loading = false;
+        if std::mem::take(&mut self.crashed) {
+            self.error = None;
+        }
         self.asked = None;
         self.can_go_back = false;
         self.can_go_forward = false;
@@ -158,6 +168,7 @@ pub struct TabInfo {
     can_go_back: bool,
     can_go_forward: bool,
     error: Option<String>,
+    crashed: bool,
     discarded: bool,
     background: Option<String>,
 }
@@ -295,6 +306,7 @@ impl Tabs {
             can_go_back: t.can_go_back,
             can_go_forward: t.can_go_forward,
             error: t.error.clone(),
+            crashed: t.crashed,
             discarded: t.page.is_none(),
             background: t.background.clone(),
         })
@@ -415,6 +427,38 @@ mod tests {
         tab.commit();
         tab.read(at("http://a.test/", false));
         assert_eq!(tab.error, None);
+    }
+
+    #[test]
+    fn a_crash_lasts_until_a_page_takes_its_place() {
+        let dead = |loading| Seen {
+            error: Some("page_crashed".into()),
+            crashed: true,
+            ..at("http://a.test/", loading)
+        };
+        let mut tab = page("http://a.test/");
+        tab.read(dead(false));
+        assert!(tab.crashed && tab.error.is_some());
+        tab.read(dead(true));
+        assert!(tab.crashed, "its reload is on the way");
+        // It crashed again before it was up.
+        tab.read(dead(false));
+        assert!(tab.crashed && tab.error.is_some());
+        // Back too soon for its load to be seen.
+        tab.read(at("http://a.test/", false));
+        assert_eq!((tab.crashed, &tab.error), (false, &None));
+
+        tab.read(dead(false));
+        tab.ask("http://b.test/");
+        assert!(tab.crashed, "nothing answered yet");
+        tab.commit();
+        tab.read(at("http://b.test/", true));
+        tab.read(at("http://b.test/", false));
+        assert_eq!((tab.crashed, &tab.error), (false, &None));
+
+        tab.read(dead(false));
+        tab.slept();
+        assert_eq!((tab.crashed, &tab.error), (false, &None));
     }
 
     #[test]

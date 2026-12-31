@@ -23,6 +23,8 @@ struct Fake {
     asked: HashMap<i32, String>,
     /// Tabs whose page asks before it goes, and whether the reader has kept it by then.
     guarded: HashMap<i32, bool>,
+    /// Tabs whose page crashes as it loads.
+    dies: BTreeSet<i32>,
     /// What befalls a tab at its nth picture from here.
     trouble: HashMap<i32, (u32, Trouble)>,
     next: i32,
@@ -141,12 +143,13 @@ impl Fake {
             .iter_mut()
             .filter(|t| t.id == id)
             .for_each(|t| t.loading = true);
+        let crashed = self.dies.contains(&id);
         let jobs = WORLD.jobs.clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(80));
             let _ = jobs.send(Box::new(move |fake| {
                 for tab in fake.tabs.iter_mut().filter(|t| t.id == id) {
-                    (tab.loading, tab.waking) = (false, false);
+                    (tab.loading, tab.waking, tab.crashed) = (false, false, crashed);
                 }
             }));
         });
@@ -859,7 +862,6 @@ fn a_page_is_laid_out_once_it_says_so() {
 
 #[test]
 fn a_page_that_was_filled_in_is_closed_to_every_verb() {
-    use dray_proto::{Get, Is};
     let s = session();
     let id = WORLD.tab(&s, |_| {});
     // The agent was on it before the reader filled it in.
@@ -868,17 +870,36 @@ fn a_page_that_was_filled_in_is_closed_to_every_verb() {
         fake.tabs.iter_mut().find(|t| t.id == id).unwrap().filled = true;
         fake.said.retain(|said| said.0 != id);
     });
-    let at = || target("input");
-    let text = || String::from("a");
-    let verbs = [
-        BrowserAction::Open {
-            url: "https://b.test/".into(),
-        },
+    let url = "https://b.test/".into();
+    let mut verbs = vec![
+        BrowserAction::Open { url },
         BrowserAction::Back,
         BrowserAction::Forward,
         BrowserAction::Reload,
         BrowserAction::Close,
         BrowserAction::TabClose { id: Some(id) },
+    ];
+    verbs.extend(on_the_page());
+    for verb in verbs {
+        let named = format!("{verb:?}");
+        assert_eq!(step(&s, verb), Err(FILLED.into()), "{named}");
+    }
+    assert!(reached(id).is_empty(), "{:?}", reached(id));
+    assert_eq!(tabs_of(&s).len(), 1);
+}
+
+/// What a tab's page was asked, past how it is shown.
+fn reached(id: i32) -> Vec<String> {
+    let quiet = |said: &String| ["live", "hold", "size"].iter().any(|with| said.starts_with(with));
+    WORLD.said(id).into_iter().filter(|said| !quiet(said)).collect()
+}
+
+/// The verbs that ask something of the page a tab shows.
+fn on_the_page() -> Vec<BrowserAction> {
+    use dray_proto::{Get, Is};
+    let at = || target("input");
+    let text = || String::from("a");
+    vec![
         BrowserAction::Snapshot {
             interactive: true,
             compact: false,
@@ -927,15 +948,58 @@ fn a_page_that_was_filled_in_is_closed_to_every_verb() {
         },
         BrowserAction::Screenshot { path: None, full: true },
         BrowserAction::Eval { js: "1".into() },
-    ];
-    for verb in verbs {
+    ]
+}
+
+fn crash(id: i32) {
+    WORLD.with(move |fake| fake.tabs.iter_mut().find(|t| t.id == id).unwrap().crashed = true);
+}
+
+#[test]
+fn a_page_that_crashed_says_so_to_every_verb_until_it_is_loaded_again() {
+    let s = session();
+    let id = WORLD.tab(&s, |_| {});
+    step(&s, BrowserAction::Reload).unwrap();
+    logged(id, true, "out of memory".into());
+    WORLD.with(move |fake| fake.said.retain(|said| said.0 != id));
+    crash(id);
+    let what = dray_proto::Get::Title;
+    let start = Instant::now();
+    for verb in on_the_page().into_iter().chain([
+        BrowserAction::Get { what, at: None },
+        BrowserAction::Zoom { percent: 50 },
+        BrowserAction::RecordStart,
+    ]) {
         let named = format!("{verb:?}");
-        assert_eq!(step(&s, verb), Err(FILLED.into()), "{named}");
+        assert_eq!(step(&s, verb), Err(crashed(id)), "{named}");
     }
-    let quiet = |said: &String| said.starts_with("live") || said.starts_with("hold") || said.starts_with("size");
-    let reached: Vec<_> = WORLD.said(id).into_iter().filter(|said| !quiet(said)).collect();
-    assert!(reached.is_empty(), "{reached:?}");
-    assert_eq!(tabs_of(&s).len(), 1);
+    assert!(start.elapsed() < Duration::from_secs(5), "one waited on the page");
+    assert!(reached(id).is_empty(), "{:?}", reached(id));
+    // What it logged may say why, and its tab is like any other.
+    assert_eq!(step(&s, BrowserAction::Errors), Ok("[error] out of memory".into()));
+    step(&s, BrowserAction::Tabs).unwrap();
+    step(&s, BrowserAction::TabSwitch { id }).unwrap();
+
+    step(&s, BrowserAction::Reload).unwrap();
+    assert_eq!(step(&s, BrowserAction::Eval { js: "1".into() }), Ok("true".into()));
+    crash(id);
+    let url = "https://b.test/".to_string();
+    step(&s, BrowserAction::Open { url }).unwrap();
+    crash(id);
+    step(&s, BrowserAction::Back).unwrap();
+}
+
+#[test]
+fn a_page_that_crashes_under_a_verb_is_no_success() {
+    let s = session();
+    let id = WORLD.tab(&s, |_| {});
+    WORLD.with(move |fake| fake.dies.insert(id));
+    assert_eq!(step(&s, BrowserAction::Reload), Err(crashed(id)));
+    assert_eq!(step(&s, BrowserAction::Reload), Err(crashed(id)), "again at once");
+    // Another tab is none the worse.
+    let other = WORLD.tab(&s, |_| {});
+    step(&s, BrowserAction::TabSwitch { id: other }).unwrap();
+    assert_eq!(step(&s, BrowserAction::Eval { js: "1".into() }), Ok("true".into()));
 }
 
 #[test]
