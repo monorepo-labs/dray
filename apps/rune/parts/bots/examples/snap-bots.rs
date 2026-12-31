@@ -17,7 +17,7 @@ impl Part for Picker {
     }
 
     fn draw(&self, place: Place, app: &App) -> Option<El> {
-        matches!(place, Place::ModelPicker(_)).then(|| {
+        matches!(place, Place::ModelPicker(..)).then(|| {
             Button::new("model")
                 .label("Opus 5.6 High")
                 .variant(Variant::Ghost)

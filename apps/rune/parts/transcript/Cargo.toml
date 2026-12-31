@@ -17,5 +17,8 @@ ui-talk.workspace = true
 ui-text.workspace = true
 ui-turns.workspace = true
 
+[dev-dependencies]
+base64.workspace = true
+
 [lints]
 workspace = true

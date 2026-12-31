@@ -123,7 +123,7 @@ pub fn open(app: &mut App, of: &For) {
     // An added agent lists nothing while signed out, and its sign-in runs in a
     // terminal Dray can't watch.
     let unlisted = matches!(bound.harness, Harness::Acp(_)) && bound.models.is_empty();
-    let server = bound.server;
+    let server = of.agents_server(&bound).to_string();
     recheck::missing(app, &server);
     if unlisted {
         of.refresh(app);
@@ -235,7 +235,7 @@ pub fn fades(e: El, on: bool) -> El {
 /// width is the menu's: it is the one thing in there that can't be cut.
 fn head(app: &App, of: &For, bound: &Binding) -> El {
     let look = app.look();
-    let mut agents = picker_agents(app, &bound.server);
+    let mut agents = picker_agents(app, of.agents_server(bound));
     // An added agent this server no longer offers still shows where a task is on it.
     if !agents.contains(&bound.harness) && matches!(bound.harness, Harness::Acp(_)) {
         agents.push(bound.harness);
@@ -269,10 +269,8 @@ fn head(app: &App, of: &For, bound: &Binding) -> El {
 fn agent_button(app: &App, of: &For, bound: &Binding, agent: Harness) -> El {
     let look = app.look();
     let label = agent_label(app, agent);
-    let held = app.store.agents_on(&bound.server).unwrap_or_default();
-    // Read as missing only where the server said so: silence marks nothing.
-    let missing = held.iter().any(|a| a.harness == agent && !a.available);
-    let signed_out = matches!(of, For::Bot(out) if out.contains(&agent));
+    let missing = app.store.missing_on(of.agents_server(bound), agent).is_some();
+    let signed_out = matches!(of, For::Bot(_, out) if out.contains(&agent));
     let on = agent == bound.harness;
     let well = look.var("--surface-well");
     let dot = el()

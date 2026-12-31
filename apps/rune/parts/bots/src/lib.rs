@@ -71,7 +71,11 @@ impl Part for Bots {
         open_moved(app, tx);
     }
 
-    fn landed(&self, _read: &Read, app: &mut App, tx: &mut Tx) {
+    fn landed(&self, read: &Read, app: &mut App, tx: &mut Tx) {
+        // One just installed can be asked who it is signed in as.
+        if *read == Read::Agents {
+            form::read_sign_ins(app);
+        }
         after_delete(app, tx);
         open_moved(app, tx);
     }

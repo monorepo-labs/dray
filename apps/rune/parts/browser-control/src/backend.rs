@@ -16,7 +16,7 @@ mod full;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, Instant};
 
@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 use tokio::runtime::Runtime;
 use tokio::sync::oneshot;
 
-use ui_base::pages::{FILLED, Pages, Reply, Size, Tab, asking};
+use ui_base::pages::{FILLED, Pages, Reply, Size, Tab, asking, crashed};
 
 /// Work for the UI thread, handed the browser there. Answers whether the tabs
 /// changed, which is all that needs a redraw: a recording asks 30 times a second.
@@ -159,6 +159,45 @@ struct Step {
     /// It met a page that is kept from agents. A verb that keeps asking, as `wait` does, would only
     /// say what it didn't find.
     kept_out: AtomicBool,
+    /// What it may do on a page that crashed.
+    dead: OnDead,
+    /// The tab it last used, or 0.
+    tab: AtomicI32,
+}
+
+/// How long after a page is said to have loaded it may still prove to have crashed instead: the
+/// engine tells of the two a moment apart.
+const CRASH_HEARD_WITHIN: Duration = Duration::from_millis(100);
+
+/// What a step may do on a page that crashed.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum OnDead {
+    /// Nothing: the page would never answer.
+    #[default]
+    Refused,
+    /// It puts another page there, which may crash as well.
+    Moves,
+    /// It asks nothing of the page.
+    Runs,
+}
+
+fn on_dead(action: &BrowserAction) -> OnDead {
+    match action {
+        BrowserAction::Open { .. }
+        | BrowserAction::TabNew { url: Some(_) }
+        | BrowserAction::Back
+        | BrowserAction::Forward
+        | BrowserAction::Reload => OnDead::Moves,
+        // What the page logged says why it crashed.
+        BrowserAction::Console | BrowserAction::Errors => OnDead::Runs,
+        BrowserAction::Tabs
+        | BrowserAction::TabSwitch { .. }
+        | BrowserAction::TabClose { .. }
+        | BrowserAction::Close
+        | BrowserAction::RecordStop { .. }
+        | BrowserAction::Wait { ms: Some(_), .. } => OnDead::Runs,
+        _ => OnDead::Refused,
+    }
 }
 
 tokio::task_local! {
@@ -172,6 +211,15 @@ fn unfilled(tab: &Tab) -> Result<(), String> {
     }
     let _ = STEP.try_with(|step| step.kept_out.store(true, Ordering::Relaxed));
     Err(FILLED.into())
+}
+
+/// Refuses a page that crashed to a step that needs one.
+fn alive(tab: &Tab) -> Result<(), String> {
+    let refused = STEP.try_with(|step| step.dead == OnDead::Refused).unwrap_or_default();
+    if tab.crashed && refused {
+        return Err(crashed(tab.id));
+    }
+    Ok(())
 }
 
 /// Ends the recording of a page that was just filled: no more of it may be taken, and the reader has
@@ -198,11 +246,26 @@ pub async fn run(step: BrowserRequest) -> Response {
     }
     let of = Step {
         script: matches!(step.action, BrowserAction::Eval { .. }),
+        dead: on_dead(&step.action),
         ..Step::default()
     };
     let answer = STEP.scope(of, async {
         let answer = automation::run(&step.session_id, step.action).await;
-        let kept_out = STEP.with(|step| step.kept_out.load(Ordering::Relaxed));
+        let (kept_out, dead, last) = STEP.with(|step| {
+            let (kept_out, last) = (&step.kept_out, &step.tab);
+            (
+                kept_out.load(Ordering::Relaxed),
+                step.dead,
+                last.load(Ordering::Relaxed),
+            )
+        });
+        if dead == OnDead::Moves && answer.is_ok() {
+            tokio::time::sleep(CRASH_HEARD_WITHIN).await;
+        }
+        // Its page may have crashed under it, whatever it says itself.
+        if dead != OnDead::Runs && tab(last).is_some_and(|t| t.crashed) {
+            return Err(crashed(last));
+        }
         answer.map_err(|e| if kept_out { FILLED.into() } else { e })
     });
     let answer = answer.await;
@@ -305,6 +368,7 @@ fn tab_state(id: i32) -> Option<(String, String, bool)> {
 
 /// An agent uses the tab.
 fn touch(id: i32) {
+    let _ = STEP.try_with(|step| step.tab.store(id, Ordering::Relaxed));
     if let Some(used) = held(&USED).get_mut(&id) {
         let at = Instant::now();
         *used = Used { at, driven: true };
@@ -320,6 +384,7 @@ async fn awake(id: i32) -> Result<(), String> {
     let closed = || format!("tab {id} closed");
     let found = tab(id).ok_or_else(closed)?;
     unfilled(&found)?;
+    alive(&found)?;
     if !found.discarded && !found.waking {
         return Ok(());
     }

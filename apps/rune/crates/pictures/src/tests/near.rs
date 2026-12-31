@@ -125,6 +125,29 @@ fn a_picture_growing_above_the_view_inside_a_tall_row_moves_nothing() {
     holds_still(|app, _| tall_row(app), "mark-9");
 }
 
+/// As the window over a running turn draws its rows: laid out under all that came before,
+/// and moved `up` by as much.
+fn moved_up(app: &App, up: f32) -> El {
+    let root = Root::new("chat");
+    let picture = Picture::file(fixture("wide.png"));
+    let drawn = proof_image(app, "p", Some(&root), &picture, &MediaSet::default(), || None);
+    let rows = col().absolute(0.0, 0.0).w_full().pt(3000.0).offset(0.0, -up);
+    let window = el().w_full().h(300.0).clip_rounded(0.0).child(rows.child(drawn));
+    let scroller = col().key("chat").scroll(ScrollSpec::default()).size(600.0, 300.0);
+    watch_scroller(scroller.child(window), &root)
+}
+
+#[test]
+fn a_picture_is_where_it_is_drawn_not_where_it_is_laid_out() {
+    let drawn = |view: fn(&App, &mut rune::Cx<App>) -> El| {
+        let mut rt = Runtime::new(App::bare(), view, (600.0, 300.0), Env::new(true, 1.0));
+        frames(&mut rt, 10);
+        load::shown(&rt.state, &fixture("wide.png")).image.is_some()
+    };
+    assert!(drawn(|app, _| moved_up(app, 3000.0)), "in view");
+    assert!(!drawn(|app, _| moved_up(app, 0.0)), "far under it");
+}
+
 #[test]
 fn a_subagents_picture_has_no_scroller_to_wait_for() {
     let event = |subagent: ui_base::Value| {

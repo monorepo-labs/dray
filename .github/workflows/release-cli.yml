@@ -249,6 +249,8 @@ jobs:
           # here cannot reach the wrong channel.
           prerelease: ${{ steps.channel.outputs.prerelease }}
           generate_release_notes: true
+          # The latest one is the desktop app's, whichever finishes last.
+          make_latest: false
 
       # After the release, never before: a manifest naming a version is what
       # offers it, and install.sh then downloads its assets. See the script.

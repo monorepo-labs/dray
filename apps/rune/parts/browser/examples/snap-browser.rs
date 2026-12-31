@@ -293,6 +293,9 @@ fn main() {
             );
             app.now += 3 * 60_000;
         }),
+        ("crashed", |app| {
+            page(app, json!({ "error": "page_crashed", "crashed": true }));
+        }),
         ("ask-alert", |app| {
             ask(app, said(DialogKind::Alert, "Your changes were saved.", false))
         }),

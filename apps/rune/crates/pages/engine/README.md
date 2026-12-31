@@ -61,6 +61,7 @@ cargo test -p ui-pages --test fills -- --ignored
 cargo test -p ui-pages --test quiet -- --ignored
 cargo test -p ui-pages --test links -- --ignored
 cargo test -p ui-pages --test last -- --ignored
+cargo test -p ui-pages --test crash -- --ignored   # Linux alone
 ```
 
 These are read at run time by a debug build alone.

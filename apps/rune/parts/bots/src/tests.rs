@@ -882,16 +882,18 @@ fn the_state_is_the_picked_machines_and_a_late_answer_is_dropped() {
     );
 }
 
+/// The list of machines as this one tells it: Studio, `status`.
+fn remote(status: &str) -> Value {
+    json!([{
+        "id": "s1", "name": "Studio", "named": false, "url": "wss://box", "on": true, "status": status,
+        "beta": false, "app": false, "transcription": false, "restarting": false, "terminalTabs": true,
+        "cloud": false, "cloudBot": false, "kind": "linux",
+    }])
+}
+
 #[test]
 fn a_machine_that_comes_up_is_asked_again_and_only_then() {
     let (mut app, calls) = app(&signing(agents("logged_in"), json!("!gone")));
-    let remote = |status: &str| {
-        json!([{
-            "id": "s1", "name": "Studio", "named": false, "url": "wss://box", "on": true, "status": status,
-            "beta": false, "app": false, "transcription": false, "restarting": false, "terminalTabs": true,
-            "cloud": false, "cloudBot": false, "kind": "linux",
-        }])
-    };
     let hear = |app: &mut App, status| app.heard_from(LOCAL, "servers_changed", remote(status), &mut Tx::default());
     let asks = || asked(&calls, "agent_accounts").len();
     hear(&mut app, "connecting");
@@ -1042,6 +1044,154 @@ fn a_model_is_free_by_the_word_of_the_machine_the_bot_will_run_on() {
     land(&mut app, Ok(out), &mut Tx::default());
     assert!(!pick_model(&mut app, "oc/paid", false));
     assert!(pick_model(&mut app, "oc/free", true), "which only this machine lists");
+}
+
+/// New bot on Studio, which has every agent but Claude Code and Codex, an added
+/// one gone from it too. This machine has them all. `waited` ends a sign-in.
+fn on_studio(waited: Value) -> (App, Calls) {
+    let (mut app, calls) = app(&[]);
+    let heard = calls.clone();
+    let cmds = [
+        "agent_accounts",
+        "agent_availability",
+        "install_agent",
+        "agent_login_start",
+        "agent_login_wait",
+        "agent_login_cancel",
+        "refresh_models",
+        "list_models",
+        "list_bots",
+        "create_bot",
+        "start_bot",
+    ];
+    let bots = json!(app.store.bots);
+    app.answer_everywhere(&cmds, move |cmd, args| {
+        heard.lock().unwrap().push((cmd.into(), args.clone()));
+        let put = |harness: &str| asked(&heard, "install_agent").iter().any(|a| a["harness"] == harness);
+        Ok(match cmd {
+            "agent_accounts" => {
+                let agent = |id: &str| json!({ "harness": id, "installed": put(id), "accounts": [{ "label": id, "state": "logged_out" }] });
+                json!([agent("claude_code"), agent("codex")])
+            }
+            "agent_availability" => studios(&put),
+            "agent_login_start" => json!({ "url": "https://example.com", "code": "AB-CD" }),
+            "agent_login_wait" if waited != true => return Err(waited.clone()),
+            "agent_login_wait" => json!(true),
+            "list_models" => models("opus"),
+            "list_bots" => bots.clone(),
+            "create_bot" => made(),
+            "start_bot" => chat(),
+            _ => Value::Null,
+        })
+    });
+    app.heard_from(LOCAL, "servers_changed", remote("connected"), &mut Tx::default());
+    app.store.land_agents_of(LOCAL, studios(&|_| true));
+    app.store.land_agents_of("s1", studios(&|_| false));
+    new_bot(&mut app, "Ada");
+    change(&mut app, |f| f.server = "s1".into());
+    (app, calls)
+}
+
+/// The agents of a machine where only those `put` there run, and pi.
+fn studios(put: &dyn Fn(&str) -> bool) -> Value {
+    let agent = |id: &str, there: bool| json!({ "harness": id, "available": there, "label": id, "reason": format!("{id} is gone") });
+    let mut added = agent("acp:kiro", put("acp:kiro"));
+    added["acp"] = json!({});
+    json!([
+        agent("claude_code", put("claude_code")),
+        agent("codex", put("codex")),
+        agent("pi", true),
+        added,
+    ])
+}
+
+fn missing(app: &App, harness: Harness) -> bool {
+    app.store
+        .missing_on(&form::runs_on(app, form::form(app).unwrap()).unwrap(), harness)
+        .is_some()
+}
+
+#[test]
+fn create_installs_an_agent_the_picked_server_lacks_and_makes_no_bot() {
+    let (mut app, calls) = on_studio(json!("gone"));
+    press(&mut app);
+    assert!(signing_in(&app));
+    assert_eq!(asked(&calls, "install_agent"), [json!({ "harness": "claude_code" })]);
+    assert!(asked(&calls, "create_bot").is_empty());
+    assert!(form::form(&app).is_some_and(|f| !f.busy));
+}
+
+#[test]
+fn a_missing_agent_is_the_picked_servers_own() {
+    let (mut app, calls) = on_studio(json!("gone"));
+    assert!(missing(&app, Harness::ClaudeCode));
+    change(&mut app, |f| f.server = LOCAL.into());
+    assert!(!missing(&app, Harness::ClaudeCode));
+    assert!(!pick(&mut app, Harness::Codex), "this machine has it");
+    press(&mut app);
+    assert!(asked(&calls, "install_agent").is_empty());
+    assert_eq!(asked(&calls, "create_bot").len(), 1);
+}
+
+#[test]
+fn a_server_that_does_not_say_what_it_has_still_makes_a_bot() {
+    let (mut app, calls) = on_studio(json!("gone"));
+    app.store.land_agents_of("s1", json!([]));
+    assert!(!pick(&mut app, Harness::Codex));
+    press(&mut app);
+    assert!(!signing_in(&app));
+    assert_eq!(asked(&calls, "create_bot").len(), 1);
+}
+
+#[test]
+fn a_missing_agent_is_installed_and_signed_in_as_it_is_picked() {
+    let (mut app, calls) = on_studio(json!(true));
+    let step = Action::PickAgent {
+        harness: Harness::Codex,
+        step: true,
+    };
+    assert!(app.offer(&step, &mut Tx::default()), "the chord goes past it");
+    assert!(asked(&calls, "install_agent").is_empty());
+    assert!(!pick(&mut app, Harness::Pi));
+    assert!(pick(&mut app, Harness::Codex));
+    assert_eq!(asked(&calls, "install_agent"), [json!({ "harness": "codex" })]);
+    assert!(!signing_in(&app));
+    assert_eq!(app.store.controls.harness, Harness::Codex);
+    assert!(!missing(&app, Harness::Codex));
+    assert!(missing(&app, Harness::ClaudeCode));
+}
+
+#[test]
+fn an_install_whose_sign_in_is_closed_leaves_the_agent_signed_out() {
+    let (mut app, _) = on_studio(json!("gone"));
+    press(&mut app);
+    let (mut rt, key) = window(app);
+    key(&mut rt, Key::Escape, Mods::default());
+    assert!(!signing_in(&rt.state));
+    assert!(!missing(&rt.state, Harness::ClaudeCode));
+    assert_eq!(signed_out(&rt.state), [Harness::ClaudeCode]);
+}
+
+#[test]
+fn a_missing_agent_dray_cannot_install_says_why_and_makes_no_bot() {
+    let (mut app, calls) = on_studio(json!("gone"));
+    let kiro = serde_json::from_value(json!("acp:kiro")).unwrap();
+    app.chats(|store| store.set_harness(kiro));
+    press(&mut app);
+    assert_eq!(error(&app).as_deref(), Some("acp:kiro is gone"));
+    assert!(asked(&calls, "create_bot").is_empty());
+    assert!(form::form(&app).is_some_and(|f| !f.busy));
+}
+
+#[test]
+fn an_edited_bot_is_saved_whatever_its_server_lacks() {
+    let (mut app, calls) = on_studio(json!("gone"));
+    app.store.land_agents_of(LOCAL, studios(&|_| false));
+    let bot = app.store.bots[0].clone();
+    app.act(Action::EditBot(bot.id), &mut Tx::default());
+    press(&mut app);
+    assert!(!signing_in(&app));
+    assert!(asked(&calls, "install_agent").is_empty());
 }
 
 /// Calls a test answers itself.

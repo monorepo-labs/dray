@@ -207,14 +207,17 @@ fn preparing<'a>(app: &'a mut App, id: &str, run: u64) -> Option<&'a mut SignIn>
 }
 
 /// Asked only for an agent the machine may lack: it costs a probe there, and
-/// the install is the vendor's own script, a minute or more.
+/// the install is the vendor's own script, a minute or more. Claude Code and
+/// Codex are on most, so only where the machine has said otherwise.
 fn find_agent(app: &mut App, id: &str, run: u64) {
     let Some(it) = preparing(app, id, run) else { return };
-    let harness = it.agent.and_then(SignInAgent::harness);
-    let Some(harness) = harness.filter(|h| !matches!(h, Harness::ClaudeCode | Harness::Codex)) else {
-        return ready(app, id, run);
-    };
     let (id, server) = (id.to_string(), it.server.clone());
+    let harness = it.agent.and_then(SignInAgent::harness);
+    let usual = |h| matches!(h, Harness::ClaudeCode | Harness::Codex);
+    let lacks = |h| !usual(h) || app.store.missing_on(&server, h).is_some();
+    let Some(harness) = harness.filter(|h| lacks(*h)) else {
+        return ready(app, &id, run);
+    };
     call(
         app,
         &server.clone(),
@@ -233,12 +236,12 @@ fn find_agent(app: &mut App, id: &str, run: u64) {
             }
             it.step = Some(format!("Installing {}", harness.label()));
             let args = json!({ "harness": harness });
-            call(app, &server, "install_agent", args, move |app, reply, _| {
+            call(app, &server.clone(), "install_agent", args, move |app, reply, _| {
                 let Some(it) = preparing(app, &id, run) else { return };
                 it.step = None;
                 match reply {
                     Ok(_) => ready(app, &id, run),
-                    Err(e) => it.error = Some(Failure::said(&e)),
+                    Err(e) => it.error = Some(Failure::newer(&e, &server)),
                 }
             });
         },

@@ -471,7 +471,7 @@ fn watched(e: El, id: &str, root: Option<&Root>, picture: &Picture, drawing: Dra
         return e;
     }
     let in_window = root == Some(&Root::window());
-    e.on_layout_tx(move |app: &mut App, rect, tx: &mut Tx| {
+    near::on_placed(e, move |app, rect, tx| {
         let resized = in_window && near::frame(app);
         if !load::laid_out(app, &moved, rect) && !resized {
             tx.live_only();

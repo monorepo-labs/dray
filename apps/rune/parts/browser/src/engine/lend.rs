@@ -65,6 +65,7 @@ impl Pages for Engine {
             discarded: t.page.is_none(),
             waking: t.waking,
             failed: t.error.is_some(),
+            crashed: t.crashed,
             opener: t.opener,
             closing: self.closing.contains_key(&t.id),
             asks: self.asks(t.id),

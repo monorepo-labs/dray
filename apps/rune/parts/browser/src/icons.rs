@@ -148,7 +148,7 @@ fn drawable(url: &str) -> bool {
 
 /// A tab's icon.
 pub fn of_tab(app: &App, tab: &Tab, ink: Color) -> El {
-    if tab.error.is_some() {
+    if tab.error.is_some() || tab.crashed {
         return mark(ink);
     }
     let icons = app.part::<Web>().map(|w| &w.icons);

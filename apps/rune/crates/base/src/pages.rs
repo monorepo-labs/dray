@@ -28,6 +28,8 @@ pub struct Tab {
     pub waking: bool,
     /// The last load failed, and the page says so.
     pub failed: bool,
+    /// Its page crashed, and no other has come up since.
+    pub crashed: bool,
     /// The tab whose `window.open` made this one.
     pub opener: Option<i32>,
     /// Told to close, which its page may yet refuse.
@@ -51,6 +53,11 @@ pub fn asking(tab: i32) -> String {
         "tab {tab} is still open: its page is asking the user whether to leave, and may hold unsaved changes. \
          It closes if they choose Leave"
     )
+}
+
+/// What an agent is told of a tab that `crashed`.
+pub fn crashed(tab: i32) -> String {
+    format!("tab {tab}'s page crashed. `dray browser reload` loads it again")
 }
 
 /// How big to lay a page out, whatever the pane's size: CSS pixels, and device

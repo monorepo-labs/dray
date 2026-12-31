@@ -14,8 +14,8 @@ use ui_base::{App, Place, fade, type_};
 
 use crate::State;
 use crate::form::{
-    Form, SIGN_IN, can_submit, change, close, harness, marked, read_sign_ins, shown_server, stance_for, submit, verb,
-    working,
+    Form, SIGN_IN, can_submit, change, close, harness, marked, read_sign_ins, runs_on, shown_server, stance_for,
+    submit, verb, working,
 };
 use crate::server::{CLOUD, name, remotes};
 
@@ -199,11 +199,11 @@ fn colours(app: &App, form: &Form) -> El {
 /// Where it runs, on what, and how freely.
 fn pickers(app: &App, form: &Form) -> El {
     let harness = harness(app, form).filter(|h| app.store.stances(*h, "").len() > 1);
-    let out = marked(form);
+    let (on, out) = (runs_on(app, form).unwrap_or_default(), marked(form));
     let model = form
         .editing
         .is_none()
-        .then(|| app.draw(Place::ModelPicker(&out)))
+        .then(|| app.draw(Place::ModelPicker(&on, &out)))
         .flatten();
     row()
         .w_full()

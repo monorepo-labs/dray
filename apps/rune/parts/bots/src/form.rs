@@ -8,7 +8,7 @@ use ui_base::dray_core::events::ApprovalPolicy;
 use ui_base::dray_core::models::{Effort, Model, ModelId};
 use ui_base::dray_core::session::Harness;
 use ui_base::new_task::models_of;
-use ui_base::store::Controls;
+use ui_base::store::{Agent, Controls};
 use ui_base::{Action, App, ModelPick, Page, faces};
 use ui_signin::{AgentAccounts, accounts, dialog};
 
@@ -119,7 +119,7 @@ fn open(app: &mut App, form: Form) {
 }
 
 /// Where a new bot will run. `None` for a Cloud machine not made yet.
-fn runs_on(app: &App, form: &Form) -> Option<String> {
+pub fn runs_on(app: &App, form: &Form) -> Option<String> {
     if form.server != CLOUD {
         return Some(form.server.clone());
     }
@@ -219,6 +219,12 @@ pub fn marked(form: &Form) -> Vec<Harness> {
     form.signed_out.iter().copied().filter(|h| !has_free(*h)).collect()
 }
 
+/// `harness` as the machine a new bot will run on lists it, where it isn't
+/// installed there.
+fn missing<'a>(app: &'a App, form: &Form, harness: Harness) -> Option<&'a Agent> {
+    app.store.missing_on(&runs_on(app, form)?, harness)
+}
+
 /// Whether a signed-out agent runs `model` by its own word. With none picked it
 /// takes one it lists itself.
 fn runs_free(form: &Form, model: &ModelId) -> bool {
@@ -229,7 +235,8 @@ fn runs_free(form: &Form, model: &ModelId) -> bool {
     }
 }
 
-/// Takes a new bot's pick of an agent that is signed out, and signs it in first.
+/// Takes a new bot's pick of an agent that is signed out or not installed, and
+/// signs it in first, which installs it.
 /// The chord's own `step` goes past it, and nothing is signed in while the bot
 /// is being made.
 pub fn pick_agent(app: &mut App, harness: Harness, step: bool) -> bool {
@@ -239,7 +246,8 @@ pub fn pick_agent(app: &mut App, harness: Harness, step: bool) -> bool {
     if dialog::is_open(app, SIGN_IN) {
         return true;
     }
-    let (out, busy) = (marked(form).contains(&harness), form.busy);
+    let out = marked(form).contains(&harness) || missing(app, form, harness).is_some();
+    let busy = form.busy;
     if out && !step && !busy {
         sign_in_to_pick(app, harness, None);
     }
@@ -268,8 +276,9 @@ pub fn pick_model(app: &mut App, model: &ModelId, effort: Option<Effort>, step: 
     true
 }
 
-/// Signs `harness` in where the bot will run, then picks it, and `model` where
-/// that sign-in covers it. Closed before that, the pick stays where it was.
+/// Signs `harness` in where the bot will run, installed there first where it is
+/// missing, then picks it, and `model` where that sign-in covers it. Closed
+/// before that, the pick stays where it was.
 fn sign_in_to_pick(app: &mut App, harness: Harness, model: Option<(ModelId, Option<Effort>)>) {
     let on = form(app).and_then(|form| runs_on(app, form));
     let Some((on, agent)) = on.zip(ui_signin::SignInAgent::of(harness)) else {
@@ -277,7 +286,17 @@ fn sign_in_to_pick(app: &mut App, harness: Harness, model: Option<(ModelId, Opti
     };
     app.menu = None;
     let there = on.clone();
+    let missing = app.store.missing_on(&on, harness).is_some();
     dialog::open(app, SIGN_IN, &on, agent, move |app, signed_in, _, tx| {
+        if missing {
+            // Closed early, it may still have been installed.
+            app.chats(|store| {
+                if signed_in {
+                    store.installed_on(&there, harness);
+                }
+                store.read_agents(&there);
+            });
+        }
         if !signed_in {
             return;
         }
@@ -397,8 +416,15 @@ pub fn submit(app: &mut App, tx: &mut Tx) {
     let on = &app.store.controls;
     let agent = on.harness;
     let runs = has_free(agent) && runs_free(form, &on.model);
-    if form.editing.is_none() && form.signed_out.contains(&agent) && !runs {
-        return sign_in_to_pick(app, agent, None);
+    if form.editing.is_none() {
+        let gone = missing(app, form, agent);
+        if let Some(gone) = gone.filter(|_| ui_signin::SignInAgent::of(agent).is_none()) {
+            let why = said(gone.reason.clone());
+            return failed(app, why);
+        }
+        if gone.is_some() || (form.signed_out.contains(&agent) && !runs) {
+            return sign_in_to_pick(app, agent, None);
+        }
     }
     let editing = form.editing.clone();
     let to = form.move_to.clone().filter(|_| moving(app, form));

@@ -51,6 +51,8 @@ sealed interface BotItem {
     data class BotSent(override val id: String, val name: String, val botId: String?, override val ts: String?) : BotItem
     /** `sessionId`: the session whose log holds it, where its undo is logged. */
     data class Learned(override val id: String, val sessionId: String, val lesson: Lesson, val commit: String, val undone: Boolean, override val ts: String?) : BotItem
+    /** A routine's run that did not get through; the same `fate` again folds into a count. */
+    data class Routine(override val id: String, val routineId: String, val name: String, val fate: RoutineFate, override val ts: String?) : BotItem
     /** A closed secret card: "Sent GH_TOKEN to <task>", "Saved…", "Declined…". Never the value. */
     data class Secret(override val id: String, val answer: SecretAnswer, override val ts: String?) : BotItem
 }
@@ -93,6 +95,21 @@ sealed interface BotRow {
     data class Started(override val id: String, val items: List<BotItem.Task>) : BotRow {
         override val ts get() = items.first().ts
     }
+    /** The same thing happening to one routine, once or more. */
+    data class Routine(override val id: String, val items: List<BotItem.Routine>) : BotRow {
+        override val ts get() = items.first().ts
+    }
+}
+
+/** What a row says before a routine's name and after it: "Missed …", "Stopped … after 30m", "… failed". */
+data class RoutineFate(val before: String?, val after: String?)
+
+/** Null for an outcome a later server adds, which has no words here yet and draws nothing. */
+fun routineFate(outcome: String, minutes: Int?): RoutineFate? = when (outcome) {
+    "missed" -> RoutineFate("Missed", null)
+    "timed_out" -> RoutineFate("Stopped", minutes?.let { "after ${it}m" })
+    "failed" -> RoutineFate(null, "failed")
+    else -> null
 }
 
 /** A bot that asked this one something with `dray bot send --ask`. */
@@ -146,6 +163,9 @@ fun botItems(events: List<AgentEvent>): List<BotItem> {
             is Payload.Learned -> for (f in p.files) {
                 items += BotItem.Learned("${e.id}:${f.path}", e.sessionId, f, p.commit, "${p.commit}\u0000${f.path}" in undone, e.ts)
             }
+            is Payload.RoutineOutcome -> routineFate(p.outcome, p.minutes)?.let {
+                items += BotItem.Routine(e.id, p.routineId, p.name, it, e.ts)
+            }
             is Payload.TurnCompleted -> {
                 // A review ends with its turn: a hand-back's turn logs no prompt (#2239).
                 review = false
@@ -196,8 +216,8 @@ fun botItems(events: List<AgentEvent>): List<BotItem> {
 
 /**
  * Folds each run of messages to tasks, of things learned or of tasks started, with nothing between,
- * into one row. Sorts never mix, and one lesson or one task stays a row of its own. The desktop's
- * `rows` in `items.rs`.
+ * into one row. Sorts never mix, and one lesson or one task stays a row of its own. A routine's
+ * outcome folds only onto the same one of the same routine. The desktop's `rows` in `items.rs`.
  *
  * `held` are the ids rows were drawn under before. A run keeps the one it had when an older page adds
  * to its start, and with it the reader's place and whether they had it open.
@@ -207,6 +227,7 @@ fun botRows(items: List<BotItem>, held: Set<String> = emptySet()): List<BotRow> 
         is BotItem.Sent -> 0
         is BotItem.Learned -> 1
         is BotItem.Task -> 2
+        is BotItem.Routine -> item.routineId to item.fate
         else -> null
     }
     val runs = mutableListOf<MutableList<BotItem>>()
@@ -219,6 +240,7 @@ fun botRows(items: List<BotItem>, held: Set<String> = emptySet()): List<BotRow> 
         val id = (run.firstOrNull { it.id in held } ?: run[0]).id
         when {
             run[0] is BotItem.Sent -> BotRow.Talk(id, run.filterIsInstance<BotItem.Sent>())
+            run[0] is BotItem.Routine -> BotRow.Routine(id, run.filterIsInstance<BotItem.Routine>())
             run.size == 1 -> BotRow.One(run[0])
             run[0] is BotItem.Learned -> BotRow.Lessons(id, run.filterIsInstance<BotItem.Learned>())
             else -> BotRow.Started(id, run.filterIsInstance<BotItem.Task>())

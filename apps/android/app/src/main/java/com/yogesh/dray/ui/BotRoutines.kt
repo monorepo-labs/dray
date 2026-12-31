@@ -66,8 +66,8 @@ import kotlinx.coroutines.launch
 // A bot's routines, under its tasks: iOS's `BotRoutines` and the desktop's RoutinesSection.tsx.
 
 /**
- * One bot's routines as its Tasks sheet holds them, read on open, on every `routines_changed`, on a
- * reconnect, which may have missed one, and once a minute as the desktop does. Pause, delete and
+ * One bot's routines as its chat holds them for its Tasks sheet and its rows naming one, read on every
+ * `routines_changed`, on a reconnect, which may have missed one, and once a minute as the desktop does. Pause, delete and
  * save each answer whether they went through; one that fails leaves its reason in [error] until
  * the next succeeds.
  */
@@ -83,6 +83,12 @@ class BotRoutinesModel(private val store: Store, val server: String, val botId: 
 
     /** Active above paused, ranked on the first read: re-sorting on a toggle moved the row out from under the switch. */
     private var rank: Map<String, Int>? = null
+
+    /** The sheet opening: ranked anew, with no reason left from the last time. */
+    fun opened() {
+        rank = rankRoutines(list).takeIf { list.isNotEmpty() }?.also { list = orderRoutines(list, it) }
+        error = null
+    }
 
     suspend fun read() {
         store.routines(server, botId)?.let { read ->
@@ -120,21 +126,21 @@ class BotRoutinesModel(private val store: Store, val server: String, val botId: 
     }
 }
 
-/** The routines of `botId` on `server`, kept fresh while the sheet is up. */
+/** The routines of `botId` on `server`, kept fresh while `live`: something on screen names one. */
 @Composable
-fun rememberBotRoutines(server: String, botId: String): BotRoutinesModel {
+fun rememberBotRoutines(server: String, botId: String, live: Boolean): BotRoutinesModel {
     val store = LocalStore.current
     val model = remember(server, botId) { BotRoutinesModel(store, server, botId) }
     val revision = store.botState.routinesRevision[server] ?: 0
     val up = store.serverState[server] == ConnState.Connected
-    LaunchedEffect(model, revision, up) {
-        while (true) {
+    LaunchedEffect(model, revision, up, live) {
+        while (live) {
             model.read()
             delay(60_000)
         }
     }
-    LaunchedEffect(model) {
-        while (true) {
+    LaunchedEffect(model, live) {
+        while (live) {
             model.now = System.currentTimeMillis()
             delay(60_000 - model.now % 60_000)
         }

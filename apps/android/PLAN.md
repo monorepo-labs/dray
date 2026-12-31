@@ -260,6 +260,11 @@ reads and drives it over the same WebSocket the desktop and iOS use
   mix, and "Started [faces] 3 tasks". `botRows` works a run out from the log
   and keeps the id its row was first drawn under, and `BotFolds` holds what is
   open for the whole chat, so an opened run stays open as it grows at either end.
+- **A routine's run that did not get through** (#2899, the desktop's #2883)
+  draws from `routine_outcome`: "Missed Morning scan", "Stopped … after 30m",
+  "… failed", the same one again folding into "×2". A tap opens the Tasks sheet
+  on that routine, while `list_routines` still names it. So the chat holds the
+  sheet's `BotRoutinesModel`, reading only while the sheet or such a row is up.
 - **A bot's attachments** (#1829, iOS's `BotAttachments`): under the Library
   in the Tasks sheet (`BotAttachments.kt`), every picture and recording in the
   bot's chat, newest first, read back ten at a time through `list_attachments`,

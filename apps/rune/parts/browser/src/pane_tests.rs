@@ -17,7 +17,7 @@ use crate::web::{Pane, Viewport, Web};
 pub const ID: &str = "working";
 static PARTS: &[&dyn Part] = &[&Browser, &Row];
 
-/// Says what a new tab may become, as the titlebar's row does.
+/// Says what a new tab may become, as the titlebar's row does, and stands in for the page.
 struct Row;
 
 #[derive(Default)]
@@ -30,6 +30,10 @@ impl Part for Row {
 
     fn turns(&self, app: &App) -> Option<Vec<Turn>> {
         app.part::<Turns>().map(|t| t.0.clone())
+    }
+
+    fn draw(&self, place: Place, _: &App) -> Option<El> {
+        matches!(place, Place::WebPage(..)).then(|| rune::el().key("the-page").grow(1.0))
     }
 }
 
@@ -599,6 +603,46 @@ fn stop(window: &mut Runtime<App>, listed: serde_json::Value) {
         ID,
         json!([{ "id": 1, "url": "http://localhost:3000/", "active": true, "error": "net::ERR_CONNECTION_REFUSED" }]),
     );
+}
+
+#[test]
+fn a_crashed_page_says_so_in_its_own_tab_alone() {
+    let mut window = browser();
+    let two = |crashed: bool, loading: bool, on: i64| {
+        json!([
+            { "id": 1, "url": "http://a.test/", "title": "A", "active": on == 1, "crashed": crashed,
+              "loading": loading, "error": (crashed && !loading).then_some("page_crashed") },
+            { "id": 2, "url": "http://b.test/", "title": "B", "active": on == 2 },
+        ])
+    };
+    let up = |window: &Runtime<App>| {
+        let there = |key: &str| window.find(key).is_some();
+        assert_ne!(there(&format!("crashed/{ID}/1")), there("the-page"), "one or the other");
+        there("stopped/reload")
+    };
+    let label = |window: &Runtime<App>, at: usize| {
+        let row = window.state.tabs(View::Browser, ID).expect("read");
+        row[at].label.clone()
+    };
+    tabs(&mut window, ID, two(false, false, 1));
+    assert!(!up(&window));
+    tabs(&mut window, ID, two(true, false, 1));
+    assert!(up(&window));
+    assert_eq!(
+        (label(&window, 0), label(&window, 1)),
+        ("This page crashed".into(), "B".into())
+    );
+    // Still there while it loads again, and gone with the next page.
+    tabs(&mut window, ID, two(true, true, 1));
+    assert!(up(&window));
+    tabs(&mut window, ID, two(false, true, 1));
+    assert!(!up(&window));
+    // One that crashed behind the page on screen.
+    tabs(&mut window, ID, two(true, false, 2));
+    assert!(!up(&window));
+    assert_eq!(label(&window, 0), "This page crashed");
+    tabs(&mut window, ID, two(true, false, 1));
+    assert!(up(&window));
 }
 
 fn listed(window: &Runtime<App>) -> Vec<(&str, usize)> {

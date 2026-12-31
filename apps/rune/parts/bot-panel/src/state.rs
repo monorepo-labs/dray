@@ -244,7 +244,19 @@ pub fn look(app: &mut App) -> bool {
         app.part_mut::<State>().reading = None;
         read_doc(app);
     }
-    entered || changed || moved || turned
+    let listed = tell_routines(app);
+    entered || changed || moved || turned || listed
+}
+
+/// Says which routines there are to open, for the chat's rows that name one.
+/// Answers whether that moved.
+fn tell_routines(app: &mut App) -> bool {
+    let ids = || state(app).routines.iter().map(|r| &r.id);
+    let moved = !app.routines.iter().eq(ids());
+    if moved {
+        app.routines = ids().cloned().collect();
+    }
+    moved
 }
 
 pub fn read_all(app: &mut App) {
@@ -412,6 +424,10 @@ pub fn discard(state: &mut State) {
 
 pub fn open_routine(app: &mut App, id: Option<&str>) {
     let state = app.part_mut::<State>();
+    // A row in the chat can ask for the one already open, with a draft in it.
+    if id.is_some() && state.open_routine().map(|r| r.id.as_str()) == id {
+        return;
+    }
     state.open_routine = id.map(Into::into);
     state.details = None;
     state.routines_error = None;
