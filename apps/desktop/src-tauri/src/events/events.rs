@@ -602,6 +602,21 @@ pub enum AgentEventPayload {
         path: String,
     },
 
+    /// A routine's run that did not get through, logged in its bot's chat so the
+    /// reader hears of it there. The bot is not told, and no turn opens.
+    RoutineOutcome {
+        routine_id: String,
+        /// Its name then: a later rename or delete leaves the row as it was.
+        name: String,
+        /// `missed`, `timed_out` or `failed`. A string, so one a later build
+        /// adds cannot fail the line.
+        outcome: String,
+        /// How long it had run, on `timed_out` alone.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        minutes: Option<u32>,
+    },
+
     /// A bot's emoji on a message the user typed, in place of a reply, or with
     /// `by_user` the user's on the agent's. Drawn as a badge on that message's
     /// bubble; a later one from the same side replaces it, so 👀 can turn into

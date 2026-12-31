@@ -16,6 +16,7 @@ const CHAT: &str = "bot-chat";
 const BASIC: &str = include_str!("../fixtures/basic.json");
 const TALK: &str = include_str!("../fixtures/talk.json");
 const LEARNED: &str = include_str!("../fixtures/learned.json");
+const ROUTINES: &str = include_str!("../fixtures/routines.json");
 const RUNS: &str = include_str!("../fixtures/runs.json");
 
 const TASKS: [(&str, &str); 3] = [
@@ -122,6 +123,12 @@ fn runs(app: &mut App) {
     chat(app, RUNS, 860.0);
 }
 
+/// Routines that did not get through, the last of them deleted since.
+fn routines(app: &mut App) {
+    chat(app, ROUTINES, 560.0);
+    app.routines = vec!["scan".into(), "digest".into()];
+}
+
 /// Mid-turn, with one block open.
 fn writing(app: &mut App, kind: Value, text: &str) {
     chat(app, LEARNED, 560.0);
@@ -179,6 +186,7 @@ fn main() {
             }
             pose(app, Pose::Lesson("e9:AGENTS.md", None));
         }),
+        ("routines", routines),
         ("bot-welcome", welcome),
         ("react-menu", |app| {
             learned(app);

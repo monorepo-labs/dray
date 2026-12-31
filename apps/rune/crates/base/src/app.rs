@@ -176,6 +176,9 @@ pub struct App {
     /// By session. With the links on its index entry, what its Issue tab holds.
     pub card_issues: HashMap<String, CardIssue>,
     pub runs: OpenRuns,
+    /// The routines of the bot whose chat is on screen, by id: which of them
+    /// [`Action::OpenRoutine`] can open. `bot-panel` keeps it.
+    pub routines: Vec<String>,
     /// The rows wearing a jump digit while its modifier is held, in digit order.
     pub jumps: Vec<String>,
     /// Search has the icon rail open at full width, for as long as it is up.
@@ -266,6 +269,7 @@ impl App {
             menu: None,
             card_issues: HashMap::new(),
             runs: OpenRuns::default(),
+            routines: Vec::new(),
             jumps: Vec::new(),
             unfolded: false,
             // Its opening size, so the first frame is laid out for a window that wide.
@@ -1149,7 +1153,7 @@ impl App {
     pub(crate) fn of_a_chat<'a>(name: &str, payload: &'a Value) -> Option<(&'a str, bool)> {
         let logged = match payload["payload"]["type"].as_str()? {
             "delta" | "usage_update" | "model_request_started" => false,
-            "assistant_text" | "reasoning" | "tool_call_started" | "tool_call_completed" => true,
+            "assistant_text" | "reasoning" | "tool_call_started" | "tool_call_completed" | "routine_outcome" => true,
             _ => return None,
         };
         let id = payload["sessionId"].as_str()?;

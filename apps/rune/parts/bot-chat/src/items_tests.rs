@@ -83,6 +83,7 @@ fn kind(item: &Item) -> &'static str {
         Item::BotMessage { .. } => "botMessage",
         Item::BotSent { .. } => "botSent",
         Item::Learned { .. } => "learned",
+        Item::Routine { .. } => "routine",
     }
 }
 
@@ -405,7 +406,75 @@ fn row_kind(row: &Row) -> String {
         Row::Talk { items, .. } => format!("talk {}", items.len()),
         Row::Learned { items, .. } => format!("learned {}", items.len()),
         Row::Started { items, .. } => format!("started {}", items.len()),
+        Row::Routine { items, .. } => format!("routine {}", items.len()),
     }
+}
+
+fn outcome(id: &str, outcome: &str, minutes: Option<u32>) -> Event {
+    ev(json!({
+        "type": "routine_outcome", "routineId": id, "name": "Morning scan", "outcome": outcome, "minutes": minutes,
+    }))
+}
+
+#[test]
+fn says_what_became_of_a_routine_that_did_not_get_through() {
+    let drawn = items(&[
+        outcome("a", "missed", None),
+        outcome("a", "timed_out", Some(30)),
+        outcome("a", "failed", None),
+        // One a later server adds.
+        outcome("a", "skipped", None),
+    ]);
+    let said: Vec<_> = drawn
+        .iter()
+        .map(|item| match item {
+            Item::Routine { name, fate, .. } => {
+                let (before, after) = fate.words();
+                [before.unwrap_or_default(), name, &after.unwrap_or_default()]
+                    .join(" ")
+                    .trim()
+                    .to_string()
+            }
+            _ => panic!("{item:?}"),
+        })
+        .collect();
+    assert_eq!(
+        said,
+        [
+            "Missed Morning scan",
+            "Stopped Morning scan after 30m",
+            "Morning scan failed"
+        ]
+    );
+}
+
+#[test]
+fn counts_the_same_thing_happening_to_a_routine_until_anything_else_is_written() {
+    let shown = |events: &[Event]| rows(items(events)).iter().map(row_kind).collect::<Vec<_>>();
+    let missed = |id: &str| outcome(id, "missed", None);
+    let failed = |id: &str| outcome(id, "failed", None);
+    assert_eq!(shown(&[missed("a")]), ["routine 1"]);
+    assert_eq!(shown(&[missed("a"), missed("a"), missed("a")]), ["routine 3"]);
+    assert_eq!(
+        shown(&[missed("a"), missed("b"), missed("a")]),
+        ["routine 1", "routine 1", "routine 1"]
+    );
+    assert_eq!(
+        shown(&[failed("a"), missed("a"), missed("a")]),
+        ["routine 1", "routine 2"]
+    );
+    assert_eq!(
+        shown(&[failed("a"), user("hi"), failed("a")]),
+        ["routine 1", "user", "routine 1"]
+    );
+}
+
+#[test]
+fn a_growing_count_keeps_its_row() {
+    let first = outcome("a", "failed", None);
+    let key = |events: &[Event]| rows(items(events))[0].key().to_string();
+    let one = key(std::slice::from_ref(&first));
+    assert_eq!(one, key(&[first, outcome("a", "failed", None)]));
 }
 
 #[test]
