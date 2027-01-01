@@ -7,7 +7,7 @@
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -43,10 +43,8 @@ impl ByteStream for Far {
     }
 }
 
-/// Keeps what the program says of itself.
-struct Words(Mutex<Vec<String>>);
-
-static WORDS: Words = Words(Mutex::new(Vec::new()));
+/// Prints what the program says of itself.
+struct Words;
 
 impl log::Log for Words {
     fn enabled(&self, of: &log::Metadata) -> bool {
@@ -55,7 +53,7 @@ impl log::Log for Words {
 
     fn log(&self, record: &log::Record) {
         if self.enabled(record.metadata()) {
-            self.0.lock().unwrap().push(record.args().to_string());
+            println!("    {}", record.args());
         }
     }
 
@@ -64,7 +62,7 @@ impl log::Log for Words {
 
 fn samples() -> Vec<PathBuf> {
     rune::media::audio::set_headless_audio(true);
-    let _ = log::set_logger(&WORDS).map(|()| log::set_max_level(log::LevelFilter::Info));
+    let _ = log::set_logger(&Words).map(|()| log::set_max_level(log::LevelFilter::Info));
     let dir = std::env::var_os("DRAY_MEDIA_SAMPLES").expect("DRAY_MEDIA_SAMPLES");
     let mut all: Vec<_> = Path::new(&dir).read_dir().unwrap().map(|f| f.unwrap().path()).collect();
     all.sort();
@@ -85,8 +83,21 @@ fn far(path: &Path) -> MediaSource {
 fn until(name: &str, what: &str, done: impl Fn() -> bool) {
     let start = Instant::now();
     while !done() {
-        assert!(start.elapsed() < Duration::from_secs(20), "{name}: {what} never came");
+        if start.elapsed() > Duration::from_secs(15) {
+            stuck();
+            panic!("{name}: {what} never came");
+        }
         thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Where the program is, as far as a Mac can say.
+fn stuck() {
+    if cfg!(target_os = "macos") {
+        let script = "for p in $(pgrep -P $0 dray-media); do sample $p 1 -mayDie -file /dev/stdout; done";
+        let _ = Command::new("sh")
+            .args(["-c", script, &std::process::id().to_string()])
+            .status();
     }
 }
 
@@ -159,13 +170,18 @@ fn pictured(name: &str, player: &Player) {
     }
 }
 
-fn each(files: &[PathBuf], check: impl Fn(&Path) + Sync) {
-    thread::scope(|scope| {
-        for some in files.chunks(files.len().div_ceil(4)) {
-            let check = &check;
-            scope.spawn(move || some.iter().for_each(|file| check(file)));
-        }
-    });
+/// Checks each on its own, as a small machine can't play several in time, and says all that is wrong.
+fn each(files: &[PathBuf], check: impl Fn(&Path)) {
+    let wrong: Vec<_> = files
+        .iter()
+        .filter(|file| {
+            let start = Instant::now();
+            let went = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check(file)));
+            println!("{}: {:.1} s", name(file), start.elapsed().as_secs_f64());
+            went.is_err()
+        })
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:?}");
 }
 
 #[test]
@@ -179,10 +195,6 @@ fn each_kind_plays_from_here_and_from_afar() {
         goes(name(file), MediaSource::File(file.into()));
         goes(name(file), far(file));
     });
-    let mut words = WORDS.0.lock().unwrap().clone();
-    words.sort();
-    words.dedup();
-    println!("{}", words.join("\n"));
 }
 
 /// The app may be slow to say where to start, and the program must not run ahead.
