@@ -56,6 +56,9 @@ typedef struct {
 #define RATE 48000
 #define FRAME_BYTES (2 * sizeof(float))
 #define PIECE (256 * 1024)
+/// What the app gives or takes at most: of the file at once, and of a picture's side.
+#define MOST_READ (1 << 20)
+#define MOST_SIDE 8192
 #define MAX_PIXELS (8192 * 4352)
 /// What is read ahead of need, so a slow machine's next piece is here in time.
 #define AHEAD_BYTES (16 << 20)
@@ -103,6 +106,10 @@ static struct {
     int64_t base, duration;
     /// Where playing starts after a seek, or -1 before that is known.
     int64_t start, target;
+    /// When the last picture decoded was due, or INT64_MIN before the first.
+    int64_t last_at;
+    /// Whether the file says in what order pictures are decoded, and not when each is due.
+    int untimed;
     int exact, ended, moved;
     int64_t shown;
     AVFrame *frame, *plain_frame, *kept;
@@ -195,7 +202,8 @@ static void listen_to_app(int wait) {
 
 static int read_piece(void *_, uint8_t *into, int size) {
     if (it.at >= it.len) return AVERROR_EOF;
-    int64_t want = FFMIN(size, it.len - it.at);
+    // FFmpeg asks for a frame larger than its own buffer whole.
+    int64_t want = FFMIN3(size, MOST_READ, it.len - it.at);
     say(READ, it.at, want, NULL, 0);
     Head head;
     while (take(&head) != DATA) {}
@@ -335,11 +343,16 @@ static uint32_t turned(const AVStream *stream) {
     return (uint32_t)((int)(turn / 90 + (turn < 0 ? -0.5 : 0.5)) + 8) % 4;
 }
 
-/// Width and height to draw at: even, and with pixels that are square.
+/// Width and height to draw at: even, with pixels that are square, and no side too long to send.
 static void drawn_size(int w, int h, AVRational pixel, uint32_t *width, uint32_t *height) {
     if (pixel.num > 0 && pixel.den > 0 && pixel.num != pixel.den) {
         int64_t wide = av_rescale(w, pixel.num, pixel.den);
-        if (wide >= 2 && wide <= 8192) w = (int)wide;
+        if (wide >= 2 && wide <= MOST_SIDE) w = (int)wide;
+    }
+    int side = FFMAX(w, h);
+    if (side > MOST_SIDE) {
+        w = (int)av_rescale(w, MOST_SIDE, side);
+        h = (int)av_rescale(h, MOST_SIDE, side);
     }
     *width = FFMAX(w & ~1, 2);
     *height = FFMAX(h & ~1, 2);
@@ -408,6 +421,7 @@ static void open_file(void) {
     }
     if (!it.picture.stream && !it.sound.stream) fail("no picture and no sound");
 
+    it.untimed = !strcmp(format->iformat->name, "avi");
     it.base = format->start_time == AV_NOPTS_VALUE ? 0 : format->start_time;
     it.duration = format->duration > 0 ? format->duration : find_length();
 
@@ -424,6 +438,25 @@ static void open_file(void) {
 
 static int64_t time_of(int64_t stamp, const AVStream *stream) {
     return av_rescale_q(stamp, stream->time_base, AV_TIME_BASE_Q) - it.base;
+}
+
+/// When a decoded picture is due. An avi only numbers its frames as they are decoded, so
+/// there it is the time of the packet that brought it out, less those the decoder holds back.
+static int64_t due_at(AVFrame *frame) {
+    AVStream *stream = it.picture.stream;
+    AVRational rate = av_guess_frame_rate(it.format, stream, frame);
+    int known = rate.num > 0 && rate.den > 0;
+    int64_t stamp = it.untimed ? frame->pkt_dts : frame->best_effort_timestamp;
+    int64_t at = it.target;
+    if (stamp != AV_NOPTS_VALUE) {
+        at = av_clip64(time_of(stamp, stream), -MOST_TIME, MOST_TIME);
+        int held = av_clip(it.picture.codec->has_b_frames, 0, 16);
+        if (it.untimed && known) at -= av_rescale(held * (int64_t)AV_TIME_BASE, rate.den, rate.num);
+    }
+    // The last few come out with no packet to bring them, or several with one.
+    if (it.last_at != INT64_MIN && (stamp == AV_NOPTS_VALUE || (it.untimed && at <= it.last_at)))
+        at = it.last_at + (known ? av_clip64(av_rescale(AV_TIME_BASE, rate.den, rate.num), 1, AV_TIME_BASE) : 1);
+    return it.last_at = at;
 }
 
 static void starts_at(int64_t at) {
@@ -458,8 +491,7 @@ static void copy_rows(uint8_t *to, const uint8_t *from, int stride, size_t width
 
 /// Sends `frame` as two planes, brightness and tint. Takes it from the chip first where it is there.
 static void show(AVFrame *frame) {
-    int64_t at = frame->best_effort_timestamp;
-    at = at == AV_NOPTS_VALUE ? it.start : time_of(at, it.picture.stream);
+    int64_t at = frame->pts;
     if (frame->format == AV_PIX_FMT_VIDEOTOOLBOX) {
         av_frame_unref(it.plain_frame);
         if (av_hwframe_transfer_data(it.plain_frame, frame, 0) < 0 || av_frame_copy_props(it.plain_frame, frame) < 0)
@@ -525,8 +557,8 @@ static void decoded_picture(AVFrame *frame) {
                  frame->height, kind ? kind : "?", is_hdr(frame) ? " hdr" : "", chip ? "on the chip" : "in software");
         tell(SAYS, word);
     }
-    int64_t at = frame->best_effort_timestamp;
-    at = at == AV_NOPTS_VALUE ? it.target : time_of(at, it.picture.stream);
+    // Kept in the frame, which may be shown later than the next is decoded.
+    int64_t at = frame->pts = due_at(frame);
     if (it.start < 0) starts_at(at);
     if (it.exact && at <= it.target) {
         av_frame_unref(it.kept);
@@ -699,6 +731,7 @@ static void do_seek(void) {
     it.target = av_clip64(it.seek_to, 0, last);
     it.exact = it.seek_exact && it.picture.stream;
     it.ended = 0;
+    it.last_at = INT64_MIN;
     it.silence = 0;
     av_freep(&it.late);
     it.picture.sent = it.sound.sent = 0;

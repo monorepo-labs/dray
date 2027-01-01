@@ -4,6 +4,7 @@
 //!
 //!     cargo test -p ui-decoder --test program -- --ignored --nocapture
 
+use std::hash::{Hash, Hasher};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -158,10 +159,13 @@ fn bare_sound() -> AudioOutput {
 }
 
 fn pictured(name: &str, player: &Player) {
-    let size = if name.starts_with("turned") {
-        (360, 640)
-    } else {
-        (640, 360)
+    let size = match name.split('-').next() {
+        Some("turned") => (360, 640),
+        Some("big") if name == "big-h264.mkv" => (3840, 2160),
+        Some("big") => (1920, 1080),
+        // No side is sent longer than this.
+        Some("wide") => (8192, 922),
+        _ => (640, 360),
     };
     assert_eq!(player.natural_size(), Some(size), "{name}: its size");
     let frame = player
@@ -216,51 +220,98 @@ fn each_kind_plays_from_here_and_from_afar() {
     });
 }
 
+/// What the program sends of the pictures from `to` on, `frames` at most: when each is due, and its bytes.
+fn pictures(file: &Path, to: i64, frames: i64, late: Duration, mut each: impl FnMut(i64, &[u8])) {
+    let built = Path::new(env!("CARGO_MANIFEST_DIR")).join("built/dray-media");
+    let program = std::env::var_os("DRAY_MEDIA_PROGRAM").map_or(built, PathBuf::from);
+    let bytes = std::fs::read(file).unwrap();
+    let mut child = Command::new(&program)
+        .args([bytes.len().to_string(), "0".into()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (mut input, mut from) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
+    let mut say = |kind: u32, serial: u32, a: i64, b: i64, more: &[u8]| {
+        let mut all = [kind.to_le_bytes(), serial.to_le_bytes()].concat();
+        all.extend([a, b, more.len() as i64].map(i64::to_le_bytes).concat());
+        all.extend(more);
+        input.write_all(&all).unwrap();
+    };
+    let mut left = frames;
+    while left > 0 {
+        let mut head = [0; 32];
+        from.read_exact(&mut head).unwrap();
+        let long = |at: usize| i64::from_le_bytes(head[at..at + 8].try_into().unwrap());
+        let mut more = vec![0; long(24) as usize];
+        from.read_exact(&mut more).unwrap();
+        match head[0] {
+            1 => {
+                let at = long(8) as usize;
+                say(1, 0, 0, 0, &bytes[at..(at + long(16) as usize).min(bytes.len())]);
+            }
+            2 => {
+                thread::sleep(late);
+                say(2, 1, to, 1, &[]);
+                say(3, 1, frames, 0, &[]);
+            }
+            4 => {
+                each(long(8), &more);
+                left -= 1;
+            }
+            6 => break,
+            7 => panic!("{}: {}", name(file), String::from_utf8_lossy(&more)),
+            _ => {}
+        }
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
 /// The app may be slow to say where to start, and the program must not run ahead.
 #[test]
 #[ignore = "wants the program and samples"]
 fn a_first_seek_that_comes_late_misses_nothing() {
-    let built = Path::new(env!("CARGO_MANIFEST_DIR")).join("built/dray-media");
-    let program = std::env::var_os("DRAY_MEDIA_PROGRAM").map_or(built, PathBuf::from);
     let files = samples().into_iter().filter(|f| name(f).starts_with("red"));
     each(&files.collect::<Vec<_>>(), |file| {
-        let bytes = std::fs::read(file).unwrap();
-        let mut child = Command::new(&program)
-            .args([bytes.len().to_string(), "0".into()])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let (mut to, mut from) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
-        let mut say = |kind: u32, serial: u32, a: i64, b: i64, more: &[u8]| {
-            let mut all = [kind.to_le_bytes(), serial.to_le_bytes()].concat();
-            all.extend([a, b, more.len() as i64].map(i64::to_le_bytes).concat());
-            all.extend(more);
-            to.write_all(&all).unwrap();
-        };
-        loop {
-            let mut head = [0; 32];
-            from.read_exact(&mut head).unwrap();
-            let long = |at: usize| i64::from_le_bytes(head[at..at + 8].try_into().unwrap());
-            let mut more = vec![0; long(24) as usize];
-            from.read_exact(&mut more).unwrap();
-            match head[0] {
-                1 => {
-                    let at = long(8) as usize;
-                    say(1, 0, 0, 0, &bytes[at..(at + long(16) as usize).min(bytes.len())]);
-                }
-                2 => {
-                    thread::sleep(Duration::from_millis(200));
-                    say(2, 1, 0, 1, &[]);
-                    say(3, 1, 2, 0, &[]);
-                }
-                4 => break assert_eq!(long(8), 0, "{}: its first frame", name(file)),
-                7 => panic!("{}: {}", name(file), String::from_utf8_lossy(&more)),
-                _ => {}
+        let late = Duration::from_millis(200);
+        pictures(file, 0, 1, late, |at, _| {
+            assert_eq!(at, 0, "{}: its first frame", name(file));
+        });
+    });
+}
+
+/// An avi says in what order its frames are decoded, and not when each is due.
+#[test]
+#[ignore = "wants the program and samples"]
+fn a_picture_is_due_when_it_is_in_any_file() {
+    let twins = samples().into_iter();
+    let twins: Vec<_> = twins
+        .filter(|f| name(f).starts_with("twin") && f.extension().unwrap() == "avi")
+        .collect();
+    assert!(!twins.is_empty());
+    each(&twins, |avi| {
+        for to in [0, 400_000, 1_510_000, 2_700_000] {
+            let all = |file: &Path| {
+                let mut all = Vec::new();
+                pictures(file, to, 1000, Duration::ZERO, |at, bytes| {
+                    let mut sum = std::hash::DefaultHasher::new();
+                    bytes.hash(&mut sum);
+                    all.push((at, sum.finish()));
+                });
+                all
+            };
+            let (seen, told) = (all(avi), all(&avi.with_extension("mkv")));
+            assert_eq!(seen.len(), told.len(), "{}: pictures from {to}", name(avi));
+            for ((at, picture), (due, same)) in seen.into_iter().zip(told) {
+                assert!(
+                    at.abs_diff(due) <= 1000,
+                    "{}: {at} where {due} was due, from {to}",
+                    name(avi)
+                );
+                assert_eq!(picture, same, "{}: the picture at {due}, from {to}", name(avi));
             }
         }
-        child.kill().unwrap();
-        child.wait().unwrap();
     });
 }
 

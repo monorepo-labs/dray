@@ -34,6 +34,21 @@ make "${red[@]}" "${vp9[@]}" red-vp9.webm
 make "${red[@]}" "${av1[@]}" red-av1.mp4
 make "${picture[@]}" -c:v libx265 -pix_fmt yuv420p10le -tag:v hev1 \
   -x265-params log-level=error:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc deep-hevc.mp4
+# As much in a second as a camera gives, and frames of several MB: noise is what keeps them large.
+noisy() { echo -f lavfi -i "testsrc2=size=$1:rate=$2:duration=3,noise=alls=$3:allf=t"; }
+make $(noisy 1920x1080 60 24) "${sound[@]}" "${av1[@]}" -b:v 14M -c:a aac big-av1.mp4
+make $(noisy 1920x1080 60 24) "${sound[@]}" "${vp9[@]}" -row-mt 1 -b:v 14M -pix_fmt yuv420p -c:a aac big-vp9.mp4
+make $(noisy 3840x2160 4 40) "${sound[@]}" "${h264[@]}" -preset ultrafast -qp 22 -c:a aac big-h264.mkv
+make -f lavfi -i "testsrc2=size=9600x1080:rate=8:duration=3" "${h264[@]}" -preset ultrafast wide-silent.mkv
+# The same pictures in a file that says when each is due, and in one that does not.
+make "${picture[@]}" "${sound[@]}" "${h264[@]}" -g 24 -bf 3 -c:a libmp3lame twin-h264.mkv
+make -i twin-h264.mkv -c copy -bsf:v h264_mp4toannexb twin-h264.avi
+make "${picture[@]}" "${sound[@]}" -c:v libx265 -x265-params log-level=error:keyint=24 -pix_fmt yuv420p \
+  -c:a libmp3lame twin-hevc.mkv
+make -i twin-hevc.mkv -c copy -bsf:v hevc_mp4toannexb -vtag HEVC twin-hevc.avi
+for kind in mkv avi; do
+  make "${picture[@]}" "${sound[@]}" -c:v mpeg4 -vtag xvid -g 24 -bf 2 -c:a libmp3lame "twin-xvid.$kind"
+done
 make -display_rotation 90 -i hevc-hev1.mp4 -c copy turned-hevc.mp4
 make "${sound[@]}" -c:a aac sound-aac.mkv
 make "${sound[@]}" -c:a libmp3lame sound-mp3.avi
