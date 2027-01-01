@@ -62,7 +62,7 @@ struct RecordingPlayer: View {
             .frame(maxWidth: 480, alignment: .leading)
             .clipShape(.rect(cornerRadius: Theme.Radius.md, style: .continuous))
             .task(id: path) { await prepare() }
-            .onDisappear { player?.pause() }
+            .onDisappear { if !inFullScreen(player) { player?.pause() } }
         }
     }
 
@@ -84,23 +84,29 @@ struct RecordingPlayer: View {
     private func prepare() async {
         guard player == nil, let server, let url = recordingURL(path, on: server) else { return }
         let asset = AVURLAsset(url: url)
-        guard (try? await asset.load(.isPlayable)) == true,
-              let track = try? await asset.loadTracks(withMediaType: .video).first,
-              let size = try? await track.load(.naturalSize), size.height > 0 else {
+        // The player starts buffering while the size and segments load, rather than after.
+        let player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+        async let playable = asset.load(.isPlayable)
+        async let tracks = asset.loadTracks(withMediaType: .video)
+        guard (try? await playable) == true,
+              let track = (try? await tracks)?.first,
+              let (size, segments) = try? await track.load(.naturalSize, .segments), size.height > 0 else {
             failed = !Task.isCancelled
             return
         }
         aspect = size.width / size.height
-        let player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
         // A simulator recording opens on an empty edit (~0.095s), and paused at 0 it paints
         // nothing, so the poster is held at the first real frame, as desktop's #1243 does.
-        if let first = try? await track.load(.segments).first(where: { !$0.isEmpty })?.timeMapping.target.start,
-           first > .zero {
+        if let first = segments.first(where: { !$0.isEmpty })?.timeMapping.target.start, first > .zero {
             await player.seek(to: first, toleranceBefore: .zero, toleranceAfter: .zero)
         }
+        heldPlayers.setObject(player, forKey: url.absoluteString as NSString)
         self.player = player
     }
 }
+
+/// The chat's players by URL, while it holds them, so full screen plays what the chat already fetched.
+@MainActor let heldPlayers = NSMapTable<NSString, AVPlayer>.strongToWeakObjects()
 
 /// UIKit's player rather than SwiftUI's `VideoPlayer`, which has no full screen button.
 /// `fullScreen` presents AVKit's own full screen player on the same `AVPlayer`, closed by its X.
