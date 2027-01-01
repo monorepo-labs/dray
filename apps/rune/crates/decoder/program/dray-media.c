@@ -34,6 +34,7 @@
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/sysctl.h>
 int sandbox_init(const char *profile, uint64_t flags, char **error);
 #endif
 
@@ -824,7 +825,10 @@ int main(int count, char **given) {
     pthread_create(&watch, NULL, watch_parent, (void *)(intptr_t)getppid());
 #ifdef __APPLE__
     av_hwdevice_ctx_create(&it.hardware, AV_HWDEVICE_TYPE_VIDEOTOOLBOX, NULL, NULL, 0);
-    it.no_hardware = count > 4 && !strcmp(given[4], "software");
+    // A virtual Mac asks the one it runs on, which may never answer.
+    int guest = 0;
+    size_t size = sizeof guest;
+    it.no_hardware = sysctlbyname("kern.hv_vmm_present", &guest, &size, NULL, 0) == 0 && guest;
 #endif
     shut_in();
     open_file();

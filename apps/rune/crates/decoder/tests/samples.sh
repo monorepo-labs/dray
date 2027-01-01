@@ -32,8 +32,8 @@ make "${red[@]}" "${h264[@]}" red-h264.mkv
 make "${red[@]}" "${hevc[@]}" -pix_fmt yuv420p -tag:v hev1 red-hevc.mp4
 make "${red[@]}" "${vp9[@]}" red-vp9.webm
 make "${red[@]}" "${av1[@]}" red-av1.mp4
-make "${picture[@]}" "${hevc[@]}" -pix_fmt yuv420p10le -color_primaries bt2020 -color_trc smpte2084 \
-  -colorspace bt2020nc -tag:v hev1 deep-hevc.mp4
+make "${picture[@]}" -c:v libx265 -pix_fmt yuv420p10le -tag:v hev1 \
+  -x265-params log-level=error:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc deep-hevc.mp4
 make -display_rotation 90 -i hevc-hev1.mp4 -c copy turned-hevc.mp4
 make "${sound[@]}" -c:a aac sound-aac.mkv
 make "${sound[@]}" -c:a libmp3lame sound-mp3.avi

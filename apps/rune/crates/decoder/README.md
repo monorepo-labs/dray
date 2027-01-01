@@ -12,7 +12,7 @@ Nothing else is built in: each reader is one more a stranger's file can go at. L
 
 ## How it goes
 
-- **`program/dray-media.c`** reads, decodes and turns sound to 48 kHz. One runs for each player, and it touches nothing but its two pipes: it asks the app for the bytes of the file, so a file on another machine is no different from one here. The app says how many frames and samples it may send. VideoToolbox decodes on the chip where the Mac has it for that format, software where not.
+- **`program/dray-media.c`** reads, decodes and turns sound to 48 kHz. One runs for each player, and it touches nothing but its two pipes: it asks the app for the bytes of the file, so a file on another machine is no different from one here. The app says how many frames and samples it may send. VideoToolbox decodes on the chip where the Mac has it for that format, software where not, and in a virtual Mac, whose chip may never answer.
 - **`src/wire.rs`** is what the two say to each other, and checks all of it.
 - **`src/tape.rs`** is the player's state, with no clock and no threads of its own. The sound is the clock.
 - **`src/player.rs`** has the calls of Rune's `Player` that Dray makes, over a `NativeSurface`.
