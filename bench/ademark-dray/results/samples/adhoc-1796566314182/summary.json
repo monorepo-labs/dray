@@ -1,0 +1,151 @@
+{
+ "ticks": 40,
+ "app_median_mb": 1524.6799507141113,
+ "app_p95_mb": 1563.7436752319336,
+ "agents_median_mb": 0,
+ "agents_p95_mb": 0,
+ "total_median_mb": 1524.6799507141113,
+ "total_p95_mb": 1563.7436752319336,
+ "app_cpu_pct": 26.70875395026456,
+ "agent_count_median": 0,
+ "main_median_mb": 243.7213134765625,
+ "server_median_mb": null,
+ "island_median_mb": 47.860565185546875,
+ "webkit_median_mb": 786.7400970458984,
+ "app_peak_mb": 3635.0759887695312,
+ "per_agent_p95_mb": 0,
+ "processes": [
+  [
+   16551,
+   "/Applications/Dray.app/Contents/Helpers/Dray Island.app/Contents/MacOS/Dray Island"
+  ],
+  [
+   49880,
+   "/System/Library/PrivateFrameworks/CascadeSets.framework/Versions/A/XPCServices/SetStoreUpdateService.xpc/Contents/MacOS/SetStoreUpdateService"
+  ],
+  [
+   51593,
+   "/System/Volumes/Preboot/Cryptexes/OS/System/Library/PrivateFrameworks/SafariPlatformSupport.framework/Versions/A/XPCServices/com.apple.SafariPlatformSupport.Helper.xpc/Contents/MacOS/com.apple.SafariPlatformSupport.Helper"
+  ],
+  [
+   52616,
+   "/System/Library/Frameworks/AppKit.framework/Versions/C/XPCServices/com.apple.appkit.xpc.openAndSavePanelService.xpc/Contents/MacOS/com.apple.appkit.xpc.openAndSavePanelService"
+  ],
+  [
+   52618,
+   "/System/Library/Frameworks/QuickLookUI.framework/Versions/A/XPCServices/QuickLookUIService.xpc/Contents/MacOS/QuickLookUIService"
+  ],
+  [
+   52619,
+   "/System/Library/Frameworks/CoreMedia.framework/Versions/A/XPCServices/com.apple.CMExtensionBroker.xpc/Contents/MacOS/com.apple.CMExtensionBroker"
+  ],
+  [
+   52621,
+   "/System/Library/PrivateFrameworks/CascadeSets.framework/Versions/A/XPCServices/SetStoreUpdateService.xpc/Contents/MacOS/SetStoreUpdateService"
+  ],
+  [
+   52933,
+   "/System/Library/PrivateFrameworks/CascadeSets.framework/Versions/A/XPCServices/SetStoreUpdateService.xpc/Contents/MacOS/SetStoreUpdateService"
+  ],
+  [
+   54960,
+   "/System/Library/PrivateFrameworks/CascadeSets.framework/Versions/A/XPCServices/SetStoreUpdateService.xpc/Contents/MacOS/SetStoreUpdateService"
+  ],
+  [
+   55454,
+   "~/.local/share/claude/versions/2.1.337"
+  ],
+  [
+   55515,
+   "~/.paper/bin/paper"
+  ],
+  [
+   55516,
+   "/Applications/VMPal.app/Contents/Helpers/VMPalMachine.app/Contents/MacOS/VMPalMachine"
+  ],
+  [
+   55517,
+   "/Applications/Pen.app/Contents/Resources/app.asar.unpacked/out/mcp-server-darwin-arm64"
+  ],
+  [
+   62072,
+   "~/.bun/bin/bun"
+  ],
+  [
+   68387,
+   "/System/Library/Frameworks/AppKit.framework/Versions/C/XPCServices/ThemeWidgetControlViewService.xpc/Contents/MacOS/ThemeWidgetControlViewService"
+  ],
+  [
+   68390,
+   "/System/Library/PrivateFrameworks/CascadeSets.framework/Versions/A/XPCServices/SetStoreUpdateService.xpc/Contents/MacOS/SetStoreUpdateService"
+  ],
+  [
+   72370,
+   "/usr/bin/ssh"
+  ],
+  [
+   75733,
+   "/bin/zsh"
+  ],
+  [
+   75734,
+   "~/.bun/bin/bun"
+  ],
+  [
+   75738,
+   "/private/tmp/ademark-src/repo/bench/native/bin/ademark-native"
+  ],
+  [
+   76810,
+   "/Applications/Dray.app/Contents/MacOS/dray"
+  ],
+  [
+   76921,
+   "/System/Volumes/Preboot/Cryptexes/OS/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.GPU.xpc/Contents/MacOS/com.apple.WebKit.GPU"
+  ],
+  [
+   76922,
+   "/System/Volumes/Preboot/Cryptexes/OS/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent"
+  ],
+  [
+   76923,
+   "/System/Volumes/Preboot/Cryptexes/OS/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.Networking.xpc/Contents/MacOS/com.apple.WebKit.Networking"
+  ],
+  [
+   77019,
+   "/System/Volumes/Preboot/Cryptexes/OS/System/Library/PrivateFrameworks/SafariPlatformSupport.framework/Versions/A/XPCServices/com.apple.SafariPlatformSupport.Helper.xpc/Contents/MacOS/com.apple.SafariPlatformSupport.Helper"
+  ],
+  [
+   77408,
+   "/Applications/Dray.app/Contents/MacOS/dray"
+  ],
+  [
+   98249,
+   "/Applications/Dray.app/Contents/Frameworks/Dray Helper.app/Contents/MacOS/Dray Helper"
+  ],
+  [
+   98250,
+   "/Applications/Dray.app/Contents/Frameworks/Dray Helper.app/Contents/MacOS/Dray Helper"
+  ],
+  [
+   98254,
+   "/Applications/Dray.app/Contents/Frameworks/Dray Helper.app/Contents/MacOS/Dray Helper"
+  ],
+  [
+   75741,
+   "/opt/homebrew/Cellar/gh/2.105.0/bin/gh"
+  ],
+  [
+   75742,
+   "/opt/homebrew/Cellar/gh/2.105.0/bin/gh"
+  ],
+  [
+   75858,
+   "/opt/homebrew/Cellar/gh/2.105.0/bin/gh"
+  ],
+  [
+   75868,
+   "/usr/sbin/lsof"
+  ]
+ ]
+}

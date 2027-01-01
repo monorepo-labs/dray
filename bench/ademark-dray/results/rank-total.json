@@ -1,0 +1,97 @@
+{
+ "a5Variant": "total",
+ "tests": {
+  "A1/cold": {
+   "dray": 1.456092,
+   "rank": 1,
+   "of": 15,
+   "tier": "first"
+  },
+  "A2/relaunch": {
+   "dray": 1.4757959999999999,
+   "rank": 5,
+   "of": 14,
+   "tier": "top third"
+  },
+  "A3/default-mode": {
+   "dray": 266.7685,
+   "rank": 9,
+   "of": 12,
+   "tier": "bottom third"
+  },
+  "A4/total": {
+   "dray": 3159.8595,
+   "rank": 14,
+   "of": 14,
+   "tier": "bottom third"
+  },
+  "A8/p95": {
+   "dray": 67.322,
+   "rank": 5,
+   "of": 14,
+   "tier": "top third"
+  },
+  "A11/open": {
+   "dray": 135.6,
+   "rank": 4,
+   "of": 14,
+   "tier": "top third"
+  },
+  "A5/total": {
+   "dray": 836.2117538452148,
+   "rank": 5,
+   "of": 15,
+   "tier": "top third"
+  },
+  "A6/front": {
+   "dray": 40.45233943678918,
+   "rank": 16,
+   "of": 16,
+   "tier": "bottom third"
+  },
+  "A7/total-p95": {
+   "dray": 3186.294059753418,
+   "rank": 11,
+   "of": 13,
+   "tier": "bottom third"
+  },
+  "A10/mb-per-thread": {
+   "dray": 18.91309865315755,
+   "rank": 9,
+   "of": 14,
+   "tier": "middle third"
+  },
+  "B1/total": {
+   "dray": 62491,
+   "rank": 11,
+   "of": 15,
+   "tier": "bottom third"
+  },
+  "B3/total": {
+   "dray": 155739,
+   "rank": 11,
+   "of": 15,
+   "tier": "bottom third"
+  }
+ },
+ "overall": {
+  "position": 4,
+  "of": 14,
+  "order": [
+   "super-engineering 5/4/3",
+   "paseo 3/2/4",
+   "diri 1/5/2",
+   "dray 1/4/1",
+   "orca 1/2/5",
+   "emdash 1/1/4",
+   "zeron 0/10/2",
+   "synara 0/4/7",
+   "cloudroom 0/4/2",
+   "bb 0/3/6",
+   "t3code 0/2/6",
+   "monocode 0/2/4",
+   "superset 0/1/4",
+   "traycer 0/0/0"
+  ]
+ }
+}

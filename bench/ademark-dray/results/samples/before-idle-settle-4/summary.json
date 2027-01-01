@@ -1,0 +1,119 @@
+{
+ "ticks": 120,
+ "app_median_mb": 433.39561462402344,
+ "app_p95_mb": 437.67686462402344,
+ "agents_median_mb": 803.8831176757812,
+ "agents_p95_mb": 804.0628280639648,
+ "total_median_mb": 1237.1693572998047,
+ "total_p95_mb": 1241.6146926879883,
+ "app_cpu_pct": 12.526464894756014,
+ "agent_count_median": 5,
+ "main_median_mb": 40.59489440917969,
+ "server_median_mb": 12.344436645507812,
+ "island_median_mb": 0,
+ "webkit_median_mb": 380.45628356933594,
+ "app_peak_mb": 774.4579544067383,
+ "per_agent_p95_mb": 160.81256561279298,
+ "processes": [
+  [
+   60912,
+   "~/Documents/ade/.claude/worktrees/merry-mint-dune/apps/desktop/src-tauri/target/release/dray"
+  ],
+  [
+   60914,
+   "/System/Volumes/Preboot/Cryptexes/OS/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.GPU.xpc/Contents/MacOS/com.apple.WebKit.GPU"
+  ],
+  [
+   60916,
+   "/System/Volumes/Preboot/Cryptexes/OS/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent"
+  ],
+  [
+   60917,
+   "/System/Volumes/Preboot/Cryptexes/OS/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.Networking.xpc/Contents/MacOS/com.apple.WebKit.Networking"
+  ],
+  [
+   60920,
+   "~/Documents/ade/.claude/worktrees/merry-mint-dune/apps/desktop/src-tauri/target/release/dray"
+  ],
+  [
+   61056,
+   "[agent] ~/.local/share/claude/versions/2.1.337"
+  ],
+  [
+   61069,
+   "[agent] ~/.paper/bin/paper"
+  ],
+  [
+   61070,
+   "[agent] /Applications/VMPal.app/Contents/Helpers/VMPalMachine.app/Contents/MacOS/VMPalMachine"
+  ],
+  [
+   61071,
+   "[agent] /Applications/Pen.app/Contents/Resources/app.asar.unpacked/out/mcp-server-darwin-arm64"
+  ],
+  [
+   61280,
+   "[agent] ~/.local/share/claude/versions/2.1.337"
+  ],
+  [
+   61304,
+   "[agent] ~/.paper/bin/paper"
+  ],
+  [
+   61305,
+   "[agent] /Applications/VMPal.app/Contents/Helpers/VMPalMachine.app/Contents/MacOS/VMPalMachine"
+  ],
+  [
+   61306,
+   "[agent] /Applications/Pen.app/Contents/Resources/app.asar.unpacked/out/mcp-server-darwin-arm64"
+  ],
+  [
+   61419,
+   "[agent] ~/.local/share/claude/versions/2.1.337"
+  ],
+  [
+   61443,
+   "[agent] ~/.paper/bin/paper"
+  ],
+  [
+   61444,
+   "[agent] /Applications/VMPal.app/Contents/Helpers/VMPalMachine.app/Contents/MacOS/VMPalMachine"
+  ],
+  [
+   61445,
+   "[agent] /Applications/Pen.app/Contents/Resources/app.asar.unpacked/out/mcp-server-darwin-arm64"
+  ],
+  [
+   61611,
+   "[agent] ~/.local/share/claude/versions/2.1.337"
+  ],
+  [
+   61637,
+   "[agent] ~/.paper/bin/paper"
+  ],
+  [
+   61638,
+   "[agent] /Applications/VMPal.app/Contents/Helpers/VMPalMachine.app/Contents/MacOS/VMPalMachine"
+  ],
+  [
+   61639,
+   "[agent] /Applications/Pen.app/Contents/Resources/app.asar.unpacked/out/mcp-server-darwin-arm64"
+  ],
+  [
+   61758,
+   "[agent] ~/.local/share/claude/versions/2.1.337"
+  ],
+  [
+   61785,
+   "[agent] ~/.paper/bin/paper"
+  ],
+  [
+   61786,
+   "[agent] /Applications/VMPal.app/Contents/Helpers/VMPalMachine.app/Contents/MacOS/VMPalMachine"
+  ],
+  [
+   61787,
+   "[agent] /Applications/Pen.app/Contents/Resources/app.asar.unpacked/out/mcp-server-darwin-arm64"
+  ]
+ ]
+}

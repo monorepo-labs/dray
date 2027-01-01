@@ -1,0 +1,55 @@
+{
+ "ticks": 120,
+ "app_median_mb": 482.5749816894531,
+ "app_p95_mb": 498.5828170776367,
+ "agents_median_mb": 176.12813568115234,
+ "agents_p95_mb": 176.75313568115234,
+ "total_median_mb": 658.6484298706055,
+ "total_p95_mb": 673.0390777587891,
+ "app_cpu_pct": 17.336899948640905,
+ "agent_count_median": 1,
+ "main_median_mb": 43.282371520996094,
+ "server_median_mb": 12.313163757324219,
+ "island_median_mb": 0,
+ "webkit_median_mb": 426.9794464111328,
+ "app_peak_mb": 662.551155090332,
+ "per_agent_p95_mb": 176.75313568115234,
+ "processes": [
+  [
+   40786,
+   "~/Documents/ade/.claude/worktrees/merry-mint-dune/apps/desktop/src-tauri/target/release/dray"
+  ],
+  [
+   85361,
+   "~/Documents/ade/.claude/worktrees/merry-mint-dune/apps/desktop/src-tauri/target/release/dray"
+  ],
+  [
+   85368,
+   "/System/Volumes/Preboot/Cryptexes/OS/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.GPU.xpc/Contents/MacOS/com.apple.WebKit.GPU"
+  ],
+  [
+   85369,
+   "/System/Volumes/Preboot/Cryptexes/OS/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent"
+  ],
+  [
+   85370,
+   "/System/Volumes/Preboot/Cryptexes/OS/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.Networking.xpc/Contents/MacOS/com.apple.WebKit.Networking"
+  ],
+  [
+   94882,
+   "[agent] ~/.local/share/claude/versions/2.1.337"
+  ],
+  [
+   94908,
+   "[agent] ~/.paper/bin/paper"
+  ],
+  [
+   94909,
+   "[agent] /Applications/VMPal.app/Contents/Helpers/VMPalMachine.app/Contents/MacOS/VMPalMachine"
+  ],
+  [
+   94910,
+   "[agent] /Applications/Pen.app/Contents/Resources/app.asar.unpacked/out/mcp-server-darwin-arm64"
+  ]
+ ]
+}
