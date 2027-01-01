@@ -10,8 +10,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rune::{El, PlayerState, SurfaceFit, el};
-use ui_base::{App, json};
-use ui_pictures::Rested;
+use ui_base::{App, Value, error_text, json};
+use ui_pictures::{Rested, UNPLAYABLE};
 
 use crate::film::{self, Player};
 use crate::player::TALLEST;
@@ -69,6 +69,8 @@ struct Held {
     /// Its file holds no picture, so its player is of sound: there is no frame to
     /// wait for, and none to keep a still of.
     sound: bool,
+    /// Dray's player has it, as the system's can't.
+    own: bool,
     /// Its box has been on the page.
     boxed: bool,
     /// Its picture's own size, once known.
@@ -83,6 +85,8 @@ struct Held {
     bringing: Option<Arc<()>>,
     /// Its player would not open again, so the still stands till it is asked for anew.
     lost: bool,
+    /// Why it was refused, where that is not its format.
+    why: Option<String>,
     /// Its column's box, as last laid out.
     rect: Option<[f32; 4]>,
     room: Room,
@@ -130,8 +134,8 @@ pub enum Clip {
     Resting(String),
     Opening,
     Ready(Player, String),
-    /// Its player showed no picture, and the file is being asked whether it has one.
-    Listening,
+    /// Its player showed no picture, and another is being looked for.
+    Looking,
 }
 
 /// What there is to draw of a recording.
@@ -174,7 +178,7 @@ impl Held {
     fn draws(&self) -> bool {
         match self.clip {
             Clip::Asking => false,
-            Clip::Listening => self.boxed,
+            Clip::Looking => self.boxed,
             _ => !broken(&self.clip),
         }
     }
@@ -266,6 +270,12 @@ impl Clips {
         self.held.values().any(|h| h.src == src && broken(&h.clip))
     }
 
+    /// What the one under `key` says in place of its picture, where it can't be played.
+    pub fn refusal(&self, key: &str) -> Option<&str> {
+        let held = self.held.get(key).filter(|h| broken(&h.clip))?;
+        Some(held.why.as_deref().unwrap_or(UNPLAYABLE))
+    }
+
     /// Where it is and how long it is, in seconds.
     pub fn times(&self, key: &str) -> (f64, f64) {
         let Some(held) = self.held.get(key) else {
@@ -305,9 +315,9 @@ impl Clips {
     }
 
     /// It would not open. One seen before goes on showing its still.
-    fn refuse(&mut self, key: &str) {
+    fn refuse(&mut self, key: &str, why: Option<String>) {
         let Some(held) = self.held.get_mut(key) else { return };
-        held.plays = false;
+        (held.plays, held.why) = (false, why);
         match (&held.clip, &held.still) {
             (Clip::Resting(_), Some(_)) => held.lost = true,
             _ => held.clip = Clip::Refused,
@@ -354,7 +364,7 @@ impl Clips {
 
 fn broken(clip: &Clip) -> bool {
     match clip {
-        Clip::Asking | Clip::Resting(_) | Clip::Opening | Clip::Listening => false,
+        Clip::Asking | Clip::Resting(_) | Clip::Opening | Clip::Looking => false,
         Clip::Refused => true,
         Clip::Ready(player, _) => matches!(player.state(), PlayerState::Failed(_)),
     }
@@ -424,6 +434,7 @@ fn mount_as(app: &mut App, key: &str, src: &str, thumb: Option<f32>) {
         plays: false,
         length: 0.0,
         sound: false,
+        own: false,
         boxed: false,
         natural: None,
         still: None,
@@ -431,6 +442,7 @@ fn mount_as(app: &mut App, key: &str, src: &str, thumb: Option<f32>) {
         unreadable: false,
         bringing: None,
         lost: false,
+        why: None,
         rect,
         room: Room::new(thumb),
     };
@@ -451,13 +463,16 @@ fn ask(app: &mut App, key: &str, src: &str) {
     }
     let (key, src) = (key.to_string(), src.to_string());
     app.call("read_file", json!({ "path": src }), move |app, reply, _| {
-        let body = reply.unwrap_or_default();
+        let (body, why) = match reply {
+            Ok(body) => (body, None),
+            Err(e) => (Value::Null, Some(error_text(&e))),
+        };
         match body["path"].as_str().filter(|_| body["kind"] == "video") {
             Some(real) => {
                 app.part_mut::<State>().clips.admitted.insert(src, real.into());
                 found(app, &key, real);
             }
-            None => app.part_mut::<State>().clips.refuse(&key),
+            None => app.part_mut::<State>().clips.refuse(&key, why),
         }
     });
 }
@@ -466,25 +481,30 @@ fn found(app: &mut App, key: &str, path: &str) {
     let clips = &mut app.part_mut::<State>().clips;
     clips.put(key, Clip::Resting(path.into()));
     if let Some(held) = clips.held.get_mut(key) {
-        held.lost = false;
+        (held.lost, held.why) = (false, None);
     }
     settle(app);
 }
 
 /// Opens a player of `path` under `key`, where the last one was.
 fn start(app: &mut App, key: &str, path: &str) {
-    app.part_mut::<State>().clips.put(key, Clip::Opening);
+    let clips = &mut app.part_mut::<State>().clips;
+    clips.put(key, Clip::Opening);
+    let own = clips.held.get(key).filter(|h| h.own).map(|h| h.at);
     let (key, of) = (key.to_string(), path.to_string());
-    ui_pictures::clip(app, path, move |app, clip| {
+    let then = move |app: &mut App, clip: Result<ui_pictures::Clip, String>| {
         let clips = &mut app.part_mut::<State>().clips;
         // Let go of meanwhile, or let go of and started again.
         let held = clips.held.get_mut(&key);
         let Some(held) = held.filter(|h| matches!(h.clip, Clip::Opening)) else {
             return;
         };
-        let Ok(clip) = clip else {
-            held.clip = Clip::Resting(of);
-            return clips.refuse(&key);
+        let clip = match clip {
+            Ok(clip) => clip,
+            Err(why) => {
+                held.clip = Clip::Resting(of);
+                return clips.refuse(&key, Some(why));
+            }
         };
         let player = if held.sound {
             film::open_sound(clip)
@@ -492,7 +512,11 @@ fn start(app: &mut App, key: &str, path: &str) {
             film::open(clip)
         };
         ready(app, &key, player, of);
-    });
+    };
+    match own {
+        Some(at) => ui_pictures::clip_of_own(app, path, at, then),
+        None => ui_pictures::clip(app, path, then),
+    }
 }
 
 /// Puts `player`, of `path`, under `key`, where the last one was.
@@ -502,9 +526,12 @@ fn ready(app: &mut App, key: &str, player: Player, path: String) {
     let Some(held) = clips.held.get_mut(key) else { return };
     player.set_muted(false);
     player.set_waker(waker);
-    if held.begun {
+    // Dray's player opens where it is to be.
+    let there = player.is_own() && held.own;
+    if held.begun && !there {
         player.seek(held.at);
     }
+    (held.sound, held.own) = (player.is_audio(), player.is_own());
     let plays = std::mem::take(&mut held.plays);
     held.unreadable = false;
     held.clip = Clip::Ready(player.clone(), path);
@@ -528,36 +555,33 @@ fn ready(app: &mut App, key: &str, player: Player, path: String) {
     settle(app);
 }
 
-/// Asks of each video that came to nothing whether its file is all sound, which
-/// takes a player of its own.
-fn listen(app: &mut App) {
+/// Looks for another player for each video that came to nothing with the one it has.
+fn look_on(app: &mut App) {
     let clips = &mut app.part_mut::<State>().clips;
     let mut asked = Vec::new();
     for (key, held) in &mut clips.held {
         let Clip::Ready(player, path) = &held.clip else {
             continue;
         };
-        if held.sound || held.natural.is_some() || !film::may_be_sound(player) {
+        // One with a still played before, so it is the file that went.
+        if held.sound || held.still.is_some() || !film::came_to_nothing(player) {
             continue;
         }
         let (player, path) = (player.clone(), path.clone());
         held.plays |= player.is_playing();
         (held.resting, held.bringing) = (false, None);
-        held.clip = Clip::Listening;
+        held.clip = Clip::Looking;
         asked.push((key.clone(), path, player));
     }
     for (key, path, player) in asked {
         let of = path.clone();
-        film::sound(app, &path, &player, move |app, player| {
+        film::another(app, &path, &player, move |app, player| {
             let held = app.part_mut::<State>().clips.held.get_mut(&key);
-            let Some(held) = held.filter(|h| matches!(h.clip, Clip::Listening)) else {
+            let Some(held) = held.filter(|h| matches!(h.clip, Clip::Looking)) else {
                 return;
             };
             match player {
-                Some(player) => {
-                    held.sound = true;
-                    ready(app, &key, player, of);
-                }
+                Some(player) => ready(app, &key, player, of),
                 None => (held.clip, held.plays) = (Clip::Refused, false),
             }
         });
@@ -656,7 +680,7 @@ fn leave(app: &mut App) {
 /// Opens the players that are wanted, and puts to rest those that are not.
 pub fn settle(app: &mut App) {
     app.part_mut::<State>().clips.learn();
-    listen(app);
+    look_on(app);
     let state = app.part_mut::<State>();
     let full = state.full.as_ref().map(|full| full.key.clone());
     let clips = &mut state.clips;
@@ -749,7 +773,7 @@ fn rest(app: &mut App, key: String, player: Player, room: Room) {
             let clips = &mut app.part_mut::<State>().clips;
             let Some(held) = clips.held.get_mut(&key) else { return };
             // Let go of and opened again is another player.
-            if !matches!(&held.clip, Clip::Ready(now, _) if film::same(now, &of)) {
+            if !matches!(&held.clip, Clip::Ready(now, _) if now.is(&of)) {
                 return;
             }
             held.resting = false;

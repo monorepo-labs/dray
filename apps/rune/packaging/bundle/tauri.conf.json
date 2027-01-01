@@ -22,7 +22,15 @@
       "entitlements": "../../../desktop/src-tauri/Entitlements.plist",
       "infoPlist": "../../../desktop/src-tauri/Info.plist",
       "minimumSystemVersion": "11.0",
-      "files": { "Helpers/Dray Island.app": "target/beside/Dray Island.app" }
+      "files": {
+        "Helpers/Dray Island.app": "target/beside/Dray Island.app",
+        "Helpers/dray-media": "target/beside/media/dray-media",
+        "Frameworks/libavcodec.63.dylib": "target/beside/media/libavcodec.63.dylib",
+        "Frameworks/libavformat.63.dylib": "target/beside/media/libavformat.63.dylib",
+        "Frameworks/libavutil.61.dylib": "target/beside/media/libavutil.61.dylib",
+        "Frameworks/libswresample.7.dylib": "target/beside/media/libswresample.7.dylib",
+        "Frameworks/libswscale.10.dylib": "target/beside/media/libswscale.10.dylib"
+      }
     }
   },
   "plugins": {

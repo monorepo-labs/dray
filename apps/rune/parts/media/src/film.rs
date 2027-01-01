@@ -1,30 +1,19 @@
-//! The player behind a recording: Rune's own, and in tests one that decodes nothing.
+//! The player behind a recording, and in tests one that decodes nothing.
 //! Rune gives a headless decode a fixed number of seconds, then fails the clip for
 //! good, so on a busy machine a test over a real file lost its player.
 
-#[cfg(not(test))]
-pub use rune::Player;
 #[cfg(test)]
 pub use stand_in::{Player, opened};
+#[cfg(not(test))]
+pub use ui_pictures::Player;
 
 use rune::{El, SurfaceFit};
 #[cfg(test)]
-pub use stand_in::{NEEDS_FRAME, bring, has_frame, may_be_sound, open, open_sound, rest, run_on, sound};
+pub use stand_in::{NEEDS_FRAME, another, bring, came_to_nothing, has_frame, open, open_sound, rest, run_on};
 #[cfg(not(test))]
 use ui_pictures::Clip;
 #[cfg(not(test))]
-pub use ui_pictures::{NEEDS_FRAME, bring, has_frame, may_be_sound, rest, run_on, sound};
-
-/// Whether both are handles on one player.
-#[cfg(not(test))]
-pub fn same(a: &Player, b: &Player) -> bool {
-    a.surface().key() == b.surface().key()
-}
-
-#[cfg(test)]
-pub fn same(a: &Player, b: &Player) -> bool {
-    a.is(b)
-}
+pub use ui_pictures::{NEEDS_FRAME, another, bring, came_to_nothing, has_frame, rest, run_on};
 
 #[cfg(not(test))]
 pub fn open(clip: Clip) -> Player {
@@ -40,7 +29,7 @@ pub fn open_sound(clip: Clip) -> Player {
 /// `e` with the player's picture in it.
 #[cfg(not(test))]
 pub fn show(e: El, player: &Player, fit: SurfaceFit) -> El {
-    e.video(player, fit)
+    player.show(e, fit)
 }
 
 /// `e` alone, which has the size its picture would.
@@ -104,12 +93,12 @@ mod stand_in {
         player
     }
 
-    pub fn may_be_sound(player: &Player) -> bool {
+    pub fn came_to_nothing(player: &Player) -> bool {
         let tape = player.tape();
         !tape.pictured && !tape.heard
     }
 
-    pub fn sound(app: &mut App, path: &str, _: &Player, then: impl FnOnce(&mut App, Option<Player>)) {
+    pub fn another(app: &mut App, path: &str, _: &Player, then: impl FnOnce(&mut App, Option<Player>)) {
         let player = path.contains("/sound").then(|| open_sound(Clip::Source(path.into())));
         then(app, player);
     }
@@ -152,7 +141,11 @@ mod stand_in {
             })))
         }
 
-        pub fn is_sound(&self) -> bool {
+        pub fn is_own(&self) -> bool {
+            false
+        }
+
+        pub fn is_audio(&self) -> bool {
             self.tape().heard
         }
 

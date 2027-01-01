@@ -11,15 +11,15 @@ use std::time::{Duration, Instant};
 
 use rune::live::Wake;
 use rune::native_surface::{
-    ByteFrame, Clock, ColorGamut, Format, Orient, Transfer, gamut_to_linear_srgb, linear, matrix_kr_kb,
+    ByteFrame, ColorGamut, Format, Orient, Transfer, gamut_to_linear_srgb, linear, matrix_kr_kb,
 };
 use rune::{
-    El, Image, MediaInfo, MediaSource, Pixels, Player, PlayerState, SurfaceFit, Thumbnails, VideoFrame, el,
-    encode_jpeg_rgb8,
+    El, Image, MediaInfo, MediaSource, Pixels, PlayerState, SurfaceFit, Thumbnails, VideoFrame, el, encode_jpeg_rgb8,
 };
 use ui_base::App;
 
 use crate::load::{background, decoder};
+use crate::player::Player;
 use crate::source::limits;
 
 /// The longest side of the copy kept decoded, and of a still that needs no other.
@@ -100,7 +100,7 @@ pub fn bring(app: &App, player: &Player, wanted: Weak<()>, then: impl FnOnce(&mu
         let wake = Wake::new(Arc::new(|| {}));
         let mut opened = None;
         while wanted.strong_count() > 0 {
-            player.surface().pull_video(Clock::Display(Instant::now()), &wake, None);
+            player.nudge(&wake);
             // Rune fails one that never opens by itself.
             let gives_up = match player.state() {
                 PlayerState::Loading => false,
@@ -123,7 +123,7 @@ pub fn bring(app: &App, player: &Player, wanted: Weak<()>, then: impl FnOnce(&mu
 /// as a frame of it is asked for, and on Linux stops a silent one nobody draws.
 pub fn run_on(player: &Player) {
     let wake = Wake::new(Arc::new(|| {}));
-    player.surface().pull_video(Clock::Display(Instant::now()), &wake, None);
+    player.nudge(&wake);
 }
 
 /// What [`rest`] makes of a recording, and what it came to know of it.
@@ -165,21 +165,22 @@ pub(crate) fn still_of(
     known: Option<Known>,
 ) -> impl FnOnce() -> Option<(Rgb, Known)> + Send + 'static {
     let frame = player.surface().latest_video_frame();
-    let (source, mut at) = (player.source().clone(), player.time());
+    let (source, mut at, own) = (player.source().clone(), player.time(), player.is_own());
     move || {
         if let (Some(frame), Some(known)) = (&frame, known) {
             let size = size(known.0);
             if let Some(rgb) = shrink(frame, size) {
                 return Some((rgb, known));
             }
-            // One it played is the graphics card's alone.
-            return if NEEDS_FRAME {
-                None
-            } else {
-                read_off(source, at, size).map(|rgb| (rgb, known))
+            // One the system played is the graphics card's alone.
+            let read = match (own, NEEDS_FRAME) {
+                (true, _) => decoded(source, at, |_| size, || true),
+                (false, true) => None,
+                (false, false) => read_off(source, at, size),
             };
+            return read.map(|rgb| (rgb, known));
         }
-        if NEEDS_FRAME {
+        if NEEDS_FRAME || own {
             return None;
         }
         let info = MediaInfo::probe(source.clone()).ok()?;
@@ -189,6 +190,19 @@ pub(crate) fn still_of(
         }
         read_off(source, at, size(known.0)).map(|rgb| (rgb, known))
     }
+}
+
+/// The frame `at` seconds into a file as Dray's player has it, at the pixels `size`
+/// gives for its own.
+pub(crate) fn decoded(
+    source: MediaSource,
+    at: f64,
+    size: impl FnOnce((u32, u32)) -> (u32, u32),
+    wanted: impl Fn() -> bool,
+) -> Option<Rgb> {
+    let player = ui_decoder::open(source, at, true, wanted).ok()?;
+    let frame = player.surface().latest_video_frame()?;
+    small(&frame, size(player.natural_size()?))
 }
 
 /// The frame `at` seconds into a file.
@@ -232,9 +246,17 @@ fn rested(w: u32, h: u32, rgb: &[u8]) -> Rested {
     }
 }
 
-/// `frame` at `size` pixels, never larger than it is. `None` for one whose bytes
-/// are the graphics card's, that lies on its side, or that is no plain 8 bit.
+/// [`small`], or `None` for a frame of high range, whose light the system's own
+/// stills bring down better.
 fn shrink(frame: &VideoFrame, size: (u32, u32)) -> Option<Rgb> {
+    let transfer = frame.as_strided_bytes()?.frame.color.transfer;
+    let high = matches!(transfer, Transfer::Pq | Transfer::Hlg);
+    if high { None } else { small(frame, size) }
+}
+
+/// `frame` upright at `size` pixels, never larger than it is. `None` for one whose
+/// bytes are the graphics card's, or that is no plain 8 bit.
+fn small(frame: &VideoFrame, size: (u32, u32)) -> Option<Rgb> {
     let view = frame.as_strided_bytes()?;
     let of @ ByteFrame {
         width,
@@ -243,10 +265,10 @@ fn shrink(frame: &VideoFrame, size: (u32, u32)) -> Option<Rgb> {
         color,
         planes,
     } = view.frame;
-    if frame.orient() != Orient::UP || matches!(color.transfer, Transfer::Pq | Transfer::Hlg) {
-        return None;
-    }
     let from = (*width, *height);
+    let turn = frame.orient();
+    let on_side = turn.upright([1, 2]) != [1, 2];
+    let size = if on_side { (size.1, size.0) } else { size };
     let to = (size.0.clamp(1, from.0), size.1.clamp(1, from.1));
     let first = |channels| boxes(&planes[0], view.stride_bytes, channels, from, to);
     let mut rgb = match format {
@@ -260,7 +282,25 @@ fn shrink(frame: &VideoFrame, size: (u32, u32)) -> Option<Rgb> {
         _ => return None,
     };
     toned(&mut rgb, color.transfer, color.gamut);
-    Some((to.0, to.1, rgb))
+    upright((to.0, to.1, rgb), turn)
+}
+
+/// `rgb` turned as `by` says, or nothing where that also mirrors it.
+fn upright((w, h, rgb): Rgb, by: Orient) -> Option<Rgb> {
+    let pixels = rgb.as_chunks::<3>().0;
+    let (wide, high) = (w as usize, h as usize);
+    let from = |x: usize, y: usize| pixels[y * wide + x];
+    let turned = |(w, h): (usize, usize), at: &dyn Fn(usize, usize) -> [u8; 3]| {
+        let all = (0..h).flat_map(|y| (0..w).flat_map(move |x| at(x, y))).collect();
+        Some((w as u32, h as u32, all))
+    };
+    match by {
+        Orient::UP => Some((w, h, rgb)),
+        Orient::ROTATE_90_CW => turned((high, wide), &|x, y| from(y, high - 1 - x)),
+        Orient::ROTATE_180 => turned((wide, high), &|x, y| from(wide - 1 - x, high - 1 - y)),
+        Orient::ROTATE_270_CW => turned((high, wide), &|x, y| from(wide - 1 - y, x)),
+        _ => None,
+    }
 }
 
 /// Averages `src`, of `from` pixels and `stride` bytes a row, down to `to`.

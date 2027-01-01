@@ -92,6 +92,7 @@ ui-breaks = { path = "crates/breaks" }
 ui-carry = { path = "crates/carry" }
 ui-cloud = { path = "crates/cloud" }
 ui-dictation = { path = "crates/dictation" }
+ui-decoder = { path = "crates/decoder" }
 ui-docs = { path = "crates/docs" }
 ui-editor = { path = "crates/editor" }
 ui-issues = { path = "crates/issues" }

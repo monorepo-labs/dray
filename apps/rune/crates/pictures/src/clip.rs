@@ -9,12 +9,13 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use rune::{ByteStream, MediaSource, MediaStream, Player};
+use rune::{ByteStream, MediaSource, MediaStream};
 use ui_base::App;
 use ui_base::store::place::{LOCAL, server_of};
 use ui_wire::Wire;
 
 use crate::load::background;
+use crate::player::Player;
 use crate::source::is_path;
 
 /// What a player is made from.
@@ -22,39 +23,49 @@ pub enum Clip {
     Source(MediaSource),
     /// An address, and the `Authorization` it wants.
     Request(String, String),
+    /// Dray's player, open already.
+    Open(Player),
 }
 
 impl Clip {
     /// A player of it, muted.
     pub fn player(self) -> Player {
         match self {
-            Clip::Source(source) => Player::new(source),
-            Clip::Request(url, token) => Player::request(url).header("Authorization", token).video(),
+            Clip::Source(source) => Player::System(rune::Player::new(source)),
+            Clip::Request(url, token) => Player::System(asking(url, token).video()),
+            Clip::Open(player) => player,
         }
     }
 
     /// A player of its sound, for one with no picture.
     pub fn sound(self) -> Player {
         match self {
-            Clip::Source(source) => Player::audio(source),
-            Clip::Request(url, token) => Player::request(url).header("Authorization", token).audio(),
+            Clip::Source(source) => Player::System(rune::Player::audio(source)),
+            Clip::Request(url, token) => Player::System(asking(url, token).audio()),
+            Clip::Open(player) => player,
         }
     }
 
     /// A player of its picture alone.
     pub(crate) fn silent(self) -> Player {
         match self {
-            Clip::Source(source) => Player::video_only(source),
-            Clip::Request(url, token) => Player::request(url).header("Authorization", token).video_only(),
+            Clip::Source(source) => Player::System(rune::Player::video_only(source)),
+            Clip::Request(url, token) => Player::System(asking(url, token).video_only()),
+            Clip::Open(player) => player,
         }
     }
+}
+
+fn asking(url: String, token: String) -> rune::MediaRequest {
+    rune::Player::request(url).header("Authorization", token)
 }
 
 /// Hands `then` what plays the clip at `path`, at once for a file here or on the
 /// web. The error is why its server gave nothing.
 pub fn clip(app: &mut App, path: &str, then: impl FnOnce(&mut App, Result<Clip, String>) + Send + 'static) {
     let (wire, path) = (app.wire().clone(), path.to_string());
-    if !is_far(&path) || cfg!(target_os = "linux") {
+    let waits = is_far(&path) && !cfg!(target_os = "linux") || ui_decoder::alone();
+    if !waits {
         return then(app, clip_now(&wire, &path, || true));
     }
     background(
@@ -64,12 +75,35 @@ pub fn clip(app: &mut App, path: &str, then: impl FnOnce(&mut App, Result<Clip, 
     );
 }
 
+/// [`clip`], of a file that Dray's player had before, `at` seconds in.
+pub fn clip_of_own(
+    app: &mut App,
+    path: &str,
+    at: f64,
+    then: impl FnOnce(&mut App, Result<Clip, String>) + Send + 'static,
+) {
+    let (wire, path) = (app.wire().clone(), path.to_string());
+    background(
+        app,
+        move || own(source_now(&wire, &path, || true)?, at, || true).map(Clip::Open),
+        move |app, clip, _| then(app, clip),
+    );
+}
+
+/// Dray's player of `source`, waited for. Never on the UI's thread.
+pub(crate) fn own(source: MediaSource, at: f64, wanted: impl Fn() -> bool) -> Result<Player, String> {
+    ui_decoder::open(source, at, false, wanted).map(Player::Own)
+}
+
 /// [`clip`], waited for. Never on the UI's thread for another machine's.
 pub(crate) fn clip_now(
     wire: &Wire,
     path: &str,
     wanted: impl Fn() -> bool + Send + Sync + 'static,
 ) -> Result<Clip, String> {
+    if ui_decoder::alone() {
+        return own(source_now(wire, path, wanted)?, 0.0, || true).map(Clip::Open);
+    }
     if is_far(path) && cfg!(target_os = "linux") {
         let (url, token) = wire.file_at(path)?;
         return Ok(Clip::Request(url, token));

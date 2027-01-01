@@ -4,11 +4,11 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rune::{Color, Cursor, Drag, El, Icon, Key, Phase, Player, PlayerState, SurfaceFit, Tx, col, el, icon, row, text};
+use rune::{Color, Cursor, Drag, El, Icon, Key, Phase, PlayerState, SurfaceFit, Tx, col, el, icon, row, text};
 use serde_json::json;
 use ui_base::icons::lucide;
 use ui_base::{App, error_text, type_};
-use ui_pictures::Clip;
+use ui_pictures::{Clip, Player, UNPLAYABLE};
 
 use super::{Body, body_mut, put};
 
@@ -39,7 +39,7 @@ pub struct Video {
     failed: Option<String>,
     /// Asked the server why it failed, and not yet told.
     asking: bool,
-    /// Showed no picture, and its file is being asked whether it has one.
+    /// Showed no picture, and another player is being looked for.
     listening: bool,
     started: bool,
     ticking: bool,
@@ -145,20 +145,20 @@ fn check(app: &mut App, key: &str, path: &str) {
         return;
     };
     let Some(player) = video.player.clone() else { return };
-    if ui_pictures::may_be_sound(&player) {
+    if ui_pictures::came_to_nothing(&player) {
         video.listening = true;
         return listen(app, key, path, player);
     }
     failing(app, key, path, &player);
 }
 
-/// Plays the file's sound where it has no picture, or says why nothing plays.
+/// Gives the file to another player, or says why nothing plays it.
 fn listen(app: &mut App, key: &str, path: &str, silent: Player) {
     let Some(at) = of(app, key, path).map(|v| v.path.clone()) else {
         return;
     };
     let (key, path, was) = (key.to_string(), path.to_string(), silent.clone());
-    ui_pictures::sound(app, &at.clone(), &silent, move |app, player| {
+    ui_pictures::another(app, &at.clone(), &silent, move |app, player| {
         let Some(video) = of(app, &key, &path).filter(|v| v.listening && v.path == at) else {
             return;
         };
@@ -186,7 +186,7 @@ fn failing(app: &mut App, key: &str, path: &str, player: &Player) {
 /// the file again: a refusal is the reason, and one that still reads is a
 /// video this cannot decode.
 pub fn ask_why(app: &mut App, key: &str, path: &str) {
-    ask(app, key, path, "This video's format can't be played here.".into());
+    ask(app, key, path, UNPLAYABLE.into());
 }
 
 /// [`ask_why`], saying `else_` of one that still reads.
@@ -310,7 +310,7 @@ pub fn player(key: &str, path: &str, video: &Video, pane: f32) -> El {
     let (press, keys) = (owned(key, path), owned(key, path));
     let screen = match player.is_audio() {
         true => col(),
-        false => col().video(player, SurfaceFit::Fit),
+        false => player.show(col(), SurfaceFit::Fit),
     };
     ground.child(
         screen

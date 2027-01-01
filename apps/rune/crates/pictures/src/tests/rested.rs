@@ -76,7 +76,7 @@ fn brightness_and_tint_become_the_colours_rune_draws() {
 }
 
 #[test]
-fn a_frame_lying_on_its_side_or_in_high_range_is_left_to_others() {
+fn a_frame_in_high_range_is_left_to_others() {
     let bright = frame(
         4,
         4,
@@ -85,6 +85,24 @@ fn a_frame_lying_on_its_side_or_in_high_range_is_left_to_others() {
         [vec![0; 64], Vec::new()],
     );
     assert!(shrink(&bright, (2, 2)).is_none());
+}
+
+#[test]
+fn a_frame_on_its_side_is_turned_upright() {
+    let turned = |by| {
+        let on_side = halves(4, 2);
+        let of = on_side.as_strided_bytes().unwrap().frame;
+        let copy = ByteFrame::new(4, 2, of.format, of.color, of.planes.clone());
+        let surface = rune::native_surface::NativeSurface::new();
+        surface.push_bytes_oriented(copy, 1, by).unwrap();
+        let (w, h, rgb) = shrink(&surface.latest_video_frame().unwrap(), (100, 100)).unwrap();
+        let red = rgb.as_chunks::<3>().0.iter().map(|p| p[0] > 0);
+        (w, h, red.collect::<Vec<_>>())
+    };
+    let (y, n) = (true, false);
+    assert_eq!(turned(Orient::ROTATE_90_CW), (2, 4, vec![y, y, y, y, n, n, n, n]));
+    assert_eq!(turned(Orient::ROTATE_270_CW), (2, 4, vec![n, n, n, n, y, y, y, y]));
+    assert_eq!(turned(Orient::ROTATE_180), (4, 2, vec![n, n, y, y, n, n, y, y]));
 }
 
 #[test]

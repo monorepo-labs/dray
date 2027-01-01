@@ -10,12 +10,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use rune::{El, Image, MediaInfo, Pixels, Player, PlayerState, SurfaceFit, Thumbnails, Tx, el};
+use rune::{El, Image, MediaInfo, Pixels, PlayerState, SurfaceFit, Thumbnails, Tx, el};
 use ui_base::{App, json};
 
 use crate::clip::{clip_now, source_now};
 use crate::load::{Pictures, background, decoder};
-use crate::rested::{self, FIRST_FRAME, has_frame, still_of};
+use crate::player::Player;
+use crate::rested::{self, FIRST_FRAME, decoded, has_frame, still_of};
 use crate::{Media, source};
 
 /// How long one may take before it is given up.
@@ -60,7 +61,7 @@ impl Still {
         match self {
             Still::Picture(image) => e.pixels_fit(image.pixels(), SurfaceFit::Fill),
             Still::Frame(pixels) => e.pixels_fit(pixels, SurfaceFit::Fill),
-            Still::Paused(player) => e.video(player, SurfaceFit::Fill),
+            Still::Paused(player) => player.show(e, SurfaceFit::Fill),
         }
     }
 }
@@ -183,7 +184,7 @@ fn make(app: &mut App, name: String) {
                 image.wait().is_ok().then_some(Still::Picture(image))
             }
             Media::Video(path) => {
-                if cfg!(target_os = "linux") {
+                if cfg!(target_os = "linux") && !ui_decoder::alone() {
                     // It opens its file only once it is drawn.
                     return Some(Still::Paused(clip_now(&wire, path, wanted.clone()).ok()?.silent()));
                 }
@@ -192,10 +193,13 @@ fn make(app: &mut App, name: String) {
                 let ends = info.as_ref().and_then(|info| info.duration);
                 let at = ends.map_or(FIRST_FRAME, |end| FIRST_FRAME.min(end / 2.0));
                 let (w, h) = covering(info.and_then(|info| info.natural_size).unwrap_or((2, 1)), side);
-                let frames = Thumbnails::request(file).at(at).max_size(w.max(h)).start();
+                let frames = Thumbnails::request(file.clone()).at(at).max_size(w.max(h)).start();
                 let drawn = wait(&|| frames.is_done());
-                let frame = frames.frame(0).filter(|f| drawn && f.error().is_none())?;
-                Some(Still::Frame(frame.pixels().clone()))
+                if let Some(frame) = frames.frame(0).filter(|f| drawn && f.error().is_none()) {
+                    return Some(Still::Frame(frame.pixels().clone()));
+                }
+                let still = decoded(file, 0.0, |of| covering(of, side), wanted.clone())?;
+                Some(Still::Frame(rested::pixels(&still)))
             }
         };
         (still(), wanted())

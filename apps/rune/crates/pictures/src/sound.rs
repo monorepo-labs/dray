@@ -1,43 +1,85 @@
-//! Whether a file named as a video holds only sound, and what plays it then.
+//! What plays a file that the system's video player came to nothing with.
 //!
-//! A Mac's and Windows' video player fail such a file, so it takes a sound
-//! player. Linux's plays it, but never has a picture to show.
+//! One that holds only sound takes a player of sounds: a Mac's and Windows' video
+//! player fail such a file. Linux's plays it, but never has a picture to show. All
+//! else is for Dray's own player, where this build has it.
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use rune::{MediaInfo, MediaSource, Player, PlayerState};
+use rune::live::Wake;
+use rune::{MediaInfo, MediaSource, PlayerState};
 use ui_base::App;
 
-use crate::clip::{Clip, clip};
+use crate::clip::{Clip, clip, own};
 use crate::load::background;
+use crate::player::Player;
 
-/// Whether `player`, of a video, came to nothing that [`sound`] could play instead.
-pub fn may_be_sound(player: &Player) -> bool {
-    if player.is_audio() || player.natural_size().is_some() {
+/// How long a player of sounds has to open.
+const PATIENCE: Duration = Duration::from_secs(10);
+
+/// Whether `player`, of a video, shows no picture, so that [`another`] may do better.
+pub fn came_to_nothing(player: &Player) -> bool {
+    if player.is_own() || player.is_audio() {
         return false;
     }
-    match player.state() {
-        PlayerState::Loading => false,
-        PlayerState::Failed(_) => !cfg!(target_os = "linux"),
-        _ => player.has_sound() == Some(true),
+    let unseen = player.natural_size().is_none();
+    match player {
+        Player::System(system) => match system.state() {
+            PlayerState::Loading => false,
+            PlayerState::Failed(_) => ui_decoder::here() || unseen && !cfg!(target_os = "linux"),
+            _ => unseen && system.has_sound() == Some(true),
+        },
+        Player::Own(_) => false,
     }
 }
 
-/// Hands `then` a player of the sound at `path`, which `player` can't show, or
-/// nothing where it has a picture: that is a format this machine can't play, and
-/// its sound alone would pass for all of it. Linux is not asked, as its video
-/// player has always played the sound of one whose picture it has no decoder for.
-pub fn sound(app: &mut App, path: &str, player: &Player, then: impl FnOnce(&mut App, Option<Player>) + Send + 'static) {
+/// Hands `then` another player of the file at `path`, which `player` can't show, or
+/// nothing where none here can. One with a picture never gets a player of its sound,
+/// which would pass for all of it. Linux is not asked, as its video player has always
+/// played the sound of one whose picture it has no decoder for.
+pub fn another(
+    app: &mut App,
+    path: &str,
+    player: &Player,
+    then: impl FnOnce(&mut App, Option<Player>) + Send + 'static,
+) {
     if cfg!(target_os = "linux") {
         return clip(app, path, move |app, clip| then(app, clip.ok().map(Clip::sound)));
     }
     let source = player.source().clone();
-    background(
-        app,
-        move || only_sound(&source).then_some(source),
-        move |app, source, _| then(app, source.map(Player::audio)),
-    );
+    background(app, move || other(source), move |app, player, _| then(app, player));
+}
+
+fn other(source: MediaSource) -> Option<Player> {
+    let sounds = only_sound(&source);
+    if !ui_decoder::here() {
+        return sounds.then(|| Clip::Source(source).sound());
+    }
+    if sounds {
+        let player = Clip::Source(source.clone()).sound();
+        if opens(&player) {
+            return Some(player);
+        }
+    }
+    let player = own(source, 0.0, || true);
+    player.inspect_err(|e| log::info!("no player takes it: {e}")).ok()
+}
+
+/// Waits for `player` to open.
+fn opens(player: &Player) -> bool {
+    let (until, wake) = (Instant::now() + PATIENCE, Wake::new(Arc::new(|| {})));
+    while Instant::now() < until {
+        player.nudge(&wake);
+        match player.state() {
+            PlayerState::Loading => std::thread::sleep(Duration::from_millis(10)),
+            PlayerState::Failed(_) => return false,
+            _ => return true,
+        }
+    }
+    false
 }
 
 /// Whether there is sound in `source` and no picture. It reads the file.

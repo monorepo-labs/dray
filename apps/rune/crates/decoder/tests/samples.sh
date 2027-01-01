@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# A short file of each kind the program is for, and some it must refuse, made
+# by the machine's own ffmpeg.
+#
+#   samples.sh <dir>
+set -euo pipefail
+mkdir -p "$1"
+cd "$1"
+make() { ffmpeg -nostdin -v error -y "$@"; }
+picture=(-f lavfi -i "testsrc2=size=640x360:rate=24:duration=3")
+red=(-f lavfi -i "color=c=red:size=640x360:rate=24:duration=3")
+sound=(-f lavfi -i "sine=frequency=440:sample_rate=44100:duration=3")
+h264=(-c:v libx264 -pix_fmt yuv420p)
+hevc=(-c:v libx265 -x265-params log-level=error)
+vp9=(-c:v libvpx-vp9 -deadline realtime -cpu-used 8)
+av1=(-c:v libsvtav1 -preset 12 -pix_fmt yuv420p)
+export SVT_LOG=1
+
+make "${picture[@]}" "${sound[@]}" "${h264[@]}" -c:a aac h264-aac.mkv
+make "${picture[@]}" "${sound[@]}" "${h264[@]}" -c:a libmp3lame h264-mp3.avi
+make "${picture[@]}" "${sound[@]}" "${hevc[@]}" -pix_fmt yuv420p -tag:v hev1 -c:a aac hevc-hev1.mp4
+make "${picture[@]}" "${sound[@]}" "${hevc[@]}" -pix_fmt yuv420p -c:a flac hevc-flac.mkv
+make "${picture[@]}" "${sound[@]}" "${vp9[@]}" -c:a aac vp9-aac.mp4
+make "${picture[@]}" "${sound[@]}" "${vp9[@]}" -c:a libopus vp9-opus.webm
+make "${picture[@]}" "${vp9[@]}" vp9-silent.webm
+make "${picture[@]}" "${sound[@]}" -c:v libvpx -deadline realtime -cpu-used 8 -c:a libvorbis vp8-vorbis.webm
+make "${picture[@]}" "${sound[@]}" "${av1[@]}" -c:a aac av1-aac.mp4
+make "${picture[@]}" "${sound[@]}" "${av1[@]}" -c:a libopus av1-opus.webm
+make "${picture[@]}" "${sound[@]}" -c:v mpeg4 -vtag xvid -c:a libmp3lame xvid-mp3.avi
+make "${picture[@]}" "${sound[@]}" -c:v mjpeg -pix_fmt yuvj420p -c:a pcm_s16le mjpeg-pcm.avi
+make "${red[@]}" "${h264[@]}" red-h264.mkv
+make "${red[@]}" "${hevc[@]}" -pix_fmt yuv420p -tag:v hev1 red-hevc.mp4
+make "${red[@]}" "${vp9[@]}" red-vp9.webm
+make "${red[@]}" "${av1[@]}" red-av1.mp4
+make "${picture[@]}" "${hevc[@]}" -pix_fmt yuv420p10le -color_primaries bt2020 -color_trc smpte2084 \
+  -colorspace bt2020nc -tag:v hev1 deep-hevc.mp4
+make -display_rotation 90 -i hevc-hev1.mp4 -c copy turned-hevc.mp4
+make "${sound[@]}" -c:a aac sound-aac.mkv
+make "${sound[@]}" -c:a libmp3lame sound-mp3.avi
+make "${sound[@]}" -c:a libopus sound-opus.webm
+# It runs on with no length in it, as a browser's own recordings do.
+make "${picture[@]}" "${vp9[@]}" -f webm -live 1 - > unsaid-vp9.webm
+head -c 40000 /dev/urandom > broken-noise.mp4
+head -c 30000 vp9-opus.webm | tail -c 29000 > broken-headless.webm
+: > broken-empty.avi

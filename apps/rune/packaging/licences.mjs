@@ -4,6 +4,8 @@
 // files of every crate compiled into the app, the CLI and Dray Island.
 //
 //   licences.mjs <target triple> > LICENCES.txt
+//
+// FFmpeg's too on a Mac, the one system whose app has it.
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
@@ -83,7 +85,9 @@ const rule = "=".repeat(80);
 const out = (title, text) => console.log(`${rule}\n${title}\n${rule}\n\n${text.trim()}\n`);
 out("Dray", readFileSync(join(repo, "LICENSE"), "utf8"));
 const ours = ["THIRD-PARTY-LICENSES.md", "apps/rune/packaging/NOTICES.md"].map((f) => join(repo, f));
-for (const f of [...ours, ...within(join(rune, "crates"), true)]) out("Works Dray includes", readFileSync(f, "utf8"));
+const media = join(rune, "crates/decoder/libs");
+const works = within(join(rune, "crates"), true).filter((f) => triple.includes("apple") || !f.startsWith(media));
+for (const f of [...ours, ...works]) out("Works Dray includes", readFileSync(f, "utf8"));
 for (const { names, text } of groups.values()) out([...new Set(names)].join(", "), text);
 if (bare.length) out("Crates that carry no licence file, under the licence each names", bare.join("\n"));
 const named = [...crates.values()].map((p) => p.license ?? "none named");

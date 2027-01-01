@@ -1,0 +1,229 @@
+//! The real program on real files. Wants `DRAY_MEDIA_SAMPLES`, the folder that
+//! `samples.sh` filled, and the program where `program/build.sh` left it, or off a
+//! Mac under `DRAY_MEDIA_PROGRAM`:
+//!
+//!     cargo test -p ui-decoder --test program -- --ignored --nocapture
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use rune::native_surface::{Format, Orient};
+use rune::{ByteStream, MediaSource, MediaStream, PlayerState};
+use ui_decoder::{Player, open};
+
+/// A file on a slow link, which answers each read late.
+struct Far {
+    bytes: Vec<u8>,
+    ext: String,
+}
+
+impl ByteStream for Far {
+    fn len(&self) -> u64 {
+        self.bytes.len() as u64
+    }
+
+    fn mime(&self) -> &str {
+        "application/octet-stream"
+    }
+
+    fn ext(&self) -> &str {
+        &self.ext
+    }
+
+    fn read_at(&self, offset: u64, dst: &mut [u8]) -> io::Result<usize> {
+        thread::sleep(Duration::from_millis(15));
+        let rest = self.bytes.get(offset as usize..).unwrap_or_default();
+        let count = rest.len().min(dst.len());
+        dst[..count].copy_from_slice(&rest[..count]);
+        Ok(count)
+    }
+}
+
+/// Keeps what the program says of itself.
+struct Words(Mutex<Vec<String>>);
+
+static WORDS: Words = Words(Mutex::new(Vec::new()));
+
+impl log::Log for Words {
+    fn enabled(&self, of: &log::Metadata) -> bool {
+        of.target().starts_with("ui_decoder")
+    }
+
+    fn log(&self, record: &log::Record) {
+        if self.enabled(record.metadata()) {
+            self.0.lock().unwrap().push(record.args().to_string());
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+fn samples() -> Vec<PathBuf> {
+    rune::media::audio::set_headless_audio(true);
+    let _ = log::set_logger(&WORDS).map(|()| log::set_max_level(log::LevelFilter::Info));
+    let dir = std::env::var_os("DRAY_MEDIA_SAMPLES").expect("DRAY_MEDIA_SAMPLES");
+    let mut all: Vec<_> = Path::new(&dir).read_dir().unwrap().map(|f| f.unwrap().path()).collect();
+    all.sort();
+    assert!(all.len() > 20, "samples.sh makes more than {}", all.len());
+    all
+}
+
+fn name(path: &Path) -> &str {
+    path.file_name().unwrap().to_str().unwrap()
+}
+
+fn far(path: &Path) -> MediaSource {
+    let ext = path.extension().unwrap().to_str().unwrap().into();
+    let bytes = std::fs::read(path).unwrap();
+    MediaStream::new(Arc::new(Far { bytes, ext })).into()
+}
+
+fn until(name: &str, what: &str, done: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < Duration::from_secs(20), "{name}: {what} never came");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Opens, seeks, plays and ends it as a reader would.
+fn goes(name: &str, source: MediaSource) {
+    let player = open(source, 0.0, false, || true).unwrap_or_else(|e| panic!("{name}: {e}"));
+    let length = player.duration().unwrap_or_else(|| panic!("{name}: no length"));
+    assert!((length - 3.0).abs() < 0.2, "{name}: {length} s long");
+    let sounds = !["silent", "red", "deep", "unsaid"].iter().any(|n| name.contains(n));
+    assert_eq!(player.has_sound(), Some(sounds), "{name}: its sound");
+    if name.starts_with("sound") {
+        assert!(
+            player.is_audio() && player.natural_size().is_none(),
+            "{name}: a sound alone"
+        );
+    } else {
+        pictured(name, &player);
+    }
+    player.seek(1.0);
+    until(name, "a seek", || !player.is_seeking());
+    assert!(
+        (player.time() - 1.0).abs() < 0.06,
+        "{name}: sought to {}",
+        player.time()
+    );
+    player.play();
+    until(name, "its first second", || player.time() > 1.0);
+    let (from, at) = (Instant::now(), player.time());
+    thread::sleep(Duration::from_millis(700));
+    let (went, took) = (player.time() - at, from.elapsed().as_secs_f64());
+    assert!((went - took).abs() < 0.25, "{name}: {went} s went by in {took}");
+    player.seek(2.7);
+    until(name, "its end", || player.state() == PlayerState::Ended);
+    assert!(
+        (player.time() - length).abs() < 0.2,
+        "{name}: ended at {}",
+        player.time()
+    );
+}
+
+fn pictured(name: &str, player: &Player) {
+    let size = if name.starts_with("turned") {
+        (360, 640)
+    } else {
+        (640, 360)
+    };
+    assert_eq!(player.natural_size(), Some(size), "{name}: its size");
+    let frame = player
+        .surface()
+        .latest_video_frame()
+        .unwrap_or_else(|| panic!("{name}: no frame"));
+    assert_eq!(
+        frame.orient() != Orient::UP,
+        name.starts_with("turned"),
+        "{name}: which way up"
+    );
+    let bytes = &frame.as_strided_bytes().unwrap().frame;
+    let deep = matches!(bytes.format, Format::P010Video | Format::P010Full);
+    assert_eq!(deep, name.starts_with("deep"), "{name}: {:?}", bytes.format);
+    if name.starts_with("red") {
+        let middle = (bytes.width * (bytes.height / 2 + 1) / 2) as usize;
+        let tint = (bytes.width * (bytes.height / 4 + 1) / 2) as usize & !1;
+        let seen = [
+            bytes.planes[0][middle],
+            bytes.planes[1][tint],
+            bytes.planes[1][tint + 1],
+        ];
+        let near = seen.iter().zip([81_u8, 90, 240]).all(|(a, b)| a.abs_diff(b) < 5);
+        assert!(near, "{name}: red came out as {seen:?}");
+    }
+}
+
+fn each(files: &[PathBuf], check: impl Fn(&Path) + Sync) {
+    thread::scope(|scope| {
+        for some in files.chunks(files.len().div_ceil(4)) {
+            let check = &check;
+            scope.spawn(move || some.iter().for_each(|file| check(file)));
+        }
+    });
+}
+
+#[test]
+#[ignore = "wants the program and samples"]
+fn each_kind_plays_from_here_and_from_afar() {
+    let good: Vec<_> = samples()
+        .into_iter()
+        .filter(|f| !name(f).starts_with("broken"))
+        .collect();
+    each(&good, |file| {
+        goes(name(file), MediaSource::File(file.into()));
+        goes(name(file), far(file));
+    });
+    let mut words = WORDS.0.lock().unwrap().clone();
+    words.sort();
+    words.dedup();
+    println!("{}", words.join("\n"));
+}
+
+#[test]
+#[ignore = "wants the program and samples"]
+fn a_still_has_eight_bits_a_colour() {
+    for file in samples().iter().filter(|f| name(f).starts_with("deep")) {
+        let player = open(MediaSource::File(file.into()), 1.0, true, || true).unwrap();
+        let frame = player.surface().latest_video_frame().unwrap();
+        assert_eq!(frame.as_strided_bytes().unwrap().frame.format, Format::Nv12Video);
+    }
+}
+
+#[test]
+#[ignore = "wants the program and samples"]
+fn a_broken_file_says_why() {
+    let all = samples();
+    for file in all.iter().filter(|f| name(f).starts_with("broken")) {
+        let why = open(MediaSource::File(file.into()), 0.0, false, || true).err();
+        println!(
+            "{}: {}",
+            name(file),
+            why.unwrap_or_else(|| panic!("{} opened", name(file)))
+        );
+    }
+    // One cut off or spoilt along the way plays as far as it can, and never hangs.
+    each(&all, |file| {
+        let mut bytes = std::fs::read(file).unwrap();
+        bytes.truncate(bytes.len() * 2 / 3);
+        bytes.iter_mut().skip(700).step_by(613).for_each(|b| *b ^= 0x5a);
+        let source = MediaStream::new(Arc::new(Far {
+            bytes,
+            ext: "mp4".into(),
+        }));
+        if let Ok(player) = open(source.into(), 0.0, false, || true) {
+            player.play();
+            thread::sleep(Duration::from_millis(300));
+            player.seek(2.9);
+            // What is left of it may be over already.
+            player.play();
+            until(name(file), "an end of any kind", || {
+                matches!(player.state(), PlayerState::Ended | PlayerState::Failed(_))
+            });
+        }
+    });
+}

@@ -528,7 +528,7 @@ fn a_file_of_sound_alone_plays_with_the_same_controls() {
     });
     wait(&mut w);
     let key = format!("player/m/{}", item("sound.mp4").src);
-    let sounds = |w: &Window| Some(w.state.part::<State>()?.clips.player(&key)?.is_sound());
+    let sounds = |w: &Window| Some(w.state.part::<State>()?.clips.player(&key)?.is_audio());
     assert_eq!(sounds(&w), Some(true));
     for control in ["play", "seek", "Full screen"] {
         assert!(w.find(control).is_some(), "{control}");
