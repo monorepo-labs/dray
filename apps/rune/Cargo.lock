@@ -6656,6 +6656,7 @@ dependencies = [
  "browser-extensions",
  "browser-pane",
  "env_logger",
+ "libc",
  "log",
  "png",
  "rune",
@@ -6663,6 +6664,7 @@ dependencies = [
  "serde_json",
  "uds_windows",
  "ui-base",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

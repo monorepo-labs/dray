@@ -29,19 +29,23 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -55,7 +59,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import com.yogesh.dray.model.SIGN_IN_COPIED_MS
 import com.yogesh.dray.model.SessionKey
+import com.yogesh.dray.model.SignInOpener
 import com.yogesh.dray.model.signInHost
 import com.yogesh.dray.model.signInReply
 import com.yogesh.dray.wire.SecretRequest
@@ -86,13 +92,13 @@ fun SignInCard(key: SessionKey, request: SecretRequest, asker: SecretParty?, mod
     var sending by remember { mutableStateOf<SignInAnswer?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var copied by remember { mutableStateOf(false) }
+    var copies by remember { mutableIntStateOf(0) }
+    val opener = remember { SignInOpener(scope) }
     val busy = sending != null
 
-    LaunchedEffect(copied) {
-        if (copied) {
-            delay(1600)
-            copied = false
-        }
+    LaunchedEffect(copies) {
+        delay(SIGN_IN_COPIED_MS)
+        copied = false
     }
 
     fun send(answer: SignInAnswer) {
@@ -118,10 +124,13 @@ fun SignInCard(key: SessionKey, request: SecretRequest, asker: SecretParty?, mod
         runCatching { uri.openUri(url) }.onFailure { error = "Couldn't open $host" }
     }
 
-    fun copy(code: String) {
-        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("code", code))
+    fun copy(code: String): Boolean {
+        runCatching { context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("code", code)) }
+            .onFailure { return false }
         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         copied = true
+        copies++
+        return true
     }
 
     val decline = @Composable { CloseTarget("Decline", enabled = !busy) { send(SignInAnswer.Decline) } }
@@ -163,7 +172,9 @@ fun SignInCard(key: SessionKey, request: SecretRequest, asker: SecretParty?, mod
             // whole, wrapping rather than cut, and a long subdomain can't hide the site.
             val actions = @Composable {
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SoftButton("Open $host", enabled = !busy, Modifier.fillMaxWidth()) { open() }
+                    SoftButton("Open $host", enabled = !busy, Modifier.fillMaxWidth(), copied = opener.copied) {
+                        opener.press(signIn.code?.let { { copy(it) } }, ::open)
+                    }
                     FilledButton(
                         if (sending == SignInAnswer.Done) "Done…" else "Done",
                         enabled = !busy,
@@ -241,16 +252,26 @@ fun SignInCard(key: SessionKey, request: SecretRequest, asker: SecretParty?, mod
     }
 }
 
-/** The card's grey button, beside FilledButton's light one: Open. Grows past 40dp to wrap a long host. */
+/**
+ * The card's grey button, beside FilledButton's light one: Open. Grows past 40dp to wrap a long
+ * host. `copied` has it say the code is, over its own label, which holds its size.
+ */
 @Composable
-private fun SoftButton(label: String, enabled: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    Row(
+private fun SoftButton(label: String, enabled: Boolean, modifier: Modifier = Modifier, copied: Boolean = false, onClick: () -> Unit) {
+    Box(
         modifier.heightIn(min = CONTROL).clip(controlShape).background(Dray.raised).clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+        contentAlignment = Alignment.Center,
     ) {
-        Icon(Icons.AutoMirrored.Filled.OpenInNew, null, Modifier.size(18.dp), tint = Dray.text)
+        SoftLabel(Icons.AutoMirrored.Filled.OpenInNew, label, if (copied) Modifier.alpha(0f).clearAndSetSemantics {} else Modifier)
+        if (copied) SoftLabel(Icons.Filled.Check, "Code copied")
+    }
+}
+
+@Composable
+private fun SoftLabel(icon: ImageVector, label: String, modifier: Modifier = Modifier) {
+    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Icon(icon, null, Modifier.size(18.dp), tint = Dray.text)
         Text(label, Modifier.weight(1f, fill = false), style = Dray.Font.pill.copy(textAlign = TextAlign.Center))
     }
 }
