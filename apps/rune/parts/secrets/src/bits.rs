@@ -651,6 +651,7 @@ pub mod clock {
 
     thread_local!(static SET: RefCell<Vec<Due>> = const { RefCell::new(Vec::new()) });
 
+    /// Holds `then` until [`pass`] has moved past `wait`.
     pub fn after(_: &App, wait: Duration, then: impl FnOnce(&mut App, &mut Tx) + Send + 'static) {
         SET.with_borrow_mut(|set| set.push((wait, Box::new(then))));
     }
