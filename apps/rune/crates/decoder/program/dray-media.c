@@ -697,6 +697,8 @@ static int is_dry(const Track *track) {
 }
 
 static void run(void) {
+    // Nothing is read till it is told where from: a seek lets go of what was.
+    while (!it.seek_asked) listen_to_app(1);
     for (;;) {
         listen_to_app(0);
         if (it.seek_asked) do_seek();

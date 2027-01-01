@@ -4,8 +4,9 @@
 //!
 //!     cargo test -p ui-decoder --test program -- --ignored --nocapture
 
-use std::io;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -182,6 +183,54 @@ fn each_kind_plays_from_here_and_from_afar() {
     words.sort();
     words.dedup();
     println!("{}", words.join("\n"));
+}
+
+/// The app may be slow to say where to start, and the program must not run ahead.
+#[test]
+#[ignore = "wants the program and samples"]
+fn a_first_seek_that_comes_late_misses_nothing() {
+    let built = Path::new(env!("CARGO_MANIFEST_DIR")).join("built/dray-media");
+    let program = std::env::var_os("DRAY_MEDIA_PROGRAM").map_or(built, PathBuf::from);
+    let files = samples().into_iter().filter(|f| name(f).starts_with("red"));
+    each(&files.collect::<Vec<_>>(), |file| {
+        let bytes = std::fs::read(file).unwrap();
+        let mut child = Command::new(&program)
+            .args([bytes.len().to_string(), "0".into()])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (mut to, mut from) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
+        let mut say = |kind: u32, serial: u32, a: i64, b: i64, more: &[u8]| {
+            let mut all = [kind.to_le_bytes(), serial.to_le_bytes()].concat();
+            all.extend([a, b, more.len() as i64].map(i64::to_le_bytes).concat());
+            all.extend(more);
+            to.write_all(&all).unwrap();
+        };
+        loop {
+            let mut head = [0; 32];
+            from.read_exact(&mut head).unwrap();
+            let long = |at: usize| i64::from_le_bytes(head[at..at + 8].try_into().unwrap());
+            let mut more = vec![0; long(24) as usize];
+            from.read_exact(&mut more).unwrap();
+            match head[0] {
+                1 => {
+                    let at = long(8) as usize;
+                    say(1, 0, 0, 0, &bytes[at..(at + long(16) as usize).min(bytes.len())]);
+                }
+                2 => {
+                    thread::sleep(Duration::from_millis(200));
+                    say(2, 1, 0, 1, &[]);
+                    say(3, 1, 2, 0, &[]);
+                }
+                4 => break assert_eq!(long(8), 0, "{}: its first frame", name(file)),
+                7 => panic!("{}: {}", name(file), String::from_utf8_lossy(&more)),
+                _ => {}
+            }
+        }
+        child.kill().unwrap();
+        child.wait().unwrap();
+    });
 }
 
 #[test]
