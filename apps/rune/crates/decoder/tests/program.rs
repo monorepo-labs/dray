@@ -128,7 +128,11 @@ fn goes(name: &str, source: MediaSource) {
     let (from, at) = (Instant::now(), player.time());
     thread::sleep(Duration::from_millis(700));
     let (went, took) = (player.time() - at, from.elapsed().as_secs_f64());
-    assert!((went - took).abs() < 0.25, "{name}: {went} s went by in {took}");
+    // The silent device falls behind where a machine's sleeps run long, and never ahead.
+    assert!(
+        went < took + 0.1 && went > took * 0.5,
+        "{name}: {went} s went by in {took}"
+    );
     player.seek(2.7);
     until(name, "its end", || player.state() == PlayerState::Ended);
     assert!(

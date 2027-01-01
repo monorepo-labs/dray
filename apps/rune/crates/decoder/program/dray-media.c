@@ -90,7 +90,8 @@ static struct {
     AVFormatContext *format;
     Track picture, sound;
     AVBufferRef *hardware;
-    int no_hardware, tried_hardware;
+    /// Whether the chip has the picture, and whether it is never to have it again.
+    int chip, no_hardware;
     int plain;
     int64_t scan;
 
@@ -261,21 +262,44 @@ static enum AVPixelFormat pick_format(AVCodecContext *codec, const enum AVPixelF
         const AVPixFmtDescriptor *about = av_pix_fmt_desc_get(*f);
         int hardware = about && about->flags & AV_PIX_FMT_FLAG_HWACCEL;
         if (!hardware) return *f;
-        if (*f == AV_PIX_FMT_VIDEOTOOLBOX && it.hardware && !it.no_hardware) {
-            it.tried_hardware = 1;
-            return *f;
-        }
+        if (*f == AV_PIX_FMT_VIDEOTOOLBOX && it.chip) return *f;
     }
     return AV_PIX_FMT_NONE;
 }
 
-static const AVCodec *decoder_for(enum AVCodecID id) {
 #ifdef __APPLE__
-    // FFmpeg's own AV1 decoder only hands the work to the chip, which older Macs' can't do.
-    if (id == AV_CODEC_ID_AV1 && it.hardware && !it.no_hardware && VTIsHardwareDecodeSupported(0x61763031))
-        return avcodec_find_decoder_by_name("av1");
+static struct {
+    enum AVCodecID id;
+    CMVideoCodecType type;
+    int decodes;
+} chips[] = {
+    {AV_CODEC_ID_H264, kCMVideoCodecType_H264},
+    {AV_CODEC_ID_HEVC, kCMVideoCodecType_HEVC},
+    {AV_CODEC_ID_VP9, 'vp09'},
+    {AV_CODEC_ID_AV1, 'av01'},
+};
+
+static void ask_chip(void) {
+    for (size_t i = 0; i < sizeof chips / sizeof *chips; i++) {
+        // Without it the system never says it decodes VP9 or AV1.
+        if (chips[i].type == 'vp09' || chips[i].type == 'av01')
+            VTRegisterSupplementalVideoDecoderIfAvailable(chips[i].type);
+        chips[i].decodes = VTIsHardwareDecodeSupported(chips[i].type);
+    }
+}
 #endif
-    if (id == AV_CODEC_ID_AV1) return avcodec_find_decoder_by_name("libdav1d");
+
+static int on_chip(enum AVCodecID id) {
+#ifdef __APPLE__
+    for (size_t i = 0; i < sizeof chips / sizeof *chips; i++)
+        if (chips[i].id == id) return chips[i].decodes && it.hardware && !it.no_hardware;
+#endif
+    return 0;
+}
+
+static const AVCodec *decoder_for(enum AVCodecID id) {
+    // FFmpeg's own AV1 decoder only hands the work to the chip.
+    if (id == AV_CODEC_ID_AV1) return avcodec_find_decoder_by_name(on_chip(id) ? "av1" : "libdav1d");
     return avcodec_find_decoder(id);
 }
 
@@ -289,10 +313,12 @@ static const char *open_track(Track *track) {
     codec->pkt_timebase = track->stream->time_base;
     codec->max_pixels = MAX_PIXELS;
     if (track == &it.picture) {
+        it.chip = on_chip(track->stream->codecpar->codec_id);
         long cores = sysconf(_SC_NPROCESSORS_ONLN);
-        codec->thread_count = (int)av_clip64(cores, 1, 8);
+        // FFmpeg has each thread open the chip anew, over and over.
+        codec->thread_count = it.chip ? 1 : (int)av_clip64(cores, 1, 8);
         codec->get_format = pick_format;
-        if (it.hardware && !it.no_hardware) codec->hw_device_ctx = av_buffer_ref(it.hardware);
+        if (it.chip) codec->hw_device_ctx = av_buffer_ref(it.hardware);
     }
     return avcodec_open2(codec, decoder, NULL) < 0 ? "a decoder that would not open" : NULL;
 }
@@ -490,9 +516,12 @@ static void show(AVFrame *frame) {
 /// Shows a decoded frame, or keeps it back while the one asked for may be a later one.
 static void decoded_picture(AVFrame *frame) {
     if (!it.shown++) {
-        char word[120];
-        snprintf(word, sizeof word, "%s %dx%d, %s", avcodec_get_name(it.picture.codec->codec_id), frame->width,
-                 frame->height, frame->format == AV_PIX_FMT_VIDEOTOOLBOX ? "on the chip" : "in software");
+        char word[160];
+        int chip = frame->format == AV_PIX_FMT_VIDEOTOOLBOX && frame->hw_frames_ctx;
+        int format = chip ? ((AVHWFramesContext *)frame->hw_frames_ctx->data)->sw_format : frame->format;
+        const char *kind = av_get_pix_fmt_name(format);
+        snprintf(word, sizeof word, "%s %dx%d %s%s, %s", avcodec_get_name(it.picture.codec->codec_id), frame->width,
+                 frame->height, kind ? kind : "?", is_hdr(frame) ? " hdr" : "", chip ? "on the chip" : "in software");
         tell(SAYS, word);
     }
     int64_t at = frame->best_effort_timestamp;
@@ -515,7 +544,7 @@ static void do_seek(void);
 
 /// Starts again without the chip, where that has given nothing.
 static int give_up_hardware(void) {
-    if (!it.tried_hardware || it.no_hardware || it.shown) return 0;
+    if (!it.chip || it.shown) return 0;
     it.no_hardware = 1;
     tell(SAYS, "the chip would not decode it");
     if (open_track(&it.picture)) fail("no decoder for its picture");
@@ -533,6 +562,8 @@ static void decode_picture(void) {
         int got = avcodec_receive_frame(track->codec, it.frame);
         if (got >= 0) {
             track->errors = 0;
+            // Not one for the chip after all, and software wants every core.
+            if (it.frame->format != AV_PIX_FMT_VIDEOTOOLBOX && give_up_hardware()) return;
             decoded_picture(it.frame);
             av_frame_unref(it.frame);
             return;
@@ -756,7 +787,7 @@ static const char sandbox[] =
 
 static void shut_in(void) {
     // Loads what it needs while it still can.
-    VTIsHardwareDecodeSupported(kCMVideoCodecType_H264);
+    ask_chip();
     char *why = NULL;
     if (sandbox_init(sandbox, 0, &why) != 0) fail(why ? why : "no sandbox");
 #ifdef TRY_SANDBOX
