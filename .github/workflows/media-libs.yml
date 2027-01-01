@@ -5,6 +5,8 @@ name: Media libraries
 # compiles it. No key is in reach but in `publish`, which runs no code of theirs.
 on:
   push:
+    # A tag passes any `paths`, and a release needs the Macs itself.
+    branches: ["**"]
     paths:
       - "apps/rune/crates/decoder/**"
       - ".github/workflows/media-libs.yml"
