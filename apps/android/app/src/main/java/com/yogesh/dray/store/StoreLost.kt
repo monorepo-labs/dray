@@ -93,11 +93,14 @@ internal fun Store.settleSends(chat: SessionKey, live: AgentEvent? = null) {
         lostCalls.sends.remove(key)
         send.landed = true
         wentOut(key, send.text, send.replyTo, send.files)
-        if (key != chat) {
-            drafts.remove(key)?.let { putBack(chat, it) }
-            if (trays[key].isNotEmpty()) trays.move(key, chat)
-        }
+        if (key != chat) moveBox(key, chat)
     }
+}
+
+/** What is left in a box whose page gives way to `to`, a chat its message started. */
+internal fun Store.moveBox(from: SessionKey, to: SessionKey) {
+    drafts.remove(from)?.let { putBack(to, it) }
+    if (trays[from].isNotEmpty()) trays.move(from, to)
 }
 
 /** Puts back the words of each lost take-back that worked: neither waiting nor sent, they are nowhere else. */

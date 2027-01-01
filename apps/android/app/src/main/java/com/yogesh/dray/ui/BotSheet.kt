@@ -19,7 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -58,6 +58,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.yogesh.dray.model.BotFaces
@@ -212,10 +213,11 @@ fun BotSheet(editing: Pair<String, Bot>?, close: () -> Unit, started: (SessionKe
                 BotFace("new-bot", avatar, 96.dp, look = BotFaces.Look(BotFaces.State.Alive, 0.0))
                 Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(Dray.Radius.lg)).background(Dray.raised).padding(vertical = 12.dp, horizontal = 16.dp), contentAlignment = Alignment.Center) {
                     if (name.isEmpty()) Text("Name your bot", style = Dray.Font.headline.copy(color = Dray.tertiary))
-                    BasicTextField(
-                        name, { name = it }, Modifier.fillMaxWidth().semantics { contentDescription = "Bot name" },
-                        textStyle = Dray.Font.headline.copy(textAlign = TextAlign.Center), singleLine = true,
-                        cursorBrush = SolidColor(Dray.text), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    // Held during the save, which closes the sheet.
+                    HoldField(
+                        name, { name = it }, Modifier.fillMaxWidth().semantics { contentDescription = "Bot name" }, busy,
+                        textStyle = Dray.Font.headline.copy(textAlign = TextAlign.Center), visualTransformation = VisualTransformation.None,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions.Default,
                     )
                 }
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalArrangement = Arrangement.spacedBy(8.dp), maxItemsInEachRow = 5) {
