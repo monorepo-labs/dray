@@ -38,6 +38,26 @@ reads:
   to a line or two. A release with no highlights for an app gets the small
   card there instead, when it carries `notify`.
 
+## 0.54.4 · 2027-01-01
+
+### Improved
+
+- **More videos play on a Mac.** WebM, MKV, AVI, AV1 and VP9 videos now play in
+  a chat, in the full view and in a file's tab.
+- **Sign-in cards copy the code for you.** Pressing Open copies the code, says
+  so, then opens the browser.
+- **The in-app browser uses less memory.** When it passes 2 GB, hidden pages
+  that agents left unused for 5 minutes go to sleep, even while the agent works.
+- **Extensions are always one press away.** Their icon shows in the browser bar
+  before you have any, and opens the store. The bar has new icons too.
+- **A Dray server limits connections that haven't signed in.**
+
+### Fixed
+
+- Sound-only MP4, MOV and WebM files play, and a file that can't be played says
+  so in place of a black box.
+- Opening a folded step or group in a chat no longer jumps to the bottom.
+
 ## 0.54.3 · 2026-12-31
 
 ### Improved
