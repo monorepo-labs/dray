@@ -53,7 +53,8 @@ export function Hero() {
               one lands. */}
           <HeroBackdrop id="hero-phone" top="-top-[382px] sm:hidden" />
           {/* The live window wants a desktop's width; a phone gets a still of
-              it instead of a sideways-scrolling miniature. */}
+              it instead of a sideways-scrolling miniature, retaken with
+              `scripts/hero-stills.mts`. */}
           <div className={`relative max-sm:hidden ${h.liveCursor}`}>
             <AppWindow />
           </div>
@@ -62,17 +63,17 @@ export function Hero() {
               nothing. */}
           <img
             src="/hero-mobile.webp"
-            alt="The Dray window: sessions in the sidebar, an agent's report in the chat, and its pull request's checks in the side panel."
-            width={1200}
-            height={786}
+            alt="The Dray window: bots in the sidebar, a bot's chat with a pull request ready to merge, and its tasks in the side panel."
+            width={1440}
+            height={864}
             loading="lazy"
             className="relative h-auto w-full rounded-[6px] sm:hidden light:hidden"
           />
           <img
             src="/hero-mobile-light.webp"
-            alt="The Dray window: sessions in the sidebar, an agent's report in the chat, and its pull request's checks in the side panel."
+            alt="The Dray window: bots in the sidebar, a bot's chat with a pull request ready to merge, and its tasks in the side panel."
             width={1440}
-            height={920}
+            height={864}
             loading="lazy"
             className="relative hidden h-auto w-full rounded-[6px] shadow-[0_0_0_1px_#00000014] light:block light:sm:hidden"
           />
