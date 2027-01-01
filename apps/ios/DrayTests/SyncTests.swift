@@ -1,4 +1,5 @@
 import Network
+import SwiftUI
 import XCTest
 @testable import Dray
 
@@ -577,6 +578,120 @@ final class SyncTests: XCTestCase {
         }
     }
 
+    // MARK: Typing during a save (#2840)
+
+    func testWhatIsTypedWhileARoutineSavesStays() async throws {
+        let screen = Screen(NavigationStack { BotRoutines(server: id, botId: "bot") }.environment(store))
+        defer { screen.close() }
+        try await until("the routine") { screen.press("Open Watch") }
+        var name: UITextField?, prompt: UITextView?
+        try await until("its fields") { name = screen.view(); prompt = screen.view(); return name != nil && prompt != nil }
+
+        try await type(" 2", in: name)
+        try await type(" Check CI.", in: prompt)
+        server.hold = ["update_routine"]
+        try await until("Save") { screen.press("Save changes") }
+        try await until("the save") { self.server.held.count == 1 }
+        try await type(" Then rest.", in: prompt)
+        server.release()
+        try await until("the new name") { screen.shows("Watch 2") }
+        try await settle()
+        XCTAssertEqual(name?.text, "Watch 2")
+        XCTAssertEqual(prompt?.text, "Look. Check CI. Then rest.", "what was typed during the save went")
+
+        // The other field, and a save with nothing typed over it leaves nothing to save.
+        server.hold = ["update_routine"]
+        try await until("Save") { screen.press("Save changes") }
+        try await until("the second save") { self.server.held.count == 1 }
+        XCTAssertEqual(server.routine.prompt, "Look. Check CI. Then rest.")
+        try await type("!", in: name)
+        server.release()
+        try await settle()
+        XCTAssertEqual(name?.text, "Watch 2!", "what was typed during the save went")
+        try await until("Save") { screen.press("Save changes") }
+        try await until("the third save") { self.server.routine.name == "Watch 2!" }
+        try await until("Discard gone") { !screen.shows("Discard") }
+    }
+
+    func testWhatIsTypedWhileADocSavesStays() async throws {
+        let entry = LibraryEntry(key: "doc:a.md", kind: .doc, name: "a", place: nil, at: "", pinned: false, target: "/a.md", filed: false)
+        let screen = Screen(NavigationStack { LibraryDoc(server: id, entry: entry) }.environment(store))
+        defer { screen.close() }
+        var mode: UISegmentedControl?, text: UITextView?
+        try await until("the doc") { mode = screen.view(); return mode?.isEnabled == true }
+        mode?.selectedSegmentIndex = 1
+        mode?.sendActions(for: .valueChanged)
+        try await until("the editor") { text = screen.view(); return text?.isEditable == true }
+
+        try await type(" two", in: text)
+        server.hold = ["save_doc"]
+        try await until("Save") { screen.press("Save") }
+        try await until("the save") { self.server.held.count == 1 }
+        try await type(" three", in: text)
+        server.release()
+        try await settle()
+        XCTAssertEqual(text?.text, "one two three", "what was typed during the save went")
+
+        // Made from what was saved, so the next save is no clash with it, and it leaves nothing to save.
+        try await until("Save") { screen.press("Save") }
+        try await until("the second save") { self.server.doc == "one two three" }
+        try await until("Save gone") { !screen.shows("Save") }
+    }
+
+    func testWhatIsTypedWhileABotsFirstMessageGoesMovesToItsChat() async throws {
+        let task = NewTask(store: store), bot = Bot(id: "bot", name: "Ada", path: "/b", avatar: nil)
+        func send(_ during: () -> Void) async throws -> SessionKey {
+            task.aim(at: bot, on: id)
+            await task.load()
+            task.text = "Hi"
+            server.hold = ["send_msg"]
+            async let started = task.start()
+            try await until("the send") { self.server.held.count == 1 }
+            during()
+            server.release()
+            let key = await started
+            return try XCTUnwrap(key)
+        }
+        defer { task.text = "" }
+
+        let added = try await send { task.text = "Hi and the tests" }
+        XCTAssertEqual(store.drafts[added], "and the tests")
+        XCTAssertEqual(task.text, "", "it stayed in the new task box")
+
+        let none = try await send {}
+        XCTAssertNil(store.drafts[none])
+
+        // Back on the list, the box is a new task's.
+        let left = try await send { task.bot = nil; task.text = "Another thing" }
+        XCTAssertNil(store.drafts[left])
+        XCTAssertEqual(task.text, "Another thing")
+    }
+
+    /// The sheet closes once saved, so it takes no typing it would drop.
+    func testABotsNameIsShutWhileItSaves() async throws {
+        let bot = Bot(id: "bot", name: "Ada", path: "/b", avatar: nil)
+        let screen = Screen(BotSheet(editing: (id, bot)).environment(store).environment(NewTask(store: store)))
+        defer { screen.close() }
+        var name: UITextField?
+        try await until("the name") { name = screen.view(); return name?.text == "Ada" }
+        try await type(" L", in: name)
+        server.hold = ["edit_bot"]
+        try await until("Save") { screen.press("Save") }
+        try await until("the save") { self.server.held.count == 1 }
+        try await until("the name shut") { name?.isEnabled == false }
+        server.release()
+        try await until("the name open again") { name?.isEnabled == true }
+        XCTAssertEqual(name?.text, "Ada L")
+    }
+
+    private func type(_ text: String, in field: (UIView & UITextInput)?) async throws {
+        let field = try XCTUnwrap(field)
+        field.becomeFirstResponder()
+        field.selectedTextRange = field.textRange(from: field.endOfDocument, to: field.endOfDocument)
+        field.insertText(text)
+        try await settle()
+    }
+
     // MARK: Helpers
 
     private func key(_ session: String) -> SessionKey { SessionKey(server: id, id: session) }
@@ -602,6 +717,54 @@ private struct Decoding: Decodable, Sendable {
     init(from decoder: Decoder) throws { DispatchQueue.main.sync { whileDecoding?() } }
 }
 
+/// A view on screen in a window of its own, found and pressed the way VoiceOver does.
+@MainActor
+private final class Screen {
+    private let window: UIWindow
+
+    init(_ view: some View) {
+        // SwiftUI builds its accessibility tree only for something that reads it.
+        Self.automation(true)
+        window = UIWindow(windowScene: UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first!)
+        window.rootViewController = UIHostingController(rootView: view)
+        window.makeKeyAndVisible()
+    }
+
+    func close() {
+        window.isHidden = true
+        window.rootViewController = nil
+        Self.automation(false)
+    }
+
+    private static func automation(_ on: Bool) {
+        guard let lib = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW), let f = dlsym(lib, "_AXSSetAutomationEnabled") else { return }
+        unsafeBitCast(f, to: (@convention(c) (Int32) -> Void).self)(on ? 1 : 0)
+    }
+
+    func view<V: UIView>() -> V? {
+        func find(_ v: UIView) -> V? { v as? V ?? v.subviews.lazy.compactMap(find).first }
+        return find(window)
+    }
+
+    func shows(_ label: String) -> Bool { element(label) != nil }
+
+    /// False where nothing by that name can be pressed yet.
+    func press(_ label: String) -> Bool {
+        guard let e = element(label), !e.accessibilityTraits.contains(.notEnabled) else { return false }
+        return e.accessibilityActivate()
+    }
+
+    private func element(_ label: String) -> NSObject? {
+        func find(_ o: NSObject, _ depth: Int) -> NSObject? {
+            if o.accessibilityLabel == label { return o }
+            guard depth < 60 else { return nil }
+            let inner = (o.accessibilityElements ?? []).compactMap { $0 as? NSObject } + ((o as? UIView)?.subviews ?? [])
+            return inner.lazy.compactMap { find($0, depth + 1) }.first
+        }
+        return find(window, 0)
+    }
+}
+
 /// `dray-serve` as a script: a command in `hold` is answered as things stood when it was asked, but only on `release`.
 @MainActor
 private final class ScriptedServer {
@@ -622,6 +785,8 @@ private final class ScriptedServer {
     /// `held_session_flags`' answer.
     var flags = "[]"
     var drafts: Set<String> = []
+    var routine = (name: "Watch", prompt: "Look.")
+    var doc = "one"
     /// `send_msg`'s own answer; nil from it says nothing.
     var onSend: (() -> String?)?
     var port: UInt16 { listener.port?.rawValue ?? 0 }
@@ -735,6 +900,17 @@ private final class ScriptedServer {
         case "agent_availability": return #"[{"harness":"claude_code","available":true,"label":"Claude Code","reason":""}]"#
         case "list_models": return #"[{"id":"haiku","label":"Haiku","efforts":[],"supportsFast":false}]"#
         case "list_bots", "list_drafts": return "[]"
+        case "list_routines":
+            return #"[{"id":"r","name":"\#(routine.name)","prompt":"\#(routine.prompt)","schedule":{"everyMinutes":60},"paused":false}]"#
+        case "update_routine":
+            routine = (args["name"] as! String, args["prompt"] as! String)
+            return "null"
+        case "edit_bot": return #"{"id":"bot","name":"\#(args["name"] as! String)","path":"/b"}"#
+        case "read_doc": return #""\#(doc)""#
+        case "save_doc":
+            guard args["expect"] as? String == doc else { return #""stale""# }
+            doc = args["text"] as! String
+            return #""saved""#
         default: return ""
         }
     }

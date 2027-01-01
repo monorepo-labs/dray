@@ -31,6 +31,7 @@ pub mod new_task;
 mod new_task_browser;
 mod notice;
 pub mod onboarding;
+mod opens;
 pub mod pages;
 mod part;
 mod pieces;
@@ -65,6 +66,7 @@ pub use keys::{Chord, Press, SHARED_CHORDS, Shortcut, ShortcutGroup, chord, hint
 pub use listener::{Heard, Listener};
 pub use new_task_browser::NewTaskBrowser;
 pub use notice::{Notice, NoticeKind, Sound};
+pub use opens::{follows, is_opening, opens};
 pub use part::{
     Action, CHANGELOG_PLAYER, Cover, FailedCall, FileAsk, Landmark, ModelPick, More, Page, PanelTab, Part, Picture,
     Place, PullBody, QUESTION_FORM, ServerAsk, Shown, TabFacts, Tailscale, TermAct, Tray, Typing, View, Work,

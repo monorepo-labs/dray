@@ -275,3 +275,39 @@ fn a_selection_copies_the_messages_scrolled_out_of_the_list() {
     let whole: Vec<String> = (0..60).map(|i| format!("Message {i}")).collect();
     assert_eq!(all.split_once("\n\n").expect("the time is first").1, whole.join("\n"));
 }
+
+fn top(rt: &Runtime<App>, label: &str) -> f32 {
+    let on = rt.elements().into_iter().find(|e| e.label.as_deref() == Some(label));
+    on.unwrap_or_else(|| panic!("{label} is drawn")).rect[1]
+}
+
+#[test]
+fn what_is_opened_opens_under_its_line() {
+    let log: Vec<Value> = (0..40).map(|n| started(&format!("t{n}"))).collect();
+    let mut rt = running(&log);
+    rt.state.store.select("s");
+    labels(&mut rt);
+    let was = top(&rt, "40 tasks");
+    press(&mut rt, "40 tasks");
+    labels(&mut rt);
+    assert_eq!(top(&rt, "40 tasks"), was);
+    assert!(rt.state.part::<State>().unwrap().scroll.is_up());
+}
+
+/// Its change is asked for, and comes a while after the press.
+#[test]
+fn a_lesson_opens_under_its_line() {
+    let mut rt = running(&[user("Go."), lesson("one")]);
+    let after = "A fact.\n".repeat(200);
+    rt.state.answers(&[(
+        "bot_learned_diff",
+        json!({ "path": "one", "before": "", "after": after }),
+    )]);
+    rt.state.store.select("s");
+    labels(&mut rt);
+    let was = top(&rt, "New memory one");
+    press(&mut rt, "New memory one");
+    labels(&mut rt);
+    assert_eq!(top(&rt, "New memory one"), was);
+    assert!(rt.state.part::<State>().unwrap().scroll.is_up());
+}

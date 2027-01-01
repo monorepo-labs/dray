@@ -53,7 +53,9 @@ fun BotStartScreen(server: String, bot: Bot, back: () -> Unit, started: (Session
     val store = LocalStore.current
     val scope = rememberCoroutineScope()
     // Its words live in the drafts like a reply's, so dictation lands in them the same way.
-    val draft = botStartDraft(server, bot)
+    // Once its message is in, this page is still up a moment, and what is typed then is the chat's too.
+    var chatOf by remember { mutableStateOf<SessionKey?>(null) }
+    val draft = chatOf ?: botStartDraft(server, bot)
     val text = store.drafts[draft].orEmpty()
     val files = store.trays[draft]
     val written = (text.isNotBlank() || files.isNotEmpty()) && store.trays.ready(draft, server)
@@ -82,10 +84,11 @@ fun BotStartScreen(server: String, bot: Bot, back: () -> Unit, started: (Session
         failed = null
         scope.launch {
             try {
-                started(store.startBotChat(server, bot, words, files))
+                val key = store.startBotChat(server, bot, words, files)
+                chatOf = key
+                started(key)
             } catch (e: Exception) {
                 failed = e.message ?: "The server didn't answer."
-            } finally {
                 tapped = false
             }
         }

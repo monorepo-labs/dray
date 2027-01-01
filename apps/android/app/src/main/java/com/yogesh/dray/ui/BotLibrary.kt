@@ -82,6 +82,7 @@ import com.yogesh.dray.model.LibraryEntry
 import com.yogesh.dray.model.LibraryGroup
 import com.yogesh.dray.model.LibraryKind
 import com.yogesh.dray.model.Shot
+import com.yogesh.dray.model.draftAfterSave
 import com.yogesh.dray.model.groupsIn
 import com.yogesh.dray.model.libraryEntries
 import com.yogesh.dray.model.narrow
@@ -403,6 +404,53 @@ private fun LibraryVideo(server: String, entry: LibraryEntry, back: () -> Unit) 
     }
 }
 
+/** A doc's text as read, and the reader's edit of it. */
+@Stable
+class DocDraft(private val store: Store, private val server: String, private val path: String) {
+    var base by mutableStateOf<String?>(null)
+        private set
+    /** Null is unedited. */
+    var draft by mutableStateOf<String?>(null)
+    /** The file moved on disk under an edit. */
+    var stale by mutableStateOf(false)
+        private set
+    var saving by mutableStateOf(false)
+        private set
+    var error by mutableStateOf<String?>(null)
+        private set
+    val changed get() = draft != null && draft != base
+
+    /** What is typed while it is out counts as an edit, so `changed` is asked once it is back. */
+    suspend fun read() {
+        try {
+            val text = store.readDoc(server, path)
+            if (!changed) { base = text; draft = null }
+            stale = text != base
+            error = null
+        } catch (e: Exception) {
+            error = sentence(e.message ?: "Couldn't read it.")
+        }
+    }
+
+    /** Whether it was written. What was typed since it was sent stays an edit. */
+    suspend fun save(force: Boolean): Boolean {
+        val text = draft ?: return false
+        saving = true
+        try {
+            stale = !store.saveDoc(server, path, text, if (force) null else base)
+            if (!stale) { base = text; draft = draftAfterSave(draft, text); error = null }
+            return !stale
+        } catch (e: Exception) {
+            error = "Couldn't save it: ${sentence(e.message ?: "the server didn't answer.")}"
+            return false
+        } finally {
+            saving = false
+        }
+    }
+
+    fun discard() { draft = null; stale = false }
+}
+
 /**
  * A Markdown doc: Read draws it, Edit takes it as text, Save writes it back. Save sends the text
  * the editor opened on, and a file that moved meanwhile is not overwritten but said so, with
@@ -415,77 +463,46 @@ private fun LibraryDoc(server: String, entry: LibraryEntry, back: () -> Unit) {
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
     val path = entry.target
-    // The text as read, and the reader's edit of it; null is unedited.
-    var base by remember(path) { mutableStateOf<String?>(null) }
-    var draft by remember(path) { mutableStateOf<String?>(null) }
+    val doc = remember(path) { DocDraft(store, server, path) }
     var editing by remember(path) { mutableStateOf(false) }
-    var stale by remember(path) { mutableStateOf(false) }
-    var saving by remember(path) { mutableStateOf(false) }
-    var error by remember(path) { mutableStateOf<String?>(null) }
     var revision by remember(path) { mutableIntStateOf(0) }
-    val changed = draft != null && draft != base
 
-    LaunchedEffect(path, entry.at, revision) {
-        try {
-            val text = store.readDoc(server, path)
-            if (!changed) { base = text; draft = null; stale = false }
-            else if (text != base) stale = true
-            error = null
-        } catch (e: Exception) {
-            error = sentence(e.message ?: "Couldn't read it.")
-        }
-    }
+    LaunchedEffect(path, entry.at, revision) { doc.read() }
 
     fun save(force: Boolean) {
-        val text = draft ?: return
-        saving = true
-        scope.launch {
-            try {
-                if (store.saveDoc(server, path, text, if (force) null else base)) {
-                    base = text; draft = null; stale = false; error = null
-                    haptics.performHapticFeedback(HapticFeedbackType.Confirm)
-                } else {
-                    stale = true
-                    haptics.performHapticFeedback(HapticFeedbackType.Reject)
-                }
-            } catch (e: Exception) {
-                error = "Couldn't save it: ${sentence(e.message ?: "the server didn't answer.")}"
-                haptics.performHapticFeedback(HapticFeedbackType.Reject)
-            }
-            saving = false
-        }
+        scope.launch { haptics.performHapticFeedback(if (doc.save(force)) HapticFeedbackType.Confirm else HapticFeedbackType.Reject) }
     }
 
     Column {
         ViewBar(entry.name, back) {
-            if (changed) Box(
-                Modifier.height(32.dp).clip(CircleShape).background(Dray.primary).clickable(enabled = !saving) { save(force = false) }.padding(horizontal = 14.dp),
+            if (doc.changed) Box(
+                Modifier.height(32.dp).clip(CircleShape).background(Dray.primary).clickable(enabled = !doc.saving) { save(force = false) }.padding(horizontal = 14.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                if (saving) CircularProgressIndicator(Modifier.size(16.dp), color = Dray.onPrimary, strokeWidth = 2.dp)
+                if (doc.saving) CircularProgressIndicator(Modifier.size(16.dp), color = Dray.onPrimary, strokeWidth = 2.dp)
                 else Text("Save", style = Dray.Font.footnoteStrong.copy(color = Dray.onPrimary))
             }
-            if (base != null) IconButton({ editing = !editing }) {
+            if (doc.base != null) IconButton({ editing = !editing }) {
                 Icon(if (editing) Icons.AutoMirrored.Outlined.MenuBook else Icons.Outlined.Edit, if (editing) "Read" else "Edit", tint = Dray.secondary)
             }
             IconButton({ revision++ }) { Icon(Icons.Outlined.Refresh, "Reload", tint = Dray.secondary) }
         }
-        if (stale) Row(
+        if (doc.stale) Row(
             Modifier.padding(horizontal = 12.dp, vertical = 4.dp).fillMaxWidth().clip(RoundedCornerShape(Dray.Radius.md)).background(Dray.raised)
                 .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text("Changed on disk since you opened it.", Modifier.weight(1f), style = Dray.Font.footnote.copy(color = Dray.accent))
-            StripButton("Reload") { draft = null; stale = false; revision++ }
+            StripButton("Reload") { doc.discard(); revision++ }
             StripButton("Overwrite") { save(force = true) }
         }
-        error?.let { Text(it, Modifier.padding(horizontal = 12.dp, vertical = 4.dp), style = Dray.Font.footnote.copy(color = Dray.destructive)) }
-        val text = draft ?: base
+        doc.error?.let { Text(it, Modifier.padding(horizontal = 12.dp, vertical = 4.dp), style = Dray.Font.footnote.copy(color = Dray.destructive)) }
+        val text = doc.draft ?: doc.base
         Box(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 12.dp).padding(top = 8.dp)) {
             when {
-                text == null -> if (error == null) CircularProgressIndicator(Modifier.size(20.dp), color = Dray.secondary, strokeWidth = 2.dp)
+                text == null -> if (doc.error == null) CircularProgressIndicator(Modifier.size(20.dp), color = Dray.secondary, strokeWidth = 2.dp)
                 editing -> BasicTextField(
-                    text, { draft = it },
+                    text, { doc.draft = it },
                     Modifier.fillMaxWidth().heightIn(min = 240.dp).clip(RoundedCornerShape(Dray.Radius.md)).background(Dray.raised).padding(12.dp)
                         .semantics { contentDescription = "Doc text" },
                     textStyle = Dray.Font.code.copy(fontSize = Dray.Font.footnote.fontSize, lineHeight = Dray.Font.footnote.lineHeight),

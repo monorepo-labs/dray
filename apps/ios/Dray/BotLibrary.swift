@@ -445,7 +445,7 @@ private struct SafariView: UIViewControllerRepresentable {
 /// it back. Save sends the text the editor opened on, and a file that moved meanwhile is not
 /// overwritten but said so, with Reload to take the new text or Overwrite to keep the reader's.
 /// A doc the bot rewrites is read again when the Library sees it move, unless the reader holds an edit.
-private struct LibraryDoc: View {
+struct LibraryDoc: View {
     @Environment(Store.self) private var store
     let server: UUID
     let entry: LibraryEntry
@@ -542,7 +542,8 @@ private struct LibraryDoc: View {
     private func read() async {
         do {
             let text: String = try await store.call(server, "read_doc", ["path": .string(entry.target)])
-            if !changed { base = text; draft = nil; stale = false } else if text != base { stale = true }
+            // Mid-save, a draft typed back to `base` is still an edit of what is being saved.
+            if !changed, !saving { base = text; draft = nil; stale = false } else if text != base { stale = true }
             error = nil
         } catch {
             self.error = sentence(error.localizedDescription)
@@ -561,7 +562,9 @@ private struct LibraryDoc: View {
                 stale = true
                 Haptic.error()
             } else {
-                base = text; draft = nil; stale = false; error = nil
+                base = text; stale = false; error = nil
+                // The editor stays open meanwhile: what was typed since is the reader's.
+                if draft == text { draft = nil }
                 Haptic.success()
             }
         } catch {

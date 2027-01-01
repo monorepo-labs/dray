@@ -455,7 +455,7 @@ private fun Store.switched(key: SessionKey, to: SessionKey): SessionKey {
 /** Where a bot's first message waits, before it has a chat to be the draft of. */
 fun botStartDraft(server: String, bot: Bot) = SessionKey(server, "bot-start-${bot.id}")
 
-/** Starts a bot's chat with its first message, and empties the box it came from. Throws why it could not. */
+/** Starts a bot's chat with its first message, and empties the box it came from, what was typed since going to the chat's. Throws why it could not. */
 suspend fun Store.startBotChat(server: String, bot: Bot, words: String, files: List<Picked> = emptyList()): SessionKey = sending(botStartDraft(server, bot)) {
     // Claude Code where the machine has it, else the first agent it can run, as the new-task picks fall back.
     val agents = agents(server).filter { it.available }
@@ -473,8 +473,8 @@ suspend fun Store.startBotChat(server: String, bot: Bot, words: String, files: L
         ))
         decodeOrNull<SessionItem>(reply["snapshot"])
     }
-    drafts.remove(botStartDraft(server, bot))
-    if (files.isNotEmpty()) trays.wentOut(botStartDraft(server, bot), files)
+    wentOut(botStartDraft(server, bot), words, null, files)
+    moveBox(botStartDraft(server, bot), key)
     key
 }
 

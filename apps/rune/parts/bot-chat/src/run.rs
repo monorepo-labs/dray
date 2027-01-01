@@ -1,8 +1,8 @@
 //! A run of rows folded to one line, which a press opens to a line each.
 
-use rune::{El, col, el, row};
-use ui_base::App;
+use rune::{El, Tx, col, el, row};
 use ui_base::theme::fade;
+use ui_base::{App, opens};
 
 use crate::State;
 
@@ -22,8 +22,9 @@ pub fn set_open(app: &mut App, key: &str, open: bool) {
 }
 
 /// What a press on a run's line does.
-pub fn toggle(app: &mut App, key: &str) {
+pub fn toggle(app: &mut App, key: &str, tx: &mut Tx) {
     set_open(app, key, !is_open(app, key));
+    opens(app, tx);
 }
 
 /// The run open under its `head`. Railed and indented as the transcript's own

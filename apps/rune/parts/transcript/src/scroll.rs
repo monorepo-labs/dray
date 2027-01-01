@@ -12,7 +12,7 @@ use ui_base::dray_core::store::SessionStatus;
 use ui_base::icons::lucide;
 use ui_base::kit::{Button, SHADOW_SM, Size, Tip, Variant};
 use ui_base::theme::{SCROLL_BAR, too_tall};
-use ui_base::{App, Shortcut, hint, shell::COLUMN};
+use ui_base::{App, Shortcut, follows, hint, is_opening, shell::COLUMN};
 use ui_turns::Transcript as Turns;
 
 use crate::State;
@@ -47,6 +47,8 @@ pub struct Scroll {
     fits: bool,
     /// How far it could scroll, in what height, as last heard.
     range: [f32; 2],
+    /// The pane as last heard.
+    pane: [f32; 2],
     /// The pane's width, 0 before its first layout.
     width: f32,
     /// The pane's top in the window.
@@ -179,6 +181,7 @@ pub fn key(id: &str) -> String {
 
 /// A chat coming on screen opens at its end, or where the reader left it.
 pub fn shown(app: &mut App, id: &str, tx: &mut Tx) {
+    follows(app, id);
     let scroll = of_mut(app, id);
     scroll.up = scroll.spot.is_some();
     (scroll.range, scroll.gliding) = ([0.0; 2], 0.0);
@@ -250,8 +253,12 @@ pub fn moved(app: &mut App, id: &str, pos: ScrollPos, tx: &mut Tx) {
         scroll.gliding = 0.0;
     }
     move_on(app, id, by_hand, tx);
+    let opening = is_opening(app, id);
     let scroll = of_mut(app, id);
-    match scroll.heard(at, max, height, by_hand || tx.clock() < scroll.gliding) {
+    // A pane of another size moves the end too, and that is no row opening.
+    let opening = std::mem::replace(&mut scroll.pane, pos.viewport) == pos.viewport && opening;
+    let stays = by_hand || opening || tx.clock() < scroll.gliding;
+    match scroll.heard(at, max, height, stays) {
         Moved::Pin => return tx.scroll_to_bottom_instant(key(id)),
         Moved::Redraw => {}
         Moved::Nothing => tx.live_only(),
@@ -333,6 +340,7 @@ fn last_turns(events: &[Arc<AgentEvent>], turns: usize) -> Option<String> {
 /// Back to the end, and following it again. At once while a turn runs: what
 /// lands meanwhile would cut a glide short of it.
 pub fn to_end(app: &mut App, id: &str, tx: &mut Tx) {
+    follows(app, id);
     of_mut(app, id).gliding = 0.0;
     if app.store.status_of(id) == SessionStatus::InProgress {
         if std::mem::take(&mut of_mut(app, id).up) {
@@ -355,6 +363,7 @@ pub fn sent(app: &mut App, id: &str, row: String, tx: &mut Tx) {
         if std::mem::take(&mut scroll.up) {
             let_go(app, id);
         }
+        follows(app, id);
         tx.scroll_to_bottom_instant(key(id));
     }
 }

@@ -5,7 +5,7 @@ use rune::{Cursor, El, TextDecoration, TextStyle, Tx, col, row, text};
 use ui_base::icons::lucide;
 use ui_base::kit::{self, Button, Size, Variant};
 use ui_base::theme::fade;
-use ui_base::{App, Reply, Value, json, radius, type_};
+use ui_base::{App, Reply, Value, json, opens, radius, type_};
 use ui_code::{CODE_THEME_KEY, CodeLook, Opened, Sides, diff_view};
 
 use crate::State;
@@ -47,7 +47,8 @@ pub fn lesson<'a>(app: &'a mut App, key: &str) -> &'a mut Lesson {
     app.part_mut::<State>().lessons.entry(key.into()).or_default()
 }
 
-pub fn toggle(app: &mut App, key: &str, args: Value) {
+pub fn toggle(app: &mut App, key: &str, args: Value, tx: &mut Tx) {
+    opens(app, tx);
     let lesson = lesson(app, key);
     if lesson.open {
         lesson.open = false;
@@ -59,7 +60,8 @@ pub fn toggle(app: &mut App, key: &str, args: Value) {
         return;
     }
     let key = key.to_string();
-    app.call("bot_learned_diff", args, move |app, reply, _| {
+    app.call("bot_learned_diff", args, move |app, reply, tx| {
+        opens(app, tx);
         let lesson = self::lesson(app, &key);
         match reply.as_ref().ok().and_then(sides) {
             Some(diff) => (lesson.diff, lesson.open) = (Some(diff), true),
@@ -80,7 +82,7 @@ fn undo(app: &mut App, key: &str, args: Value) {
 }
 
 /// A line that opens: a grey word, then what it says.
-fn head(app: &App, word: &str, says: El, label: String, open: bool, press: impl Fn(&mut App) + 'static) -> El {
+fn head(app: &App, word: &str, says: El, label: String, open: bool, press: impl Fn(&mut App, &mut Tx) + 'static) -> El {
     let look = app.look();
     let word = kit::swept(text(word.to_string())).cursor(Cursor::Pointer);
     let word = word.font(type_::UI).color(look.c.muted_foreground);
@@ -97,7 +99,7 @@ fn head(app: &App, word: &str, says: El, label: String, open: bool, press: impl 
         .items_center()
         .child(word.shrink_by(0.0))
         .child(says)
-        .on_press(move |app: &mut App, _: &mut Tx| press(app));
+        .on_press(move |app: &mut App, tx: &mut Tx| press(app, tx));
     kit::focus_ring(look, e)
 }
 
@@ -119,7 +121,7 @@ pub fn learned_run(app: &App, key: &str, items: &[Item]) -> El {
     let open = run::is_open(app, key);
     let (word, count) = (run_kind(items), format!("{} updates", items.len()));
     let (label, of) = (format!("{word} {count}"), key.to_string());
-    let press = move |app: &mut App| run::toggle(app, &of);
+    let press = move |app: &mut App, tx: &mut Tx| run::toggle(app, &of, tx);
     let head = head(app, word, says(app, count), label, open, press);
     if !open {
         return head;
@@ -155,20 +157,23 @@ pub fn learned(app: &App, item: &Item, alone: bool) -> Option<El> {
     let kind = lesson_kind(file);
     let label = format!("{kind} {}", file.summary);
     let (of, asks) = (key.to_string(), args.clone());
-    let head = head(app, &kind, summary, label, open, move |app| {
+    let head = head(app, &kind, summary, label, open, move |app, tx| {
         // The next lesson to land folds this one into a run, which has to open
         // on what the reader is reading.
         if alone {
             run::set_open(app, &of, !open);
         }
-        toggle(app, &of, asks.clone());
+        toggle(app, &of, asks.clone(), tx);
     });
     let diff = held.filter(|l| l.open).and_then(|l| Some((l, l.diff.as_ref()?)));
     let below = diff.map(|(lesson, sides)| {
         let changed = sides.old.as_deref() != Some(&*sides.new);
         let diff = changed.then(|| {
             let of = key.to_string();
-            let press = move |app: &mut App, press, _: &mut Tx| self::lesson(app, &of).lines.press(press);
+            let press = move |app: &mut App, press, tx: &mut Tx| {
+                self::lesson(app, &of).lines.press(press);
+                opens(app, tx);
+            };
             let id = format!("diff:{}", key.replace('/', ":"));
             let code = CodeLook::new(look, app.prefs.str(CODE_THEME_KEY));
             let diff = diff_view(id, &code, sides, &lesson.lines).on_press(press).build();

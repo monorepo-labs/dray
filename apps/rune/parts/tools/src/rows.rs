@@ -9,7 +9,7 @@ use ui_base::faces::{Orb, OrbState};
 use ui_base::kit::{self, Look, STRAY, fold_chevron, swept};
 use ui_base::theme::fade;
 use ui_base::turns::{Event, Item, Run, ToolGroup, Transcript, streaming::arriving, thin::is_cut, tools};
-use ui_base::{Action, App, type_};
+use ui_base::{Action, App, opens, type_};
 use ui_code::{Counts, edit_sides};
 use ui_markdown::{Whose, file_link};
 use ui_pictures::{Picture, Root, Side, image_row};
@@ -261,8 +261,9 @@ fn one(app: &App, session: &str, event: &Event, call: &Call, key: &str, open: bo
             .expanded(open)
             .cursor(Cursor::Default)
             .click_slop(STRAY)
-            .on_press(move |app: &mut App, _: &mut Tx| {
+            .on_press(move |app: &mut App, tx: &mut Tx| {
                 app.part_mut::<State>().set_open(&of, !open);
+                opens(app, tx);
                 if cut && !open {
                     ask(app, &session, [id.clone()]);
                 }
@@ -405,7 +406,10 @@ fn group_head(
         .children(many.map(quiet))
         .children(changes.map(|n| counts(look, n)))
         .child(fold_chevron(look, open))
-        .on_press(move |app: &mut App| app.part_mut::<State>().set_open(&key, !open));
+        .on_press(move |app: &mut App, tx: &mut Tx| {
+            app.part_mut::<State>().set_open(&key, !open);
+            opens(app, tx);
+        });
     let head = kit::focus_ring(look, head);
     if cut.is_empty() {
         return head;
