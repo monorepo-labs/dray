@@ -23,7 +23,7 @@ make "${picture[@]}" "${sound[@]}" "${hevc[@]}" -pix_fmt yuv420p -c:a flac hevc-
 make "${picture[@]}" "${sound[@]}" "${vp9[@]}" -c:a aac vp9-aac.mp4
 make "${picture[@]}" "${sound[@]}" "${vp9[@]}" -c:a libopus vp9-opus.webm
 make "${picture[@]}" "${vp9[@]}" vp9-silent.webm
-make "${picture[@]}" "${sound[@]}" -c:v libvpx -deadline realtime -cpu-used 8 -c:a libvorbis vp8-vorbis.webm
+make "${picture[@]}" "${sound[@]}" -c:v libvpx -deadline realtime -cpu-used 8 -c:a vorbis -ac 2 -strict experimental vp8-vorbis.webm
 make "${picture[@]}" "${sound[@]}" "${av1[@]}" -c:a aac av1-aac.mp4
 make "${picture[@]}" "${sound[@]}" "${av1[@]}" -c:a libopus av1-opus.webm
 make "${picture[@]}" "${sound[@]}" -c:v mpeg4 -vtag xvid -c:a libmp3lame xvid-mp3.avi
