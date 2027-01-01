@@ -62,6 +62,7 @@ cargo test -p ui-pages --test quiet -- --ignored
 cargo test -p ui-pages --test links -- --ignored
 cargo test -p ui-pages --test last -- --ignored
 cargo test -p ui-pages --test crash -- --ignored   # Linux alone
+cargo test -p ui-pages --test memory -- --ignored  # wants WebGL, so a graphics card
 ```
 
 These are read at run time by a debug build alone.

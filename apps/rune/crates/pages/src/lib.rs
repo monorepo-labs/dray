@@ -8,9 +8,11 @@
 mod chromium;
 pub mod extensions;
 mod keys;
+mod memory;
 mod pages;
 
 pub use browser_pane;
 pub use keys::{BrowserKey, browser_key, goes_to_app};
+pub use memory::memory;
 pub use pages::{Event, POPUP_KEY, Pages, SHARED_PROFILE, has_source, profile_folder};
 pub use ui_base::Chromium;

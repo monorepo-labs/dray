@@ -106,7 +106,7 @@ Waits for an element to appear, for a number of milliseconds (up to a minute), f
 | `tab <id>` | Switches to a tab. |
 | `tab close [id]` | Closes a tab, or the active one. If the page asks whether to leave, the tab stays open until you answer, and the command says so. |
 
-A tab nobody has looked at for a while is put to sleep to save memory. It is listed as `(discarded, reloads when used)` and reloads the next time a verb uses it.
+A tab nobody has looked at for a while is put to sleep to save memory. It is listed as `(discarded, reloads when used)` and reloads the next time a verb uses it. When the browser uses more than 2 GB, a page only agents have used may sleep while its task is still working. The next command on it says that the page was put to sleep and has loaded anew.
 
 ## Screenshots
 

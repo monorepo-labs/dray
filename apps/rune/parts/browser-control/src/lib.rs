@@ -28,6 +28,9 @@ pub struct BrowserControl;
 fn connect(app: &mut App) {
     let Some(handle) = app.handle() else { return };
     let (emitter, sweeper) = (handle.clone(), handle.clone());
+    let Some(gauge) = app.part::<Lent>().and_then(|lent| Some(lent.0.as_deref()?.gauge())) else {
+        return;
+    };
     backend::connect(backend::Ui {
         post: Box::new(move |job| {
             handle.update_if(move |app, _| match app.part_mut::<Lent>().0.as_deref_mut() {
@@ -38,11 +41,12 @@ fn connect(app: &mut App) {
         emit: Box::new(move |event, payload| {
             emitter.update(move |app, tx| app.emit(event, payload, tx));
         }),
-        sweep: Box::new(move || {
-            sweeper.update_if(|app, _| {
+        gauge,
+        sweep: Box::new(move |memory| {
+            sweeper.update_if(move |app, _| {
                 backend::turns(working(app));
                 let pages = app.part_mut::<Lent>().0.as_deref_mut();
-                pages.is_some_and(backend::sweep)
+                pages.is_some_and(|pages| backend::sweep(pages, memory))
             });
         }),
     });

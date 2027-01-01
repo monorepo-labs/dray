@@ -74,6 +74,10 @@ pub type Reply = Result<Value, String>;
 /// Hands a DevTools call its answer, from any thread. Dropping it fails the call.
 pub type Done = Box<dyn FnOnce(Reply) + Send>;
 
+/// Reads the bytes of memory all the browser's processes use together, or `None` where it can't
+/// tell. It asks the system about each, so never on the UI thread.
+pub type Gauge = fn() -> Option<u64>;
+
 /// The in-app browser, as `dray browser` needs it. Lent with
 /// [`App::lend_browser`] and called on the UI thread alone. A tab it does not know is a no-op, or an error
 /// where one is answered: the reader may close a tab while a verb is out.
@@ -138,6 +142,11 @@ pub trait Pages: Any {
     /// A recording holds one for minutes. The reader's pointer, wheel and keys stay
     /// out of the page too: a click would land in the film, a scroll in the picture.
     fn hold_frame(&mut self, tab: i32, on: bool);
+
+    /// What reads the browser's memory. A browser that has none is never found to use too much.
+    fn gauge(&self) -> Gauge {
+        || None
+    }
 
     /// Closes every tab of a session that was settled or deleted, and forgets
     /// the strip, history and profile pick kept for it.
