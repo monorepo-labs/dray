@@ -18,7 +18,10 @@ use crate::machines;
 use crate::state::{SignAnswer, SignInCard, State, frame_key, mounted, takes_caret, unmounted};
 
 /// How long Copy says it did.
-const COPIED: Duration = Duration::from_millis(1600);
+pub const COPIED: Duration = Duration::from_millis(1600);
+
+/// How long Open says the code is copied before the browser covers it.
+pub const READ: Duration = Duration::from_millis(700);
 
 fn card<'a>(app: &'a mut App, ask: &Ask) -> &'a mut SignInCard {
     app.part_mut::<State>().sign_in(&ask.id)
@@ -71,37 +74,85 @@ fn send(app: &mut App, ask: &Arc<Ask>, answer: SignAnswer, tx: &mut Tx) {
     });
 }
 
-/// The system browser, never the session's: the agent can drive that one.
+/// Opens the page, a code the card shows copied first and said to be.
 fn open(app: &mut App, ask: &Arc<Ask>, tx: &mut Tx) {
+    let code = ask.sign_in.as_ref().filter(|s| !s.paste).and_then(|s| s.code.clone());
+    let Some(code) = code else {
+        return browse(app, ask, tx);
+    };
+    if std::mem::replace(&mut card(app, ask).opening, true) {
+        return;
+    }
+    let of = ask.clone();
+    copy_then(app, ask, &code, tx, move |app, copied, tx| {
+        if let Some(c) = held(app, &of) {
+            c.said = copied.then_some(c.copies);
+        }
+        if !copied {
+            return browse(app, &of, tx);
+        }
+        bits::after(app, READ, move |app, tx| browse(app, &of, tx));
+    });
+}
+
+/// The card's state while it has any: none is made for a card already gone.
+fn held<'a>(app: &'a mut App, ask: &Ask) -> Option<&'a mut SignInCard> {
+    app.part_mut::<State>().sign_ins.get_mut(&ask.id)
+}
+
+/// The system browser, never the session's: the agent can drive that one.
+fn browse(app: &mut App, ask: &Arc<Ask>, tx: &mut Tx) {
     let url = ask.url.clone().unwrap_or_default();
     let (of, failed) = (ask.clone(), format!("Couldn't open {}", host(&url)));
     let said = failed.clone();
     let asked = tx.open_url_then(&bits::openable(&url), move |app: &mut App, opened, _: &mut Tx| {
-        if opened.is_err() {
-            card(app, &of).error = Some(said);
+        if opened.is_err()
+            && let Some(c) = held(app, &of)
+        {
+            c.error = Some(said);
         }
     });
-    if asked.is_err() {
-        card(app, ask).error = Some(failed);
+    if let Some(c) = held(app, ask) {
+        c.opening = false;
+        if asked.is_err() {
+            c.error = Some(failed);
+        }
     }
 }
 
-fn copy(ask: &Arc<Ask>, code: &str, tx: &mut Tx) {
+fn copy(app: &mut App, ask: &Arc<Ask>, code: &str, tx: &mut Tx) {
+    copy_then(app, ask, code, tx, |_, _, _| {});
+}
+
+/// Copies the code and checks Copy, then runs `then` with whether it did.
+fn copy_then(
+    app: &mut App,
+    ask: &Arc<Ask>,
+    code: &str,
+    tx: &mut Tx,
+    then: impl FnOnce(&mut App, bool, &mut Tx) + 'static,
+) {
+    // Made here where a second drawing of the card took it along as it left.
+    card(app, ask);
     let of = ask.clone();
-    tx.copy_then(code, move |app: &mut App, wrote, _: &mut Tx| {
+    tx.copy_then(code, move |app: &mut App, wrote, tx: &mut Tx| {
         if let Err(e) = wrote {
             // No check mark is the honest answer; a button has nowhere to say why.
-            return log::warn!("failed to copy: {e:?}");
+            log::warn!("failed to copy: {e:?}");
+            return then(app, false, tx);
         }
-        let c = card(app, &of);
-        c.copies += 1;
-        let this = c.copies;
-        c.copied = Some(this);
-        bits::after(app, COPIED, move |app| {
-            if let Some(c) = app.part_mut::<State>().sign_ins.get_mut(&of.id) {
-                c.copied = c.copied.filter(|n| *n != this);
-            }
-        });
+        if let Some(c) = held(app, &of) {
+            c.copies += 1;
+            let this = c.copies;
+            c.copied = Some(this);
+            bits::after(app, COPIED, move |app, _| {
+                if let Some(c) = held(app, &of) {
+                    c.copied = c.copied.filter(|n| *n != this);
+                    c.said = c.said.filter(|n| *n != this);
+                }
+            });
+        }
+        then(app, true, tx);
     });
 }
 
@@ -178,9 +229,15 @@ pub fn draw(app: &App, ask: Arc<Ask>, sign_in: &SignIn) -> El {
         })
 }
 
-/// A grey small button that opens the page, 32px tall.
-fn open_button(app: &App, ask: &Arc<Ask>, said: &str, busy: bool, key: &str) -> El {
+/// A grey small button that opens the page, 32px tall. `copied` has it say
+/// the code is, before the browser opens.
+fn open_button(app: &App, ask: &Arc<Ask>, said: &str, copied: bool, busy: bool, key: &str) -> El {
     let look = app.look();
+    let (mark, said) = if copied {
+        (&hero::CHECK, "Code copied")
+    } else {
+        (&hero::ARROW_TOP_RIGHT_ON_SQUARE, said)
+    };
     let ink = look.var("--secondary-foreground");
     let of = ask.clone();
     let b = Button::new(format!("{key}/open"))
@@ -192,7 +249,7 @@ fn open_button(app: &App, ask: &Arc<Ask>, said: &str, busy: bool, key: &str) -> 
                 .items_center()
                 .gap(4.0)
                 .shrink()
-                .child(icon(&hero::ARROW_TOP_RIGHT_ON_SQUARE, 16.0).color(ink))
+                .child(icon(mark, 16.0).color(ink))
                 .child(text(said.to_string()).font(bits::LABEL).color(ink).truncate().shrink()),
         )
         .disabled(busy)
@@ -219,7 +276,7 @@ fn actions(app: &App, ask: &Arc<Ask>, c: &SignInCard, key: &str) -> El {
     row()
         .gap(8.0)
         .child(
-            open_button(app, ask, &format!("Open {site}"), busy, key)
+            open_button(app, ask, &format!("Open {site}"), c.said.is_some(), busy, key)
                 .grow(1.0)
                 .flex_basis(0.0)
                 .shrink(),
@@ -253,7 +310,7 @@ fn code_tile(app: &App, ask: &Arc<Ask>, code: &str, c: &SignInCard, key: &str) -
         .help(if copied { "Copied" } else { "Copy" })
         .focusable(true)
         .press_on_return()
-        .on_press(move |_: &mut App, tx: &mut Tx| copy(&of, &said, tx));
+        .on_press(move |app: &mut App, tx: &mut Tx| copy(app, &of, &said, tx));
     let (of, said) = (ask.clone(), code.to_string());
     let shown = text(code.to_string())
         .key(format!("{key}/code"))
@@ -269,7 +326,7 @@ fn code_tile(app: &App, ask: &Arc<Ask>, code: &str, c: &SignInCard, key: &str) -
         .flex_basis(0.0)
         .shrink()
         .cursor(Cursor::Pointer)
-        .on_press(move |_: &mut App, tx: &mut Tx| copy(&of, &said, tx));
+        .on_press(move |app: &mut App, tx: &mut Tx| copy(app, &of, &said, tx));
     row()
         .items_center()
         .gap(8.0)
@@ -299,7 +356,7 @@ fn steps(app: &App, ask: &Arc<Ask>, sign_in: &SignIn, c: &SignInCard, key: &str)
                 .grow(1.0)
                 .shrink(),
         )
-        .child(open_button(app, ask, "Open", busy, key));
+        .child(open_button(app, ask, "Open", false, busy, key));
 
     let (of, sends) = (ask.clone(), ask.clone());
     let field = Input {

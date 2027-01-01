@@ -627,12 +627,43 @@ pub fn openable(url: &str) -> String {
 }
 
 /// Runs `then` in a while. Never in a snapshot, whose clock stands still.
-pub fn after(app: &App, wait: Duration, then: impl FnOnce(&mut App) + Send + 'static) {
+#[cfg(not(test))]
+pub fn after(app: &App, wait: Duration, then: impl FnOnce(&mut App, &mut Tx) + Send + 'static) {
     let Some(handle) = app.handle() else { return };
     std::thread::spawn(move || {
         std::thread::sleep(wait);
-        handle.update(move |app, _| then(app));
+        handle.update(then);
     });
+}
+
+#[cfg(test)]
+pub use clock::after;
+
+/// A clock the tests move by hand.
+#[cfg(test)]
+pub mod clock {
+    use std::cell::RefCell;
+
+    use super::{App, Duration, Tx};
+
+    type Then = Box<dyn FnOnce(&mut App, &mut Tx)>;
+    type Due = (Duration, Then);
+
+    thread_local!(static SET: RefCell<Vec<Due>> = const { RefCell::new(Vec::new()) });
+
+    pub fn after(_: &App, wait: Duration, then: impl FnOnce(&mut App, &mut Tx) + Send + 'static) {
+        SET.with_borrow_mut(|set| set.push((wait, Box::new(then))));
+    }
+
+    /// Lets `by` pass and answers what came due, in the order it was set.
+    pub fn pass(by: Duration) -> Vec<Then> {
+        SET.with_borrow_mut(|set| {
+            let (due, left) = std::mem::take(set).into_iter().partition(|(wait, _)| *wait <= by);
+            *set = left;
+            set.iter_mut().for_each(|(wait, _)| *wait -= by);
+            due.into_iter().map(|(_, then): Due| then).collect()
+        })
+    }
 }
 
 /// What the open cards hold. The part makes it at launch.

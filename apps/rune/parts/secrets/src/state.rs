@@ -110,7 +110,7 @@ const GONE: Duration = Duration::from_secs(1);
 pub fn answered(app: &mut App, id: &str) {
     app.part_mut::<State>().answered(id);
     let id = id.to_string();
-    bits::after(app, GONE, move |app| app.part_mut::<State>().forget(&id));
+    bits::after(app, GONE, move |app, _| app.part_mut::<State>().forget(&id));
 }
 
 /// A field that masks what is typed and wipes it when it goes.
@@ -335,6 +335,10 @@ pub struct SignInCard {
     /// The code was just copied; which copy, so an older one's timer clears nothing.
     pub copied: Option<u32>,
     pub copies: u32,
+    /// The copy Open made and still says it did.
+    pub said: Option<u32>,
+    /// Open was pressed and the link has yet to open.
+    pub opening: bool,
     /// The visit the caret was last put in the code field on.
     pub focused: Option<u32>,
 }

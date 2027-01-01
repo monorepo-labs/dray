@@ -491,6 +491,11 @@ fn main() {
             chat(app, TASK, 240.0, vec![github(None)]);
             state(app).sign_in("s").copied = Some(1);
         }),
+        ("signin-opening", |app| {
+            chat(app, TASK, 240.0, vec![github(None)]);
+            let c = state(app).sign_in("s");
+            (c.copied, c.said) = (Some(1), Some(1));
+        }),
         ("signin-link", |app| {
             let vercel = sign_in(
                 "Vercel",

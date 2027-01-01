@@ -2,14 +2,17 @@
 
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use rune::{Key, KeyEvent, Mods, Runtime, col};
+use rune::{CopyError, Key, KeyEvent, Mods, Runtime, col};
 use ui_base::dray_core::vault::{Keeper, VaultState};
 use ui_base::store::{Load, fixture::event_json};
 use ui_base::{App, Cover, Page, PanelTab, Part, Place, Reply, Value, View, fixture, json};
 use ui_vault::LOCAL;
 use ui_vault::fixture::{machine, status, vault_is};
 
+use crate::bits::clock;
+use crate::sign_in::{COPIED, READ};
 use crate::state::{Answer, Choice, Sharing, State};
 
 const CHAT: &str = "idle";
@@ -171,6 +174,35 @@ impl Stage {
     fn sent(&self, cmd: &str) -> Vec<Value> {
         let sent = self.sent.lock().unwrap();
         sent.iter().filter(|c| c.cmd == cmd).map(|c| c.args.clone()).collect()
+    }
+
+    /// Lets `by` pass on the card's clock.
+    fn wait(&mut self, by: Duration) {
+        for then in clock::pass(by) {
+            self.rt.update(then);
+        }
+        self.settle();
+    }
+
+    /// Ends the copy under way and answers what it was of.
+    fn copies(&mut self, took: bool) -> String {
+        let write = self.rt.take_copy_request().expect("a copy");
+        let end = if took {
+            Ok(())
+        } else {
+            Err(CopyError::Failed("no".into()))
+        };
+        self.rt.complete_copy(write.id().expect("one that answers"), end);
+        self.settle();
+        write.content().text().to_string()
+    }
+
+    /// The name Open and Copy go by, and Open's box.
+    fn open_and_copy(&self) -> (String, String, [f32; 4]) {
+        let all = self.rt.elements();
+        let of = |key: &str| all.iter().find(|e| e.key.as_deref() == Some(key)).expect("a button");
+        let name = |key: &str| of(key).accessible_name.clone().unwrap_or_default();
+        (name(OPEN), name("secret/q/copy"), of(OPEN).rect)
     }
 
     fn answer(&self) -> Value {
@@ -762,6 +794,98 @@ fn done_says_so_and_a_pasted_code_is_sent() {
     let mut s = stage(vec![sign_in(json!({}))], |_| {}, yes);
     s.press("secret/q/decline");
     assert_eq!(s.answer()["answers"], json!([{ "requestId": "q" }]));
+}
+
+const OPEN: &str = "secret/q/open";
+const LINK: &str = "https://claude.ai/x";
+
+fn device() -> Stage {
+    stage(vec![sign_in(json!({ "code": "2F14" }))], |_| {}, yes)
+}
+
+#[test]
+fn open_copies_the_code_says_so_then_opens_the_link() {
+    let mut s = device();
+    let (said, copy, at) = s.open_and_copy();
+    assert_eq!((said.as_str(), copy.as_str()), ("Open claude.ai", "Copy"));
+    s.press(OPEN);
+    assert_eq!(s.open_and_copy().0, "Open claude.ai", "not before it is copied");
+    assert_eq!(s.copies(true), "2F14");
+    assert_eq!(s.open_and_copy(), ("Code copied".into(), copy.clone(), at));
+    assert!(s.state().sign_in("q").copied.is_some(), "Copy is checked with it");
+    s.wait(READ - Duration::from_millis(1));
+    assert!(s.rt.take_url_requests().is_empty());
+    s.wait(Duration::from_millis(1));
+    assert_eq!(s.rt.take_url_requests(), [LINK]);
+    assert_eq!(s.open_and_copy().0, "Code copied");
+    s.wait(COPIED - READ);
+    assert_eq!(s.open_and_copy(), (said, copy, at));
+    assert!(s.state().sign_in("q").copied.is_none());
+    assert!(s.rt.take_url_requests().is_empty());
+
+    s.press(OPEN);
+    s.copies(true);
+    s.wait(READ);
+    assert_eq!(s.rt.take_url_requests(), [LINK], "it opens again");
+}
+
+#[test]
+fn a_second_press_on_open_while_it_waits_does_nothing() {
+    let mut s = device();
+    s.press(OPEN);
+    s.press(OPEN);
+    s.copies(true);
+    s.press(OPEN);
+    assert!(s.rt.take_copy_request().is_none());
+    s.wait(READ);
+    s.wait(READ);
+    assert_eq!(s.rt.take_url_requests(), [LINK]);
+}
+
+#[test]
+fn a_copy_that_fails_opens_the_link_at_once_and_says_nothing() {
+    let mut s = device();
+    s.press(OPEN);
+    s.copies(false);
+    assert_eq!(s.rt.take_url_requests(), [LINK]);
+    assert_eq!(s.open_and_copy().0, "Open claude.ai");
+    assert!(s.state().sign_in("q").copied.is_none());
+    s.wait(COPIED);
+    assert!(s.rt.take_url_requests().is_empty());
+}
+
+#[test]
+fn open_with_no_code_to_copy_opens_at_once() {
+    for more in [json!({}), json!({ "paste": true })] {
+        let mut s = stage(vec![sign_in(more)], |_| {}, yes);
+        s.press(OPEN);
+        assert!(s.rt.take_copy_request().is_none());
+        assert_eq!(s.rt.take_url_requests(), [LINK]);
+    }
+}
+
+#[test]
+fn copy_alone_leaves_open_as_it_is() {
+    let mut s = device();
+    s.press("secret/q/copy");
+    assert_eq!(s.copies(true), "2F14");
+    assert!(s.state().sign_in("q").copied.is_some());
+    assert_eq!(s.open_and_copy().0, "Open claude.ai");
+    s.wait(COPIED);
+    assert!(s.rt.take_url_requests().is_empty());
+}
+
+#[test]
+fn the_link_opens_though_its_card_is_gone() {
+    let mut s = device();
+    s.press(OPEN);
+    s.copies(true);
+    s.go(|app| app.nav.session = None);
+    s.go(|app| app.part_mut::<State>().forget("q"));
+    s.wait(READ);
+    assert_eq!(s.rt.take_url_requests(), [LINK]);
+    s.wait(COPIED);
+    assert!(s.state().sign_ins.is_empty());
 }
 
 #[test]
