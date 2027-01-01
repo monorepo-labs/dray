@@ -46,7 +46,7 @@ pub fn another(
     player: &Player,
     then: impl FnOnce(&mut App, Option<Player>) + Send + 'static,
 ) {
-    if cfg!(target_os = "linux") {
+    if cfg!(target_os = "linux") && !ui_decoder::here() {
         return clip(app, path, move |app, clip| then(app, clip.ok().map(Clip::sound)));
     }
     let source = player.source().clone();

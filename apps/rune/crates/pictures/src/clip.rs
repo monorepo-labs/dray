@@ -102,7 +102,9 @@ pub(crate) fn clip_now(
     wanted: impl Fn() -> bool + Send + Sync + 'static,
 ) -> Result<Clip, String> {
     if ui_decoder::alone() {
-        return own(source_now(wire, path, wanted)?, 0.0, || true).map(Clip::Open);
+        let source = source_now(wire, path, wanted)?;
+        // One it can't play goes the way a Mac's does: by the system's player, which refuses it too.
+        return Ok(own(source.clone(), 0.0, || true).map_or(Clip::Source(source), Clip::Open));
     }
     if is_far(path) && cfg!(target_os = "linux") {
         let (url, token) = wire.file_at(path)?;

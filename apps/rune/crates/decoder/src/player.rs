@@ -6,7 +6,7 @@ use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::process::Child;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -22,8 +22,13 @@ use crate::wire::{self, Frame, RATE, What};
 const PATIENCE: Duration = Duration::from_secs(20);
 /// How often the sound is fed.
 const TICK: Duration = Duration::from_millis(20);
+/// Rune makes what draws a video as it meets the first, and draws nothing till then.
+/// No word comes of it being there, so one at rest is drawn again meanwhile.
+const WARMS: Duration = Duration::from_secs(5);
 /// A window that draws it asks this often at least.
 const DRAWN: Duration = Duration::from_millis(100);
+
+static FIRST_DRAWN: OnceLock<Instant> = OnceLock::new();
 
 /// A video, or a sound alone, decoded by the program. Its clones are one player,
 /// which ends with the last of them.
@@ -502,8 +507,10 @@ impl SurfaceVideoSource for Film {
             self.bell.notify_all();
         }
         let (tape, next) = (&inner.tape, inner.tape.next_due(now, heard));
+        let warms = FIRST_DRAWN.get_or_init(|| now).elapsed() < WARMS;
+        let next = next.or(warms.then_some(DRAWN));
         Pulled {
-            active: tape.size().is_some() && (tape.is_playing() || tape.is_seeking()),
+            active: tape.size().is_some() && (tape.is_playing() || tape.is_seeking() || warms),
             generation: tape.generation,
             due: Some(now + next.unwrap_or(TICK)),
             decode: Duration::ZERO,

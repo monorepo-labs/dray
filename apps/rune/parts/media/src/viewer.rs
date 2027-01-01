@@ -330,7 +330,7 @@ fn shown(app: &App, item: &Shown, media: &Media, area: (f32, f32), window: (f32,
         let key = clip_key(item);
         if let Some(why) = state(app).clips.refusal(&key) {
             // Mounted still, as one written late is asked for again.
-            let line = solid(text(why)).font(type_::UI).color(Color::WHITE);
+            let line = solid(text(why)).key("why").font(type_::UI).color(Color::WHITE);
             return col()
                 .items_center()
                 .child(line)

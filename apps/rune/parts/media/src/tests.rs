@@ -563,6 +563,20 @@ fn a_picture_this_machine_cannot_play_is_not_passed_off_as_sound() {
 }
 
 #[test]
+fn the_viewer_says_why_a_file_shows_nothing() {
+    let mut w = window(openers);
+    show(&mut w, vec![item("unknown.mp4"), item(CLIP)], 0);
+    wait(&mut w);
+    assert!(w.find("why").is_some());
+    let clips = &w.state.part::<State>().unwrap().clips;
+    let key = format!("viewer/{}", item("unknown.mp4").src);
+    assert_eq!(clips.refusal(&key), Some(ui_pictures::UNPLAYABLE));
+    press(&mut w, Key::Right);
+    wait(&mut w);
+    assert!(w.find("why").is_none());
+}
+
+#[test]
 fn a_thumbnail_of_sound_keeps_no_player_and_stops_waiting() {
     let mut w = window(|app| {
         setup(app);
