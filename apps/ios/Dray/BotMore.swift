@@ -480,7 +480,11 @@ private struct RoutineDetails: View {
                     Button("Save changes") {
                         Task {
                             saving = true
-                            if await save(shownName, shownPrompt) { name = nil; prompt = nil }
+                            if await save(shownName, shownPrompt) {
+                                // Both fields stay open meanwhile: what was typed since is the reader's.
+                                if name == shownName { name = nil }
+                                if prompt == shownPrompt { prompt = nil }
+                            }
                             saving = false
                         }
                     }

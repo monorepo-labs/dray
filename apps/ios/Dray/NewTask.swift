@@ -369,7 +369,7 @@ final class NewTask {
         let id = UUID().uuidString.lowercased()
         let sent = text
         let files = Attachments.shared.items(.newSession), ids = files.map(\.id)
-        let base = basePick
+        let base = basePick, aimed = bot?.bot.id
         let sandbox = sandbox, slug = slug
         let attach = sandbox == nil ? attachSlug : nil
         // By repo where there is one: a clone the first try made moves the folder.
@@ -377,7 +377,7 @@ final class NewTask {
         do {
             if let last = unsure, last.text == sent, last.files == ids, last.picks == picks, store.serverState[last.key.server] == .connected,
                let made = try await store.landed(last.key) {
-                return await started(last.key, made, sent, files: ids, base: base, draft: opened)
+                return await started(last.key, made, sent, files: ids, base: base, draft: opened, aimed: aimed)
             }
             // A sandbox task runs on a machine of its own, made and cloned first: the desktop's `placeTask`.
             if let sandbox, let slug {
@@ -412,7 +412,7 @@ final class NewTask {
                 "device": .string(sendingDevice),
                 "sentAt": sentAt(),
             ])
-            return await started(key, outcome.snapshot, sent, files: ids, base: base, draft: opened)
+            return await started(key, outcome.snapshot, sent, files: ids, base: base, draft: opened, aimed: aimed)
         } catch {
             // This start's own refusal, never one of the reads before it, which say nothing of the last.
             if unsure?.key.id == id, (error as? DrayError)?.answered == true { unsure = nil }
@@ -423,9 +423,11 @@ final class NewTask {
     }
 
     private func started(_ key: SessionKey, _ item: SessionItem?, _ sent: String, files: [UUID], base: (place: String, branch: String)?,
-                         draft: (server: UUID, id: String)?) async -> SessionKey {
+                         draft: (server: UUID, id: String)?, aimed: String?) async -> SessionKey {
         unsure = nil
         if let item { store.created(key.server, item) }
+        // Still on the bot's page: one left meanwhile is a new task's words again.
+        let onBot = aimed != nil && bot?.bot.id == aimed
         bot = nil
         // Only the pick this start used: another may have been made while it was out.
         if basePick?.place == base?.place && basePick?.branch == base?.branch { basePick = nil }
@@ -433,8 +435,17 @@ final class NewTask {
         // Words added while the start was out were never sent, so they stay.
         if text == sent { text = "" }
         Attachments.shared.remove(.newSession, Set(files))
+        if onBot { handOver(to: key, past: sent) }
         Haptic.success()
         return key
+    }
+
+    /// What was added to a bot's first message while it went out is for the chat opening in its place.
+    private func handOver(to key: SessionKey, past sent: String) {
+        let rest = (text.hasPrefix(sent) ? String(text.dropFirst(sent.count)) : text).trimmingCharacters(in: .whitespacesAndNewlines)
+        text = ""
+        if !rest.isEmpty { store.drafts[key] = [rest, store.drafts[key] ?? ""].filter { !$0.isEmpty }.joined(separator: "\n") }
+        if !Attachments.shared.items(.newSession).isEmpty { Attachments.shared.move(.newSession, to: key) }
     }
 
     /// The desktop's send on an attach pick: `server` clones the repo through its own `gh` and

@@ -49,6 +49,8 @@ struct BotSheet: View {
                         .padding(.vertical, Theme.Space.m)
                         .background(Theme.raised, in: .rect(cornerRadius: Theme.Radius.lg, style: .continuous))
                         .accessibilityLabel("Bot name")
+                        // The sheet closes once saved, taking anything typed meanwhile with it.
+                        .disabled(busy)
                     shapes
                     colours
                     agentPicks
