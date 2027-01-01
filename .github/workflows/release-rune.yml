@@ -420,7 +420,8 @@ jobs:
           codesign --verify --deep --strict "$app"
           xcrun stapler validate "$app"
           spctl --assess --verbose=2 --type exec "$app"
-          for one in "$app" "$app/Contents/MacOS/dray-cli" "$app/Contents/Helpers/Dray Island.app"; do
+          for one in "$app" "$app/Contents/MacOS/dray-cli" "$app/Contents/Helpers/Dray Island.app" \
+            "$app/Contents/Helpers/dray-media" "$app"/Contents/Frameworks/*.dylib; do
             said="$(codesign -d --verbose=2 "$one" 2>&1)"
             echo "$said"
             grep -q 'flags=.*runtime' <<< "$said"
@@ -431,6 +432,8 @@ jobs:
             lipo "$app/Contents/MacOS/dray-cli" -verify_arch "$a"
           done
           "$app/Contents/MacOS/dray-cli" --version
+          # It says no to no file. One that can't load a library of its own is killed.
+          said="$("$app/Contents/Helpers/dray-media" 0 0 < /dev/null | wc -c)" && test "$said" -gt 0
           test "$(defaults read "$PWD/$app/Contents/Info" CFBundleIdentifier)" = com.yogesh.dray
           # What a reader's update unpacks is the app that was just checked.
           mkdir "$RUNNER_TEMP/unpacked"
