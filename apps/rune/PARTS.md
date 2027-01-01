@@ -755,12 +755,12 @@ Files: `components/browser/*` `components/settings/BrowserSettings.tsx` `lib/bro
 
 `parts/browser-control` · needs `pages` `wire` · [cases](port/browser.md) · 0 lines
 
-What agents drive: the `dray browser` verbs, screenshots, recording. **Done**, on the tabs `browser` lends. The verbs are the Tauri app's own `automation.rs`, compiled in by path and never copied, over [`Pages`](crates/base/src/pages.rs): what it asks of the browser, in 14 calls.
+What agents drive: the `dray browser` verbs, screenshots, recording. **Done**, on the tabs `browser` lends. The verbs are the Tauri app's own `automation.rs`, compiled in by path and never copied, over [`Pages`](crates/base/src/pages.rs): what it asks of the browser, in 15 calls.
 
 - **`browser` lends its tabs** with `app.lend_browser` at launch. In a build with no engine the server runs headless Chromium. A server that has a host asks it more than that, and what no part keeps is an error rather than the server's own answer. `App::asked` answers those about servers, `show_session` and `selected_session`; `dictation` answers the Island's. Only `dray --serve` asks its app: a `dray-serve`, which `./scratch` runs, ignores the offer and uses headless Chromium.
 - **What the engine did by itself** goes to `app.browser_said`: a tab changed, a new document, a console line. The verbs wait on these.
 - **The pane listens for** `browser_driven`, `browser_shooting` and `browser_recording` in `Part::event`, shaped as React's are. A shot asks `Pages` to hold the frame on screen, so there is no still to draw and nothing to acknowledge.
-- **It discards idle tabs too**, since only it knows which are driven or filmed. The pane must not. How long each kind of tab gets, and what a running turn holds, is in [browser.md](../desktop/docs/browser.md).
+- **It discards idle tabs too**, since only it knows which are driven or filmed. The pane must not. How long each kind of tab gets, what a running turn holds and what too much memory does (`ui_pages::memory`) is in [browser.md](../desktop/docs/browser.md).
 - **Try it on a real page** with [`examples/drive.rs`](parts/browser-control/examples/drive.rs), a small `Pages` over OpenCode's engine.
 - Left: in `screenshot --full`, an open `<dialog>` or popover hangs off the screen and not the page, so it shows in every screenful. No test runs the capture's JavaScript; `drive.rs` does, by hand.
 - **The app offers to host from its first hello**, with the browser where a part says it `browses`: `browser`, in a build with an engine.

@@ -5,7 +5,7 @@
 //! page that has only just become one.
 
 use serde_json::Value;
-use ui_base::pages::{Done, FILLED, Pages, Size, Tab, asking};
+use ui_base::pages::{Done, FILLED, Gauge, Pages, Size, Tab, asking};
 use url::Url;
 
 use super::{Engine, Focus};
@@ -152,6 +152,10 @@ impl Pages for Engine {
     fn hold_frame(&mut self, tab: i32, on: bool) {
         self.hold(tab, on);
         self.soon();
+    }
+
+    fn gauge(&self) -> Gauge {
+        ui_pages::memory
     }
 
     fn close_session(&mut self, session: &str) {

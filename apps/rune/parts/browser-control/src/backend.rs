@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 use tokio::runtime::Runtime;
 use tokio::sync::oneshot;
 
-use ui_base::pages::{FILLED, Pages, Reply, Size, Tab, asking, crashed};
+use ui_base::pages::{FILLED, Gauge, Pages, Reply, Size, Tab, asking, crashed};
 
 /// Work for the UI thread, handed the browser there. Answers whether the tabs
 /// changed, which is all that needs a redraw: a recording asks 30 times a second.
@@ -38,8 +38,10 @@ pub struct Ui {
     pub post: Box<dyn Fn(Job) + Send + Sync>,
     /// Raises one of React's browser events for the parts that draw it.
     pub emit: Box<dyn Fn(&'static str, Value) + Send + Sync>,
-    /// Runs [`sweep`] on the UI thread, told of the turns that run ([`turns`]).
-    pub sweep: Box<dyn Fn() + Send + Sync>,
+    /// Runs [`sweep`] on the UI thread, told of the turns that run ([`turns`]) and
+    /// of the browser's memory, where it was read.
+    pub sweep: Box<dyn Fn(Option<u64>) + Send + Sync>,
+    pub gauge: Gauge,
 }
 
 /// When a tab was last on screen or driven, and whether an agent ever drove it.
@@ -77,6 +79,9 @@ static TABS: Mutex<Vec<Tab>> = Mutex::new(Vec::new());
 /// How each tab was last used, for [`sweep`].
 static USED: LazyLock<Mutex<HashMap<i32, Used>>> = LazyLock::new(Default::default);
 static TURNS: LazyLock<Mutex<Turns>> = LazyLock::new(Default::default);
+/// Tabs put to sleep for their memory in the middle of a turn, which their agent
+/// has not been told yet.
+static TAKEN: Mutex<BTreeSet<i32>> = Mutex::new(BTreeSet::new());
 /// Tabs a verb needs awake to take its input.
 static REVEALED: Mutex<BTreeSet<i32>> = Mutex::new(BTreeSet::new());
 /// Tabs told to stay live, so each is told once.
@@ -117,6 +122,9 @@ static MINUTE: LazyLock<Duration> = LazyLock::new(|| {
 const READERS_SLEEP: u32 = 15;
 /// The same for one agents alone have used, whose task has had no turn for as long.
 const AGENTS_SLEEP: u32 = 5;
+/// What the browser may use before an agent's page sleeps though its turn runs.
+/// Measured on a Mac: three tasks, each with a 3D game on a page, reached 11 GB.
+const ROOMY: u64 = 2 << 30;
 /// How long a verb waits to see a tab go. Chromium gives a page that never
 /// answers a second before closing it anyway.
 const CLOSES_WITHIN: Duration = Duration::from_secs(3);
@@ -139,11 +147,25 @@ pub fn connect(ui: Ui) {
             loop {
                 tokio::time::sleep(*MINUTE / 2).await;
                 if let Some(ui) = self::ui() {
-                    (ui.sweep)();
+                    (ui.sweep)(measure(ui.gauge, Instant::now()).await);
                 }
             }
         });
     }
+}
+
+/// The browser's memory, read only while there is a page to put to sleep for it.
+async fn measure(gauge: Gauge, now: Instant) -> Option<u64> {
+    let any = {
+        let (tabs, used) = (held(&TABS).clone(), held(&USED).clone());
+        forgotten(&tabs, &used, now).next().is_some()
+    };
+    if !any {
+        return None;
+    }
+    let memory = tokio::task::spawn_blocking(gauge).await.ok()??;
+    log::debug!("the browser uses {} MB", memory >> 20);
+    Some(memory)
 }
 
 /// Runs `task` where the verbs run.
@@ -163,6 +185,8 @@ struct Step {
     dead: OnDead,
     /// The tab it last used, or 0.
     tab: AtomicI32,
+    /// The tab it found [`TAKEN`], or 0.
+    taken: AtomicI32,
 }
 
 /// How long after a page is said to have loaded it may still prove to have crashed instead: the
@@ -250,23 +274,11 @@ pub async fn run(step: BrowserRequest) -> Response {
         ..Step::default()
     };
     let answer = STEP.scope(of, async {
-        let answer = automation::run(&step.session_id, step.action).await;
-        let (kept_out, dead, last) = STEP.with(|step| {
-            let (kept_out, last) = (&step.kept_out, &step.tab);
-            (
-                kept_out.load(Ordering::Relaxed),
-                step.dead,
-                last.load(Ordering::Relaxed),
-            )
-        });
-        if dead == OnDead::Moves && answer.is_ok() {
-            tokio::time::sleep(CRASH_HEARD_WITHIN).await;
+        let answer = perform(&step.session_id, step.action).await;
+        match STEP.with(|step| step.taken.load(Ordering::Relaxed)) {
+            0 => answer,
+            taken => told_taken(taken, answer),
         }
-        // Its page may have crashed under it, whatever it says itself.
-        if dead != OnDead::Runs && tab(last).is_some_and(|t| t.crashed) {
-            return Err(crashed(last));
-        }
-        answer.map_err(|e| if kept_out { FILLED.into() } else { e })
     });
     let answer = answer.await;
     // Again now its session is no longer being driven: see `relayout`.
@@ -274,6 +286,43 @@ pub async fn run(step: BrowserRequest) -> Response {
     match answer {
         Ok((output, data)) => Response::Browser { output, data },
         Err(message) => Response::error(message),
+    }
+}
+
+async fn perform(session: &str, action: BrowserAction) -> Result<(String, Value), String> {
+    let answer = automation::run(session, action).await;
+    let (kept_out, dead, last) = STEP.with(|step| {
+        let (kept_out, last) = (&step.kept_out, &step.tab);
+        (
+            kept_out.load(Ordering::Relaxed),
+            step.dead,
+            last.load(Ordering::Relaxed),
+        )
+    });
+    if dead == OnDead::Moves && answer.is_ok() {
+        tokio::time::sleep(CRASH_HEARD_WITHIN).await;
+    }
+    // Its page may have crashed under it, whatever it says itself.
+    if dead != OnDead::Runs && tab(last).is_some_and(|t| t.crashed) {
+        return Err(crashed(last));
+    }
+    answer.map_err(|e| if kept_out { FILLED.into() } else { e })
+}
+
+/// An answer with the line saying that the tab's page is not the one the agent left.
+fn told_taken(id: i32, answer: Result<(String, Value), String>) -> Result<(String, Value), String> {
+    let line = format!(
+        "Tab {id}'s page was put to sleep to save memory and has loaded anew: what was in it is gone, \
+         and @refs taken before no longer work."
+    );
+    match answer {
+        Ok((output, mut data)) => {
+            if let Some(data) = data.as_object_mut() {
+                data.insert("notice".into(), line.clone().into());
+            }
+            Ok((format!("{line}\n{output}"), data))
+        }
+        Err(why) => Err(format!("{why}\n{line}")),
     }
 }
 
@@ -312,6 +361,7 @@ pub fn refresh(pages: &dyn Pages) -> bool {
             }
         }
     }
+    held(&TAKEN).retain(|id| now.iter().any(|t| t.id == *id));
     let live: BTreeSet<i32> = now.iter().filter(|t| !t.discarded).map(|t| t.id).collect();
     // Before `LIVE`, or `sync_live` could put back a tab only just discarded.
     *held(&TABS) = now;
@@ -375,6 +425,14 @@ fn touch(id: i32) {
     }
 }
 
+/// The step has the page of a tab, awake. Notes for its answer that the page was
+/// [`TAKEN`], once: the reader may have woken it since.
+fn has_page(id: i32) {
+    if held(&TAKEN).remove(&id) {
+        let _ = STEP.try_with(|step| step.taken.store(id, Ordering::Relaxed));
+    }
+}
+
 fn asleep(id: i32) -> bool {
     tab(id).is_some_and(|t| t.discarded)
 }
@@ -386,6 +444,7 @@ async fn awake(id: i32) -> Result<(), String> {
     unfilled(&found)?;
     alive(&found)?;
     if !found.discarded && !found.waking {
+        has_page(id);
         return Ok(());
     }
     let start = Instant::now();
@@ -396,6 +455,7 @@ async fn awake(id: i32) -> Result<(), String> {
         post(move |pages| pages.wake(id));
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    has_page(id);
     automation::wait_loaded(id).await
 }
 
@@ -411,7 +471,9 @@ fn unasked(id: i32) -> Result<(), String> {
 async fn open_url(session: &str, url: String, id: Option<i32>) -> Result<(), String> {
     id.map_or(Ok(()), unasked)?;
     let session = session.to_string();
-    ask(move |pages| pages.open(&session, &url, id)).await?
+    ask(move |pages| pages.open(&session, &url, id)).await??;
+    id.into_iter().for_each(has_page);
+    Ok(())
 }
 
 async fn nav(id: i32, verb: &str) -> Result<(), String> {
@@ -681,14 +743,15 @@ pub fn turns(running: HashSet<String>) {
 }
 
 /// Discards each tab gone unused for as long as [`idle`] allows. Not mid-screenshot,
-/// nor one being recorded or in a session being driven. UI thread, so nothing is
-/// shown between the look and the discard. Answers whether the tabs changed.
-pub fn sweep(pages: &mut dyn Pages) -> bool {
-    discard_idle(pages, Instant::now());
+/// nor one being recorded or in a session being driven. Where the browser uses too
+/// much `memory` and none was due, the page [`forgotten`] longest goes. UI thread, so
+/// nothing is shown between the look and the discard. Answers whether the tabs changed.
+pub fn sweep(pages: &mut dyn Pages, memory: Option<u64>) -> bool {
+    discard_idle(pages, memory, Instant::now());
     refresh(pages)
 }
 
-fn discard_idle(pages: &mut dyn Pages, now: Instant) {
+fn discard_idle(pages: &mut dyn Pages, memory: Option<u64>, now: Instant) {
     let tabs = pages.tabs();
     for shown in tabs.iter().filter(|t| t.shown) {
         if let Some(used) = held(&USED).get_mut(&shown.id) {
@@ -700,31 +763,68 @@ fn discard_idle(pages: &mut dyn Pages, now: Instant) {
     }
     let used = held(&USED).clone();
     let turns = held(&TURNS);
-    let busy = |t: &&Tab| automation::parked(t.id).is_some() || automation::driving(&t.session);
-    for tab in idle(&tabs, &used, &turns, now).filter(|t| !busy(t)) {
-        log::debug!(
-            "discarding tab {}, unused for {}s",
+    let free = |t: &&Tab| automation::parked(t.id).is_none() && !automation::driving(&t.session);
+    let unused = |t: &Tab| now.saturating_duration_since(used[&t.id].at);
+    let mut any = false;
+    for tab in idle(&tabs, &used, &turns, now).filter(free) {
+        log::debug!("discarding tab {}, unused for {}s", tab.id, unused(tab).as_secs());
+        pages.discard(tab.id);
+        any = true;
+    }
+    // The next sweep reads what those gave back.
+    if any {
+        return;
+    }
+    if let Some(tab) = too_much(&tabs, &used, memory, now, free) {
+        log::info!(
+            "the browser uses {} MB: discarding tab {}, unused for {}s",
+            memory.unwrap_or_default() >> 20,
             tab.id,
-            now.saturating_duration_since(used[&tab.id].at).as_secs()
+            unused(tab).as_secs()
         );
+        held(&TAKEN).insert(tab.id);
         pages.discard(tab.id);
     }
 }
 
 /// Tabs due a discard by themselves. While its task's turn runs, one an agent uses
-/// is kept as the agent left it, however long that takes. A failed load is kept: its page costs
-/// little and the reader may be waiting on it. So is one whose page asks the
-/// reader something, and either half of a live pop-up pair, which talk through `window.opener`.
+/// is kept as the agent left it, until the browser needs the memory ([`forgotten`]).
 fn idle<'a>(tabs: &'a [Tab], used: &HashMap<i32, Used>, turns: &Turns, now: Instant) -> impl Iterator<Item = &'a Tab> {
-    let ids: HashSet<i32> = tabs.iter().map(|t| t.id).collect();
-    let openers: HashSet<i32> = tabs.iter().filter_map(|t| t.opener).collect();
-    let stale = |t: &Tab| {
+    may_sleep(tabs, &|t| {
         used.get(&t.id).is_some_and(|used| {
             let sleep = if t.readers { READERS_SLEEP } else { AGENTS_SLEEP };
             let readers_alone = t.readers && !used.driven;
             now.saturating_duration_since(used.at) >= *MINUTE * sleep && (readers_alone || turns.done(&t.session, now))
         })
-    };
+    })
+}
+
+/// Tabs only agents know, unused long enough to sleep though a turn runs.
+fn forgotten<'a>(tabs: &'a [Tab], used: &HashMap<i32, Used>, now: Instant) -> impl Iterator<Item = &'a Tab> {
+    let long = |used: &Used| now.saturating_duration_since(used.at) >= *MINUTE * AGENTS_SLEEP;
+    may_sleep(tabs, &|t| !t.readers && used.get(&t.id).is_some_and(long))
+}
+
+/// The one tab to put to sleep where the browser uses too much `memory`: of the
+/// [`forgotten`] that are `free`, the one unused longest. One at a time, as what it
+/// gives back may be enough.
+fn too_much<'a>(
+    tabs: &'a [Tab],
+    used: &HashMap<i32, Used>,
+    memory: Option<u64>,
+    now: Instant,
+    free: impl Fn(&&Tab) -> bool,
+) -> Option<&'a Tab> {
+    memory.filter(|bytes| *bytes > ROOMY)?;
+    forgotten(tabs, used, now).filter(free).min_by_key(|t| used[&t.id].at)
+}
+
+/// The `stale` tabs whose page may go. A failed load is kept: its page costs
+/// little and the reader may be waiting on it. So is one whose page asks the
+/// reader something, and either half of a live pop-up pair, which talk through `window.opener`.
+fn may_sleep<'a>(tabs: &'a [Tab], stale: &dyn Fn(&Tab) -> bool) -> impl Iterator<Item = &'a Tab> + use<'a> {
+    let ids: HashSet<i32> = tabs.iter().map(|t| t.id).collect();
+    let openers: HashSet<i32> = tabs.iter().filter_map(|t| t.opener).collect();
     let due: HashSet<i32> = tabs.iter().filter(|t| stale(t)).map(|t| t.id).collect();
     tabs.iter()
         .filter(|t| !t.discarded && !t.loading && !t.failed && !t.shown && !t.asks && !t.dialog)

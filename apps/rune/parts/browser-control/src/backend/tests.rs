@@ -71,7 +71,8 @@ static WORLD: LazyLock<World> = LazyLock::new(|| {
             }));
         }),
         emit: Box::new(move |event, payload| held(&raised).push((event, payload))),
-        sweep: Box::new(|| ()),
+        sweep: Box::new(|_| ()),
+        gauge: || None,
     });
     World { jobs, events }
 });
@@ -712,13 +713,141 @@ fn a_page_used_after_its_turn_counts_from_that_use() {
     assert_eq!(due(&tabs, &used, &turns, start + 8 * MINUTE), [1]);
 }
 
+const GB: u64 = 1 << 30;
+
+#[test]
+fn too_much_memory_takes_an_agents_pages_one_by_one_the_longest_unused_first() {
+    let start = Instant::now();
+    let mut tabs = [plain(1), plain(2), plain(3), plain(4)];
+    let mut used = used(&tabs, start, true);
+    for (id, after) in [(1, 30), (2, 10), (3, 20), (4, 31)] {
+        used.get_mut(&id).unwrap().at += after * SECOND;
+    }
+    // The last was used a second too late to go.
+    let now = start + 5 * MINUTE + 30 * SECOND;
+    // Each holds 1 GB, and the browser half of one.
+    let uses = |tabs: &[Tab]| tabs.iter().filter(|t| !t.discarded).count() as u64 * GB + GB / 2;
+    let mut went = Vec::new();
+    while let Some(id) = too_much(&tabs, &used, Some(uses(&tabs)), now, |_| true).map(|t| t.id) {
+        went.push(id);
+        tabs.iter_mut().find(|t| t.id == id).unwrap().discarded = true;
+    }
+    assert_eq!(went, [2, 3, 1]);
+
+    // With more than that still in use, and no such page left.
+    assert!(too_much(&tabs, &used, Some(9 * GB), now, |_| true).is_none());
+}
+
+#[test]
+fn a_page_goes_only_over_the_limit_and_only_where_the_memory_is_known() {
+    let start = Instant::now();
+    let tabs = [plain(1)];
+    let used = used(&tabs, start, true);
+    let goes = |memory| too_much(&tabs, &used, memory, start + 5 * MINUTE, |_| true).is_some();
+    assert!(!goes(None) && !goes(Some(2 * GB)));
+    assert!(goes(Some(2 * GB + 1)));
+}
+
+#[test]
+fn too_much_memory_spares_every_page_in_use() {
+    let start = Instant::now();
+    let spared = [
+        readers(1),
+        Tab {
+            shown: true,
+            ..plain(2)
+        },
+        Tab {
+            loading: true,
+            ..plain(3)
+        },
+        Tab {
+            failed: true,
+            ..plain(4)
+        },
+        Tab {
+            discarded: true,
+            ..plain(5)
+        },
+        plain(6),
+        Tab {
+            opener: Some(6),
+            ..plain(7)
+        },
+        Tab { asks: true, ..plain(8) },
+        Tab {
+            dialog: true,
+            ..plain(9)
+        },
+        plain(10),
+    ];
+    // The last is recorded, or has a command out.
+    let free = |t: &&Tab| t.id != 10;
+    let now = start + 60 * MINUTE;
+    let used = used(&spared, start, true);
+    let went = |tabs: &[Tab]| too_much(tabs, &used, Some(9 * GB), now, free).map(|t| t.id);
+    assert_eq!(went(&spared), None);
+    // On its own, and not half of a pop-up, each of the plain ones would go.
+    assert_eq!(went(&[plain(6)]), Some(6));
+}
+
+#[test]
+fn a_page_taken_in_a_turn_is_told_of_once() {
+    const LINE: &str = "was put to sleep to save memory and has loaded anew";
+    let take = |id| {
+        WORLD.with(move |fake| {
+            held(&TAKEN).insert(id);
+            fake.discard(id);
+        })
+    };
+    let s = session();
+    let id = WORLD.tab(&s, |_| {});
+    take(id);
+    // What only lists the tabs wakes none, and has nothing to tell.
+    assert!(!step(&s, BrowserAction::Tabs).unwrap().contains(LINE));
+    let eval = || step(&s, BrowserAction::Eval { js: "1".into() }).unwrap();
+    let (first, second) = (eval(), eval());
+    assert_eq!(first.lines().count(), second.lines().count() + 1, "{first}");
+    assert!(first.starts_with(&format!("Tab {id}'s page {LINE}")), "{first}");
+    assert!(first.ends_with(&second) && !second.contains(LINE), "{second}");
+
+    // The reader woke it first, or the agent goes elsewhere in it.
+    take(id);
+    WORLD.with(move |fake| fake.wake(id));
+    assert!(eval().contains(LINE));
+    take(id);
+    let url = "https://a.test/two".to_string();
+    assert!(step(&s, BrowserAction::Open { url }).unwrap().contains(LINE));
+    assert!(!eval().contains(LINE));
+
+    // One that sleeps as its turn is long over says nothing, as ever.
+    WORLD.with(move |fake| fake.discard(id));
+    assert!(!eval().contains(LINE));
+
+    // Closed, it has nothing left to tell.
+    take(id);
+    step(&s, BrowserAction::TabClose { id: Some(id) }).unwrap();
+    assert!(!held(&TAKEN).contains(&id));
+}
+
+#[test]
+fn a_command_that_fails_on_a_page_taken_says_both() {
+    let said = told_taken(3, Err("nothing matches @e4".into())).unwrap_err();
+    assert!(
+        said.starts_with("nothing matches @e4\nTab 3's page was put to sleep"),
+        "{said}"
+    );
+    let (_, data) = told_taken(3, Ok(("1".into(), json!({ "value": 1 })))).unwrap();
+    assert!(data["value"] == 1 && data["notice"].as_str().is_some_and(|n| n.contains("@refs")));
+}
+
 #[test]
 fn a_verb_marks_its_tab_as_driven_and_a_look_does_not() {
     let s = session();
     let seen = WORLD.tab(&s, |t| t.shown = true);
     let driven = WORLD.tab(&s, |_| {});
     step(&s, BrowserAction::Eval { js: "1".into() }).unwrap();
-    WORLD.with(|fake| sweep(fake));
+    WORLD.with(|fake| sweep(fake, None));
     let of = |id: i32| held(&USED)[&id].driven;
     assert_eq!((of(seen), of(driven)), (false, true));
     // Left alone since, and still known for the agent's as it goes off screen or reloads.
