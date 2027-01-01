@@ -127,6 +127,8 @@ pub struct Engine {
     visited: HashMap<i32, String>,
     /// How many elements show each tab: a split pane may hold a second.
     shown: HashMap<i32, usize>,
+    /// The window can't be seen, so no page can be either.
+    away: bool,
     rooms: HashMap<i32, Room>,
     room: Room,
     /// Tabs laid out at a size of an agent's.
@@ -216,6 +218,7 @@ pub fn start(app: &mut App) {
         unfilled: HashMap::new(),
         visited: HashMap::new(),
         shown: HashMap::new(),
+        away: app.out_of_sight(),
         rooms: HashMap::new(),
         room: ROOM,
         laid: HashMap::new(),
@@ -264,6 +267,14 @@ pub fn quit(app: &mut App) {
         engine.pages.quit();
         history::flush();
         files::finish();
+    }
+}
+
+/// Tells the pages the window can be seen again, or no longer.
+pub fn seen(app: &mut App, seen: bool) {
+    if let Some(engine) = find_mut(app).filter(|e| e.away == seen) {
+        engine.away = !seen;
+        engine.show();
     }
 }
 
