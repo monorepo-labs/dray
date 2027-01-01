@@ -7,9 +7,11 @@ publish.workspace = true
 [dependencies]
 base64 = "0.23"
 dray_core.workspace = true
-rune = { workspace = true, features = ["jpeg-encode"] }
+log.workspace = true
+rune = { workspace = true, features = ["jpeg-encode", "ogg-audio"] }
 tokio.workspace = true
 ui-base.workspace = true
+ui-decoder.workspace = true
 ui-text.workspace = true
 ui-wire.workspace = true
 

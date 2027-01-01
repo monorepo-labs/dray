@@ -61,7 +61,7 @@ pub fn holds(app: &App, key: &str, path: &str) -> bool {
 }
 
 #[cfg(test)]
-pub use video::ask_why as fail_video;
+pub use video::{ask_why as fail_video, heard};
 
 #[cfg(test)]
 pub fn video_failure(app: &App, key: &str, path: &str) -> Option<String> {

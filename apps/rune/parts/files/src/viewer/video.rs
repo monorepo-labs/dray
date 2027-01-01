@@ -4,11 +4,11 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rune::{Color, Cursor, Drag, El, Icon, Key, Phase, Player, PlayerState, SurfaceFit, Tx, col, el, icon, row, text};
+use rune::{Color, Cursor, Drag, El, Icon, Key, Phase, PlayerState, SurfaceFit, Tx, col, el, icon, row, text};
 use serde_json::json;
 use ui_base::icons::lucide;
 use ui_base::{App, error_text, type_};
-use ui_pictures::Clip;
+use ui_pictures::{Clip, Player, UNPLAYABLE};
 
 use super::{Body, body_mut, put};
 
@@ -39,6 +39,8 @@ pub struct Video {
     failed: Option<String>,
     /// Asked the server why it failed, and not yet told.
     asking: bool,
+    /// Showed no picture, and another player is being looked for.
+    listening: bool,
     started: bool,
     ticking: bool,
     drag: Option<Spot>,
@@ -91,6 +93,7 @@ pub fn make(app: &mut App, key: &str, path: &str, at: &str) {
         player: None,
         failed: None,
         asking: false,
+        listening: false,
         started: false,
         ticking: false,
         drag: None,
@@ -105,24 +108,27 @@ pub fn make(app: &mut App, key: &str, path: &str, at: &str) {
 }
 
 fn opened(app: &mut App, key: &str, path: &str, at: &str, clip: Result<Clip, String>) {
-    let handle = app.handle();
     let waits = |v: &&mut Video| v.path == at && v.player.is_none() && v.failed.is_none();
-    let Some(video) = of(app, key, path).filter(waits) else {
+    if of(app, key, path).filter(waits).is_none() {
         return;
-    };
-    let clip = match clip {
-        Ok(clip) => clip,
-        Err(e) => return ask(app, key, path, e),
-    };
-    let player = clip.player();
+    }
+    match clip {
+        Ok(clip) => ready(app, key, path, clip.player()),
+        Err(e) => ask(app, key, path, e),
+    }
+}
+
+/// Puts `player` in the tab.
+fn ready(app: &mut App, key: &str, path: &str, player: Player) {
     player.set_muted(false);
-    if let Some(handle) = handle {
+    if let Some(handle) = app.handle() {
         let (key, path) = (key.to_string(), path.to_string());
         player.set_waker(Arc::new(move || {
             let (key, path) = (key.clone(), path.clone());
             handle.update(move |app, _| check(app, &key, &path));
         }));
     }
+    let Some(video) = of(app, key, path) else { return };
     video.player = Some(player);
     check(app, key, path);
 }
@@ -135,20 +141,67 @@ fn of<'a>(app: &'a mut App, key: &str, path: &str) -> Option<&'a mut Video> {
 }
 
 fn check(app: &mut App, key: &str, path: &str) {
-    let state = of(app, key, path).filter(|v| !v.asking);
-    let state = state.and_then(|v| Some(v.player.as_ref()?.state()));
-    if let Some(PlayerState::Failed(e)) = state {
-        // The reader is told only that it won't play here, so this is the one place that says why.
-        log::warn!("{path} would not play: {e}");
-        ask_why(app, key, path);
+    let Some(video) = of(app, key, path).filter(|v| !v.asking && !v.listening) else {
+        return;
+    };
+    let Some(player) = video.player.clone() else { return };
+    if ui_pictures::came_to_nothing(&player) {
+        video.listening = true;
+        return listen(app, key, path, player);
     }
+    failing(app, key, path, &player);
+}
+
+/// Gives the file to another player, or says why nothing plays it.
+fn listen(app: &mut App, key: &str, path: &str, silent: Player) {
+    let Some(at) = of(app, key, path).map(|v| v.path.clone()) else {
+        return;
+    };
+    let (key, path, was) = (key.to_string(), path.to_string(), silent.clone());
+    ui_pictures::another(app, &at.clone(), &silent, move |app, player| {
+        if of(app, &key, &path).is_some_and(|v| v.listening && v.path == at) {
+            heard(app, &key, &path, &was, player);
+        }
+    });
+}
+
+/// What came of looking for a player to take over from `was`.
+pub fn heard(app: &mut App, key: &str, path: &str, was: &Player, player: Option<Player>) {
+    let Some(video) = of(app, key, path) else { return };
+    video.listening = false;
+    let plays = was.is_playing();
+    let Some(player) = player else {
+        // Its sound alone would pass for all of it, and it would be looked for again at each change.
+        was.pause();
+        let why = match was.state() {
+            PlayerState::Failed(e) => e,
+            _ => "it shows no picture".into(),
+        };
+        return refuse(app, key, path, &why);
+    };
+    ready(app, key, path, player);
+    if plays {
+        toggle(app, key, path);
+    }
+}
+
+fn failing(app: &mut App, key: &str, path: &str, player: &Player) {
+    if let PlayerState::Failed(e) = player.state() {
+        refuse(app, key, path, &e);
+    }
+}
+
+fn refuse(app: &mut App, key: &str, path: &str, why: &str) {
+    // The reader is told only that it won't play here, so this is the one place that says why.
+    log::warn!("{path} would not play: {why}");
+    ask_why(app, key, path);
 }
 
 /// The player cannot tell a missing file from a format it lacks, so ask for
 /// the file again: a refusal is the reason, and one that still reads is a
 /// video this cannot decode.
 pub fn ask_why(app: &mut App, key: &str, path: &str) {
-    ask(app, key, path, "This video's format can't be played here.".into());
+    ask(app, key, path, UNPLAYABLE.into());
 }
 
 /// [`ask_why`], saying `else_` of one that still reads.
@@ -270,15 +323,18 @@ pub fn player(key: &str, path: &str, video: &Video, pane: f32) -> El {
     let (w, h) = (w as f32, h as f32);
     let shown = if pane > 0.0 { w.min(pane) } else { w };
     let (press, keys) = (owned(key, path), owned(key, path));
+    let screen = match player.is_audio() {
+        true => col(),
+        false => player.show(col(), SurfaceFit::Fit),
+    };
     ground.child(
-        col()
+        screen
             .key("video")
             .role("group")
             .label(path)
             .size(shown, h * shown / w)
             .focusable(true)
             .no_focus_ring()
-            .video(player, SurfaceFit::Fit)
             .on_press(move |app: &mut App| toggle(app, &press.0, &press.1))
             .on_key(move |app: &mut App, event, _| {
                 match &event.key {

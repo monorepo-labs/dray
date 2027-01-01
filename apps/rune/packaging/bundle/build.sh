@@ -10,11 +10,13 @@
 # The first half of a Mac's in parts, for a machine each:
 #
 #   build.sh --compile <triple>   one CPU's binaries, into target/<triple>
-#   build.sh --beside             what goes beside them: Dray Island, the licences
+#   build.sh --beside             what goes beside them: Dray Island, what plays
+#                                 other videos, the licences
 #   build.sh --join               both CPUs' binaries into one of each
 #
 # Wants `pnpm install` at the root (the bundler is apps/desktop's
-# @tauri-apps/cli) and on a Mac xcodegen, for Dray Island. Under Git Bash on
+# @tauri-apps/cli) and on a Mac xcodegen, for Dray Island, and GH_TOKEN while
+# the media libraries are not out (crates/decoder/README.md). Under Git Bash on
 # Windows. Signing is by environment, in README.md; with none of it set a Mac
 # app is signed ad hoc and a Windows one not at all.
 set -euo pipefail
@@ -47,6 +49,13 @@ case "$(uname -s)" in
     }
     beside() {
       MACOSX_DEPLOYMENT_TARGET= "$repo/apps/island/build.sh" "$beside"
+      local libs; libs="$(mktemp -d)"
+      "$rune/crates/decoder/libs/fetch.sh" "$libs"
+      rm -rf "$beside/media"
+      "$rune/crates/decoder/program/build.sh" "$libs/media-libs" "$beside/media"
+      # Without the links beside them, which only a compiler asks for.
+      find "$libs/media-libs/lib" -type f -exec cp {} "$beside/media/" \;
+      rm -rf "$libs"
       licences aarch64-apple-darwin
     }
     join() {
@@ -64,6 +73,8 @@ case "$(uname -s)" in
     # Signed inside out: the bundler signs nothing it only copies.
     if [ "${1:-}" != --compile ] && [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
       codesign --force --options runtime --timestamp -s "$APPLE_SIGNING_IDENTITY" "$beside/Dray Island.app"
+      codesign --force --options runtime --timestamp -s "$APPLE_SIGNING_IDENTITY" "$beside"/media/*.dylib
+      codesign --force --options runtime --timestamp -s "$APPLE_SIGNING_IDENTITY" -i com.yogesh.dray.media "$beside/media/dray-media"
     fi
     bundles=app,dmg
     ;;

@@ -1,44 +1,36 @@
-//! The player behind a recording: Rune's own, and in tests one that decodes nothing.
+//! The player behind a recording, and in tests one that decodes nothing.
 //! Rune gives a headless decode a fixed number of seconds, then fails the clip for
 //! good, so on a busy machine a test over a real file lost its player.
 
-#[cfg(not(test))]
-pub use rune::Player;
 #[cfg(test)]
 pub use stand_in::{Player, opened};
+#[cfg(not(test))]
+pub use ui_pictures::Player;
 
 use rune::{El, SurfaceFit};
 #[cfg(test)]
-pub use stand_in::{NEEDS_FRAME, bring, has_frame, rest, run_on};
+pub use stand_in::{NEEDS_FRAME, another, bring, came_to_nothing, has_frame, open, open_sound, rest, run_on};
+#[cfg(not(test))]
 use ui_pictures::Clip;
 #[cfg(not(test))]
-pub use ui_pictures::{NEEDS_FRAME, bring, has_frame, rest, run_on};
+pub use ui_pictures::{NEEDS_FRAME, another, bring, came_to_nothing, has_frame, rest, run_on};
 
-/// Whether both are handles on one player.
-#[cfg(not(test))]
-pub fn same(a: &Player, b: &Player) -> bool {
-    a.surface().key() == b.surface().key()
-}
-
-#[cfg(test)]
-pub fn same(a: &Player, b: &Player) -> bool {
-    a.is(b)
-}
-
+/// A player of the picture in `clip`.
 #[cfg(not(test))]
 pub fn open(clip: Clip) -> Player {
     clip.player()
 }
 
-#[cfg(test)]
-pub fn open(_: Clip) -> Player {
-    Player::new()
+/// A player of the sound of a file that has no picture.
+#[cfg(not(test))]
+pub fn open_sound(clip: Clip) -> Player {
+    clip.sound()
 }
 
 /// `e` with the player's picture in it.
 #[cfg(not(test))]
 pub fn show(e: El, player: &Player, fit: SurfaceFit) -> El {
-    e.video(player, fit)
+    player.show(e, fit)
 }
 
 /// `e` alone, which has the size its picture would.
@@ -52,10 +44,10 @@ mod stand_in {
     use std::cell::Cell;
     use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
-    use rune::{PlayerState, Waker};
+    use rune::{MediaSource, PlayerState, Waker};
 
     use ui_base::App;
-    use ui_pictures::{Rest, Rested};
+    use ui_pictures::{Clip, Rest, Rested};
 
     const LENGTH: f64 = 2.0;
     const SIZE: (u32, u32) = (640, 360);
@@ -78,6 +70,41 @@ mod stand_in {
         /// GStreamer's pipeline, which plays on past the end until it is paused.
         turning: bool,
         framed: bool,
+        /// Whether its file has a picture this machine can play.
+        pictured: bool,
+        /// It is a player of sound.
+        heard: bool,
+    }
+
+    /// One of a video, which finds no picture in a file named `sound…` or `unknown…`.
+    pub fn open(clip: Clip) -> Player {
+        let player = Player::new();
+        if let Clip::Source(MediaSource::File(path)) = clip {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let pictured = !name.starts_with("sound") && !name.starts_with("unknown");
+            let mut tape = player.tape();
+            (tape.pictured, tape.framed) = (pictured, pictured);
+        }
+        player
+    }
+
+    /// One of a sound, which needs no picture.
+    pub fn open_sound(clip: Clip) -> Player {
+        let player = open(clip);
+        player.tape().heard = true;
+        player
+    }
+
+    /// Whether it found no picture and is no player of sound.
+    pub fn came_to_nothing(player: &Player) -> bool {
+        let tape = player.tape();
+        !tape.pictured && !tape.heard
+    }
+
+    /// One of its sound, for a file named `sound…` alone.
+    pub fn another(app: &mut App, path: &str, _: &Player, then: impl FnOnce(&mut App, Option<Player>)) {
+        let player = path.contains("/sound").then(|| open_sound(Clip::Source(path.into())));
+        then(app, player);
     }
 
     pub fn has_frame(player: &Player) -> bool {
@@ -113,7 +140,19 @@ mod stand_in {
                 at: 0.0,
                 turning: false,
                 framed: true,
+                pictured: true,
+                heard: false,
             })))
+        }
+
+        /// Never: it stands in for the system's.
+        pub fn is_own(&self) -> bool {
+            false
+        }
+
+        /// Whether it was opened as a player of sound.
+        pub fn is_audio(&self) -> bool {
+            self.tape().heard
         }
 
         fn tape(&self) -> MutexGuard<'_, Tape> {
@@ -186,7 +225,7 @@ mod stand_in {
         }
 
         pub fn natural_size(&self) -> Option<(u32, u32)> {
-            Some(SIZE)
+            self.tape().pictured.then_some(SIZE)
         }
 
         pub fn set_muted(&self, _: bool) {}

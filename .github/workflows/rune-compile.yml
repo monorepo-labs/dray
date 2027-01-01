@@ -89,7 +89,9 @@ jobs:
           apps/rune/packaging/bundle/build.sh --compile "$TARGET"
       # For both CPUs in one build of its own.
       - if: steps.claim.outputs.mine == 'true' && matrix.arch == 'arm64'
-        name: Dray Island and the licences
+        name: Dray Island, what plays other videos, and the licences
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: apps/rune/packaging/bundle/build.sh --beside
       # Tarred: an artifact keeps neither links nor the executable bit.
       - if: steps.claim.outputs.mine == 'true'

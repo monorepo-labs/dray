@@ -2071,6 +2071,9 @@ fn content_type(path: &std::path::Path) -> &'static str {
         Some("mp4" | "m4v") => "video/mp4",
         Some("mov") => "video/quicktime",
         Some("webm") => "video/webm",
+        Some("mkv") => "video/x-matroska",
+        Some("avi") => "video/x-msvideo",
+        Some("m4a") => "audio/mp4",
         _ => "application/octet-stream",
     }
 }

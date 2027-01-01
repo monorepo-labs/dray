@@ -95,7 +95,7 @@ impl Kind {
             "md" | "markdown" | "mdx" | "pdf" | "doc" | "docx" | "rtf" | "odt" | "pages" => Kind::Doc,
             "txt" | "log" | "csv" | "tsv" => Kind::Text,
             "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "avif" | "heic" | "bmp" | "ico" => Kind::Image,
-            "mp4" | "mov" | "webm" | "mkv" | "m4v" | "avi" => Kind::Video,
+            "mp4" | "mov" | "webm" | "mkv" | "m4v" | "avi" | "m4a" => Kind::Video,
             _ => Kind::File,
         }
     }

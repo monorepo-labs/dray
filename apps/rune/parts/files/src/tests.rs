@@ -305,6 +305,20 @@ fn a_video_that_will_not_play_says_why_until_it_is_read_again() {
 }
 
 #[test]
+fn a_video_no_player_shows_is_refused_though_its_own_has_not_failed() {
+    let (mut app, _) = shown();
+    let path = at("clip.mp4");
+    let ok = json!({ "kind": "video", "path": path });
+    app.answer_with(&["read_file", "watch_docs", "list_dir"], move |_, _| Ok(ok.clone()));
+    press_open(&mut app, "clip.mp4", None);
+    let was = ui_pictures::Clip::Source(path.as_str().into()).player();
+    assert!(!matches!(was.state(), rune::PlayerState::Failed(_)));
+    viewer::heard(&mut app, "working", &path, &was, None);
+    let why = viewer::video_failure(&app, "working", &path);
+    assert_eq!(why.as_deref(), Some("This video's format can't be played here."));
+}
+
+#[test]
 fn another_task_starts_the_view_over_and_stops_its_video() {
     let (mut app, _) = app();
     let clip = json!({ "kind": "video", "path": at("clip.mp4") });

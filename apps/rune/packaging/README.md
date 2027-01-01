@@ -23,6 +23,7 @@ It takes the place of the Tauri app and does not sit beside it: the same name, i
 | The app, which is also the server (`--serve`) | `usr/bin/dray-app` | `Contents/MacOS/dray` | `dray-app.exe` |
 | The CLI, which the app copies out at launch | `usr/bin/dray-cli` | `Contents/MacOS/dray-cli` | `dray-cli.exe` |
 | Dray Island | `usr/bin/dray-island` | `Contents/Helpers/Dray Island.app` | `dray-island.exe` |
+| [What plays other videos](../crates/decoder/README.md) | none | `Contents/Helpers/dray-media`, its libraries in `Contents/Frameworks` | none |
 | Notices | `usr/share/doc/dray/copyright` | `Contents/Resources/LICENCES.txt` | `LICENCES.txt` |
 | `dray://` | the `.desktop` file's `MimeType`; an AppImage claims it at launch | `CFBundleURLTypes` | the installer's registry keys |
 
@@ -60,6 +61,7 @@ Nothing is decided here. What each step needs, all by environment and none of it
 |---|---|---|---|---|
 | Mac `.app`, its CLI, the `.dmg` | Developer ID Application, in the keychain (`APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`) | `APPLE_SIGNING_IDENTITY`, `com.yogesh.dray` | `bundle/build.sh`: the bundler runs `codesign`, inside out, with the hardened runtime | ad hoc |
 | Dray Island in it | the same | its own id, from `apps/island/project.yml` | `apps/island/build.sh`, before the bundler, which signs nothing it only copies | ad hoc |
+| The media program and its libraries | the same | `com.yogesh.dray.media` | `bundle/build.sh`, before the bundler, inside out | ad hoc |
 | Notarizing | an Apple ID with an app password (`APPLE_ID`, `APPLE_PASSWORD`) | `APPLE_TEAM_ID` | the bundler, then stapled | skipped |
 | Windows `.exe`s, installers, uninstaller | none today; an Authenticode certificate or a signing service | none | `WINDOWS_SIGN_COMMAND`, with `%1` for the file. A release refuses it for now: Windows is packed before the tag, with no key | unsigned, as today |
 | Every update file | Dray's minisign key (`TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`) | the public half in `bundle/tauri.conf.json` and in every installed Dray | the bundler on Mac; `tauri signer sign --app-version <version> <file>` for the rest, as this app takes no signature that names no version | no update can be offered |

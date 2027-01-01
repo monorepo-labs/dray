@@ -316,7 +316,7 @@ impl Markdown {
 /// Whether `source` could name a video. One it only seems to name costs a
 /// redraw; one missed would not play.
 fn names_video(source: &str) -> bool {
-    let ends = ["mp4", "m4v", "mov", "webm"];
+    let ends = ["mp4", "m4v", "mov", "webm", "mkv", "avi", "m4a"];
     source.match_indices('.').any(|(i, _)| {
         let rest = &source.as_bytes()[i + 1..];
         ends.iter().any(|end| {

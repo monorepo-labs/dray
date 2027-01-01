@@ -150,7 +150,7 @@ fn boxed(app: &App, key: &str, name: &str, frame: Frame, expand: Expand) -> Opti
                     .center()
                     .children(play.map(|e| e.transition(Transition::none()))),
             )
-            .child(bar(app, key, !playing, expand).pin(Some(9.0), None, Some(9.0), Some(9.0))),
+            .child(bar(app, key, !playing || view.sound, expand).pin(Some(9.0), None, Some(9.0), Some(9.0))),
     )
 }
 
@@ -159,8 +159,8 @@ fn toggle(key: &str) -> impl Fn(&mut App, &mut Tx) + 'static {
     move |app, _| clips::toggle(app, &key)
 }
 
-/// The controls along the bottom. `held` keeps them up; otherwise they show
-/// while the pointer is over the recording.
+/// The controls along the bottom. `held` keeps them up, as over one with no
+/// picture to hide; otherwise they show while the pointer is over the recording.
 fn bar(app: &App, key: &str, held: bool, expand: Expand) -> El {
     let (look, clips) = (app.look(), &state(app).clips);
     let playing = clips.player(key).is_some_and(Player::is_playing);
@@ -299,7 +299,7 @@ pub fn full(app: &App, layer: &mut Layer) {
         return;
     };
     let playing = view.player.is_some_and(Player::is_playing);
-    let held = !playing || full.moved.elapsed() < RESTS;
+    let held = !playing || view.sound || full.moved.elapsed() < RESTS;
     let stage = el()
         .w_full()
         .h_full()

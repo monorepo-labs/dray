@@ -37,7 +37,7 @@ export type LibraryEntry = {
 const DOC = /\.(md|markdown|mdx|pdf|docx?|rtf|odt|pages)$/i;
 const TEXT = /\.(txt|log|csv|tsv)$/i;
 const IMAGE = /\.(png|jpe?g|gif|webp|svg|avif|heic|bmp|ico)$/i;
-const VIDEO = /\.(mp4|mov|webm|mkv|m4v|avi)$/i;
+const VIDEO = /\.(mp4|mov|webm|mkv|m4v|avi|m4a)$/i;
 
 export function kindOfPath(path: string): LibraryKind {
   if (DOC.test(path)) return "doc";

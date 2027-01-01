@@ -6483,6 +6483,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ui-decoder"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "rune",
+]
+
+[[package]]
 name = "ui-dictation"
 version = "0.1.0"
 dependencies = [
@@ -6665,10 +6673,12 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "dray",
+ "log",
  "rune",
  "serde_json",
  "tokio",
  "ui-base",
+ "ui-decoder",
  "ui-text",
  "ui-wire",
 ]

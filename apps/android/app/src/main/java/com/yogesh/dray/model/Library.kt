@@ -32,7 +32,7 @@ data class LibraryEntry(
 private val DOC = Regex("""\.(md|markdown|mdx|pdf|docx?|rtf|odt|pages)$""", RegexOption.IGNORE_CASE)
 private val TEXT = Regex("""\.(txt|log|csv|tsv)$""", RegexOption.IGNORE_CASE)
 private val IMAGE = Regex("""\.(png|jpe?g|gif|webp|svg|avif|heic|bmp|ico)$""", RegexOption.IGNORE_CASE)
-private val VIDEO = Regex("""\.(mp4|mov|webm|mkv|m4v|avi)$""", RegexOption.IGNORE_CASE)
+private val VIDEO = Regex("""\.(mp4|mov|webm|mkv|m4v|avi|m4a)$""", RegexOption.IGNORE_CASE)
 private val MARKDOWN = Regex("""\.(md|markdown|mdx)$""", RegexOption.IGNORE_CASE)
 
 fun kindOfPath(path: String): LibraryKind = when {

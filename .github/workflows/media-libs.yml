@@ -1,0 +1,175 @@
+name: Media libraries
+
+# The FFmpeg that plays what a Mac's own player can't, made once for every
+# release that takes it: apps/rune/crates/decoder/README.md. A release never
+# compiles it. No key is in reach but in `publish`, which runs no code of theirs.
+on:
+  push:
+    paths:
+      - "apps/rune/crates/decoder/**"
+      - ".github/workflows/media-libs.yml"
+
+permissions:
+  contents: read
+  # For the pinned libraries, while only the run that made them has them.
+  actions: read
+
+concurrency:
+  group: media-libs-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: never
+  DIR: apps/rune/crates/decoder
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # Only where the pinned ones were made by something else.
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    outputs:
+      made: ${{ steps.pin.outputs.made }}
+    steps:
+      - name: Refuse a Mac that is someone's
+        run: test "$RUNNER_ENVIRONMENT" = github-hosted
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - id: pin
+        run: |
+          if "$DIR/libs/fetch.sh" --pinned; then made=false; else made=true; fi
+          echo "made=$made" >> "$GITHUB_OUTPUT"
+      - if: steps.pin.outputs.made == 'true'
+        run: |
+          for t in meson ninja nasm pkg-config; do command -v "$t" >/dev/null || brew install "$t"; done
+          "$DIR/libs/build.sh" "$RUNNER_TEMP/libs"
+          { echo "sha256 $(shasum -a 256 "$RUNNER_TEMP/libs/media-libs.tar.xz" | cut -d' ' -f1)"
+            echo "run $GITHUB_RUN_ID"
+            echo "recipe $("$DIR/libs/fetch.sh" --recipe)"; } | tee "$RUNNER_TEMP/libs/PIN" >> "$GITHUB_STEP_SUMMARY"
+          cat "$RUNNER_TEMP/libs/PIN"
+      - if: steps.pin.outputs.made == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: media-libs
+          path: |
+            ${{ runner.temp }}/libs/*.tar.xz
+            ${{ runner.temp }}/libs/PIN
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 90
+
+  # Made here, as Homebrew compiles an ffmpeg from its source on an Intel Mac.
+  samples:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends ffmpeg
+          "$DIR/tests/samples.sh" "$RUNNER_TEMP/samples"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: samples
+          path: ${{ runner.temp }}/samples
+          if-no-files-found: error
+          retention-days: 7
+
+  # The real program on real files, on each CPU, with no screen and no speaker.
+  test:
+    needs: [build, samples]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - name: Refuse a Mac that is someone's
+        run: test "$RUNNER_ENVIRONMENT" = github-hosted
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - if: needs.build.outputs.made == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: media-libs
+          path: ${{ runner.temp }}/libs
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: samples
+          path: ${{ runner.temp }}/samples
+      - name: The program, beside the libraries a release takes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ needs.build.outputs.made }}" = true ]; then
+            tar -C "$RUNNER_TEMP/libs" -xJf "$RUNNER_TEMP/libs/media-libs.tar.xz"
+          else
+            "$DIR/libs/fetch.sh" "$RUNNER_TEMP/libs"
+          fi
+          "$DIR/program/build.sh" "$RUNNER_TEMP/libs/media-libs" "$DIR/built"
+          cp -R "$RUNNER_TEMP/libs/media-libs/lib" "$DIR/built/lib"
+          du -h "$DIR/built/dray-media" "$DIR"/built/lib/*
+      # Built to try what it must not do, it gets as far as having nothing to read.
+      - name: The sandbox holds
+        run: |
+          CFLAGS=-DTRY_SANDBOX "$DIR/program/build.sh" "$RUNNER_TEMP/libs/media-libs" "$RUNNER_TEMP/try"
+          cp -R "$RUNNER_TEMP/libs/media-libs/lib" "$RUNNER_TEMP/try/lib"
+          said="$("$RUNNER_TEMP/try/dray-media" 0 0 < /dev/null | tail -c +33)"
+          echo "$said"
+          test "$said" = "no video it can read"
+      - name: Play a file of each kind
+        run: |
+          cd apps/rune && rustup toolchain install
+          DRAY_MEDIA_SAMPLES="$RUNNER_TEMP/samples" cargo test --locked -p ui-decoder -- --include-ignored --nocapture
+
+  # From `main` alone, and only what PIN names: the archive, and beside it the
+  # sources it was made from, which the LGPL asks for. What is out is never replaced.
+  publish:
+    needs: [build, test]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Put the pinned libraries on R2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          # R2 refuses the checksum headers newer CLIs send by default.
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+        run: |
+          set -euo pipefail
+          "$DIR/libs/fetch.sh" --pinned
+          pin() { sed -n "s/^$1 //p" "$DIR/libs/PIN"; }
+          to="media-libs/$(pin sha256)"
+          end="https://${R2_ACCOUNT_ID:?}.r2.cloudflarestorage.com"
+          : "${AWS_ACCESS_KEY_ID:?}" "${R2_BUCKET:?}"
+          if said="$(aws s3api head-object --bucket "$R2_BUCKET" --key "$to/media-libs.tar.xz" --endpoint-url "$end" 2>&1)"; then
+            echo "out already"
+            exit
+          elif [[ "$said" != *404* ]]; then
+            echo "cannot tell whether they are out: $said" >&2
+            exit 1
+          fi
+          cd "$RUNNER_TEMP"
+          gh run download "$(cd "$GITHUB_WORKSPACE" && pin run)" --repo "$GITHUB_REPOSITORY" --name media-libs --dir made
+          cd made
+          { echo "$(cd "$GITHUB_WORKSPACE" && pin sha256)  media-libs.tar.xz"
+            sed -n 's/^\([a-z0-9.-]*\.tar\.xz\) \([0-9a-f]*\) .*/\2  \1/p' "$GITHUB_WORKSPACE/$DIR/libs/SOURCES"; } > sums
+          [ "$(wc -l < sums)" -eq 3 ]
+          sha256sum -c --strict sums
+          put() {
+            aws s3 cp "$1" "s3://${R2_BUCKET}/$to/$1" --endpoint-url "$end" \
+              --cache-control "public, max-age=31536000, immutable"
+          }
+          for f in $(cut -d' ' -f3 sums | grep -v media-libs); do put "$f"; done
+          # Last: it is what says they are out.
+          put media-libs.tar.xz
