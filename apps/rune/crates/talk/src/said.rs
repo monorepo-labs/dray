@@ -12,7 +12,7 @@ use ui_base::icons::lucide;
 use ui_base::kit::{self, Look};
 use ui_base::store::place::{LOCAL, qualify, server_of};
 use ui_base::turns::{Event, relay};
-use ui_base::{Action, App, is_mod, radius, type_};
+use ui_base::{Action, App, is_mod, opens, radius, type_};
 use ui_markdown::{Ink, Run, Underline, Whose, file_id, follow, inline_link, inline_mark};
 use ui_pictures::{Picture, Root, Side, image_row};
 use ui_text::borrowed::parse_identifier;
@@ -344,11 +344,12 @@ pub(crate) fn bubble(app: &App, of: Bubble, run: Run, paint: &Paint) -> El {
             .self_start()
             .mt(4.0)
             .hover_group_pointer()
-            .on_press(move |app: &mut App| {
+            .on_press(move |app: &mut App, tx: &mut Tx| {
                 let opened = &mut app.part_mut::<Talk>().opened;
                 if !opened.remove(&id) {
                     opened.insert(id.clone());
                 }
+                opens(app, tx);
             });
         kit::focus_ring(look, e)
     });

@@ -52,7 +52,7 @@ pub fn pose(app: &mut App, pose: Pose) {
             run::set_open(app, key, true);
         }
         Pose::Lesson(key, error) => {
-            learned::toggle(app, key, Value::Null);
+            learned::toggle(app, key, Value::Null, tx);
             learned::lesson(app, key).error = error.map(String::from);
         }
         Pose::Jump(event) => seek::start(app, &id, seek::For::Message(event.into()), tx),

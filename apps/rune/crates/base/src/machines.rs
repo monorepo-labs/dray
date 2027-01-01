@@ -159,6 +159,9 @@ impl App {
             // The row that landed is newer than the one under the flag.
             self.under.remove(id);
         }
+        if let Some(id) = payload["sessionId"].as_str() {
+            crate::opens::came(self, id, tx.clock());
+        }
         self.cloud.event(server, name, &payload);
         self.chats(|store| store.event_from(server, name, &payload));
         self.each_part(|p, app| p.event_from(server, name, &payload, app, tx));

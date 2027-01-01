@@ -2,12 +2,12 @@
 //! thought, a notice, a failure, and what the agent is doing now (`EventRow.tsx`).
 
 use chrono::{DateTime, Local};
-use rune::{Cursor, El, Span, TextStyle, col, rich, row, text};
+use rune::{Cursor, El, Span, TextStyle, Tx, col, rich, row, text};
 use ui_base::dray_core::events::AgentEventPayload as P;
 use ui_base::faces::{Orb, OrbState};
 use ui_base::store::{Chat, time};
 use ui_base::theme::{Theme, fade};
-use ui_base::{Action, App, PanelTab, kit, type_};
+use ui_base::{Action, App, PanelTab, kit, opens, type_};
 use ui_markdown::{Markdown, Paths};
 use ui_turns::Event;
 
@@ -77,7 +77,10 @@ pub fn fold(app: &App, key: &str, label: &str, open: bool) -> El {
         .items_center()
         .child(words)
         .child(kit::fold_chevron(look, open))
-        .on_press(move |app: &mut App| app.part_mut::<State>().fold(&of, !open));
+        .on_press(move |app: &mut App, tx: &mut Tx| {
+            app.part_mut::<State>().fold(&of, !open);
+            opens(app, tx);
+        });
     kit::focus_ring(look, e)
 }
 
@@ -109,7 +112,10 @@ pub fn thought(app: &App, id: &str, said: &str, encrypted: bool, streaming: bool
             .cursor(Cursor::Default)
             .click_slop(kit::STRAY)
             .child(kit::fold_chevron(look, open))
-            .on_press(move |app: &mut App| app.part_mut::<State>().toggle(&of));
+            .on_press(move |app: &mut App, tx: &mut Tx| {
+                app.part_mut::<State>().toggle(&of);
+                opens(app, tx);
+            });
         kit::focus_ring(look, head)
     } else {
         head
@@ -347,7 +353,7 @@ pub fn tasks(app: &App, id: &str, count: usize, tab: PanelTab) -> El {
         .role("button")
         .label(format!("Show {count} background task{s} in the subagent panel"))
         .cursor(Cursor::Pointer)
-        .on_press(move |app: &mut App, tx: &mut rune::Tx| app.act(Action::Panel(Some(tab)), tx));
+        .on_press(move |app: &mut App, tx: &mut Tx| app.act(Action::Panel(Some(tab)), tx));
     kit::focus_ring(look, e)
 }
 
