@@ -38,8 +38,8 @@ make "${picture[@]}" -c:v libx265 -pix_fmt yuv420p10le -tag:v hev1 \
 noisy() { echo -f lavfi -i "testsrc2=size=$1:rate=$2:duration=3,noise=alls=$3:allf=t"; }
 make $(noisy 1920x1080 60 24) "${sound[@]}" "${av1[@]}" -b:v 14M -c:a aac big-av1.mp4
 make $(noisy 1920x1080 60 24) "${sound[@]}" "${vp9[@]}" -row-mt 1 -b:v 14M -pix_fmt yuv420p -c:a aac big-vp9.mp4
-make $(noisy 3840x2160 4 40) "${sound[@]}" "${h264[@]}" -preset ultrafast -qp 22 -c:a aac big-h264.mkv
-make -f lavfi -i "testsrc2=size=9600x1080:rate=8:duration=3" "${h264[@]}" -preset ultrafast wide-silent.mkv
+make $(noisy 3840x2160 4 40) "${sound[@]}" "${h264[@]}" -preset ultrafast -qp 22 -g 4 -c:a aac big-h264.mkv
+make -f lavfi -i "testsrc2=size=9600x1080:rate=8:duration=3" "${h264[@]}" -preset ultrafast -g 8 wide-silent.mkv
 # The same pictures in a file that says when each is due, and in one that does not.
 make "${picture[@]}" "${sound[@]}" "${h264[@]}" -g 24 -bf 3 -c:a libmp3lame twin-h264.mkv
 make -i twin-h264.mkv -c copy -bsf:v h264_mp4toannexb twin-h264.avi

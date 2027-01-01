@@ -16,10 +16,11 @@ use rune::native_surface::{Format, Orient};
 use rune::{AudioOutput, AudioOutputSpec, ByteStream, MediaSource, MediaStream, PlayerState, SampleFormat};
 use ui_decoder::{Player, open};
 
-/// A file on a slow link, which answers each read late.
+/// A file on another machine, which answers each read `late`.
 struct Far {
     bytes: Vec<u8>,
     ext: String,
+    late: Duration,
 }
 
 impl ByteStream for Far {
@@ -36,7 +37,7 @@ impl ByteStream for Far {
     }
 
     fn read_at(&self, offset: u64, dst: &mut [u8]) -> io::Result<usize> {
-        thread::sleep(Duration::from_millis(15));
+        thread::sleep(self.late);
         let rest = self.bytes.get(offset as usize..).unwrap_or_default();
         let count = rest.len().min(dst.len());
         dst[..count].copy_from_slice(&rest[..count]);
@@ -78,7 +79,8 @@ fn name(path: &Path) -> &str {
 fn far(path: &Path) -> MediaSource {
     let ext = path.extension().unwrap().to_str().unwrap().into();
     let bytes = std::fs::read(path).unwrap();
-    MediaStream::new(Arc::new(Far { bytes, ext })).into()
+    let late = Duration::from_millis(15);
+    MediaStream::new(Arc::new(Far { bytes, ext, late })).into()
 }
 
 fn until(name: &str, what: &str, done: impl Fn() -> bool) {
@@ -345,6 +347,8 @@ fn a_broken_file_says_why() {
         let source = MediaStream::new(Arc::new(Far {
             bytes,
             ext: "mp4".into(),
+            // All of it is gone through for the next good frame, which is long enough.
+            late: Duration::ZERO,
         }));
         if let Ok(player) = open(source.into(), 0.0, false, || true) {
             player.play();
