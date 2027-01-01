@@ -76,6 +76,13 @@ fn main() {
         ("viewer-few", |app| viewer(app, some(3), 1)),
         ("viewer-one", |app| viewer(app, some(1), 0)),
         ("viewer-missing", |app| viewer(app, vec![item("gone.png")], 0)),
+        ("viewer-refused", |app| {
+            setup(app);
+            plays(app, "README.md");
+            app.stage((1200.0, 800.0), |_| el());
+            let items = vec![item(PICTURES[0]), item("gone.mp4")];
+            app.act(Action::ViewMedia { items, at: 1 }, &mut rune::Tx::default());
+        }),
         ("player", |app| message(app, |app| player(app, VP9))),
         ("player-small", |app| {
             message(app, |app| player(app, H264));
