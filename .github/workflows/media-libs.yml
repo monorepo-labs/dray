@@ -61,9 +61,26 @@ jobs:
           compression-level: 0
           retention-days: 90
 
+  # Made here, as Homebrew compiles an ffmpeg from its source on an Intel Mac.
+  samples:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends ffmpeg
+          "$DIR/tests/samples.sh" "$RUNNER_TEMP/samples"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: samples
+          path: ${{ runner.temp }}/samples
+          if-no-files-found: error
+          retention-days: 7
+
   # The real program on real files, on each CPU, with no screen and no speaker.
   test:
-    needs: build
+    needs: [build, samples]
     strategy:
       fail-fast: false
       matrix:
@@ -79,6 +96,10 @@ jobs:
         with:
           name: media-libs
           path: ${{ runner.temp }}/libs
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: samples
+          path: ${{ runner.temp }}/samples
       - name: The program, beside the libraries a release takes
         env:
           GH_TOKEN: ${{ github.token }}
@@ -101,8 +122,6 @@ jobs:
           test "$said" = "no video it can read"
       - name: Play a file of each kind
         run: |
-          command -v ffmpeg >/dev/null || brew install ffmpeg
-          "$DIR/tests/samples.sh" "$RUNNER_TEMP/samples"
           cd apps/rune && rustup toolchain install
           DRAY_MEDIA_SAMPLES="$RUNNER_TEMP/samples" cargo test --locked -p ui-decoder -- --include-ignored --nocapture
 
