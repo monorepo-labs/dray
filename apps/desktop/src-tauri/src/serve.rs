@@ -46,17 +46,22 @@ use std::{
     collections::{HashMap, HashSet},
     net::SocketAddr,
     path::{Path, PathBuf},
+    pin::Pin,
     sync::{Arc, Mutex, OnceLock},
+    task,
 };
 use tokio::{
+    io::{AsyncRead, AsyncWrite, ReadBuf},
     net::{TcpListener, TcpStream},
     sync::{broadcast, mpsc},
 };
 use tokio_tungstenite::tungstenite::{
     handshake::server::{ErrorResponse, Request, Response},
     http::StatusCode,
+    protocol::{Role, WebSocketConfig},
     Message, Utf8Bytes,
 };
+use tokio_tungstenite::WebSocketStream;
 
 /// The serve wire's version, checked in the first frame before anything else
 /// is read. Bump it when a change would leave the other side doing the wrong
@@ -164,6 +169,10 @@ struct TerminalChunk {
 /// handshake plus hello — before it is dropped. Everything before the token is
 /// checked is somebody unknown spending this process's memory.
 const ADMIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// How much a client may send on its socket before its token is accepted. A
+/// hello is a few hundred bytes.
+const BEFORE_TOKEN: usize = 64 * 1024;
 
 /// How long a `/file` connection waits for its next request. A player asks
 /// for range after range, and through the relay a fresh connection is a TCP
@@ -1052,6 +1061,8 @@ pub async fn listen(
                 Ok(accepted) => accepted,
                 Err(e) => {
                     eprintln!("[serve accept err] {e}");
+                    // Out of file handles, say: the next try is no better at once.
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                     continue;
                 }
             },
@@ -2067,6 +2078,41 @@ fn content_type(path: &std::path::Path) -> &'static str {
     }
 }
 
+/// A client's socket until its hello is in, ending at [`BEFORE_TOKEN`] bytes.
+/// It reads one byte at a time, out of the buffer below it, so nothing past the
+/// hello's own frame is taken: what a client sent behind it is still in
+/// `stream` for the socket made next.
+struct Admitting {
+    stream: tokio::io::BufReader<TcpStream>,
+    left: usize,
+}
+
+impl AsyncRead for Admitting {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut task::Context<'_>, buf: &mut ReadBuf<'_>) -> task::Poll<std::io::Result<()>> {
+        if self.left == 0 {
+            return task::Poll::Ready(Ok(()));
+        }
+        let mut one = [0];
+        let mut read = ReadBuf::new(&mut one);
+        task::ready!(Pin::new(&mut self.stream).poll_read(cx, &mut read))?;
+        buf.put_slice(read.filled());
+        self.left -= read.filled().len();
+        task::Poll::Ready(Ok(()))
+    }
+}
+
+impl AsyncWrite for Admitting {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut task::Context<'_>, buf: &[u8]) -> task::Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.stream).poll_write(cx, buf)
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut task::Context<'_>) -> task::Poll<std::io::Result<()>> {
+        Pin::new(&mut self.stream).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut task::Context<'_>) -> task::Poll<std::io::Result<()>> {
+        Pin::new(&mut self.stream).poll_shutdown(cx)
+    }
+}
+
 async fn connection(
     stream: TcpStream,
     sink: Sink,
@@ -2075,8 +2121,9 @@ async fn connection(
     tunnel_file: &Path,
     hosts: bool,
 ) -> Result<()> {
+    let small = WebSocketConfig::default().read_buffer_size(4096).max_message_size(Some(BEFORE_TOKEN)).max_frame_size(Some(BEFORE_TOKEN));
     let admitted = tokio::time::timeout(ADMIT, async {
-        let ws = tokio_tungstenite::accept_hdr_async(stream, |req: &Request, resp: Response| {
+        let check = |req: &Request, resp: Response| {
             match req.headers().get("origin").map(|o| o.to_str().unwrap_or_default()) {
                 Some(origin) if !local_origin(origin) && !tunnel_origin(origin, tunnel_file) => {
                     let mut refused = ErrorResponse::new(Some("origin not allowed".to_string()));
@@ -2085,13 +2132,18 @@ async fn connection(
                 }
                 _ => Ok(resp),
             }
-        })
-        .await
-        .context("handshake")?;
-        let (write, mut read) = ws.split();
+        };
+        let stream = tokio::io::BufReader::new(stream);
+        let ws = tokio_tungstenite::accept_hdr_async_with_config(stream, check, Some(small)).await.context("handshake")?;
+        let stream = Admitting { stream: ws.into_inner(), left: BEFORE_TOKEN };
+        let mut ws = WebSocketStream::from_raw_socket(stream, Role::Server, Some(small)).await;
         loop {
-            match read.next().await {
-                Some(Ok(Message::Text(text))) => return Ok(Some((write, read, text.to_string()))),
+            match ws.next().await {
+                Some(Ok(Message::Text(text))) => {
+                    // A pong still queued here would go with `ws`.
+                    ws.flush().await?;
+                    return Ok(Some((ws.into_inner().stream, text.to_string())));
+                }
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
                 _ => return Ok::<_, anyhow::Error>(None),
             }
@@ -2099,9 +2151,12 @@ async fn connection(
     })
     .await
     .context("no hello in time")??;
-    let Some((mut write, mut read, hello)) = admitted else {
+    let Some((stream, hello)) = admitted else {
         return Ok(());
     };
+    // A socket's sizes are fixed as it is made, so this one, at the defaults, is
+    // new. It is read from only once the token is accepted.
+    let (mut write, mut read) = WebSocketStream::from_raw_socket(stream, Role::Server, None).await.split();
     if let Some(refusal) = judge_hello(&hello, token) {
         write
             .send(Message::text(json!({ "err": refusal }).to_string()))
