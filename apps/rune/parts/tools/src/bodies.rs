@@ -4,8 +4,8 @@ use rune::{Color, El, ScrollSpec, TextStyle, Tx, col, el, row, text};
 use ui_base::dray_core::events::FileEdit;
 use ui_base::kit::Look;
 use ui_base::theme::{SCROLL_BAR, ScrollBar, fade};
-use ui_base::{App, radius, type_};
-use ui_code::{CODE_THEME_KEY, CodeLook, code_view, diff_view};
+use ui_base::{App, opens, radius, type_};
+use ui_code::{CODE_THEME_KEY, CodeLook, Press, code_view, diff_view};
 
 use crate::State;
 use crate::call::Body;
@@ -88,6 +88,12 @@ fn id(key: &str, what: &str) -> String {
     format!("{what}:{}", key.replace('/', ":"))
 }
 
+/// Opens a fold or a long line in row `key`'s code.
+fn press(app: &mut App, key: &str, press: Press, tx: &mut Tx) {
+    app.part_mut::<State>().press(key, press);
+    opens(app, tx);
+}
+
 pub fn draw(app: &App, key: &str, body: &Body) -> Option<El> {
     let look = app.look();
     let c = &look.c;
@@ -98,12 +104,12 @@ pub fn draw(app: &App, key: &str, body: &Body) -> Option<El> {
         Body::Diff(sides) => {
             let of = key.to_string();
             diff_view(id(key, "diff"), &code(app), sides, state.opened(key))
-                .on_press(move |app: &mut App, press, _| app.part_mut::<State>().press(&of, press))
+                .on_press(move |app: &mut App, line, tx| press(app, &of, line, tx))
                 .build()
         }
         Body::Code(range) => {
             let of = key.to_string();
-            let press = move |app: &mut App, press, _: &mut Tx| app.part_mut::<State>().press(&of, press);
+            let press = move |app: &mut App, line, tx: &mut Tx| press(app, &of, line, tx);
             code_view(id(key, "code"), &code(app), range, state.opened(key), press)
         }
         Body::Edits(edits) => file_edits(app, key, edits)?,
@@ -138,6 +144,9 @@ pub fn file_edits(app: &App, key: &str, edits: &[FileEdit]) -> Option<El> {
         })
         .collect();
     let of = key.to_string();
-    let toggle = move |app: &mut App, edit: &str, _: &mut Tx| app.part_mut::<State>().toggle(&of, edit);
+    let toggle = move |app: &mut App, edit: &str, tx: &mut Tx| {
+        app.part_mut::<State>().toggle(&of, edit);
+        opens(app, tx);
+    };
     ui_code::file_edits(app.look(), &edits, app.part::<State>()?.edits(key), toggle)
 }

@@ -123,7 +123,9 @@ fn parties(app: &App, items: &[Item]) -> Vec<Party> {
 fn run(app: &App, verb: &str, key: &str, items: &[Item], parties: &[Party]) -> El {
     let open = run::is_open(app, key);
     let of = key.to_string();
-    let chip = party_chip(app, "parties", parties, Some(open), move |app, _| run::toggle(app, &of));
+    let chip = party_chip(app, "parties", parties, Some(open), move |app, tx| {
+        run::toggle(app, &of, tx)
+    });
     let head = line(app, Some(verb), Edge::Ours, chip);
     if !open {
         return head;

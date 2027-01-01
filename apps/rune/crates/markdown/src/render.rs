@@ -10,7 +10,7 @@ use rune::{
     WheelEvent, col, el, row, text,
 };
 use ui_base::store::place::{LOCAL, qualify, server_of, split};
-use ui_base::{Action, App, Place as Spot, Shown};
+use ui_base::{Action, App, Place as Spot, Shown, opens};
 use ui_pictures::{Layers, Picture, Room};
 use ui_text::borrowed::{MediaKind, media_kind};
 use ui_text::file_path::absolute_path;
@@ -927,7 +927,10 @@ impl<'d, 'a> Flow<'d, 'a> {
             .role("button")
             .expanded(open)
             .children(stack(flow.blocks).rows)
-            .on_press(move |app: &mut App, _: &mut Tx| app.part_mut::<Reading>().turn(&turn));
+            .on_press(move |app: &mut App, tx: &mut Tx| {
+                app.part_mut::<Reading>().turn(&turn);
+                opens(app, tx);
+            });
         let mut blocks = vec![Block::new(ui_kit::focus_ring(draw.look, summary), 0.0, 0.0)];
         // Counted whether or not it is drawn, or opening one would rename the next.
         let mut rest = e.kids.clone();

@@ -11,7 +11,7 @@ use ui_base::icons::lucide;
 use ui_base::kit::{Button, SHADOW_SM, Size, Tip, Variant};
 use ui_base::store::is_provisional;
 use ui_base::theme::{SCROLL_BAR, too_tall};
-use ui_base::{App, Shortcut, hint, shell::COLUMN};
+use ui_base::{App, Shortcut, follows, hint, is_opening, shell::COLUMN};
 
 use crate::State;
 use crate::chat::{Cursor, cursor, drop_read, read_further};
@@ -33,6 +33,8 @@ pub struct Scroll {
     fits: bool,
     /// How far it could scroll, in what height, as last heard.
     range: [f32; 2],
+    /// The pane as last heard.
+    pane: [f32; 2],
     /// The pane's width, 0 before its first layout.
     pub width: f32,
     /// The view is within a screen of the top.
@@ -48,6 +50,12 @@ pub struct Scroll {
 }
 
 impl Scroll {
+    /// Whether the chat is away from its end.
+    #[cfg(test)]
+    pub fn is_up(&self) -> bool {
+        self.up
+    }
+
     /// Where the reader left the chat, scrolled up.
     pub fn spot(&self, id: &str) -> Option<&Spot> {
         self.spots.get(id)
@@ -79,6 +87,7 @@ pub fn key(id: &str) -> String {
 
 /// A chat coming on screen opens at its end, or where the reader left it.
 pub fn shown(app: &mut App, id: &str, tx: &mut Tx) {
+    follows(app, id);
     let visit = app.nav.visit;
     let state = app.part_mut::<State>();
     if state.visit != visit {
@@ -163,12 +172,15 @@ pub fn moved(app: &mut App, id: &str, pos: ScrollPos, tx: &mut Tx) {
         ScrollSource::Direct | ScrollSource::Momentum | ScrollSource::EdgeReturn
     );
     let now = tx.clock();
+    let opening = is_opening(app, id);
     let scroll = &mut app.part_mut::<State>().scroll;
+    // A pane of another size moves the end too, and that is no row opening.
+    let opening = std::mem::replace(&mut scroll.pane, pos.viewport) == pos.viewport && opening;
     scroll.near = at < height;
     if by_hand {
         scroll.gliding = 0.0;
     }
-    match scroll.heard(at, max, height, by_hand || now < scroll.gliding) {
+    match scroll.heard(at, max, height, by_hand || opening || now < scroll.gliding) {
         Moved::Pin => return tx.scroll_to_bottom_instant(key(id)),
         Moved::Redraw => {}
         Moved::Nothing => tx.live_only(),
@@ -213,6 +225,7 @@ pub fn follow_sent(app: &mut App, id: &str, tx: &mut Tx) {
         scroll.sent = sent;
         (scroll.up, scroll.gliding) = (false, 0.0);
         scroll.spots.remove(id);
+        follows(app, id);
         tx.scroll_to_bottom_instant(key(id));
     }
 }
@@ -220,6 +233,7 @@ pub fn follow_sent(app: &mut App, id: &str, tx: &mut Tx) {
 /// Back to the end, and following it again. At once while a turn runs: what
 /// lands meanwhile would cut a glide short of it.
 pub fn to_end(app: &mut App, id: &str, tx: &mut Tx) {
+    follows(app, id);
     app.part_mut::<State>().scroll.gliding = 0.0;
     if app.store.status_of(id) == SessionStatus::InProgress {
         app.part_mut::<State>().scroll.up = false;
