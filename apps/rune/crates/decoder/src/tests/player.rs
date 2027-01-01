@@ -42,6 +42,8 @@ struct Program {
     to: io::PipeWriter,
     /// Heard out of turn.
     held: Vec<Asked>,
+    /// How long it thinks before frames.
+    slow: Duration,
 }
 
 impl Program {
@@ -83,6 +85,7 @@ impl Program {
                     self.says(3, of, next * APART, 0, &[])?;
                 }
                 3 if serial == of => {
+                    thread::sleep(self.slow);
                     while next < FRAMES && next - first < a {
                         let picture = [shape(), vec![128; (SIDE * SIDE * 3 / 2) as usize]].concat();
                         self.says(4, of, next * APART, 0, &picture)?;
@@ -114,6 +117,7 @@ fn player(program: impl FnOnce(Program) -> io::Result<()> + Send + 'static) -> P
             from: ours,
             to: theirs,
             held: Vec::new(),
+            slow: Duration::ZERO,
         });
     });
     let source = MediaStream::new(Arc::new(Far(vec![7; 100])));
@@ -144,8 +148,34 @@ fn it_opens_on_its_first_frame_and_plays_to_its_end() {
 }
 
 #[test]
+fn one_that_rested_long_still_has_time_to_answer() {
+    let player = player(|mut program| {
+        program.slow = Duration::from_millis(50);
+        program.runs()
+    });
+    player.wait(|| true).unwrap();
+    thread::sleep(PATIENCE + DRAWN);
+    player.play();
+    until(|| !player.is_playing());
+    assert_eq!(player.state(), PlayerState::Ended);
+}
+
+#[test]
+fn one_that_falls_silent_is_given_up() {
+    let player = player(|mut program| {
+        program.opens()?;
+        while program.hears().is_ok() {}
+        Ok(())
+    });
+    assert_eq!(player.wait(|| true), Err("the decoder stopped answering".into()));
+}
+
+#[test]
 fn a_seek_is_told_of_as_it_lands() {
-    let player = player(Program::runs);
+    let player = player(|mut program| {
+        program.slow = Duration::from_millis(50);
+        program.runs()
+    });
     player.wait(|| true).unwrap();
     let told = Arc::new(AtomicU64::new(0));
     let tells = told.clone();
@@ -231,6 +261,7 @@ fn the_last_clone_to_go_ends_the_program() {
         from: ours,
         to: theirs,
         held: Vec::new(),
+        slow: Duration::ZERO,
     };
     thread::spawn(move || program.runs());
     let source = MediaStream::new(Arc::new(Far(Vec::new())));

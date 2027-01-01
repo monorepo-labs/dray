@@ -19,7 +19,7 @@ use crate::tape::Tape;
 use crate::wire::{self, Frame, RATE, What};
 
 /// How long the program may say nothing while it is owed work, and is not itself waiting for some.
-const PATIENCE: Duration = Duration::from_secs(20);
+const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 20 });
 /// How often the sound is fed.
 const TICK: Duration = Duration::from_millis(20);
 /// Rune makes what draws a video as it meets the first, and draws nothing till then.
@@ -451,8 +451,10 @@ impl Film {
                     self.redraw();
                 }
             }
+            // Read before it asks for more: what was owed nothing starts its wait here.
+            let owed = inner.tape.is_owed();
             if let Some(want) = inner.tape.next_want() {
-                if !inner.tape.is_owed() {
+                if !owed {
                     inner.heard = Some(now);
                 }
                 drop(inner);
