@@ -3,16 +3,23 @@
 //! `http://<name>/.well-known/acme-challenge/<token>` for whatever name it is
 //! validating.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Semaphore;
 
-use crate::{log, Challenges};
+use crate::{ip_key, log, Challenges, Counts};
 
 const PREFIX: &str = "GET /.well-known/acme-challenge/";
 /// The most a request's head may hold.
 const HEAD_LIMIT: usize = 16 * 1024;
+/// Connections open at once, each at most a head and a task: ~80 MB in all.
+const AT_ONCE: usize = 4096;
+/// Connections one address may hold open. A CA checks from a few addresses,
+/// and each of its requests is over in a round trip or two.
+const PER_ADDRESS: usize = 64;
 
 /// Port 80 for the life of the process: HTTP-01 answers, the health check,
 /// redirects. `host` picks where a redirect goes, given the `Host` asked for.
@@ -20,10 +27,31 @@ pub async fn listen<H>(listener: TcpListener, challenges: Challenges, host: H)
 where
     H: Fn(Option<&str>) -> String + Clone + Send + Sync + 'static,
 {
+    serve(listener, challenges, host, AT_ONCE, PER_ADDRESS).await
+}
+
+async fn serve<H>(listener: TcpListener, challenges: Challenges, host: H, at_once: usize, per_address: usize)
+where
+    H: Fn(Option<&str>) -> String + Clone + Send + Sync + 'static,
+{
+    let room = Arc::new(Semaphore::new(at_once));
+    let addresses = Counts::new(per_address);
     loop {
-        let Ok((stream, peer)) = listener.accept().await else { continue };
+        let (stream, peer) = match listener.accept().await {
+            Ok(accepted) => accepted,
+            // Out of file handles, say: the next try is no better at once.
+            Err(_) => {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
+        // Past either cap it is dropped unanswered, so another address's
+        // request never waits behind it.
+        let Some(held) = addresses.hold(&ip_key(peer)) else { continue };
+        let Ok(slot) = room.clone().try_acquire_owned() else { continue };
         let (challenges, host) = (challenges.clone(), host.clone());
         tokio::spawn(async move {
+            let _held = (held, slot);
             let _ = tokio::time::timeout(Duration::from_secs(10), answer(stream, &challenges, &host, &peer.to_string())).await;
         });
     }
@@ -92,6 +120,72 @@ mod tests {
         let mut said = String::new();
         stream.read_to_string(&mut said).await.unwrap();
         said
+    }
+
+    /// Listens on every address of this machine, answering `token`.
+    fn listening(at_once: usize, per_address: usize) -> u16 {
+        let listener = std::net::TcpListener::bind("[::]:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let challenges = Challenges::default();
+        challenges.map().insert("token".into(), "token.thumb".into());
+        let listener = TcpListener::from_std(listener).unwrap();
+        tokio::spawn(serve(listener, challenges, |_: Option<&str>| "mcp.example".into(), at_once, per_address));
+        port
+    }
+
+    /// Connects `n` times, then answers the ones left open.
+    async fn held(ip: &str, port: u16, n: usize) -> Vec<TcpStream> {
+        let mut open = Vec::new();
+        for _ in 0..n {
+            open.push(TcpStream::connect((ip, port)).await.unwrap());
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        open.retain(|stream| matches!(stream.try_read(&mut [0; 1]), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock));
+        open
+    }
+
+    #[tokio::test]
+    async fn one_address_holds_its_share_and_a_challenge_from_another_is_answered() {
+        let port = listening(AT_ONCE, PER_ADDRESS);
+        let open = held("127.0.0.1", port, PER_ADDRESS + 20).await;
+        assert_eq!(open.len(), PER_ADDRESS);
+        let other = std::net::SocketAddr::new("::1".parse().unwrap(), port);
+        assert!(get(other, "/.well-known/acme-challenge/token", "mcp.example").await.ends_with("token.thumb"));
+        drop(open);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(held("127.0.0.1", port, 1).await.len(), 1, "a share given back is free again");
+    }
+
+    #[tokio::test]
+    async fn every_address_together_stops_at_the_total() {
+        let port = listening(10, 8);
+        let one = held("127.0.0.1", port, 8).await;
+        let two = held("::1", port, 8).await;
+        assert_eq!((one.len(), two.len()), (8, 2));
+    }
+
+    /// The clock is paused and moves only while nothing runs, so it never
+    /// reaches the deadline beside a listener that tries again at once.
+    #[test]
+    fn a_failed_accept_waits_before_the_next() {
+        use std::io::Write;
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let real = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let near = std::net::TcpStream::connect(real.local_addr().unwrap()).unwrap();
+            real.accept().unwrap().0.write_all(b"ready").unwrap();
+            near.set_nonblocking(true).unwrap();
+            // Connected, not listening: every accept on it fails.
+            let broken = std::net::TcpListener::from(std::os::fd::OwnedFd::from(near));
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().unwrap();
+            runtime.block_on(async move {
+                tokio::spawn(listen(TcpListener::from_std(broken).unwrap(), Challenges::default(), |_: Option<&str>| String::new()));
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            });
+            done.send(()).unwrap();
+        });
+        assert!(finished.recv_timeout(Duration::from_secs(5)).is_ok(), "it never waited");
     }
 
     #[tokio::test]

@@ -438,3 +438,177 @@ fn origin_ok_matches_the_host_and_not_a_prefix() {
         assert!(!super::origin_ok(bad, own), "{bad} passed");
     }
 }
+
+/// The service as it is run in public, over TLS, on every address of this
+/// machine; its certificate is nobody's, which [`https`] lets pass.
+async fn public(service: Service, at_once: usize, arriving: usize) -> (u16, Arc<Service>) {
+    let service = Arc::new(service);
+    let listener = std::net::TcpListener::bind("[::]:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let key = rcgen::KeyPair::generate().unwrap();
+    let cert = rcgen::CertificateParams::new(vec!["mcp.example".to_string()]).unwrap().self_signed(&key).unwrap();
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![cert.der().to_vec().into()], rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()).into())
+        .unwrap();
+    let slot = Slot::default();
+    *slot.write().unwrap() = Some(tokio_rustls::TlsAcceptor::from(Arc::new(config)));
+    tokio::spawn(listen_within(TcpListener::from_std(listener).unwrap(), service.clone(), Some(slot), at_once, arriving));
+    (port, service)
+}
+
+fn https() -> reqwest::Client {
+    reqwest::Client::builder().tls_danger_accept_invalid_certs(true).timeout(Duration::from_secs(5)).build().unwrap()
+}
+
+/// One server on the line, answering its first `n` calls once it has them all.
+async fn answers_together(service: &Arc<Service>, port: u16, ticket: String, n: usize) -> tokio::task::JoinHandle<()> {
+    let accept = https();
+    let dialled = accept
+        .get(format!("https://127.0.0.1:{port}{}", wire::PATH))
+        .bearer_auth(ticket)
+        .header("connection", "Upgrade")
+        .header("upgrade", "websocket")
+        .header("sec-websocket-version", "13")
+        .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dialled.status(), 101);
+    let mut line = WebSocketStream::from_raw_socket(dialled.upgrade().await.unwrap(), Role::Client, None).await;
+    assert!(service.lines.wait_for("s1", Duration::from_secs(5)).await);
+    tokio::spawn(async move {
+        let mut ids = Vec::new();
+        while ids.len() < n {
+            let Message::Text(text) = line.next().await.unwrap().unwrap() else { continue };
+            if let Ask::Call { id, .. } = serde_json::from_str(&text).unwrap() {
+                ids.push(id);
+            }
+        }
+        for id in ids {
+            let tell = Tell::Answer { id, reply: Reply::Ok(json!({ "projects": [] })) };
+            line.send(Message::Text(serde_json::to_string(&tell).unwrap().into())).await.unwrap();
+        }
+        std::future::pending::<()>().await;
+    })
+}
+
+/// Every one is under way before the first is answered.
+async fn call_at_once(port: u16, n: usize) -> usize {
+    let http = https();
+    let mut calls = tokio::task::JoinSet::new();
+    for person in 0..n {
+        let call = http.post(format!("https://127.0.0.1:{port}/mcp")).bearer_auth(format!("dma_{person}")).json(&tool("list_projects"));
+        calls.spawn(async move { call.timeout(Duration::from_secs(30)).send().await.is_ok_and(|a| a.status() == 200) });
+    }
+    calls.join_all().await.into_iter().filter(|ok| *ok).count()
+}
+
+#[tokio::test]
+async fn five_hundred_people_on_one_address_are_answered_at_once() {
+    let (base, state) = site().await;
+    let (port, service) = public(Service::new(ORIGIN.into(), Site::new(base, "secret".into())), AT_ONCE, ARRIVING).await;
+    let line = answers_together(&service, port, ticket(&state, json!({})), 500).await;
+    assert_eq!(call_at_once(port, 500).await, 500);
+    line.abort();
+}
+
+#[tokio::test]
+async fn a_signed_in_call_leaves_the_addresss_count() {
+    let (base, state) = site().await;
+    let (port, service) = public(Service::new(ORIGIN.into(), Site::new(base, "secret".into())), 100, 4).await;
+    let line = answers_together(&service, port, ticket(&state, json!({})), 20).await;
+    let http = https();
+    let mut calls = tokio::task::JoinSet::new();
+    for person in 0..20 {
+        let call = http.post(format!("https://127.0.0.1:{port}/mcp")).bearer_auth(format!("dma_{person}")).json(&tool("list_projects"));
+        calls.spawn(async move { call.send().await.unwrap().status().as_u16() });
+        // Signed in before the next arrives.
+        while state.asked.load(std::sync::atomic::Ordering::Relaxed) <= person {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(calls.join_all().await, [200; 20]);
+    line.abort();
+}
+
+#[tokio::test]
+async fn one_address_arriving_leaves_room_for_another() {
+    let insecure = |port| async move {
+        let config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(Anyone))
+            .with_no_client_auth();
+        let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        tokio_rustls::TlsConnector::from(Arc::new(config)).connect("mcp.example".try_into().unwrap(), tcp).await.ok()
+    };
+    // Before TLS, before a request, and after one that signs nobody in.
+    for stage in ["tcp", "tls", "health"] {
+        let (base, _) = site().await;
+        let (port, _) = public(Service::new(ORIGIN.into(), Site::new(base, "secret".into())), 20, 8).await;
+        let (mut tcp, mut tls) = (Vec::new(), Vec::new());
+        for _ in 0..20 {
+            if stage == "tcp" {
+                tcp.push(TcpStream::connect(("127.0.0.1", port)).await.unwrap());
+                continue;
+            }
+            let Ok(Some(mut stream)) = tokio::time::timeout(Duration::from_secs(2), insecure(port)).await else { continue };
+            if stage == "health" {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                stream.write_all(b"GET /health HTTP/1.1\r\nhost: mcp.example\r\n\r\n").await.unwrap();
+                assert!(stream.read(&mut [0; 1024]).await.unwrap() > 0);
+            }
+            tls.push(stream);
+        }
+        let other = https().get(format!("https://[::1]:{port}/health")).send().await;
+        assert!(other.is_ok_and(|a| a.status() == 200), "{stage}");
+        if stage != "tcp" {
+            assert_eq!(tls.len(), 8, "{stage}");
+        }
+        drop((tcp, tls));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(https().get(format!("https://127.0.0.1:{port}/health")).send().await.is_ok(), "given back: {stage}");
+    }
+}
+
+/// Takes any certificate, as only a test may.
+#[derive(Debug)]
+struct Anyone;
+
+impl rustls::client::danger::ServerCertVerifier for Anyone {
+    fn verify_server_cert(
+        &self,
+        _: &rustls::pki_types::CertificateDer<'_>,
+        _: &[rustls::pki_types::CertificateDer<'_>],
+        _: &rustls::pki_types::ServerName<'_>,
+        _: &[u8],
+        _: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+    fn verify_tls12_signature(
+        &self,
+        _: &[u8],
+        _: &rustls::pki_types::CertificateDer<'_>,
+        _: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+    }
+    fn verify_tls13_signature(
+        &self,
+        _: &[u8],
+        _: &rustls::pki_types::CertificateDer<'_>,
+        _: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+    }
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        rustls::crypto::aws_lc_rs::default_provider().signature_verification_algorithms.supported_schemes()
+    }
+}
