@@ -15,6 +15,7 @@ use ui_pictures::Clip;
 #[cfg(not(test))]
 pub use ui_pictures::{NEEDS_FRAME, another, bring, came_to_nothing, has_frame, rest, run_on};
 
+/// A player of the picture in `clip`.
 #[cfg(not(test))]
 pub fn open(clip: Clip) -> Player {
     clip.player()
@@ -87,17 +88,20 @@ mod stand_in {
         player
     }
 
+    /// One of a sound, which needs no picture.
     pub fn open_sound(clip: Clip) -> Player {
         let player = open(clip);
         player.tape().heard = true;
         player
     }
 
+    /// Whether it found no picture and is no player of sound.
     pub fn came_to_nothing(player: &Player) -> bool {
         let tape = player.tape();
         !tape.pictured && !tape.heard
     }
 
+    /// One of its sound, for a file named `sound…` alone.
     pub fn another(app: &mut App, path: &str, _: &Player, then: impl FnOnce(&mut App, Option<Player>)) {
         let player = path.contains("/sound").then(|| open_sound(Clip::Source(path.into())));
         then(app, player);
@@ -141,10 +145,12 @@ mod stand_in {
             })))
         }
 
+        /// Never: it stands in for the system's.
         pub fn is_own(&self) -> bool {
             false
         }
 
+        /// Whether it was opened as a player of sound.
         pub fn is_audio(&self) -> bool {
             self.tape().heard
         }

@@ -71,6 +71,7 @@ pub struct Frame {
     pub bytes: ByteFrame,
 }
 
+/// Sends `ask` to the program.
 pub fn ask(to: &mut impl Write, ask: &Ask) -> io::Result<()> {
     match *ask {
         Ask::Seek { serial, at, exact } => say(to, 2, serial, at, i64::from(exact), &[]),
@@ -146,10 +147,12 @@ pub fn hear(from: &mut impl Read) -> io::Result<Said> {
     Ok(Said { serial, what })
 }
 
+/// The wire counts in whole µs, the player in seconds.
 pub fn seconds(micros: i64) -> f64 {
     micros as f64 / 1e6
 }
 
+/// [`seconds`] back again.
 pub fn micros(seconds: f64) -> i64 {
     (seconds * 1e6).round() as i64
 }

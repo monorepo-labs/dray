@@ -46,10 +46,12 @@ impl Player {
         }
     }
 
+    /// What its picture is drawn on.
     pub(crate) fn surface(&self) -> &NativeSurface {
         either!(self, p => p.surface())
     }
 
+    /// The file it was opened on.
     pub(crate) fn source(&self) -> &MediaSource {
         either!(self, p => p.source())
     }
@@ -59,10 +61,12 @@ impl Player {
         self.surface().pull_video(Clock::Display(Instant::now()), wake, None);
     }
 
+    /// Plays on, or from the beginning once it has ended.
     pub fn play(&self) {
         either!(self, p => p.play());
     }
 
+    /// Stops where it is, its sound too.
     pub fn pause(&self) {
         either!(self, p => p.pause());
     }
@@ -77,14 +81,17 @@ impl Player {
         either!(self, p => p.seek_fast(to));
     }
 
+    /// Where it is in its life. A failed one says why.
     pub fn state(&self) -> PlayerState {
         either!(self, p => p.state())
     }
 
+    /// Whether it was told to play and has not ended.
     pub fn is_playing(&self) -> bool {
         either!(self, p => p.is_playing())
     }
 
+    /// Whether it is on its way to where it was last sent.
     pub fn is_seeking(&self) -> bool {
         either!(self, p => p.is_seeking())
     }
@@ -94,10 +101,12 @@ impl Player {
         either!(self, p => p.time())
     }
 
+    /// Its length in seconds, or none while that is not known.
     pub fn duration(&self) -> Option<f64> {
         either!(self, p => p.duration())
     }
 
+    /// Its picture's size upright, or none while there is none.
     pub fn natural_size(&self) -> Option<(u32, u32)> {
         either!(self, p => p.natural_size())
     }
@@ -107,10 +116,12 @@ impl Player {
         either!(self, p => p.is_audio())
     }
 
+    /// Whether its sound is off.
     pub fn muted(&self) -> bool {
         either!(self, p => p.muted())
     }
 
+    /// Turns its sound off, or on again. Its time goes on either way.
     pub fn set_muted(&self, muted: bool) {
         either!(self, p => p.set_muted(muted));
     }

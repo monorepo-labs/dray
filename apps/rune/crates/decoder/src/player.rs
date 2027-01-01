@@ -157,10 +157,12 @@ impl Player {
         Arc::ptr_eq(&self.0, &other.0)
     }
 
+    /// The file it was opened on.
     pub fn source(&self) -> &MediaSource {
         &self.0.source
     }
 
+    /// What its picture is drawn on.
     pub fn surface(&self) -> &NativeSurface {
         &self.0.surface
     }
@@ -175,6 +177,7 @@ impl Player {
         self.edit(|inner| inner.tape.play());
     }
 
+    /// Stops where it is, its sound at once.
     pub fn pause(&self) {
         self.edit(|inner| {
             if let Some(out) = &inner.out {
@@ -195,14 +198,17 @@ impl Player {
         self.edit(|inner| inner.tape.seek(to, false));
     }
 
+    /// Where it is in its life. A failed one says why.
     pub fn state(&self) -> PlayerState {
         self.0.film.lock().tape.state()
     }
 
+    /// Whether it was told to play and has not ended.
     pub fn is_playing(&self) -> bool {
         self.0.film.lock().tape.is_playing()
     }
 
+    /// Whether it is on its way to where it was last sent.
     pub fn is_seeking(&self) -> bool {
         self.0.film.lock().tape.is_seeking()
     }
@@ -213,6 +219,7 @@ impl Player {
         inner.tape.time(Instant::now(), inner.samples())
     }
 
+    /// Its length in seconds, or none where its file says none.
     pub fn duration(&self) -> Option<f64> {
         self.0.film.lock().tape.length()
     }
@@ -222,6 +229,7 @@ impl Player {
         self.0.film.lock().tape.size()
     }
 
+    /// Whether it has a sound this can play, or none before it is open.
     pub fn has_sound(&self) -> Option<bool> {
         self.0.film.lock().tape.has_sound()
     }
@@ -232,10 +240,12 @@ impl Player {
         inner.tape.has_sound() == Some(true) && inner.tape.size().is_none()
     }
 
+    /// Whether its sound is off.
     pub fn muted(&self) -> bool {
         self.0.film.lock().muted
     }
 
+    /// Turns its sound off, or on again. Its time goes on either way.
     pub fn set_muted(&self, muted: bool) {
         let mut inner = self.0.film.lock();
         inner.muted = muted;

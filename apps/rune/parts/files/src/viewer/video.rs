@@ -159,27 +159,42 @@ fn listen(app: &mut App, key: &str, path: &str, silent: Player) {
     };
     let (key, path, was) = (key.to_string(), path.to_string(), silent.clone());
     ui_pictures::another(app, &at.clone(), &silent, move |app, player| {
-        let Some(video) = of(app, &key, &path).filter(|v| v.listening && v.path == at) else {
-            return;
-        };
-        video.listening = false;
-        let Some(player) = player else {
-            return failing(app, &key, &path, &was);
-        };
-        let plays = was.is_playing();
-        ready(app, &key, &path, player);
-        if plays {
-            toggle(app, &key, &path);
+        if of(app, &key, &path).is_some_and(|v| v.listening && v.path == at) {
+            heard(app, &key, &path, &was, player);
         }
     });
 }
 
+/// What came of looking for a player to take over from `was`.
+pub fn heard(app: &mut App, key: &str, path: &str, was: &Player, player: Option<Player>) {
+    let Some(video) = of(app, key, path) else { return };
+    video.listening = false;
+    let plays = was.is_playing();
+    let Some(player) = player else {
+        // Its sound alone would pass for all of it, and it would be looked for again at each change.
+        was.pause();
+        let why = match was.state() {
+            PlayerState::Failed(e) => e,
+            _ => "it shows no picture".into(),
+        };
+        return refuse(app, key, path, &why);
+    };
+    ready(app, key, path, player);
+    if plays {
+        toggle(app, key, path);
+    }
+}
+
 fn failing(app: &mut App, key: &str, path: &str, player: &Player) {
     if let PlayerState::Failed(e) = player.state() {
-        // The reader is told only that it won't play here, so this is the one place that says why.
-        log::warn!("{path} would not play: {e}");
-        ask_why(app, key, path);
+        refuse(app, key, path, &e);
     }
+}
+
+fn refuse(app: &mut App, key: &str, path: &str, why: &str) {
+    // The reader is told only that it won't play here, so this is the one place that says why.
+    log::warn!("{path} would not play: {why}");
+    ask_why(app, key, path);
 }
 
 /// The player cannot tell a missing file from a format it lacks, so ask for

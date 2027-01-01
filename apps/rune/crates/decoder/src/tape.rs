@@ -99,6 +99,7 @@ impl Tape {
         }
     }
 
+    /// Where it is in its life. A failed one says why.
     pub fn state(&self) -> PlayerState {
         match &self.phase {
             Phase::Loading => PlayerState::Loading,
@@ -109,10 +110,12 @@ impl Tape {
         }
     }
 
+    /// Whether it was told to play and has not ended.
     pub fn is_playing(&self) -> bool {
         self.plays
     }
 
+    /// Whether it is on its way to where it was last sent. Not before it is open.
     pub fn is_seeking(&self) -> bool {
         self.phase != Phase::Loading && (self.asked.is_some() || self.landing)
     }
@@ -126,18 +129,22 @@ impl Tape {
         }
     }
 
+    /// Whether it is over for good.
     pub fn has_failed(&self) -> bool {
         matches!(self.phase, Phase::Failed(_))
     }
 
+    /// In seconds, where its file says.
     pub fn length(&self) -> Option<f64> {
         self.length
     }
 
+    /// Its picture's, upright, or none for a sound.
     pub fn size(&self) -> Option<(u32, u32)> {
         self.about?.size
     }
 
+    /// None before it is open.
     pub fn has_sound(&self) -> Option<bool> {
         self.about.map(|about| about.sound)
     }
@@ -146,6 +153,7 @@ impl Tape {
         self.size().is_some()
     }
 
+    /// Plays on, or from the beginning once it has ended.
     pub fn play(&mut self) {
         if self.plays || self.has_failed() {
             return;
@@ -158,6 +166,7 @@ impl Tape {
         self.generation += 1;
     }
 
+    /// Stops the clock at `now`, with `heard` samples heard since the last seek.
     pub fn pause(&mut self, now: Instant, heard: u64) {
         if !self.plays {
             return;
@@ -167,6 +176,7 @@ impl Tape {
         self.generation += 1;
     }
 
+    /// To `to` seconds, or the key frame before it unless `exact`. The last one asked wins.
     pub fn seek(&mut self, to: f64, exact: bool) {
         if self.has_failed() || !to.is_finite() {
             return;
@@ -178,6 +188,7 @@ impl Tape {
         self.asked = Some((to.clamp(0.0, self.length.unwrap_or(f64::MAX)), exact));
     }
 
+    /// Ends it for good. Only the first reason is kept.
     pub fn fail(&mut self, why: String) {
         if !self.has_failed() {
             self.phase = Phase::Failed(why);
@@ -192,6 +203,7 @@ impl Tape {
         self.onto_wall(now, heard);
     }
 
+    /// Seconds in at `now`, or where it is being sent, with `heard` samples heard since the last seek.
     pub fn time(&self, now: Instant, heard: u64) -> f64 {
         let at = match (self.asked, &self.phase) {
             (Some((to, _)), _) => to,
