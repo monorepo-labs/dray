@@ -8,6 +8,7 @@ import com.yogesh.dray.wire.get
 import com.yogesh.dray.wire.jsonOf
 import com.yogesh.dray.wire.str
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -45,5 +46,20 @@ class SendingTest {
         assertTrue(sent.args["prompt"].str == "hello" && sent.args["cwd"].str == "/bot")
         server.answer(sent, jsonOf("queued" to null))
         phone.until("an empty box") { botStartDraft("box", bot) !in store.drafts }
+    }
+
+    @Test fun `what is typed while a bot's first message goes out is in its chat's box`() {
+        val bot = Bot("b1", "Bot", "/bot")
+        val page = botStartDraft("box", bot)
+        phone.onMain { store.drafts[page] = "hello" }
+        server.held += "send_msg"
+        var chat: SessionKey? = null
+        phone.screen { chat = store.startBotChat("box", bot, "hello") }
+        val sent = server.next("send_msg")
+        phone.onMain { store.drafts[page] = "and tidy up" }
+        server.answer(sent, jsonOf("queued" to null))
+        phone.until("the chat") { chat != null }
+        assertEquals("and tidy up", phone.onMain { store.drafts[chat!!] })
+        assertTrue(phone.onMain { page !in store.drafts })
     }
 }
