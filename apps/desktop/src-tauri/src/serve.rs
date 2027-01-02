@@ -1040,6 +1040,13 @@ pub fn open_asks() -> Vec<Value> {
     HUB.live.lock().unwrap_or_else(|e| e.into_inner()).asks.clone()
 }
 
+/// Logs a failed accept and waits before the next. Whatever failed it, no free
+/// file handle say, is still so at once after, and trying again takes a core.
+pub(crate) async fn accept_failed(what: &str, e: &std::io::Error) {
+    eprintln!("[{what} accept err] {e}");
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+}
+
 /// Serves `listener` until the future is dropped, which also drops every
 /// connection it accepted — how the desktop app turns serving off.
 /// `tunnel_file` holds the address whose origin is let through. `hosts` lets a
@@ -1060,9 +1067,7 @@ pub async fn listen(
             accepted = listener.accept() => match accepted {
                 Ok(accepted) => accepted,
                 Err(e) => {
-                    eprintln!("[serve accept err] {e}");
-                    // Out of file handles, say: the next try is no better at once.
-                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    accept_failed("serve", &e).await;
                     continue;
                 }
             },

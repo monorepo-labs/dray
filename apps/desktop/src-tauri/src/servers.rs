@@ -3428,28 +3428,37 @@ async fn forward_over_dray(url: String, token: String, name: &str, remote: u16) 
     let port = listener.local_addr().map_err(|e| format!("no free local port: {e}"))?.port();
     let name = name.to_string();
     let mut accepting = tokio::task::JoinSet::new();
-    accepting.spawn(async move {
-        let mut pipes = tokio::task::JoinSet::new();
-        loop {
-            let accepted = tokio::select! {
-                accepted = listener.accept() => accepted,
-                // Reaps finished pipes, so the set holds live ones alone.
-                Some(_) = pipes.join_next() => continue,
-            };
-            let Ok((tcp, _)) = accepted else { continue };
-            let (url, token, name) = (url.clone(), token.clone(), name.clone());
-            pipes.spawn(async move {
-                match open_pipe(&url, &token, &name, remote).await {
-                    Ok(ws) => {
-                        let (write, read) = ws.split();
-                        crate::serve::pipe(write, read, tcp).await;
-                    }
-                    Err(e) => eprintln!("[forward {remote}] {e}"),
-                }
-            });
-        }
-    });
+    accepting.spawn(accept_forwards(listener, url, token, name, remote));
     Ok(Forward::Dray { port, _accepting: accepting })
+}
+
+/// Pipes each connection to `listener` to `remote` on the server.
+async fn accept_forwards(listener: tokio::net::TcpListener, url: String, token: String, name: String, remote: u16) {
+    let mut pipes = tokio::task::JoinSet::new();
+    loop {
+        let accepted = tokio::select! {
+            accepted = listener.accept() => accepted,
+            // Reaps finished pipes, so the set holds live ones alone.
+            Some(_) = pipes.join_next() => continue,
+        };
+        let tcp = match accepted {
+            Ok((tcp, _)) => tcp,
+            Err(e) => {
+                crate::serve::accept_failed("forward", &e).await;
+                continue;
+            }
+        };
+        let (url, token, name) = (url.clone(), token.clone(), name.clone());
+        pipes.spawn(async move {
+            match open_pipe(&url, &token, &name, remote).await {
+                Ok(ws) => {
+                    let (write, read) = ws.split();
+                    crate::serve::pipe(write, read, tcp).await;
+                }
+                Err(e) => eprintln!("[forward {remote}] {e}"),
+            }
+        });
+    }
 }
 
 /// A socket the server has joined to `remote` on its own machine.
@@ -4272,6 +4281,15 @@ mod tests {
             }
         });
         (url, port)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_forward_outlives_a_failed_accept() {
+        crate::test_accept::outlives_failed_accepts(|fd| {
+            let listener = tokio::net::TcpListener::from_std(fd.into()).unwrap();
+            accept_forwards(listener, String::new(), String::new(), String::new(), 1)
+        });
     }
 
     #[tokio::test]

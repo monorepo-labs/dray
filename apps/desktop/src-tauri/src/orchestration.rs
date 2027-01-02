@@ -145,8 +145,13 @@ pub async fn serve(app: Sink) -> Result<()> {
     let dir = store::get_home_app_dir().await?;
     check_private(&dir).await?;
 
-    let mut socket = Socket::bind(&path)?;
+    accept_callers(Socket::bind(&path)?, &path, app).await;
+    Ok(())
+}
 
+/// Answers every caller of `socket`, and never returns.
+#[cfg(unix)]
+async fn accept_callers(mut socket: Socket, path: &Path, app: Sink) {
     let mut check = tokio::time::interval(SOCKET_CHECK);
     check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
@@ -156,7 +161,7 @@ pub async fn serve(app: Sink) -> Result<()> {
                 let stream = match accepted {
                     Ok((stream, _)) => stream,
                     Err(e) => {
-                        eprintln!("[orchestration accept err] {e}");
+                        crate::serve::accept_failed("orchestration", &e).await;
                         continue;
                     }
                 };
@@ -170,7 +175,7 @@ pub async fn serve(app: Sink) -> Result<()> {
                 });
             }
             _ = check.tick() => {
-                socket.heal(&path).await;
+                socket.heal(path).await;
             }
         }
     }
@@ -5440,6 +5445,19 @@ mod tests {
         assert!(socket.heal(&path).await);
         reaches(&socket, &path).await;
         assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_socket_outlives_a_failed_accept() {
+        let dir = socket_dir("failing");
+        let path = dir.join("dray.sock");
+        crate::test_accept::outlives_failed_accepts(move |fd| async move {
+            let mut socket = Socket::bind(&path).unwrap();
+            socket.listener = UnixListener::from_std(fd.into()).unwrap();
+            accept_callers(socket, &path, Sink::new(|_, _| {})).await
+        });
         std::fs::remove_dir_all(&dir).ok();
     }
 
