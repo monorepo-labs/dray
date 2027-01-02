@@ -406,7 +406,7 @@ async fn proxy(listener: TcpListener, port: u16, front: Arc<Front>) {
         tokio::select! {
             accepted = listener.accept() => match accepted {
                 Ok((visitor, _)) => drop(conns.spawn(visit(visitor, port, front.clone()))),
-                Err(_) => return,
+                Err(e) => crate::serve::accept_failed("share", &e).await,
             },
             Some(_) = conns.join_next() => {}
         }
@@ -751,6 +751,15 @@ mod tests {
         let reused = get(addr, "/?dray=k3y", "cookie: dray_link=an-earlier-link\r\n").await;
         assert!(reused.starts_with("HTTP/1.1 200"), "{reused}");
         assert!(reused.to_lowercase().contains("clear-site-data: \"cache\", \"storage\""), "{reused}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_outlives_a_failed_accept() {
+        crate::test_accept::outlives_failed_accepts(|fd| async {
+            let listener = TcpListener::from_std(fd.into()).unwrap();
+            proxy(listener, 1, front(None)).await
+        });
     }
 
     /// A link through a real relay, in a throwaway `DRAY_HOME`: a visitor

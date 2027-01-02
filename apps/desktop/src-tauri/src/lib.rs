@@ -1738,6 +1738,8 @@ pub fn run() {
 }
 
 #[cfg(all(test, unix))]
+mod test_accept;
+#[cfg(all(test, unix))]
 mod test_script;
 
 #[cfg(test)]
